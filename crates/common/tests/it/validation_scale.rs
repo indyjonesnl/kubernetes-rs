@@ -96,3 +96,35 @@ fn label_selector_as_selector_string() {
         .unwrap_err()
         .contains("values set can't be empty"));
 }
+
+/// `LabelSelectorAsSelector` hands `NewRequirement`
+/// `append([]string(nil), expr.Values...)` (meta/v1/helpers.go:65), which is a
+/// Go nil slice whenever there are no values, absent or explicitly empty, and a
+/// nil slice marshals to `null` in `field.Invalid`'s message.
+#[test]
+fn in_without_values_reports_null_for_absent_and_empty_values() {
+    let absent = LabelSelector {
+        match_labels: None,
+        match_expressions: Some(vec![LabelSelectorRequirement {
+            key: "k".into(),
+            operator: "In".into(),
+            values: None,
+        }]),
+    };
+    assert_eq!(
+        absent.as_selector_string().unwrap_err(),
+        "values: Invalid value: null: for 'in', 'notin' operators, values set can't be empty"
+    );
+    let empty = LabelSelector {
+        match_labels: None,
+        match_expressions: Some(vec![LabelSelectorRequirement {
+            key: "k".into(),
+            operator: "In".into(),
+            values: Some(vec![]),
+        }]),
+    };
+    assert_eq!(
+        empty.as_selector_string().unwrap_err(),
+        "values: Invalid value: null: for 'in', 'notin' operators, values set can't be empty"
+    );
+}

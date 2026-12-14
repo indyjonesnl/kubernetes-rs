@@ -670,7 +670,7 @@ mod tests {
 
     /// The wording is Go's `*syntax.Error` text (`regexp/syntax/parse.go`,
     /// `func (e *Error) Error()`): `error parsing regexp: <code>: `<expr>``.
-    /// Expected strings were produced by `regexp.Compile` under Go 1.25.9.
+    /// Expected strings were produced by `regexp.Compile` under Go 1.25.9 (parse.go and unicode tables identical in go1.26.8, the 1.35 toolchain).
     #[test]
     fn pattern_compile_errors_use_go_wording() {
         let cases: &[(&str, &str)] = &[

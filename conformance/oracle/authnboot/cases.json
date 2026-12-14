@@ -1,0 +1,2033 @@
+[
+ {
+  "id": "valid",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "no-secret",
+  "token": "abc123.0123456789abcdef",
+  "secret": null
+ },
+ {
+  "id": "bad-token-0",
+  "token": "",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-1",
+  "token": "abc123",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-2",
+  "token": "abc123.",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-3",
+  "token": ".0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-4",
+  "token": "abc12.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-5",
+  "token": "abc1234.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-6",
+  "token": "abc123.0123456789abcde",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-7",
+  "token": "abc123.0123456789abcdefg",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-8",
+  "token": "ABC123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-9",
+  "token": "abc123.0123456789ABCDEF",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-10",
+  "token": "abc123:0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-11",
+  "token": "abc123.0123456789abcdef\n",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-12",
+  "token": " abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-13",
+  "token": "abc123.0123456789abcdef.x",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-14",
+  "token": "abc-23.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-15",
+  "token": "abc123.0123456789abcd_f",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "bad-token-16",
+  "token": "Bearer abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "wrong-name",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "other-namespace",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "default",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "deleted",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "wrong-type",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "Opaque",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "empty-type",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "nil-data",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": null,
+   "deleted": false
+  }
+ },
+ {
+  "id": "empty-data",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {},
+   "deleted": false
+  }
+ },
+ {
+  "id": "wrong-secret",
+  "token": "abc123.fedcba9876543210",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "secret-key-missing",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "secret-key-empty",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "id-mismatch",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "zzzzzz",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "id-missing",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "id-empty",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "usage-missing",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "usage-false",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "false"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "usage-True",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "True"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "usage-empty",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": ""
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "expired",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2000-01-01T00:00:00Z"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "not-expired",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2999-01-01T00:00:00Z"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "expiration-empty",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "expiration": ""
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "expiration-garbage",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "tomorrow"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "expiration-no-tz",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2999-01-01T00:00:00"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "expiration-offset",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2999-01-01T00:00:00+02:00"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "expiration-offset-past",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2000-01-01T00:00:00-05:00"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "expiration-fraction",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2999-01-01T00:00:00.123456789Z"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "expiration-date-only",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2999-01-01"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "expiration-space",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "expiration": " 2999-01-01T00:00:00Z"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-0",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-1",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a,system:bootstrappers:b"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-2",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:b,system:bootstrappers:a"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-3",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a,system:bootstrappers:a"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-4",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a-b:c"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-5",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": ""
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-6",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-7",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:-"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-8",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a-"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-9",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:A"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-10",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a b"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-11",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-12",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "foo"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-13",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a,foo"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-14",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a,,system:bootstrappers:b"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-15",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": " system:bootstrappers:a"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-16",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a "
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-17",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-18",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-19",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------z"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-20",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a\n"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-21",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a,system:bootstrappers:b,system:bootstrappers:c"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "groups-22",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:z,system:bootstrappers:m,system:bootstrappers:a"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "data-extra-keys",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true",
+    "description": "x",
+    "auth-extra-groups": "system:bootstrappers:ops"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "secret-value-prefix",
+  "token": "abc123.0123456789abcdee",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdef",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "secret-longer",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcdefx",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "secret-shorter",
+  "token": "abc123.0123456789abcdef",
+  "secret": {
+   "name": "bootstrap-token-abc123",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "abc123",
+    "token-secret": "0123456789abcde",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-0",
+  "token": "1x3l9k.mzj6n47nfaocy3jc",
+  "secret": {
+   "name": "bootstrap-token-1x3l9k",
+   "namespace": "kube-system",
+   "type": "",
+   "data": {
+    "token-id": "1x3l9k",
+    "token-secret": "mzj6n47nfaocy3jc",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-1",
+  "token": "3b8l6a.cmk989e5o7sdwquy",
+  "secret": {
+   "name": "bootstrap-token-3b8l6a",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "3b8l6a",
+    "token-secret": "cmk989e5o7sdwquy",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2000-01-01T00:00:00Z"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-2",
+  "token": "0u4fne.9ngvb8048xpc5y6s",
+  "secret": {
+   "name": "bootstrap-token-0u4fne",
+   "namespace": "kube-system",
+   "type": "",
+   "data": {
+    "token-id": "0u4fne",
+    "token-secret": "9ngvb8048xpc5y6s",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-3",
+  "token": "bg7v3r.csu045m5ylmx5jm9",
+  "secret": {
+   "name": "bootstrap-token-bg7v3r",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "bg7v3r",
+    "token-secret": "csu045m5ylmx5jm9",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-4",
+  "token": "axysmo.p00dplsd3b35mu68x",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "axysmo",
+    "token-secret": "p00dplsd3b35mu68",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": ""
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-5",
+  "token": "sl5ppc.57dqf6plms7qhrtw",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "zzzzzz",
+    "token-secret": "57dqf6plms7qhrtw",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-6",
+  "token": "l48133.l4pfbkshkpw0cw5h",
+  "secret": {
+   "name": "bootstrap-token-l48133",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "l48133",
+    "token-secret": "l4pfbkshkpw0cw5h",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a,x,x"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-7",
+  "token": "bwhmwo.zx9f54l42wz97ehr",
+  "secret": {
+   "name": "bootstrap-token-bwhmwo",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "bwhmwo",
+    "token-secret": "zx9f54l42wz97ehr",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-8",
+  "token": "ahel53.5id0if8mt4wlaoy2",
+  "secret": {
+   "name": "bootstrap-token-ahel53",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "ahel53",
+    "token-secret": "5id0if8mt4wlaoy2",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-9",
+  "token": "9hydz7.7l9d8tk5gc0xqeoh",
+  "secret": {
+   "name": "bootstrap-token-9hydz7",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "9hydz7",
+    "token-secret": "7l9d8tk5gc0xqeoh",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": ""
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-10",
+  "token": "rroq3d.yrzr0vrzd0dczr7l",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "rroq3d",
+    "token-secret": "",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": ""
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-11",
+  "token": "zz61dg.ju7lgvvt5vutkt9t",
+  "secret": {
+   "name": "bootstrap-token-zz61dg",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "zz61dg",
+    "token-secret": "ju7lgvvt5vutkt9t",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-12",
+  "token": "dgr4dp.fujy1xfi0mm6wx8o",
+  "secret": {
+   "name": "bootstrap-token-dgr4dp",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "dgr4dp",
+    "token-secret": "fujy1xfi0mm6wx8o",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-13",
+  "token": "qhr3sg.ks35a8u5367nxml3",
+  "secret": {
+   "name": "bootstrap-token-qhr3sg",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "qhr3sg",
+    "token-secret": "ks35a8u5367nxml3",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-14",
+  "token": "ZT0W2F.1DI7ZS171F4I6CIT",
+  "secret": {
+   "name": "bootstrap-token-zt0w2f",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "zt0w2f",
+    "token-secret": "1di7zs171f4i6cit",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-15",
+  "token": "n12fec.bj8jvm0eqr51llzy",
+  "secret": {
+   "name": "bootstrap-token-n12fec",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "",
+    "token-secret": "bj8jvm0eqr51llzy",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2000-01-01T00:00:00Z"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-16",
+  "token": "qs94ak.cx2ws8yrxj6r49i0x",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "zzzzzz",
+    "token-secret": "cx2ws8yrxj6r49i0",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-17",
+  "token": "1g02k4.j3qf3qixymxa2x14",
+  "secret": {
+   "name": "bootstrap-token-1g02k4",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "1g02k4",
+    "token-secret": "j3qf3qixymxa2x14",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-18",
+  "token": "z25os5.jx9c44r16pw27bnl",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "z25os5",
+    "token-secret": "jx9c44r16pw27bnlx",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "bad",
+    "auth-extra-groups": ",x,system:bootstrappers:bad!"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-19",
+  "token": "9yrvwu.a0civ532vgvnrbs0",
+  "secret": {
+   "name": "bootstrap-token-9yrvwu",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "9yrvwu",
+    "token-secret": "a0civ532vgvnrbs0",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-20",
+  "token": "b8f0h0.8nniy89yvssum282x",
+  "secret": {
+   "name": "bootstrap-token-b8f0h0",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "b8f0h0",
+    "token-secret": "8nniy89yvssum282",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-21",
+  "token": "1v9aap.66rcbflswprm5yru",
+  "secret": {
+   "name": "bootstrap-token-1v9aap",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "1V9AAP",
+    "token-secret": "66rcbflswprm5yru",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-22",
+  "token": "520ish.pu7knd2d0smq0v51",
+  "secret": {
+   "name": "bootstrap-token-520ish",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "520ish",
+    "token-secret": "pu7knd2d0smq0v5",
+    "usage-bootstrap-authentication": "1",
+    "expiration": "2999-01-01T00:00:00+14:00"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-23",
+  "token": "I3F457.AV2DC215K6KR8QZR",
+  "secret": {
+   "name": "bootstrap-token-i3f457",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "i3f457",
+    "token-secret": "av2dc215k6kr8qzr",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-24",
+  "token": "ujz6dg.nqsulcn7r3vk3dfn",
+  "secret": {
+   "name": "bootstrap-token-ujz6dg",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "ujz6dg",
+    "token-secret": "nqsulcn7r3vk3dfn",
+    "usage-bootstrap-authentication": "false"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-25",
+  "token": "18FQIV.C7PRNUM9SDZKL9KW",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "18fqiv",
+    "token-secret": "c7prnum9sdzkl9kwx",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-26",
+  "token": "mtmfjk.68649gmea3fpj7fp",
+  "secret": {
+   "name": "bootstrap-token-mtmfjk",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "mtmfjk",
+    "token-secret": "",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-27",
+  "token": "fkti84.8fnlvkj52k7fwvb6",
+  "secret": {
+   "name": "bootstrap-token-fkti84",
+   "namespace": "kube-system",
+   "type": "Opaque",
+   "data": {
+    "token-id": "fkti84",
+    "token-secret": "8fnlvkj52k7fwvb6",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-28",
+  "token": "gchto4.ut5d0baxc5truk52",
+  "secret": {
+   "name": "bootstrap-token-gchto4",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "gchto4",
+    "token-secret": "ut5d0baxc5truk52",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-29",
+  "token": "1wj624.dfrh6nda2ld0ln4",
+  "secret": {
+   "name": "bootstrap-token-1wj624",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "1wj624",
+    "token-secret": "dfrh6nda2ld0ln4",
+    "usage-bootstrap-authentication": ""
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-30",
+  "token": "UGXQWD.YENE57QIZLT7VBVX",
+  "secret": {
+   "name": "bootstrap-token-ugxqwd",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "ugxqwd",
+    "token-secret": "yene57qizlt7vbvx",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-31",
+  "token": "7igz63.vtpc4nvmda2kmjoc",
+  "secret": {
+   "name": "bootstrap-token-7igz63",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "7igz63",
+    "token-secret": "vtpc4nvmda2kmjoc",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-32",
+  "token": "egaa3a.lrlytp3z01e7myrp",
+  "secret": {
+   "name": "bootstrap-token-egaa3a",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "egaa3a",
+    "token-secret": "lrlytp3z01e7myrp",
+    "usage-bootstrap-authentication": "false",
+    "expiration": ""
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-33",
+  "token": "8c3tpv.suklnabsensbs0uw",
+  "secret": {
+   "name": "bootstrap-token-8c3tpv",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "8c3tpv",
+    "token-secret": "suklnabsensbs0uw",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-34",
+  "token": "5voxyu.k0xf1oavudoa2b49",
+  "secret": {
+   "name": "bootstrap-token-5voxyu",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "5voxyu",
+    "token-secret": "k0xf1oavudoa2b4",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:bad!,system:bootstrappers:b"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-35",
+  "token": "yhw2l6.y89stkk1v4p6gcay",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "yhw2l6",
+    "token-secret": "y89stkk1v4p6gcay",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2999-01-01T00:00:00Z"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-36",
+  "token": "r62lj0.y3yf59u6yo9a7ivg",
+  "secret": {
+   "name": "bootstrap-token-r62lj0",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "r62lj0",
+    "token-secret": "y3yf59u6yo9a7ivg",
+    "usage-bootstrap-authentication": "false"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-37",
+  "token": "tb1sx4.uu6tp1wbxc3duq98",
+  "secret": {
+   "name": "bootstrap-token-tb1sx4",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "tb1sx4",
+    "token-secret": "uu6tp1wbxc3duq98",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-38",
+  "token": "UWPOT4.085VYD0YL4NLJ1NB",
+  "secret": {
+   "name": "bootstrap-token-uwpot4",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "uwpot4",
+    "token-secret": "085vyd0yl4nlj1nb",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a,,x"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-39",
+  "token": "307za6.k5740v5sgukg5s6k",
+  "secret": {
+   "name": "bootstrap-token-307za6",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "307za6",
+    "token-secret": "k5740v5sgukg5s6k",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-40",
+  "token": "1g5hkj.ak0832crkz6gjfjm",
+  "secret": {
+   "name": "bootstrap-token-1g5hkj",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "1G5HKJ",
+    "token-secret": "",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": ""
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-41",
+  "token": "9w1c4o.vgpn1b46exrmgjth",
+  "secret": {
+   "name": "bootstrap-token-9w1c4o",
+   "namespace": "kube-system",
+   "type": "",
+   "data": {
+    "token-id": "9w1c4o",
+    "token-secret": "",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-42",
+  "token": "nmq3uf.xi1jvgfy5auyqp6q",
+  "secret": {
+   "name": "bootstrap-token-nmq3uf",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "nmq3uf",
+    "token-secret": "xi1jvgfy5auyqp6q",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2000-01-01T00:00:00Z"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-43",
+  "token": "xl5ys6.dz933mm9d3g5xmps",
+  "secret": {
+   "name": "bootstrap-token-xl5ys6",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "",
+    "token-secret": "dz933mm9d3g5xmps",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "system:bootstrappers:a"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-44",
+  "token": "tncdfr.oe7ynsv2qrppyjul",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "tncdfr",
+    "token-secret": "oe7ynsv2qrppyjul",
+    "usage-bootstrap-authentication": "true",
+    "expiration": ""
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-45",
+  "token": "yhzw2j.p63i0pub6sboztfhx",
+  "secret": {
+   "name": "bootstrap-token-yhzw2j",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "yhzw2j",
+    "token-secret": "p63i0pub6sboztfh",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-46",
+  "token": "ymq5fx.df8lgqk0vbi094a1",
+  "secret": {
+   "name": "bootstrap-token-ymq5fx",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "ymq5fx",
+    "token-secret": "df8lgqk0vbi094a1",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-47",
+  "token": "l0p3m4.54tqm3ry8kew8kt6",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "zzzzzz",
+    "token-secret": "54tqm3ry8kew8kt6",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-48",
+  "token": "zu85jj.n8e3nz0rsqjeqe8n",
+  "secret": {
+   "name": "bootstrap-token-zu85jj",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "zu85jj",
+    "token-secret": "n8e3nz0rsqjeqe8n",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": true
+  }
+ },
+ {
+  "id": "rand-49",
+  "token": "q0tbhn.u9dku1kgluytt1o5",
+  "secret": {
+   "name": "bootstrap-token-q0tbhn",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "q0tbhn",
+    "token-secret": "u9dku1kgluytt1o5",
+    "usage-bootstrap-authentication": "true",
+    "expiration": "2999-01-01T00:00:00+14:00"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-50",
+  "token": "c4hemi.13pw61qrivf8mg4i",
+  "secret": {
+   "name": "bootstrap-token-c4hemi",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "c4hemi",
+    "token-secret": "13pw61qrivf8mg4i",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-51",
+  "token": "1dlyhf.pwisatblgn1s1rqq",
+  "secret": {
+   "name": "bootstrap-token-1dlyhf",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "1dlyhf",
+    "token-secret": "pwisatblgn1s1rqq",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-52",
+  "token": "75ymhl.l2a4vpcst3wixej2",
+  "secret": {
+   "name": "bootstrap-token-75ymhl",
+   "namespace": "kube-system",
+   "type": "Opaque",
+   "data": {
+    "token-id": "75ymhl",
+    "token-secret": "l2a4vpcst3wixej2",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-53",
+  "token": "7y50jk.vnnd5etatzs3x5zk",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "7y50jk",
+    "token-secret": "vnnd5etatzs3x5zk",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-54",
+  "token": "drob76.4xj8r7ad61ff9oeex",
+  "secret": {
+   "name": "bootstrap-token-zzzzzz",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "drob76",
+    "token-secret": "4xj8r7ad61ff9oee",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-55",
+  "token": "8j0n1n.qsj1npr3a8seadkw",
+  "secret": {
+   "name": "bootstrap-token-8j0n1n",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "8j0n1n",
+    "token-secret": "qsj1npr3a8seadkw",
+    "usage-bootstrap-authentication": "true",
+    "auth-extra-groups": "x,system:bootstrappers:b"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-56",
+  "token": "exep80.rv6m4oya8bwzopy9",
+  "secret": {
+   "name": "bootstrap-token-exep80",
+   "namespace": "kube-system",
+   "type": "Opaque",
+   "data": {
+    "token-id": "exep80",
+    "token-secret": "rv6m4oya8bwzopy9",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-57",
+  "token": "0h9quo.yx4x039gmwtec9sd",
+  "secret": {
+   "name": "bootstrap-token-0h9quo",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "0h9quo",
+    "token-secret": "yx4x039gmwtec9sd",
+    "usage-bootstrap-authentication": "TRUE",
+    "auth-extra-groups": "system:bootstrappers:bad!,"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-58",
+  "token": "55jd6c.i1qus64haxxdzpy3",
+  "secret": {
+   "name": "bootstrap-token-55jd6c",
+   "namespace": "kube-system",
+   "type": "Opaque",
+   "data": {
+    "token-id": "55jd6c",
+    "token-secret": "i1qus64haxxdzpy3",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ },
+ {
+  "id": "rand-59",
+  "token": "szahg8.205epoztkjk4fo8h",
+  "secret": {
+   "name": "bootstrap-token-szahg8",
+   "namespace": "kube-system",
+   "type": "bootstrap.kubernetes.io/token",
+   "data": {
+    "token-id": "szahg8",
+    "token-secret": "205epoztkjk4fo8h",
+    "usage-bootstrap-authentication": "true"
+   },
+   "deleted": false
+  }
+ }
+]

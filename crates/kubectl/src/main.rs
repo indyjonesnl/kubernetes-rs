@@ -18,11 +18,15 @@ use types::{
 };
 
 #[derive(Parser)]
-#[command(name = "kubectl")]
+#[command(name = "kubectl", disable_help_subcommand = true)]
 #[command(about = "kubernetes-rs kubectl - Command line tool for kubernetes-rs")]
 struct Cli {
     #[command(flatten)]
     config_flags: ConfigFlags,
+
+    /// Treat warnings received from the server as errors and exit with a non-zero exit code
+    #[arg(long, global = true)]
+    warnings_as_errors: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -73,6 +77,36 @@ enum Commands {
         /// Sort output by JSONPath expression (e.g. .metadata.name, .status.startTime)
         #[arg(long)]
         sort_by: Option<String>,
+
+        /// Accepts a comma separated list of labels that are going to be
+        /// presented as columns. Names are case-sensitive. You can also use
+        /// multiple flag options like -L label1 -L label2...
+        #[arg(short = 'L', long = "label-columns", value_delimiter = ',')]
+        label_columns: Vec<String>,
+
+        /// If present, list the resource type for the requested object(s).
+        #[arg(long)]
+        show_kind: bool,
+
+        /// If the requested object does not exist the command will return exit code 0
+        #[arg(long = "ignore-not-found")]
+        ignore_not_found: bool,
+
+        /// Return large lists in chunks rather than listing all resources at
+        /// once. Pass 0 to disable. This flag is beta and may change in the
+        /// future.
+        #[arg(long, default_value_t = 500)]
+        chunk_size: i64,
+
+        /// Watch for changes to the requested object(s), without listing
+        /// them first.
+        #[arg(long)]
+        watch_only: bool,
+
+        /// Output watch event objects when --watch or --watch-only is used.
+        /// Existing objects are output as initial ADDED events.
+        #[arg(long)]
+        output_watch_events: bool,
     },
 
     /// Create a resource from a file or using subcommands
@@ -96,11 +130,11 @@ enum Commands {
 
     /// Delete a resource
     Delete {
-        /// Resource type (pod, service, deployment, node, namespace)
+        /// Resource type (TYPE, TYPE/NAME or TYPE1,TYPE2)
         resource_type: Option<String>,
 
-        /// Resource name
-        name: Option<String>,
+        /// Resource name(s)
+        names: Vec<String>,
 
         /// Delete from file
         #[arg(short = 'f', long)]
@@ -114,16 +148,32 @@ enum Commands {
         #[arg(short = 'l', long)]
         selector: Option<String>,
 
+        /// Selector (field query) to filter on
+        #[arg(long)]
+        field_selector: Option<String>,
+
         /// Delete all resources of the specified type
         #[arg(long)]
         all: bool,
+
+        /// If present, delete the requested resource(s) across all namespaces
+        #[arg(short = 'A', long = "all-namespaces")]
+        all_namespaces: bool,
+
+        /// Treat "resource not found" as a successful delete. Defaults to "true" when --all, -l or --field-selector is specified
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        ignore_not_found: Option<bool>,
+
+        /// Immediate shutdown (--grace-period=1)
+        #[arg(long)]
+        now: bool,
 
         /// Force deletion (grace-period=0 + cascade=Background)
         #[arg(long)]
         force: bool,
 
         /// Grace period in seconds before forceful termination
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         grace_period: Option<i64>,
 
         /// Cascade strategy: background, foreground, or orphan
@@ -134,9 +184,13 @@ enum Commands {
         #[arg(long)]
         dry_run: Option<String>,
 
-        /// Wait for resources to be fully deleted
-        #[arg(long)]
+        /// If true, wait for resources to be gone before returning
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = true)]
         wait: bool,
+
+        /// The length of time to wait before giving up on a delete, zero means determine a timeout from the size of the object
+        #[arg(long, default_value = "0s")]
+        timeout: String,
 
         /// Output format (only 'name' is supported: prints resource/name)
         #[arg(short = 'o', long)]
@@ -148,6 +202,11 @@ enum Commands {
         /// Path to YAML/JSON file(s) or directory. Can be specified multiple times.
         #[arg(short = 'f', long = "filename", num_args = 1..)]
         file: Vec<String>,
+
+        /// Process a kustomization directory. This flag can't be used
+        /// together with -f or -R.
+        #[arg(short = 'k', long = "kustomize")]
+        kustomize: Option<String>,
 
         /// Namespace for the resource
         #[arg(skip)]
@@ -161,9 +220,13 @@ enum Commands {
         #[arg(long)]
         server_side: bool,
 
-        /// Force apply (for conflicts)
+        /// If true, immediately remove resources from API and bypass graceful deletion, then recreate them (client-side apply)
         #[arg(long)]
         force: bool,
+
+        /// If true, server-side apply will force the changes against conflicts
+        #[arg(long = "force-conflicts")]
+        force_conflicts: bool,
 
         /// Process the directory used in -f recursively
         #[arg(short = 'R', long)]
@@ -195,6 +258,18 @@ enum Commands {
         /// Namespace for the resource
         #[arg(skip)]
         namespace: Option<String>,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long = "dry-run", default_value = "none")]
+        dry_run: String,
+
+        /// If true, immediately remove resources from API and bypass graceful deletion, then recreate them
+        #[arg(long)]
+        force: bool,
+
+        /// The length of time to wait before giving up on a delete with --force (0 = 5 minutes)
+        #[arg(long)]
+        timeout: Option<String>,
     },
 
     /// Run a particular image on the cluster
@@ -246,6 +321,14 @@ enum Commands {
         #[arg(long)]
         privileged: bool,
 
+        /// An inline JSON override for the generated object. If this is non-empty, it is used to override the generated object. Requires that the object supply a valid apiVersion field.
+        #[arg(long, default_value = "")]
+        overrides: String,
+
+        /// The method used to override the generated object: json, merge, or strategic.
+        #[arg(long, default_value = "merge")]
+        override_type: String,
+
         /// Extra arguments (command or args for the container)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         extra_args: Vec<String>,
@@ -274,40 +357,76 @@ enum Commands {
 
     /// Get logs from a pod
     Logs {
-        /// Pod name
-        pod_name: String,
+        /// [POD | TYPE/NAME] [CONTAINER]
+        resources: Vec<String>,
 
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
 
-        /// Container name (optional, for multi-container pods)
+        /// Print the logs of this container
         #[arg(short = 'c', long)]
         container: Option<String>,
 
-        /// Follow the logs
+        /// Specify if the logs should be streamed
         #[arg(short = 'f', long)]
         follow: bool,
 
-        /// Number of lines to show from the end of the logs
-        #[arg(long)]
+        /// Lines of recent log file to display. Defaults to -1 with no selector, showing all log lines otherwise 10, if a selector is provided
+        #[arg(long, allow_hyphen_values = true)]
         tail: Option<i64>,
 
-        /// Show timestamps
+        /// Include timestamps on each line in the log output
         #[arg(long)]
         timestamps: bool,
 
-        /// Show logs since a specific time (RFC3339)
+        /// Only return logs after a specific date (RFC3339)
         #[arg(long)]
         since_time: Option<String>,
 
-        /// Show logs since a duration ago (e.g., 5s, 2m, 1h)
+        /// Only return logs newer than a relative duration like 5s, 2m, or 3h
         #[arg(long)]
         since: Option<String>,
 
-        /// Show logs for previous container instance
+        /// Print the logs for the previous instance of the container in a pod if it exists
         #[arg(short = 'p', long)]
         previous: bool,
+
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+
+        /// Get all containers' logs in the pod(s)
+        #[arg(long)]
+        all_containers: bool,
+
+        /// Get logs from all pod(s). Sets prefix to true
+        #[arg(long)]
+        all_pods: bool,
+
+        /// Prefix each log line with the log source (pod name and container name)
+        #[arg(long)]
+        prefix: bool,
+
+        /// Maximum bytes of logs to return. Defaults to no limit
+        #[arg(long, default_value_t = 0)]
+        limit_bytes: i64,
+
+        /// If watching / following pod logs, allow for any errors that occur to be non-fatal
+        #[arg(long)]
+        ignore_errors: bool,
+
+        /// Specify maximum number of concurrent logs to follow when using by a selector
+        #[arg(long, default_value_t = 5)]
+        max_log_requests: usize,
+
+        /// The length of time (like 5s, 2m, or 3h, higher than zero) to wait until at least one pod is running
+        #[arg(long = "pod-running-timeout", default_value = "20s")]
+        pod_running_timeout: String,
+
+        /// Skip verifying the identity of the kubelet that logs are requested from
+        #[arg(long)]
+        insecure_skip_tls_verify_backend: bool,
     },
 
     /// Execute a command in a container
@@ -377,6 +496,10 @@ enum Commands {
         #[arg(short = 'c', long)]
         container: Option<String>,
 
+        /// The copied file/directory's ownership and permissions will not be preserved in the container
+        #[arg(long = "no-preserve")]
+        no_preserve: bool,
+
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
@@ -397,6 +520,15 @@ enum Commands {
         /// Output format (json or yaml)
         #[arg(short = 'o', long, default_value = "yaml")]
         output: String,
+
+        /// Defaults to the line ending native to your platform.
+        #[arg(long, default_value_t = cfg!(windows), num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+        windows_line_endings: bool,
+
+        /// If specified, edit will operate on the subresource of the
+        /// requested object.
+        #[arg(long)]
+        subresource: Option<String>,
     },
 
     /// Patch a resource
@@ -426,15 +558,48 @@ enum Commands {
 
     /// Scale a resource
     Scale {
-        /// Resource type
-        resource_type: String,
+        /// TYPE NAME, or TYPE/NAME
+        args: Vec<String>,
 
-        /// Resource name
-        name: String,
-
-        /// Number of replicas
+        /// The new desired number of replicas. Required
         #[arg(long)]
         replicas: i32,
+
+        /// Precondition for current size. -1 (default) for no condition
+        #[arg(long, default_value_t = -1, allow_hyphen_values = true)]
+        current_replicas: i32,
+
+        /// Precondition for resource version
+        #[arg(long, default_value = "")]
+        resource_version: String,
+
+        /// Select all resources in the namespace of the specified resource types
+        #[arg(long)]
+        all: bool,
+
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+
+        /// The length of time to wait before giving up on a scale operation, zero means don't wait
+        #[arg(long, default_value = "0s")]
+        timeout: String,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "client")]
+        dry_run: Option<String>,
+
+        /// Filename, directory, or URL to files identifying the resource to set a new size
+        #[arg(short = 'f', long = "filename")]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Output format. One of: json|yaml|name|jsonpath=...
+        #[arg(short = 'o', long)]
+        output: Option<String>,
 
         /// Namespace
         #[arg(skip)]
@@ -458,8 +623,8 @@ enum Commands {
         target_port: Option<i32>,
 
         /// The network protocol for the service (TCP, UDP, SCTP)
-        #[arg(long, default_value = "TCP")]
-        protocol: String,
+        #[arg(long)]
+        protocol: Option<String>,
 
         /// The name for the newly created service
         #[arg(long)]
@@ -468,6 +633,30 @@ enum Commands {
         /// Type for this service: ClusterIP, NodePort, LoadBalancer, or ExternalName
         #[arg(long, name = "type")]
         service_type: Option<String>,
+
+        /// A label selector to use for this service (equality-based). If empty, infer it from the resource being exposed
+        #[arg(long)]
+        selector: Option<String>,
+
+        /// Labels to apply to the service created by this call
+        #[arg(short = 'l', long)]
+        labels: Option<String>,
+
+        /// Additional external IP address (not managed by Kubernetes) to accept for the service
+        #[arg(long = "external-ip")]
+        external_ip: Option<String>,
+
+        /// IP to assign to the LoadBalancer (only with --type=LoadBalancer)
+        #[arg(long = "load-balancer-ip")]
+        load_balancer_ip: Option<String>,
+
+        /// Service session affinity: None or ClientIP
+        #[arg(long = "session-affinity")]
+        session_affinity: Option<String>,
+
+        /// ClusterIP to be assigned to the service. Leave empty to auto-allocate, or set to 'None' to create a headless service
+        #[arg(long = "cluster-ip")]
+        cluster_ip: Option<String>,
 
         /// Namespace
         #[arg(skip)]
@@ -666,6 +855,22 @@ enum Commands {
         /// Overwrite existing labels
         #[arg(long)]
         overwrite: bool,
+
+        /// If non-empty, the labels update will only succeed if this is the current resource-version for the object
+        #[arg(long = "resource-version", default_value = "")]
+        resource_version: String,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long = "dry-run", default_value = "none", num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
+        dry_run: String,
+
+        /// When specified, list the labels of the object instead of updating
+        #[arg(long)]
+        list: bool,
+
+        /// Name of the manager used to track field ownership
+        #[arg(long = "field-manager", default_value = "kubectl-label")]
+        field_manager: String,
     },
 
     /// Update annotations on a resource
@@ -686,6 +891,22 @@ enum Commands {
         /// Overwrite existing annotations
         #[arg(long)]
         overwrite: bool,
+
+        /// If non-empty, the annotation update will only succeed if this is the current resource-version for the object
+        #[arg(long = "resource-version", default_value = "")]
+        resource_version: String,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long = "dry-run", default_value = "none", num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
+        dry_run: String,
+
+        /// If true, display the annotations for a given resource
+        #[arg(long)]
+        list: bool,
+
+        /// Name of the manager used to track field ownership
+        #[arg(long = "field-manager", default_value = "kubectl-annotate")]
+        field_manager: String,
     },
 
     /// Explain resource documentation
@@ -707,13 +928,18 @@ enum Commands {
         /// Resource type and name (e.g., pod/mypod)
         resource: Vec<String>,
 
-        /// Condition to wait for
-        #[arg(long)]
+        /// The condition to wait on: [create|delete|condition=condition-name[=condition-value]|jsonpath='{JSONPath expression}'=[JSONPath value]].
+        /// The default condition-value is true.
+        #[arg(long = "for")]
         for_condition: Option<String>,
 
-        /// Wait for deletion
+        /// Select all resources of the given type in the namespace
         #[arg(long)]
-        for_delete: bool,
+        all: bool,
+
+        /// If present, wait across all namespaces
+        #[arg(short = 'A', long = "all-namespaces")]
+        all_namespaces: bool,
 
         /// Namespace
         #[arg(skip)]
@@ -726,6 +952,10 @@ enum Commands {
         /// Label selector
         #[arg(short = 'l', long)]
         selector: Option<String>,
+
+        /// Output format. One of: (json, yaml, name).
+        #[arg(short = 'o', long = "output")]
+        output: Option<String>,
     },
 
     /// Show difference between current and applied configuration
@@ -809,6 +1039,26 @@ enum Commands {
         /// The IP address on which to serve
         #[arg(long, default_value = "127.0.0.1")]
         address: String,
+
+        /// Regular expression for paths that the proxy should accept
+        #[arg(long = "accept-paths", default_value = commands::proxy::DEFAULT_PATH_ACCEPT_RE)]
+        accept_paths: String,
+
+        /// Regular expression for paths that the proxy should reject. Paths specified here will be rejected even accepted by --accept-paths
+        #[arg(long = "reject-paths", default_value = commands::proxy::DEFAULT_PATH_REJECT_RE)]
+        reject_paths: String,
+
+        /// Regular expression for hosts that the proxy should accept
+        #[arg(long = "accept-hosts", default_value = commands::proxy::DEFAULT_HOST_ACCEPT_RE)]
+        accept_hosts: String,
+
+        /// Regular expression for HTTP methods that the proxy should reject (example --reject-methods='POST,PUT,PATCH')
+        #[arg(long = "reject-methods", default_value = commands::proxy::DEFAULT_METHOD_REJECT_RE)]
+        reject_methods: String,
+
+        /// If true, disable request filtering in the proxy. This is dangerous, and can leave you vulnerable to XSRF attacks, when used with an accessible port
+        #[arg(long = "disable-filter")]
+        disable_filter: bool,
     },
 
     /// Auto-scale a deployment, replica set, stateful set, or replication controller
@@ -834,6 +1084,14 @@ enum Commands {
         /// The name for the newly created HPA (defaults to resource name)
         #[arg(long = "name")]
         hpa_name: Option<String>,
+
+        /// Must be "none", "server", or "client".
+        #[arg(long = "dry-run", num_args = 0..=1, default_missing_value = "unchanged", default_value = "none")]
+        dry_run: String,
+
+        /// Name of the manager used to track field ownership.
+        #[arg(long = "field-manager", default_value = "kubectl-autoscale")]
+        field_manager: String,
 
         /// Namespace
         #[arg(skip)]
@@ -868,6 +1126,18 @@ enum Commands {
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
+
+        /// If specified, everything after -- will be passed to the new container as Args instead of Command
+        #[arg(long = "arguments-only")]
+        arguments_only: bool,
+
+        /// Environment variables to set in the container (comma-separated KEY=VALUE pairs, repeatable)
+        #[arg(long = "env", action = clap::ArgAction::Append)]
+        env: Vec<String>,
+
+        /// The image pull policy for the container
+        #[arg(long = "image-pull-policy", default_value = "")]
+        image_pull_policy: String,
 
         /// Command to run in the debug container
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -1125,9 +1395,102 @@ enum ConfigCommands {
 }
 */
 
+/// `NewDefaultKubectlCommandWithArgs` (cmd.go:107-163): before executing a
+/// built-in command, look for a `kubectl-<name>` plugin on PATH. An unknown
+/// subcommand is cobra's `Find` error (plugin lookup, else the parse error);
+/// `kubectl create <unknown>` is the one allowed subcommand-plugin case
+/// (`IsSubcommandPluginAllowed`).
+fn parse_cli_or_plugin() -> Cli {
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+    use kubernetes_rs_kubectl::plugin_handler::{
+        dispatch_plugin, DefaultPluginHandler, FoundCommand,
+    };
+    let arguments: Vec<String> = std::env::args().collect();
+    let handler = DefaultPluginHandler::default();
+    let run = |found: Option<&FoundCommand>| {
+        // execute() replaces the process on success; only errors return.
+        if let Err(e) = dispatch_plugin(&handler, &arguments, found) {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
+    };
+    match Cli::try_parse() {
+        Ok(cli) => {
+            if let Commands::Create {
+                file: None,
+                subcommand: None,
+                args,
+                ..
+            } = &cli.command
+            {
+                let subcommands = Cli::command()
+                    .find_subcommand("create")
+                    .map(|c| {
+                        c.get_subcommands()
+                            .map(|s| s.get_name().to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                run(Some(&FoundCommand {
+                    name: "create".into(),
+                    args: args.clone(),
+                    subcommands,
+                }));
+            }
+            cli
+        }
+        Err(e) => {
+            if e.kind() == ErrorKind::InvalidSubcommand {
+                run(None);
+            }
+            e.exit()
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    // cobra's hidden `__complete` / `__completeNoDesc` command
+    // (completions.go:231): the rest of argv is the command line being
+    // completed.
+    if let Some(name @ ("__complete" | "__completeNoDesc")) = std::env::args().nth(1).as_deref() {
+        use clap::CommandFactory;
+        use commands::complete as comp;
+        let words: Vec<String> = std::env::args().skip(2).collect();
+        let getenv = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        // `getEnvConfig` + `ParseBool`: KUBECTL_COMPLETION_DESCRIPTIONS, then
+        // COBRA_COMPLETION_DESCRIPTIONS.
+        let descriptions = name == comp::REQUEST_CMD
+            && comp::descriptions_from_env("kubectl", &getenv).unwrap_or(true);
+        match comp::run(
+            &Cli::command(),
+            &words,
+            &comp::env::ClusterEnv,
+            descriptions,
+        ) {
+            Ok(out) => {
+                print!("{}", out.stdout);
+                eprint!("{}", out.stderr);
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    let cli = parse_cli_or_plugin();
+    // NewKubectlCommand (cmd.go:166, :182): a deduplicating warning writer on
+    // stderr is the default handler for every request.
+    let warning_writer = std::sync::Arc::new(kubernetes_rs_client::warnings::WarningWriter::new(
+        std::io::stderr(),
+        kubernetes_rs_client::warnings::WarningWriterOptions {
+            deduplicate: true,
+            color: std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        },
+    ));
+    kubernetes_rs_client::warnings::set_default_warning_handler(Some(warning_writer.clone()));
 
     // `ConfigFlags.ToRESTConfig`: kubeconfig chain (or --kubeconfig) plus the
     // global flag overrides. The namespace is the global `-n/--namespace`, else
@@ -1145,6 +1508,7 @@ async fn main() -> Result<()> {
             kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
         );
 
+    let cli_warnings_as_errors = cli.warnings_as_errors;
     match cli.command {
         Commands::Get {
             resource_type,
@@ -1158,13 +1522,19 @@ async fn main() -> Result<()> {
             watch,
             show_labels,
             sort_by,
+            label_columns,
+            show_kind,
+            ignore_not_found,
+            chunk_size,
+            watch_only,
+            output_watch_events,
         } => {
             let ns = if all_namespaces {
                 None
             } else {
                 Some(namespace.as_deref().unwrap_or(&default_namespace))
             };
-            commands::get::execute_enhanced(
+            commands::get::execute_enhanced_with(
                 &client,
                 &resource_type,
                 name.as_deref(),
@@ -1177,8 +1547,18 @@ async fn main() -> Result<()> {
                 watch,
                 show_labels,
                 sort_by.as_deref(),
+                ignore_not_found,
+                &commands::get::GetPrintExtras {
+                    label_columns,
+                    show_kind,
+                    chunk_size,
+                    watch_only,
+                    output_watch_events,
+                },
             )
             .await?;
+            // --ignore-not-found is applied per resource inside execute_enhanced
+            // (get.go `r.IgnoreErrors(apierrors.IsNotFound)`), not here.
         }
         Commands::Create {
             file,
@@ -1209,76 +1589,83 @@ async fn main() -> Result<()> {
         }
         Commands::Delete {
             resource_type,
-            name,
+            names,
             file,
             namespace,
             selector,
+            field_selector,
             all,
+            all_namespaces,
+            ignore_not_found,
+            now,
             force,
             grace_period,
             cascade,
             dry_run,
             wait,
+            timeout,
             output,
         } => {
             let mut opts = commands::delete::DeleteOptions {
-                grace_period,
+                grace_period: commands::delete::DeleteOptions::complete_grace(
+                    now,
+                    force,
+                    grace_period,
+                )?,
                 force,
                 cascade: commands::delete::CascadeStrategy::from_str_value(&cascade)?,
                 dry_run: dry_run.as_deref() == Some("server"),
                 wait,
                 output,
+                ignore_not_found: false,
+                timeout: Some(commands::exec::parse_go_duration(&timeout)?),
             };
             opts.resolve();
-
-            if let Some(file_path) = file {
-                commands::delete::execute_from_file(&client, &file_path, &opts).await?;
-            } else if all {
-                if let Some(rt) = resource_type {
-                    commands::delete::execute_delete_all(
-                        &client,
-                        &rt,
-                        namespace.as_deref().unwrap_or(&default_namespace),
-                        &opts,
-                    )
-                    .await?;
-                } else {
-                    anyhow::bail!("Must provide resource type when using --all");
-                }
-            } else if let (Some(rt), Some(n)) = (resource_type.clone(), name) {
-                commands::delete::execute_enhanced(
-                    &client,
-                    &rt,
-                    &n,
-                    namespace.as_deref().unwrap_or(&default_namespace),
-                    &opts,
-                )
-                .await?;
-            } else if let (Some(rt), Some(sel)) = (resource_type, selector) {
-                commands::delete::execute_with_selector(
-                    &client,
-                    &rt,
-                    &sel,
-                    namespace.as_deref().unwrap_or(&default_namespace),
-                    &opts,
-                )
-                .await?;
-            } else {
-                anyhow::bail!("Must provide either resource type/name, file, or selector");
-            }
+            let args = commands::delete::DeleteArgs {
+                resource_type,
+                names,
+                file,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                all_namespaces,
+                selector,
+                field_selector,
+                all,
+                ignore_not_found,
+            };
+            commands::delete::run(&client, &args, &opts).await?;
         }
         Commands::Apply {
-            file,
+            mut file,
+            kustomize,
             namespace,
             dry_run,
             server_side,
             force,
+            force_conflicts,
             recursive,
             field_manager,
             output,
             validate,
             subcommand,
         } => {
+            // `-k` (builder.go:153): apply the built kustomization (apply.go uses
+            // `FilenameOptions.Kustomize`); the result is staged in a temp
+            // file that lives until the apply finishes.
+            let _kustomized;
+            if let Some(dir) = kustomize.as_deref() {
+                if !file.is_empty() || recursive {
+                    anyhow::bail!("only one of -f or -k can be specified");
+                }
+                let yaml =
+                    commands::kustomize::build_yaml_preferring_external(std::path::Path::new(dir))?;
+                let mut tmp = tempfile::Builder::new()
+                    .prefix("kustomize-")
+                    .suffix(".yaml")
+                    .tempfile()?;
+                std::io::Write::write_all(&mut tmp, yaml.as_bytes())?;
+                file.push(tmp.path().to_string_lossy().to_string());
+                _kustomized = tmp;
+            }
             if let Some(sub) = subcommand {
                 commands::apply::execute_subcommand(
                     &client,
@@ -1293,6 +1680,7 @@ async fn main() -> Result<()> {
                     dry_run: dry_run.clone(),
                     server_side,
                     force,
+                    force_conflicts,
                     recursive,
                     field_manager: field_manager.clone(),
                     output: output.clone(),
@@ -1306,8 +1694,24 @@ async fn main() -> Result<()> {
         Commands::Replace {
             file,
             namespace: _namespace,
+            dry_run,
+            force,
+            timeout,
         } => {
-            commands::replace::execute(&client, &file).await?;
+            let opts = commands::replace::ReplaceOptions {
+                dry_run,
+                force,
+                timeout: match timeout.as_deref() {
+                    Some(t) => kubernetes_rs_kubectl::config_flags::parse_timeout(t)
+                        .map_err(anyhow::Error::msg)?,
+                    None => std::time::Duration::ZERO,
+                },
+                // `ToRawKubeConfigLoader().Namespace()`: enforce only when `-n` was passed.
+                namespace: default_namespace.clone(),
+                enforce_namespace: cli.config_flags.namespace.is_some(),
+            };
+            commands::replace::validate_options(&opts).map_err(anyhow::Error::msg)?;
+            commands::replace::execute_with(&client, &file, &opts).await?;
         }
         Commands::Run {
             name,
@@ -1322,11 +1726,22 @@ async fn main() -> Result<()> {
             annotations,
             image_pull_policy,
             privileged,
+            overrides,
+            override_type,
             extra_args,
         } => {
+            // `DirectClientConfig.Namespace()` (client_config.go:399-406): enforce
+            // only for a non-empty `-n` override.
+            let enforce_namespace = namespace.as_deref().is_some_and(|ns| !ns.is_empty())
+                || cli
+                    .config_flags
+                    .namespace
+                    .as_deref()
+                    .is_some_and(|ns| !ns.is_empty());
             commands::run::execute(
                 &client,
                 namespace.as_deref().unwrap_or(&default_namespace),
+                enforce_namespace,
                 commands::run::RunPodParams {
                     name,
                     image,
@@ -1337,6 +1752,8 @@ async fn main() -> Result<()> {
                     restart,
                     image_pull_policy,
                     privileged,
+                    overrides,
+                    override_type,
                     command,
                     args: extra_args,
                     ..Default::default()
@@ -1363,7 +1780,7 @@ async fn main() -> Result<()> {
             .await?;
         }
         Commands::Logs {
-            pod_name,
+            resources,
             namespace,
             container,
             follow,
@@ -1372,20 +1789,37 @@ async fn main() -> Result<()> {
             since_time,
             since,
             previous,
+            selector,
+            all_containers,
+            all_pods,
+            prefix,
+            limit_bytes,
+            ignore_errors,
+            max_log_requests,
+            pod_running_timeout,
+            insecure_skip_tls_verify_backend,
         } => {
-            commands::logs::execute_enhanced(
-                &client,
-                &pod_name,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                container.as_deref(),
+            let mut args = commands::logs::LogsArgs {
+                resources,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                selector,
+                container,
+                all_containers,
+                all_pods,
+                prefix,
                 follow,
-                tail,
-                timestamps,
-                since_time.as_deref(),
-                since.as_deref(),
                 previous,
-            )
-            .await?;
+                timestamps,
+                limit_bytes,
+                tail,
+                since_time,
+                since,
+                ignore_errors,
+                max_log_requests,
+                pod_running_timeout: commands::exec::pod_running_timeout(&pod_running_timeout)?,
+                insecure_skip_tls_verify_backend,
+            };
+            commands::logs::execute(&client, &mut args).await?;
         }
         Commands::Exec {
             pod_name,
@@ -1439,14 +1873,16 @@ async fn main() -> Result<()> {
             source,
             destination,
             container,
+            no_preserve,
             namespace,
         } => {
-            commands::cp::execute(
+            commands::cp::execute_with(
                 &client,
                 &source,
                 &destination,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 container.as_deref(),
+                no_preserve,
             )
             .await?;
         }
@@ -1455,13 +1891,19 @@ async fn main() -> Result<()> {
             name,
             namespace,
             output,
+            windows_line_endings,
+            subresource,
         } => {
-            commands::edit::execute(
+            commands::edit::execute_with(
                 &client,
                 &resource_type,
                 &name,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &output,
+                &commands::edit::EditFlags {
+                    windows_line_endings,
+                    subresource,
+                },
             )
             .await?;
         }
@@ -1485,19 +1927,43 @@ async fn main() -> Result<()> {
             .await?;
         }
         Commands::Scale {
-            resource_type,
-            name,
+            args,
             replicas,
+            current_replicas,
+            resource_version,
+            all,
+            selector,
+            timeout,
+            dry_run,
+            filename,
+            recursive,
+            output,
             namespace,
         } => {
-            commands::scale::execute(
-                &client,
-                &resource_type,
-                &name,
-                namespace.as_deref().unwrap_or(&default_namespace),
+            let a = commands::scale::ScaleArgs {
+                filenames: filename,
+                recursive,
+                output,
+                args,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
                 replicas,
-            )
-            .await?;
+                current_replicas,
+                resource_version,
+                all,
+                selector,
+                timeout: commands::exec::parse_go_duration(&timeout)?,
+                // `cmdutil.GetDryRunStrategy`: an invalid value is an error,
+                // never a real scale; true/unchanged mean client.
+                dry_run: match dry_run {
+                    None => None,
+                    Some(d) => match commands::drain::DryRunStrategy::parse(&d)? {
+                        commands::drain::DryRunStrategy::None => None,
+                        commands::drain::DryRunStrategy::Client => Some("client".to_string()),
+                        commands::drain::DryRunStrategy::Server => Some("server".to_string()),
+                    },
+                },
+            };
+            commands::scale::execute(&client, &a).await?;
         }
         Commands::Expose {
             resource_type,
@@ -1507,18 +1973,32 @@ async fn main() -> Result<()> {
             protocol,
             name,
             service_type,
+            selector,
+            labels,
+            external_ip,
+            load_balancer_ip,
+            session_affinity,
+            cluster_ip,
             namespace,
         } => {
-            commands::expose::execute(
+            commands::expose::execute_with(
                 &client,
                 &resource_type,
                 &resource_name,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 port,
                 target_port,
-                &protocol,
+                protocol.as_deref().unwrap_or(""),
                 name.as_deref(),
                 service_type.as_deref(),
+                &commands::expose::ExposeExtras {
+                    selector,
+                    labels,
+                    external_ip,
+                    load_balancer_ip,
+                    session_affinity,
+                    cluster_ip,
+                },
             )
             .await?;
         }
@@ -1620,14 +2100,24 @@ async fn main() -> Result<()> {
             labels,
             namespace,
             overwrite,
+            resource_version,
+            dry_run,
+            list,
+            field_manager,
         } => {
-            commands::label::execute(
+            commands::label::execute_with(
                 &client,
                 &resource_type,
                 &name,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &labels,
-                overwrite,
+                &commands::label::LabelOptions {
+                    overwrite,
+                    resource_version,
+                    dry_run,
+                    list,
+                    field_manager,
+                },
             )
             .await?;
         }
@@ -1637,14 +2127,24 @@ async fn main() -> Result<()> {
             annotations,
             namespace,
             overwrite,
+            resource_version,
+            dry_run,
+            list,
+            field_manager,
         } => {
-            commands::annotate::execute(
+            commands::annotate::execute_with(
                 &client,
                 &resource_type,
                 &name,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &annotations,
-                overwrite,
+                &commands::annotate::AnnotateOptions {
+                    overwrite,
+                    resource_version,
+                    dry_run,
+                    list,
+                    field_manager,
+                },
             )
             .await?;
         }
@@ -1658,19 +2158,25 @@ async fn main() -> Result<()> {
         Commands::Wait {
             resource,
             for_condition,
-            for_delete,
+            all,
+            all_namespaces,
             namespace,
             timeout,
             selector,
+            output,
         } => {
             commands::wait::execute(
                 &client,
-                &resource,
-                for_condition.as_deref(),
-                for_delete,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                &timeout,
-                selector.as_deref(),
+                &commands::wait::WaitArgs {
+                    resources: &resource,
+                    for_condition: for_condition.as_deref().unwrap_or(""),
+                    namespace: namespace.as_deref().unwrap_or(&default_namespace),
+                    all_namespaces,
+                    all,
+                    timeout: &timeout,
+                    selector: selector.as_deref(),
+                    output: output.as_deref().unwrap_or(""),
+                },
             )
             .await?;
         }
@@ -1737,7 +2243,15 @@ async fn main() -> Result<()> {
         Commands::ClusterInfo { dump } => {
             commands::cluster_info::execute(&client, dump).await?;
         }
-        Commands::Proxy { port, address } => {
+        Commands::Proxy {
+            port,
+            address,
+            accept_paths,
+            reject_paths,
+            accept_hosts,
+            reject_methods,
+            disable_filter,
+        } => {
             let proxy_config = commands::proxy::ProxyConfig {
                 address,
                 port,
@@ -1745,7 +2259,26 @@ async fn main() -> Result<()> {
                 token: client.get_token().cloned(),
                 skip_tls_verify: resolved.cluster.insecure_skip_tls_verify,
             };
-            commands::proxy::execute(proxy_config).await?;
+            // proxy.go `Complete` (:166-182): --disable-filter drops the
+            // filter (with a warning); otherwise it is built from the flags
+            // (`MakeRegexpArrayOrDie`).
+            let filter = if disable_filter {
+                eprintln!(
+                    "Request filter disabled, your proxy is vulnerable to XSRF attacks, please be cautious"
+                );
+                None
+            } else {
+                Some(
+                    commands::proxy::FilterServer::new(
+                        &accept_paths,
+                        &reject_paths,
+                        &accept_hosts,
+                        &reject_methods,
+                    )
+                    .map_err(|e| anyhow::anyhow!("Invalid regular expression: {e}"))?,
+                )
+            };
+            commands::proxy::execute_with_filter(proxy_config, filter).await?;
         }
         Commands::Autoscale {
             resource_type,
@@ -1754,9 +2287,11 @@ async fn main() -> Result<()> {
             min,
             cpu_percent,
             hpa_name,
+            dry_run,
+            field_manager,
             namespace,
         } => {
-            commands::autoscale::execute(
+            commands::autoscale::execute_with(
                 &client,
                 &resource_type,
                 &name,
@@ -1765,6 +2300,8 @@ async fn main() -> Result<()> {
                 max,
                 cpu_percent,
                 hpa_name.as_deref(),
+                commands::create_common::get_dry_run_strategy(&dry_run)?,
+                Some(field_manager.as_str()),
             )
             .await?;
         }
@@ -1776,18 +2313,26 @@ async fn main() -> Result<()> {
             tty,
             target_container,
             namespace,
+            arguments_only,
+            env,
+            image_pull_policy,
             command,
         } => {
-            commands::debug::execute(
+            commands::debug::execute_with(
                 &client,
                 &target,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &image,
                 container.as_deref(),
-                stdin,
-                tty,
-                target_container.as_deref(),
                 &command,
+                &commands::debug::DebugContainerOptions {
+                    interactive: stdin,
+                    tty,
+                    target_container,
+                    args_only: arguments_only,
+                    env,
+                    pull_policy: image_pull_policy,
+                },
             )
             .await?;
         }
@@ -1849,5 +2394,109 @@ async fn main() -> Result<()> {
         }
     }
 
+    // PersistentPostRunE (cmd.go:200-212)
+    if cli_warnings_as_errors {
+        match warning_writer.warning_count() {
+            0 => {}
+            1 => anyhow::bail!("1 warning received"),
+            n => anyhow::bail!("{n} warnings received"),
+        }
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod proxy_flag_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// The clap tree is large; build it on a bigger stack than the 2 MiB
+    /// default test thread.
+    fn big_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn proxy_filter_flags_default_to_upstream_values() {
+        big_stack(|| {
+            let cli = Cli::try_parse_from(["kubectl", "proxy"]).unwrap();
+            let Commands::Proxy {
+                accept_paths,
+                reject_paths,
+                accept_hosts,
+                reject_methods,
+                disable_filter,
+                ..
+            } = cli.command
+            else {
+                panic!("not proxy");
+            };
+            assert_eq!(accept_paths, "^.*");
+            assert_eq!(
+                reject_paths,
+                "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run"
+            );
+            assert_eq!(accept_hosts, "^localhost$,^127\\.0\\.0\\.1$,^\\[::1\\]$");
+            assert_eq!(reject_methods, "^$");
+            assert!(!disable_filter);
+        });
+    }
+
+    #[test]
+    fn proxy_filter_flags_parse_all_five() {
+        big_stack(|| {
+            let cli = Cli::try_parse_from([
+                "kubectl",
+                "proxy",
+                "--accept-paths=^/api/",
+                "--reject-paths=^/api/v1/secrets",
+                "--accept-hosts=^example\\.com$",
+                "--reject-methods=^POST$,^PUT$",
+                "--disable-filter",
+            ])
+            .unwrap();
+            let Commands::Proxy {
+                accept_paths,
+                reject_paths,
+                accept_hosts,
+                reject_methods,
+                disable_filter,
+                ..
+            } = cli.command
+            else {
+                panic!("not proxy");
+            };
+            assert_eq!(accept_paths, "^/api/");
+            assert_eq!(reject_paths, "^/api/v1/secrets");
+            assert_eq!(accept_hosts, "^example\\.com$");
+            assert_eq!(reject_methods, "^POST$,^PUT$");
+            assert!(disable_filter);
+        });
+    }
+
+    #[test]
+    fn proxy_help_lists_filter_flags() {
+        big_stack(|| {
+            let mut cmd = Cli::command();
+            let help = cmd
+                .find_subcommand_mut("proxy")
+                .unwrap()
+                .render_long_help()
+                .to_string();
+            for f in [
+                "--accept-paths",
+                "--reject-paths",
+                "--accept-hosts",
+                "--reject-methods",
+                "--disable-filter",
+            ] {
+                assert!(help.contains(f), "{f} missing:\n{help}");
+            }
+        });
+    }
 }

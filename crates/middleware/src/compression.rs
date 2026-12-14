@@ -182,7 +182,13 @@ impl<W: ResponseWriter> DeferredResponseWriter<W> {
         match self.w.as_mut().expect("writer chosen before write") {
             Out::Plain => self.hw.write(p),
             Out::Gzip(gz) => {
-                let n = gz.write(p)?;
+                // Go's `gzip.Writer.Write` (compress/gzip/gzip.go) consumes the
+                // whole slice or returns an error. Rust's `io::Write::write` may
+                // take only part of it (flate2 stops at an internal chunk, ~60 KiB
+                // for incompressible data), and we ignore the count below, so
+                // loop with `write_all` or the rest of the body is silently lost.
+                gz.write_all(p)?;
+                let n = p.len();
                 let out = std::mem::take(gz.get_mut());
                 if !out.is_empty() {
                     self.hw.write(&out)?;

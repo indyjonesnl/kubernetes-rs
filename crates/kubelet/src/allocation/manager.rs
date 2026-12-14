@@ -333,23 +333,37 @@ impl Drop for RetryGuard<'_> {
 }
 
 impl Manager {
+    /// `features.InPlacePodVerticalScaling`, as read at construction.
+    pub fn in_place_pod_vertical_scaling_enabled(&self) -> bool {
+        self.gates.in_place_pod_vertical_scaling
+    }
+
     /// `NewManager`'s state creation (`newStateImpl`): a no-op state without
     /// InPlacePodVerticalScaling, otherwise the checkpoint in
     /// `checkpoint_directory`. A checkpoint that cannot be initialised is a
     /// critical, non-recoverable failure upstream (`panic`), so it is here.
     pub fn new(checkpoint_directory: &Path, gates: Gates) -> Self {
+        match Self::try_new(checkpoint_directory, gates) {
+            Ok(m) => m,
+            Err(e) => panic!(
+                "Failed to initialize allocation checkpoint manager (checkpointPath {:?}): {e}",
+                checkpoint_directory.join(ALLOCATED_PODS_STATE_FILE)
+            ),
+        }
+    }
+
+    /// [`Manager::new`] returning the checkpoint failure to the caller, so a
+    /// kubelet constructor can fail startup with an error instead of a panic.
+    pub fn try_new(checkpoint_directory: &Path, gates: Gates) -> Result<Self, String> {
         let allocated: Arc<dyn State> = if !gates.in_place_pod_vertical_scaling {
             Arc::new(NoopStateCheckpoint)
         } else {
-            match StateCheckpoint::new(checkpoint_directory, ALLOCATED_PODS_STATE_FILE) {
-                Ok(s) => Arc::new(s),
-                Err(e) => panic!(
-                    "Failed to initialize allocation checkpoint manager (checkpointPath {:?}): {e}",
-                    checkpoint_directory.join(ALLOCATED_PODS_STATE_FILE)
-                ),
-            }
+            Arc::new(StateCheckpoint::new(
+                checkpoint_directory,
+                ALLOCATED_PODS_STATE_FILE,
+            )?)
         };
-        Self::with_state(allocated, gates)
+        Ok(Self::with_state(allocated, gates))
     }
 
     fn with_state(allocated: Arc<dyn State>, gates: Gates) -> Self {
@@ -554,6 +568,15 @@ impl Manager {
             );
         }
         (true, String::new(), String::new())
+    }
+
+    /// [`Manager::is_in_place_pod_vertical_scaling_allowed`] for the actuation
+    /// code (`IsInPlacePodVerticalScalingAllowed`, features_linux.go:29-36).
+    pub fn is_in_place_pod_vertical_scaling_allowed_for(
+        &self,
+        pod: &Pod,
+    ) -> (bool, String, String) {
+        self.is_in_place_pod_vertical_scaling_allowed(pod)
     }
 
     /// `IsInPlacePodLevelResourcesVerticalScalingAllowed` (features_linux.go:39-46).
@@ -920,6 +943,11 @@ impl Manager {
         }
     }
 
+    /// Whether an allocation is stored for the pod at all.
+    pub fn has_allocation(&self, uid: &str) -> bool {
+        self.allocated.get_pod_resource_info(uid).is_some()
+    }
+
     /// `SetAllocatedResources`: checkpoints the resources allocated to a pod.
     pub fn set_allocated_resources(&self, pod: &Pod) -> Result<(), StateError> {
         self.allocated
@@ -1094,7 +1122,7 @@ fn zero_quantity() -> Quantity {
 }
 
 /// `Resources.Requests[name]`, the zero Quantity when absent.
-fn request_quantity(rr: Option<&PodRR>, name: &str) -> Quantity {
+pub(crate) fn request_quantity(rr: Option<&PodRR>, name: &str) -> Quantity {
     rr.and_then(|r| r.requests.as_ref())
         .and_then(|m| m.get(name))
         .and_then(|v| Quantity::parse(v.trim()).ok())

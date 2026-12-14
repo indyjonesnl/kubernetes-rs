@@ -184,4 +184,19 @@ mod tests {
         };
         assert!(result.is_err());
     }
+
+    #[test]
+    fn test_create_query() {
+        use kubernetes_rs_kubectl::commands::create_common::DryRunStrategy;
+        assert_eq!(create_query(DryRunStrategy::None, None), "");
+        assert_eq!(
+            create_query(DryRunStrategy::Server, Some("kubectl-autoscale")),
+            "?fieldManager=kubectl-autoscale&dryRun=All"
+        );
+        assert_eq!(create_query(DryRunStrategy::Client, None), "");
+        assert_eq!(
+            create_query(DryRunStrategy::None, Some("my mgr&a=b%")),
+            "?fieldManager=my%20mgr%26a%3Db%25"
+        );
+    }
 }

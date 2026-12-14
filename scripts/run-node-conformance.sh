@@ -54,43 +54,42 @@ done
 
 # Prebuilt-image mode (#1056): KUBERNETES_RS_IMAGE_TAG selects a GHCR tag
 # published by .github/workflows/publish-images.yml (e.g. main, sha-<sha>).
-# Pull-or-fallback: a successful pull layers the ghcr overlay (image: names)
-# and skips the local build; a failed pull (tag missing, registry down)
-# logs loudly and keeps today's --build path.
-#
-# REQUIRE_PREBUILT=true (set by the nightly schedule, where the `main` tag must
-# exist once the GHCR packages are public) turns a failed pull into a HARD
-# ERROR instead of a silent local-build fallback — otherwise a forgotten GHCR
-# visibility flip leaves the nightly green-but-always-compiling forever (#1108).
+# An explicit tag is hard-required: a failed pull is an error (no fallback to a
+# local build or another tag). `local` or empty = build from source. sha-<sha>
+# tags are verified against the org.opencontainers.image.revision label.
 UP_BUILD_FLAG="--build"
+# `local` is the explicit request for a source build (same sentinel as
+# conformance-target.yml); an empty tag is the same thing.
+if [ "${KUBERNETES_RS_IMAGE_TAG:-}" = "local" ]; then
+    KUBERNETES_RS_IMAGE_TAG=""
+fi
 if [ -n "${KUBERNETES_RS_IMAGE_TAG:-}" ]; then
     GHCR_OVERLAY="${PROJECT_ROOT}/compose.ghcr.node-conformance.yml"
+    # An explicit tag is a request for THAT artifact: a failed pull is a hard
+    # error. Never fall back to a local build or to another tag, or the run
+    # would test different binaries than asked for.
     # shellcheck disable=SC2086
-    if ${CONTAINER_RUNTIME} compose ${COMPOSE_FILES} -f "${GHCR_OVERLAY}" pull; then
-        COMPOSE_FILES="${COMPOSE_FILES} -f ${GHCR_OVERLAY}"
-        UP_BUILD_FLAG="--no-build"
-        echo "Using prebuilt images: tag=${KUBERNETES_RS_IMAGE_TAG}"
-    elif [ "${REQUIRE_PREBUILT:-false}" = "true" ]; then
-        echo "ERROR: prebuilt images tag=${KUBERNETES_RS_IMAGE_TAG} not pullable on a require-prebuilt run — the ghcr.io/indyjonesnl/kubernetes-rs/* packages are likely still private (flip them to public, see PR #1106 checklist). Refusing to fall back to a local build." >&2
+    if ! ${CONTAINER_RUNTIME} compose ${COMPOSE_FILES} -f "${GHCR_OVERLAY}" pull; then
+        echo "ERROR: prebuilt images tag=${KUBERNETES_RS_IMAGE_TAG} not pullable. Refusing to fall back to a local build or another tag (publish-images.yml may not have finished for this commit, or the ghcr.io/indyjonesnl/kubernetes-rs/* packages are not public). Use KUBERNETES_RS_IMAGE_TAG=local to build from source." >&2
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             {
-                echo "### ❌ Prebuilt-image pull failed (hard error)"
+                echo "### ❌ Requested image tag not pullable"
                 echo
-                echo "Tag \`${KUBERNETES_RS_IMAGE_TAG}\` was not pullable and \`REQUIRE_PREBUILT\` is set."
-                echo "Most likely the \`ghcr.io/indyjonesnl/kubernetes-rs/*\` packages are still **private** (PR #1106 post-merge checklist)."
+                echo "Tag \`${KUBERNETES_RS_IMAGE_TAG}\` was not pullable; no fallback is attempted."
             } >> "${GITHUB_STEP_SUMMARY}"
         fi
         exit 1
+    fi
+    COMPOSE_FILES="${COMPOSE_FILES} -f ${GHCR_OVERLAY}"
+    UP_BUILD_FLAG="--no-build"
+    echo "Using prebuilt images: tag=${KUBERNETES_RS_IMAGE_TAG}"
+    if [[ "${KUBERNETES_RS_IMAGE_TAG}" == sha-* ]]; then
+        # Prove the pulled images were built from the commit the tag names.
+        # shellcheck disable=SC2086
+        mapfile -t pulled < <(${CONTAINER_RUNTIME} compose ${COMPOSE_FILES} config --images | grep '^ghcr.io/indyjonesnl/kubernetes-rs/' | sort -u)
+        bash "${PROJECT_ROOT}/scripts/ci/verify-image-revision.sh" "${KUBERNETES_RS_IMAGE_TAG#sha-}" "${pulled[@]}"
     else
-        echo "WARNING: prebuilt images tag=${KUBERNETES_RS_IMAGE_TAG} not pullable — falling back to local build" >&2
-        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            {
-                echo "### ⚠️ Prebuilt-image fallback: built locally"
-                echo
-                echo "Tag \`${KUBERNETES_RS_IMAGE_TAG}\` was not pullable, so images were **compiled locally**."
-                echo "If this persists, the \`ghcr.io/indyjonesnl/kubernetes-rs/*\` packages may still be private (PR #1106 post-merge checklist)."
-            } >> "${GITHUB_STEP_SUMMARY}"
-        fi
+        echo "WARNING: image tag ${KUBERNETES_RS_IMAGE_TAG} is a MOVING tag; it does not identify the commit under test (use sha-<full-sha>)." >&2
     fi
 fi
 

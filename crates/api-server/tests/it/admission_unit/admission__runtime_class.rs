@@ -175,6 +175,7 @@ async fn create_pod(state: &ApiServerState, p: Pod, sub: Option<&str>) -> Result
         user: &user,
         dry_run: false,
         forbid_create: false,
+        options: Default::default(),
     };
     let op = Operation::Create;
     let obj = admission.admit(op.clone(), p, None).await?;

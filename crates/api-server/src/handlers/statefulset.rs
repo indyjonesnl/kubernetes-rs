@@ -387,7 +387,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut statefulsets, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut statefulsets,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "StatefulSet"),
+    )?;
 
     let mut list = List::new("StatefulSetList", "apps/v1", statefulsets);
     list.metadata.resource_version = Some(
@@ -461,7 +465,11 @@ pub async fn list_all_statefulsets(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut statefulsets, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut statefulsets,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "StatefulSet"),
+    )?;
 
     let mut list = List::new("StatefulSetList", "apps/v1", statefulsets);
     list.metadata.resource_version = Some(

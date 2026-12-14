@@ -31,6 +31,7 @@ fn spec_taints(taints: Vec<Taint>) -> NodeSpec {
         provider_id: None,
         unschedulable: None,
         taints: Some(taints),
+        ..Default::default()
     }
 }
 
@@ -41,6 +42,7 @@ fn spec_cidrs(cidrs: Vec<&str>) -> NodeSpec {
         provider_id: None,
         unschedulable: None,
         taints: None,
+        ..Default::default()
     }
 }
 
@@ -55,7 +57,8 @@ fn empty_spec_ok() {
         pod_cidrs: None,
         provider_id: None,
         unschedulable: None,
-        taints: None
+        taints: None,
+        ..Default::default()
     }))
     .is_empty());
 }

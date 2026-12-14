@@ -403,7 +403,7 @@ fn create_admission_request(r: &PatchRequest<'_>) -> Value {
 /// for a kind with no typed model here (the `*unstructured.Unstructured`
 /// branch, json_patch.go:102-103, which has nothing to decode strictly).
 fn unknown_fields_of(kind: &GroupVersionKind, object: &Value) -> Option<Vec<String>> {
-    use crate::handlers::validation::find_unknown_fields_via_schema as f;
+    use kubernetes_rs_apiserver_defaults::validation::find_unknown_fields_via_schema as f;
     use kubernetes_rs_common::resources as r;
     Some(match (kind.group.as_str(), kind.kind.as_str()) {
         ("", "Pod") => f::<r::Pod>(object),

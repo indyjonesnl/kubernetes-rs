@@ -2,16 +2,27 @@
 //! in-cluster auth, typed watch, reflector/informer.
 
 pub mod api_status;
+pub mod cert_rotation;
 pub mod config;
+pub mod delta_fifo;
+pub mod dynamic;
 pub mod events;
 pub mod exec_auth;
 pub mod http;
+pub mod index;
 pub mod kubeconfig;
+pub mod metadata;
 pub mod pager;
+pub mod protobuf_envelope;
 pub mod ratelimit;
 pub mod reflector;
+pub mod resync;
+pub mod retry_watcher;
+pub mod synctrack;
 pub mod token_source;
 pub mod urlbackoff;
 pub mod warnings;
 pub mod watch;
+pub mod watch_list;
+pub mod watch_until;
 pub mod with_retry;

@@ -24,10 +24,29 @@ mod tests {
 
     #[test]
     fn test_wants_table() {
-        assert!(wants_table(Some("application/json;as=Table")));
-        assert!(wants_table(Some("application/json;as=Table;v=v1")));
+        assert!(wants_table(Some(
+            "application/json;as=Table;v=v1;g=meta.k8s.io"
+        )));
+        assert!(wants_table(Some(
+            "application/json;as=Table;v=v1;g=meta.k8s.io"
+        )));
         assert!(!wants_table(Some("application/json")));
         assert!(!wants_table(None));
+    }
+
+    /// `AllowsMediaTypeTransform` (rest.go:140-146): Table only for json/yaml;
+    /// a protobuf clause is skipped and the next clause decides.
+    #[test]
+    fn test_wants_table_skips_protobuf_clause() {
+        assert!(!wants_table(Some(
+            "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io"
+        )));
+        assert!(wants_table(Some(
+            "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io,application/json;as=Table;v=v1;g=meta.k8s.io"
+        )));
+        assert!(wants_table(Some(
+            "application/yaml;as=Table;v=v1;g=meta.k8s.io"
+        )));
     }
 
     #[test]
@@ -44,23 +63,23 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "NAME",
-                "READY",
-                "STATUS",
-                "RESTARTS",
-                "AGE",
+                "Name",
+                "Ready",
+                "Status",
+                "Restarts",
+                "Age",
                 "IP",
-                "NODE",
-                "NOMINATED NODE",
-                "READINESS GATES"
+                "Node",
+                "Nominated Node",
+                "Readiness Gates"
             ]
         );
         // IP and NODE must be wide (priority 1) so plain `get` hides them
         // but `-o wide` reveals them.
         let by_name = |n: &str| cols.iter().find(|c| c.name == n).unwrap();
-        assert_eq!(by_name("STATUS").priority, 0);
+        assert_eq!(by_name("Status").priority, 0);
         assert_eq!(by_name("IP").priority, 1);
-        assert_eq!(by_name("NODE").priority, 1);
+        assert_eq!(by_name("Node").priority, 1);
         // PodList maps to the same columns.
         assert_eq!(printer_columns("PodList").unwrap().len(), cols.len());
     }
@@ -69,12 +88,12 @@ mod tests {
     fn pod_row_cells_extract_ip_and_node() {
         let pod = json!({
             "metadata": {"name": "smoke", "creationTimestamp": "2026-06-01T00:00:00Z"},
-            "spec": {"nodeName": "node-1"},
+            "spec": {"nodeName": "node-1", "containers": [{"name": "a"}, {"name": "b"}]},
             "status": {
                 "phase": "Running",
-                "podIP": "172.18.0.9",
+                "podIPs": [{"ip": "172.18.0.9"}],
                 "containerStatuses": [
-                    {"ready": true, "restartCount": 2},
+                    {"ready": true, "restartCount": 2, "state": {"running": {}}},
                     {"ready": false, "restartCount": 1}
                 ]
             }
@@ -83,7 +102,7 @@ mod tests {
         assert_eq!(cells[0], json!("smoke")); // NAME
         assert_eq!(cells[1], json!("1/2")); // READY
         assert_eq!(cells[2], json!("Running")); // STATUS
-        assert_eq!(cells[3], json!(3)); // RESTARTS (2+1)
+        assert_eq!(cells[3], json!("3")); // RESTARTS (2+1), no last-restart date
         assert_eq!(cells[5], json!("172.18.0.9")); // IP (wide)
         assert_eq!(cells[6], json!("node-1")); // NODE (wide)
         assert_eq!(cells[7], json!("<none>")); // NOMINATED NODE
@@ -95,7 +114,7 @@ mod tests {
         let cells = printer_row_cells("Pod", &pod).expect("pod cells");
         assert_eq!(cells[0], json!("fresh"));
         assert_eq!(cells[1], json!("0/0")); // READY
-        assert_eq!(cells[3], json!(0)); // RESTARTS
+        assert_eq!(cells[3], json!("0")); // RESTARTS
         assert_eq!(cells[5], json!("<none>")); // IP
         assert_eq!(cells[6], json!("<none>")); // NODE
     }
@@ -137,14 +156,57 @@ mod tests {
     }
 
     #[test]
-    fn node_not_ready_when_no_ready_condition() {
+    fn node_unknown_when_no_ready_condition() {
         let node = json!({
             "metadata": {"name": "n", "labels": {}},
             "status": {"conditions": [{"type": "MemoryPressure", "status": "False"}]}
         });
         let cells = printer_row_cells("Node", &node).unwrap();
-        assert_eq!(cells[1], json!("NotReady"));
+        // printNode: only the Ready condition is looked at; none -> Unknown.
+        assert_eq!(cells[1], json!("Unknown"));
         assert_eq!(cells[2], json!("<none>")); // ROLES
+        assert_eq!(cells[4], json!("")); // VERSION has no default upstream
+    }
+
+    #[test]
+    fn node_status_roles_and_columns_follow_print_node() {
+        let cols: Vec<String> = printer_columns("Node")
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(
+            cols,
+            [
+                "Name",
+                "Status",
+                "Roles",
+                "Age",
+                "Version",
+                "Internal-IP",
+                "External-IP",
+                "OS-Image",
+                "Kernel-Version",
+                "Container-Runtime"
+            ]
+        );
+        let node = json!({
+            "metadata": {"name": "n", "labels": {
+                "node-role.kubernetes.io/worker": "",
+                "node-role.kubernetes.io/": "",
+                "kubernetes.io/role": "worker",
+                "node-role.kubernetes.io/edge": ""
+            }},
+            "status": {"conditions": [{"type": "Ready", "status": "False"}],
+                       "addresses": [{"type": "ExternalIP", "address": "1.2.3.4"}]}
+        });
+        let cells = printer_row_cells("Node", &node).unwrap();
+        assert_eq!(cells[1], json!("NotReady"));
+        // Sorted set: `worker` appears once although two labels name it, and an
+        // empty role suffix is ignored.
+        assert_eq!(cells[2], json!("edge,worker"));
+        assert_eq!(cells[6], json!("1.2.3.4"));
+        assert_eq!(cells[7], json!("<unknown>"));
     }
 
     #[test]
@@ -162,8 +224,8 @@ mod tests {
 
     #[test]
     fn unknown_kind_has_no_printer() {
-        assert!(printer_columns("ConfigMap").is_none());
-        assert!(printer_row_cells("ConfigMap", &json!({})).is_none());
+        assert!(printer_columns("ClusterRole").is_none());
+        assert!(printer_row_cells("ClusterRole", &json!({})).is_none());
     }
 
     #[test]

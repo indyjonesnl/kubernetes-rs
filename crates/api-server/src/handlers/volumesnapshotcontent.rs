@@ -280,7 +280,15 @@ pub async fn list_volumesnapshotcontents(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut vscs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut vscs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "snapshot.storage.k8s.io",
+            "v1",
+            "VolumeSnapshotContent",
+        ),
+    )?;
 
     let mut list = List::new(
         "VolumeSnapshotContentList",

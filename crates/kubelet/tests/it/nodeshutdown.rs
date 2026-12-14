@@ -577,6 +577,14 @@ fn test_manager() {
 
     let _gate = with_feature(Feature::GracefulNodeShutdown, true);
     let prev = set_system_dbus(Arc::new(|| Err("unset".into())));
+    // Keep every case's event sender alive until the test ends. When a case's
+    // sender drops, its manager's watch loop exits and, after
+    // DBUS_RECONNECT_PERIOD (1s, as upstream), `start()` runs again against the
+    // *global* `set_system_dbus` closure, which by then returns a later case's
+    // fake: it takes that fake's channel ("shutdown channel") and overrides its
+    // inhibit delay. Upstream's cases finish well inside that second; a loaded
+    // CI runner's do not.
+    let mut keep_alive: Vec<mpsc::SyncSender<bool>> = Vec::new();
     for tc in cases {
         let active = tc.active_pods.clone();
         let get_pods: ActivePodsFunc = Arc::new(move || active.clone());
@@ -595,6 +603,7 @@ fn test_manager() {
         });
 
         let (shutdown_tx, shutdown_rx) = mpsc::sync_channel::<bool>(0);
+        keep_alive.push(shutdown_tx.clone());
         let fake = FakeDbus::new(
             secs(tc.system_inhibit_delay),
             secs(tc.override_system_inhibit_delay),

@@ -354,3 +354,78 @@ fn last_applied_manager_pod_same_manager_may_purge_selector() {
         None,
     );
 }
+
+// lastappliedupdater_test.go TestLastAppliedUpdater (:34): the annotation is
+// refreshed only by `kubectl`, and only when it already exists.
+#[test]
+fn last_applied_updater_only_kubectl_updates_annotation() {
+    let mut obj = deployment(20, "my-app", "my-image", false, "my-app");
+    obj["metadata"]["annotations"] = json!({ LAST_APPLIED_CONFIG_ANNOTATION: "nonempty" });
+    let l = live(
+        &deployment(20, "my-app", "my-image", false, "my-app"),
+        Some("nonempty"),
+    );
+    let annotation = |v: &Value| {
+        v["metadata"]["annotations"][LAST_APPLIED_CONFIG_ANNOTATION]
+            .as_str()
+            .map(str::to_string)
+    };
+
+    let out = fm()
+        .apply_value(Some(&l), &obj, "NOT-KUBECTL", false)
+        .unwrap();
+    assert_eq!(annotation(&out).as_deref(), Some("nonempty"));
+
+    let out = fm().apply_value(Some(&l), &obj, "kubectl", true).unwrap();
+    let la = annotation(&out).unwrap();
+    assert_ne!(la, "nonempty");
+    assert!(la.contains("my-app") && la.contains("my-image"), "{la}");
+    // buildLastApplied drops the annotation itself and ends with a newline.
+    assert!(!la.contains(LAST_APPLIED_CONFIG_ANNOTATION), "{la}");
+    assert!(la.ends_with('\n'));
+
+    // No annotation on the live object: nothing to update.
+    let plain = deployment(20, "my-app", "my-image", false, "my-app");
+    let out = fm().apply_value(None, &plain, "kubectl", false).unwrap();
+    assert_eq!(annotation(&out), None);
+}
+
+// TestLargeLastApplied (:99): an annotation that would push the annotations
+// over the size limit is dropped instead of set.
+#[test]
+fn last_applied_updater_drops_oversized_annotation() {
+    let cm = |extra: usize| {
+        let mut data = serde_json::Map::new();
+        data.insert("k".into(), json!("v"));
+        for i in 0..extra {
+            data.insert(
+                format!(
+                    "this-key-is-very-long-so-as-to-create-a-very-large-serialized-fieldset-{i}"
+                ),
+                json!("A"),
+            );
+        }
+        json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": "large-update-test-cm", "namespace": "default",
+                         "annotations": {LAST_APPLIED_CONFIG_ANNOTATION: "nonempty"}},
+            "data": data
+        })
+    };
+    let fm = FieldManager::new("v1", None, ResetFields::new());
+    let small = cm(0);
+    let out = fm.apply_value(None, &small, "kubectl", false).unwrap();
+    let la = out["metadata"]["annotations"][LAST_APPLIED_CONFIG_ANNOTATION]
+        .as_str()
+        .unwrap();
+    assert_ne!(la, "nonempty");
+
+    let big = cm(4000);
+    let out = fm.apply_value(Some(&out), &big, "kubectl", false).unwrap();
+    assert!(
+        out["metadata"]["annotations"]
+            .get(LAST_APPLIED_CONFIG_ANNOTATION)
+            .is_none(),
+        "oversized last-applied must be dropped"
+    );
+}

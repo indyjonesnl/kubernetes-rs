@@ -9,7 +9,7 @@ use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::validation::metav1::{validate_create_options, CreateOptions};
 use kubernetes_rs_common::{Error, Result};
 
-use super::admission::{Admission, CreateValidation};
+use super::admission::{Admission, CreateValidation, OperationOptions};
 use super::rest::{
     decode, dedup_owner_references_and_add_warning, dry_run_param, is_dry_run, respond_object,
     retry_without_managed_fields_if_too_large, RequestScope,
@@ -85,6 +85,11 @@ pub async fn create_resource<T: Object>(
         user,
         dry_run,
         forbid_create: scope.forbid_create,
+        options: OperationOptions::write(
+            options.dry_run.clone(),
+            options.field_manager.clone(),
+            options.field_validation.clone(),
+        ),
     };
 
     // Mutating admission, then the Store's create with validating admission

@@ -57,7 +57,7 @@ pub fn log_protocol_is_base64(sec_websocket_protocol: Option<&str>) -> bool {
 /// negotiated log subprotocol, producing one WebSocket message.
 ///
 /// The single-stream log protocols do NOT prefix a channel byte (unlike the
-/// exec/attach `channel.k8s.io` framing in [`frame_channel`]). Upstream
+/// exec/attach `channel.k8s.io` framing). Upstream
 /// `messageCopy` (`wsstream/stream.go:142`) sends `buf[:n]` verbatim as a
 /// binary message for `binary.k8s.io`, or `base64.StdEncoding.EncodeToString`
 /// as a text message for `base64.binary.k8s.io`.
@@ -115,17 +115,4 @@ where
     }
 
     let _ = socket.close().await;
-}
-
-/// Prefix a payload with a single channel byte, producing one
-/// `channel.k8s.io`/`v4.channel.k8s.io` binary frame. Channel 1 = stdout,
-/// 2 = stderr, 3 = error/status. This mirrors the same wire format the exec
-/// handler uses for output frames so log / exec / attach speak the same
-/// dialect — the client side (client-go `wsstream.Conn`) is shared.
-#[inline]
-pub fn frame_channel(channel: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(1 + payload.len());
-    out.push(channel);
-    out.extend_from_slice(payload);
-    out
 }

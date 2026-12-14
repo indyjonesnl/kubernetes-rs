@@ -82,6 +82,7 @@ async fn node_restriction_delete_is_observed_only_when_enabled() {
         user: &user,
         dry_run: false,
         forbid_create: false,
+        options: Default::default(),
     };
     let pod: Pod = serde_json::from_value(json!({
         "apiVersion": "v1", "kind": "Pod",

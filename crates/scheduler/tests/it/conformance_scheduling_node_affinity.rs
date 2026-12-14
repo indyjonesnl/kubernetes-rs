@@ -48,6 +48,7 @@ fn node_with_labels(name: &str, labels: &[(&str, &str)]) -> Node {
             provider_id: None,
             unschedulable: None,
             taints: None,
+            ..Default::default()
         }),
         status: None,
     }

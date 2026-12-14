@@ -12,10 +12,16 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let proto = "proto/runtime/v1/api.proto";
 
+    // prost does not implement the `debug_redact` field option, so the derived
+    // `Debug` of `AuthConfig` is skipped and `src/lib.rs` hand-writes one that
+    // redacts the four secret fields. The vendored api.proto keeps `[debug_redact = true]` out because the protoc on CI predates that option.
+    let mut config = prost_build::Config::new();
+    config.skip_debug([".runtime.v1.AuthConfig"]);
+
     tonic_build::configure()
         .build_server(cfg!(feature = "fake-server"))
         .build_client(true)
-        .compile_protos(&[proto], &["proto"])?;
+        .compile_protos_with_config(config, &[proto], &["proto"])?;
 
     println!("cargo:rerun-if-changed={proto}");
     Ok(())

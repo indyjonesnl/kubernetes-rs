@@ -92,4 +92,10 @@ mod tests {
         let path = get_resource_api_path("cronjob", "default", "my-cj").unwrap();
         assert_eq!(path, "/apis/batch/v1/namespaces/default/cronjobs/my-cj");
     }
+
+    #[test]
+    fn to_crlf_converts_lf_once() {
+        assert_eq!(to_crlf("a\nb\r\nc"), "a\r\nb\r\nc");
+        assert_eq!(to_crlf(""), "");
+    }
 }

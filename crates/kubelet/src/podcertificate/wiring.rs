@@ -30,6 +30,22 @@ use tracing::info;
 #[derive(Default)]
 pub struct PodCache {
     pods: RwLock<HashMap<String, Arc<Pod>>>,
+    /// Changes since the last [`PodCache::take_delta`], from every feed
+    /// (the sync loop's list and the pod watch).
+    changes: std::sync::Mutex<PodDelta>,
+}
+
+/// The config-source events (`HandlePodAdditions` / `HandlePodUpdates` /
+/// `HandlePodRemoves`) upstream's kubelet receives, recovered from what the
+/// cache saw change.
+#[derive(Default)]
+pub struct PodDelta {
+    /// Pods the cache had not seen.
+    pub added: Vec<Arc<Pod>>,
+    /// `(old, new)` for pods whose held version changed.
+    pub updated: Vec<(Arc<Pod>, Arc<Pod>)>,
+    /// Pods that left the node.
+    pub removed: Vec<Arc<Pod>>,
 }
 
 impl PodCache {
@@ -79,10 +95,45 @@ impl PodCache {
         if pod.metadata.uid.is_empty() {
             return;
         }
+        let old = self.pods.read().unwrap().get(&pod.metadata.uid).cloned();
         let (was_known, held) = self.upsert(pod);
         if !was_known {
             manager.track_pod(&held);
         }
+        let mut changes = self.changes.lock().unwrap();
+        match old {
+            None => changes.added.push(held),
+            Some(old) if !Arc::ptr_eq(&old, &held) => changes.updated.push((old, held)),
+            Some(_) => {}
+        }
+    }
+
+    /// Everything that changed since the last call, in the order a kubelet
+    /// handles it. A pod added and removed in the same window is dropped from
+    /// the additions and updates, so a consumer never sees it after its
+    /// removal.
+    pub fn take_delta(&self) -> PodDelta {
+        let mut delta = std::mem::take(&mut *self.changes.lock().unwrap());
+        let gone: HashSet<String> = delta
+            .removed
+            .iter()
+            .map(|p| p.metadata.uid.clone())
+            .collect();
+        delta.added.retain(|p| !gone.contains(&p.metadata.uid));
+        delta
+            .updated
+            .retain(|(_, p)| !gone.contains(&p.metadata.uid));
+        delta
+    }
+
+    /// Every cached pod, cloned out of the cache.
+    pub fn get_pods_snapshot(&self) -> Vec<Pod> {
+        self.pods
+            .read()
+            .unwrap()
+            .values()
+            .map(|p| (**p).clone())
+            .collect()
     }
 
     /// `HandlePodRemoves` for one pod (`kubelet.go:2948-2949`): `ForgetPod`
@@ -92,6 +143,7 @@ impl PodCache {
         if let Some(pod) = held {
             manager.forget_pod(&pod);
             self.pods.write().unwrap().remove(uid);
+            self.changes.lock().unwrap().removed.push(pod);
         }
     }
 
@@ -118,6 +170,7 @@ impl PodCache {
             manager.forget_pod(pod);
             self.pods.write().unwrap().remove(&pod.metadata.uid);
         }
+        self.changes.lock().unwrap().removed.extend(removed);
         for pod in pods {
             if pod.metadata.uid.is_empty() {
                 continue;

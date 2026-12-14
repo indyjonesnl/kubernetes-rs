@@ -29,8 +29,10 @@ pub struct ProxyConfig {
 pub const DEFAULT_HOST_ACCEPT_RE: &str = "^localhost$,^127\\.0\\.0\\.1$,^\\[::1\\]$";
 /// `DefaultPathAcceptRE` (proxy_server.go:41).
 pub const DEFAULT_PATH_ACCEPT_RE: &str = "^.*";
-/// `DefaultPathRejectRE` (proxy_server.go:43).
-pub const DEFAULT_PATH_REJECT_RE: &str = "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach";
+/// `DefaultPathRejectRE` (proxy_server.go:43, release-1.35.x incl. the
+/// `nodes/.*/proxy/run` entry from `3d9d238d6fa`).
+pub const DEFAULT_PATH_REJECT_RE: &str =
+    "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run";
 /// `DefaultMethodRejectRE` (proxy_server.go:45).
 pub const DEFAULT_METHOD_REJECT_RE: &str = "^$";
 

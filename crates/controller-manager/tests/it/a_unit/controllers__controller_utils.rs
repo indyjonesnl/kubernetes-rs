@@ -576,4 +576,51 @@ mod tests {
         assert!(!is_pod_available(&zero, 60, now));
         assert!(is_pod_available(&zero, 0, now));
     }
+
+    /// `GetPodFromTemplate` (controller_utils_test.go TestGetPodFromTemplate /
+    /// TestPodsPrefix-style cases).
+    #[test]
+    fn pod_from_template_copies_template_and_sets_generate_name_and_owner() {
+        use kubernetes_rs_common::resources::{PodSpec, PodTemplateSpec};
+        use kubernetes_rs_common::types::{ObjectMeta, OwnerReference};
+        let mut meta = ObjectMeta::new("ignored");
+        meta.labels = Some([("app".to_string(), "web".to_string())].into());
+        meta.annotations = Some([("a".to_string(), "1".to_string())].into());
+        meta.finalizers = Some(vec!["example.com/f".to_string()]);
+        let template = PodTemplateSpec {
+            metadata: Some(meta),
+            spec: PodSpec::default(),
+        };
+        let owner = OwnerReference {
+            api_version: "apps/v1".into(),
+            kind: "ReplicaSet".into(),
+            name: "web".into(),
+            uid: "u1".into(),
+            controller: Some(true),
+            block_owner_deletion: Some(true),
+        };
+        let pod = get_pod_from_template(&template, "web", Some(&owner));
+        assert_eq!(pod.metadata.generate_name.as_deref(), Some("web-"));
+        assert_eq!(pod.metadata.name, "");
+        assert_eq!(pod.metadata.labels.as_ref().unwrap()["app"], "web");
+        assert_eq!(pod.metadata.annotations.as_ref().unwrap()["a"], "1");
+        assert_eq!(
+            pod.metadata.finalizers.as_deref(),
+            Some(&["example.com/f".to_string()][..])
+        );
+        assert_eq!(pod.metadata.owner_references.as_deref(), Some(&[owner][..]));
+        assert!(get_pod_from_template(&template, "web", None)
+            .metadata
+            .owner_references
+            .is_none());
+    }
+
+    #[test]
+    fn pods_prefix_drops_dash_when_name_is_too_long() {
+        assert_eq!(get_pods_prefix("web"), "web-");
+        let long = "n".repeat(253);
+        assert_eq!(get_pods_prefix(&long), long);
+        let fits = "n".repeat(252);
+        assert_eq!(get_pods_prefix(&fits), format!("{fits}-"));
+    }
 }

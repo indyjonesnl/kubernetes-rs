@@ -9,7 +9,7 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use prometheus::{register, HistogramOpts, HistogramVec, IntCounterVec, Opts};
+use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts};
 
 const NAMESPACE: &str = "apiserver";
 const SUBSYSTEM: &str = "mutating_admission_policy";
@@ -53,7 +53,8 @@ pub static POLICY_CHECK: LazyLock<IntCounterVec> = LazyLock::new(|| {
         LABELS,
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 
@@ -69,7 +70,8 @@ pub static POLICY_LATENCY: LazyLock<HistogramVec> = LazyLock::new(|| {
         LABELS,
     )
     .expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &h);
     h
 });
 

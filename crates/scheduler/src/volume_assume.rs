@@ -321,8 +321,25 @@ impl VolumeBinder {
             .all(|v| self.is_volume_bound(pod, v))
     }
 
-    /// `AssumePodVolumes` (binder.go:401-460). Returns `allFullyBound`.
+    /// `AssumePodVolumes` (binder.go:401-460). Returns `allFullyBound`; an
+    /// error counts as a failed `assume` stage (binder.go:408-412).
     pub fn assume_pod_volumes(
+        &mut self,
+        pod: &Pod,
+        node_name: &str,
+        vols: &mut PodVolumes,
+    ) -> Result<bool, String> {
+        let r = self.assume_pod_volumes_inner(pod, node_name, vols);
+        if r.is_err() {
+            crate::metrics::metrics()
+                .volume_scheduling_stage_failed
+                .with_label_values(&["assume"])
+                .inc();
+        }
+        r
+    }
+
+    fn assume_pod_volumes_inner(
         &mut self,
         pod: &Pod,
         node_name: &str,

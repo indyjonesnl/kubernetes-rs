@@ -337,6 +337,7 @@ pub struct TestApiServerBuilder {
     strict_namespaces: bool,
     token_manager: Option<TokenManager>,
     authorizer_wrapper: Option<AuthorizerWrapper>,
+    apf_debug: Option<Arc<dyn kubernetes_rs_api_server::flow_control_debug::ApfDebug>>,
 }
 
 /// See [`TestApiServerBuilder::wrap_authorizer`].
@@ -354,6 +355,7 @@ impl Default for TestApiServerBuilder {
             strict_namespaces: false,
             token_manager: None,
             authorizer_wrapper: None,
+            apf_debug: None,
         }
     }
 }
@@ -411,6 +413,15 @@ impl TestApiServerBuilder {
         self
     }
 
+    /// Serve the APF debug dumps from `d` (flow control on).
+    pub fn apf_debug(
+        mut self,
+        d: Arc<dyn kubernetes_rs_api_server::flow_control_debug::ApfDebug>,
+    ) -> Self {
+        self.apf_debug = Some(d);
+        self
+    }
+
     /// Inject a CA-cert PEM so the namespace handler seeds `kube-root-ca.crt`.
     pub fn ca_cert_pem(mut self, pem: impl Into<String>) -> Self {
         self.ca_cert_pem = Some(pem.into());
@@ -452,6 +463,7 @@ impl TestApiServerBuilder {
         let state =
             ApiServerState::new(backend, token_manager, authorizer, metrics, self.skip_auth)
                 .with_service_cluster_ip_ranges(&ranges)
+                .with_apf_debug(self.apf_debug)
                 .with_ca_cert(self.ca_cert_pem);
         // The `kubernetes` ServiceCIDR the ClusterIP allocator draws from:
         // the api-server seeds it before serving (default_servicecidr

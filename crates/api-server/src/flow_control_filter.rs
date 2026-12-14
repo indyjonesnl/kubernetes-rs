@@ -566,7 +566,24 @@ pub async fn priority_and_fairness<S: Storage + 'static>(
     );
     match f
         .engine
-        .execute_with_estimate(&classification, &estimate, wait)
+        .execute_with_estimate(
+            &classification,
+            &estimate,
+            wait,
+            // `genericrequest.UserFrom` / `RequestInfoFrom` of the queued
+            // request, read by `dump_requests?includeRequestDetails`.
+            Some(crate::flow_control_queueset::RequestInfoDump {
+                user_name: digest.user_name.clone(),
+                verb: attrs.verb.clone(),
+                path: attrs.path.clone(),
+                namespace: attrs.namespace.clone(),
+                name: attrs.name.clone(),
+                api_group: attrs.api_group.clone(),
+                api_version: attrs.api_version.clone(),
+                resource: attrs.resource.clone(),
+                subresource: attrs.subresource.clone(),
+            }),
+        )
         .await
     {
         Ok(permit) => {

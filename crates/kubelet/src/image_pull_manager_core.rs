@@ -16,6 +16,7 @@
 //! [`PullManager::must_attempt_image_pull_with_result`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -509,6 +510,67 @@ impl ImagePullManager for PullManager {
     fn prune_unknown_records(&self, image_list: &[String], until: DateTime<Utc>) {
         PullManager::prune_unknown_records(self, image_list, until)
     }
+}
+
+/// `ImageService.ListImages` result captured once. `NewImagePullManager`
+/// only lists images during `initialize`, at construction, so the (async) CRI
+/// listing is done up front and handed over as a snapshot.
+pub struct StaticImageLister(pub Vec<Image>);
+
+impl ImageLister for StaticImageLister {
+    fn list_images(&self) -> Result<Vec<Image>, Error> {
+        Ok(self.0.clone())
+    }
+}
+
+/// The image pull manager wiring of `NewKubeGenericRuntimeManager`
+/// (`pkg/kubelet/kuberuntime/kuberuntime_manager.go:316-345`).
+///
+/// `policy` is the effective `imagePullCredentialsVerificationPolicy`:
+/// `None` means `KubeletEnsureSecretPulledImages` is off, which is upstream's
+/// `NoopImagePullManager` (returned as `Ok(None)`). Otherwise the policy
+/// enforcer, the filesystem records accessor under `root_dir`, and the cached
+/// accessor are built, sized from `maxPods` and `maxParallelImagePulls`.
+pub fn new_main_kubelet_image_pull_manager(
+    policy: Option<&str>,
+    preloaded_images_allowlist: &[String],
+    root_dir: &Path,
+    max_parallel_image_pulls: Option<i32>,
+    max_pods: i32,
+    images: Vec<Image>,
+) -> Result<Option<Arc<PullManager>>, String> {
+    use super::image_pull_manager::{CachedPullRecordsAccessor, FsPullRecordsAccessor};
+    use super::image_pull_policies::{
+        new_image_pull_credential_verification_policy, ImagePullCredentialsVerificationPolicy,
+    };
+
+    let Some(policy) = policy else {
+        return Ok(None);
+    };
+    let policy = ImagePullCredentialsVerificationPolicy::parse(policy)?;
+    let enforcer: Arc<dyn ImagePullPolicyEnforcer> = Arc::from(
+        new_image_pull_credential_verification_policy(policy, preloaded_images_allowlist)?,
+    );
+    let fs_accessor = FsPullRecordsAccessor::new(root_dir)
+        .map_err(|e| format!("failed to setup the FSPullRecordsAccessor: {e}"))?;
+
+    // variables used to determine cache/lock set sizes
+    let max_parallel_pulls = max_parallel_image_pulls.unwrap_or(0);
+    let intent_cache_size = (2 * max_pods).max(2 * max_parallel_pulls);
+    let pull_records_cache_size = 5 * max_pods;
+
+    let cached = CachedPullRecordsAccessor::new(
+        Arc::new(fs_accessor),
+        intent_cache_size,
+        pull_records_cache_size,
+        max_parallel_pulls,
+    );
+    Ok(Some(Arc::new(PullManager::new(
+        Arc::new(cached),
+        enforcer,
+        Arc::new(StaticImageLister(images)),
+        max_parallel_pulls,
+    ))))
 }
 
 /// `searchForExistingTagDigest`: the `RepoDigests` / `RepoTags` of `image`

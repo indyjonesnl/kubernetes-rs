@@ -140,7 +140,7 @@ static RESOURCE_CLAIM_CREATE: LazyLock<prometheus::IntCounterVec> = LazyLock::ne
         &["status", "admin_access"],
     )
     .expect("valid opts");
-    let _ = prometheus::default_registry().register(Box::new(c.clone()));
+    let _ = kubernetes_rs_common::observability::register_vec(prometheus::default_registry(), &c);
     c
 });
 
@@ -727,28 +727,30 @@ impl<S: Storage + 'static> ResourceClaimController<S> {
     /// The pod informer's `AddFunc` / `UpdateFunc` / `DeleteFunc`.
     pub async fn on_pod_event(&self, event: &StoreEvent<Pod>) {
         match event {
-            StoreEvent::Added(p) | StoreEvent::Modified(p) => {
+            StoreEvent::Added(p) | StoreEvent::Modified { new: p, .. } => {
                 self.index_pod(p);
                 self.enqueue_pod(p, false).await;
             }
-            StoreEvent::Deleted(p) => {
+            StoreEvent::Deleted(p) | StoreEvent::DeletedFinalStateUnknown { obj: Some(p), .. } => {
                 self.unindex_pod(p);
                 self.enqueue_pod(p, true).await;
             }
+            StoreEvent::DeletedFinalStateUnknown { obj: None, .. } => {}
         }
     }
 
     /// The claim informer's `AddFunc` / `UpdateFunc` / `DeleteFunc`.
     pub async fn on_claim_event(&self, event: &StoreEvent<ResourceClaim>) {
         match event {
-            StoreEvent::Added(c) | StoreEvent::Modified(c) => {
+            StoreEvent::Added(c) | StoreEvent::Modified { new: c, .. } => {
                 self.index_claim(c);
                 self.enqueue_resource_claim(c, false).await;
             }
-            StoreEvent::Deleted(c) => {
+            StoreEvent::Deleted(c) | StoreEvent::DeletedFinalStateUnknown { obj: Some(c), .. } => {
                 self.unindex_claim(c);
                 self.enqueue_resource_claim(c, true).await;
             }
+            StoreEvent::DeletedFinalStateUnknown { obj: None, .. } => {}
         }
     }
 

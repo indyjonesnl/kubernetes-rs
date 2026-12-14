@@ -142,6 +142,173 @@ mod tests {
         );
     }
 
+    /// certificates.go `get*SignerFiles`: with per-signer CAs only the signers
+    /// that have one run; a CSR for a built-in signer without a CA stays unsigned
+    /// (no fallback to another signer's CA).
+    #[tokio::test]
+    async fn per_signer_ca_signs_only_its_own_signer() {
+        use kubernetes_rs_controller_manager::controllers::csr_signer_verify::{
+            KUBELET_SERVING_SIGNER_NAME, KUBE_APISERVER_CLIENT_SIGNER_NAME,
+        };
+        for (ca_signer, expect_signed) in [
+            (KUBE_APISERVER_CLIENT_SIGNER_NAME, true),
+            (KUBELET_SERVING_SIGNER_NAME, false),
+        ] {
+            let (ca, request_b64) = ca_and_request("system:node:n1");
+            let storage = Arc::new(MemoryStorage::new());
+            let controller = CertificateSigningRequestController::new(storage.clone())
+                .with_signer_certificate_authority(ca_signer, ca);
+            let csr = approved_csr("per-signer", request_b64);
+            let key = "/registry/certificatesigningrequests/per-signer";
+            storage.create(key, &csr).await.unwrap();
+
+            controller.reconcile_csr(&csr).await.unwrap();
+
+            let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+            let signed = after.status.and_then(|s| s.certificate).is_some();
+            assert_eq!(signed, expect_signed, "CA for {ca_signer}");
+        }
+    }
+
+    /// Signing and approving are separate upstream controllers; with the signing
+    /// role off an approved CSR is left unsigned, with the approving role off a
+    /// recognized node CSR is left pending.
+    #[tokio::test]
+    async fn disabled_roles_do_nothing() {
+        let (ca, request_b64) = ca_and_request("system:node:n1");
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_certificate_authority(ca)
+            .with_signing(false);
+        let csr = approved_csr("no-sign", request_b64.clone());
+        let key = "/registry/certificatesigningrequests/no-sign";
+        storage.create(key, &csr).await.unwrap();
+        controller.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        assert!(after.status.and_then(|s| s.certificate).is_none());
+
+        let (ca, request_b64) = ca_and_request("system:node:n1");
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_certificate_authority(ca)
+            .with_approving(false);
+        let mut csr = approved_csr("no-approve", request_b64);
+        csr.status = None;
+        let key = "/registry/certificatesigningrequests/no-approve";
+        storage.create(key, &csr).await.unwrap();
+        controller.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+        assert!(after.status.is_none_or(|s| s.conditions.is_none()));
+    }
+
+    /// `BuildControllers` constructs only enabled controllers, so with signing
+    /// disabled no signer CA file is read: missing files must not fail startup
+    /// while approving stays enabled; with signing enabled they do fail.
+    #[test]
+    fn disabled_signing_does_not_load_signer_cas() {
+        use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningFlags;
+        let ttl = std::time::Duration::from_secs(3600);
+        let storage = Arc::new(MemoryStorage::new());
+        let bad_specific = CsrSigningFlags {
+            kubelet_serving_cert_file: Some("/missing/serving.crt".into()),
+            kubelet_serving_key_file: Some("/missing/serving.key".into()),
+            ..Default::default()
+        };
+
+        // Per-signer files, signing disabled: not read, no error.
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_approving(true)
+            .with_signing_configuration(false, &bad_specific, ttl, || {
+                panic!("shared CA must not be loaded while signing is disabled")
+            });
+        assert!(c.is_ok());
+
+        // Shared CA loader failing, signing disabled: not called, no error.
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_signing_configuration(false, &CsrSigningFlags::default(), ttl, || {
+                Err(anyhow::anyhow!("unreadable cluster CA"))
+            });
+        assert!(c.is_ok());
+
+        // Signing enabled: the same bad inputs fail startup, as upstream.
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_signing_configuration(true, &bad_specific, ttl, || Ok(None));
+        assert!(c.is_err());
+        let c = CertificateSigningRequestController::new(storage).with_signing_configuration(
+            true,
+            &CsrSigningFlags::default(),
+            ttl,
+            || Err(anyhow::anyhow!("unreadable cluster CA")),
+        );
+        assert!(c.is_err());
+    }
+
+    /// An invalid CSR spec is the API server's to reject
+    /// (`ValidateCertificateSigningRequestCreate`); neither upstream controller
+    /// writes to the object for it (sarapprove.go:83-85 and signer.go
+    /// `capihelper.ParseCSR` return an error). Under every role combination the
+    /// stored CSR must be identical afterwards, except for the signer's own
+    /// verification failure (see below).
+    #[tokio::test]
+    async fn invalid_spec_leaves_csr_untouched_under_every_role() {
+        for (approving, signing) in [(true, true), (true, false), (false, true)] {
+            for (case, approved) in [("pending", false), ("approved", true)] {
+                for (variant, mutate) in [
+                    ("empty-request", 0),
+                    ("garbage-request", 1),
+                    ("empty-signer", 2),
+                    ("no-usages", 3),
+                ] {
+                    let (ca, request_b64) = ca_and_request("system:node:n1");
+                    let storage = Arc::new(MemoryStorage::new());
+                    let controller = CertificateSigningRequestController::new(storage.clone())
+                        .with_certificate_authority(ca)
+                        .with_approving(approving)
+                        .with_signing(signing);
+                    let mut csr = approved_csr("invalid", request_b64);
+                    if !approved {
+                        csr.status = None;
+                    }
+                    match mutate {
+                        0 => csr.spec.request = String::new(),
+                        1 => csr.spec.request = "bm90IGEgY3Ny".to_string(),
+                        2 => csr.spec.signer_name = String::new(),
+                        _ => csr.spec.usages = Vec::new(),
+                    }
+                    let key = "/registry/certificatesigningrequests/invalid";
+                    storage.create(key, &csr).await.unwrap();
+                    let before: CertificateSigningRequest = storage.get(key).await.unwrap();
+
+                    // The result is an error or Ok; either way nothing is written.
+                    let _ = controller.reconcile_csr(&csr).await;
+
+                    let after: CertificateSigningRequest = storage.get(key).await.unwrap();
+                    let ctx = format!("{case}/{variant} approving={approving} signing={signing}");
+                    // A parsable request with a bad signerName/usages is the one
+                    // case where the *signer* legitimately writes: a failing
+                    // `isRequestForSignerFn` marks the CSR Failed (signer.go
+                    // :174-190). It never denies, and the approving role alone
+                    // never writes.
+                    if signing && mutate >= 2 {
+                        let conds: Vec<String> = after
+                            .status
+                            .and_then(|s| s.conditions)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|c| c.type_)
+                            .collect();
+                        assert!(!conds.contains(&"Denied".to_string()), "{ctx}");
+                        continue;
+                    }
+                    assert_eq!(
+                        serde_json::to_value(&before).unwrap(),
+                        serde_json::to_value(&after).unwrap(),
+                        "{ctx}"
+                    );
+                }
+            }
+        }
+    }
+
     /// signer.go `handle`: a CSR for a signerName without a built-in signing
     /// controller (custom or unknown kubernetes.io name) is never signed or
     /// failed by us.
@@ -319,79 +486,120 @@ mod tests {
             .is_ok());
     }
 
-    #[tokio::test]
-    async fn test_should_auto_approve_kubelet_client() {
+    fn node_csr(
+        cn: &str,
+        orgs: &[&str],
+        sans: &[&str],
+        signer: &str,
+        usages: Vec<KeyUsage>,
+    ) -> CertificateSigningRequest {
         use base64::{engine::general_purpose, Engine as _};
-
-        let storage = Arc::new(MemoryStorage::new());
-        let controller = CertificateSigningRequestController::new(storage);
-
-        let params = rcgen::CertificateParams::new(vec!["system:node:test".to_string()]).unwrap();
+        let mut params =
+            rcgen::CertificateParams::new(sans.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+                .unwrap();
+        let mut dn = rcgen::DistinguishedName::new();
+        dn.push(rcgen::DnType::CommonName, cn);
+        for o in orgs {
+            dn.push(rcgen::DnType::OrganizationName, *o);
+        }
+        params.distinguished_name = dn;
         let key_pair = rcgen::KeyPair::generate().unwrap();
         let csr_der = params.serialize_request(&key_pair).unwrap();
         let csr_pem = pem::encode(&pem::Pem::new(
             "CERTIFICATE REQUEST",
             csr_der.der().to_vec(),
         ));
-        let csr_b64 = general_purpose::STANDARD.encode(csr_pem);
-
-        let csr = CertificateSigningRequest {
+        CertificateSigningRequest {
             api_version: "certificates.k8s.io/v1".to_string(),
             kind: "CertificateSigningRequest".to_string(),
-            metadata: ObjectMeta::new("kubelet-client-test"),
+            metadata: ObjectMeta::new("csr-test"),
             spec: CertificateSigningRequestSpec {
-                request: csr_b64,
-                signer_name: "kubernetes.io/kube-apiserver-client-kubelet".to_string(),
-                usages: vec![KeyUsage::DigitalSignature, KeyUsage::ClientAuth],
+                request: general_purpose::STANDARD.encode(csr_pem),
+                signer_name: signer.to_string(),
+                usages,
                 expiration_seconds: Some(3600),
                 uid: None,
                 groups: None,
-                username: Some("system:node:test".to_string()),
+                username: Some("system:bootstrap:abc".to_string()),
                 extra: None,
             },
             status: None,
-        };
+        }
+    }
 
+    const CLIENT_KUBELET: &str = "kubernetes.io/kube-apiserver-client-kubelet";
+
+    #[tokio::test]
+    async fn test_should_auto_approve_node_client_cert() {
+        let controller = CertificateSigningRequestController::new(Arc::new(MemoryStorage::new()));
+        let csr = node_csr(
+            "system:node:test",
+            &["system:nodes"],
+            &[],
+            CLIENT_KUBELET,
+            vec![KeyUsage::DigitalSignature, KeyUsage::ClientAuth],
+        );
         assert!(controller.should_auto_approve(&csr).unwrap());
     }
 
     #[tokio::test]
-    async fn test_should_auto_approve_kubelet_serving() {
-        use base64::{engine::general_purpose, Engine as _};
+    async fn test_should_not_auto_approve_kubelet_serving() {
+        // sarapprove.go never recognizes kubelet-serving.
+        let controller = CertificateSigningRequestController::new(Arc::new(MemoryStorage::new()));
+        let csr = node_csr(
+            "system:node:test",
+            &["system:nodes"],
+            &["node1.example.com"],
+            "kubernetes.io/kubelet-serving",
+            vec![
+                KeyUsage::DigitalSignature,
+                KeyUsage::KeyEncipherment,
+                KeyUsage::ServerAuth,
+            ],
+        );
+        assert!(!controller.should_auto_approve(&csr).unwrap());
+    }
 
-        let storage = Arc::new(MemoryStorage::new());
-        let controller = CertificateSigningRequestController::new(storage);
-
-        let params = rcgen::CertificateParams::new(vec!["node1.example.com".to_string()]).unwrap();
-        let key_pair = rcgen::KeyPair::generate().unwrap();
-        let csr_der = params.serialize_request(&key_pair).unwrap();
-        let csr_pem = pem::encode(&pem::Pem::new(
-            "CERTIFICATE REQUEST",
-            csr_der.der().to_vec(),
-        ));
-        let csr_b64 = general_purpose::STANDARD.encode(csr_pem);
-
-        let csr = CertificateSigningRequest {
-            api_version: "certificates.k8s.io/v1".to_string(),
-            kind: "CertificateSigningRequest".to_string(),
-            metadata: ObjectMeta::new("kubelet-serving-test"),
-            spec: CertificateSigningRequestSpec {
-                request: csr_b64,
-                signer_name: "kubernetes.io/kubelet-serving".to_string(),
-                usages: vec![
-                    KeyUsage::DigitalSignature,
-                    KeyUsage::KeyEncipherment,
-                    KeyUsage::ServerAuth,
-                ],
-                expiration_seconds: Some(3600),
-                uid: None,
-                groups: None,
-                username: Some("system:node:test".to_string()),
-                extra: None,
-            },
-            status: None,
-        };
-
-        assert!(controller.should_auto_approve(&csr).unwrap());
+    #[tokio::test]
+    async fn test_should_not_auto_approve_bad_node_client_requests() {
+        let controller = CertificateSigningRequestController::new(Arc::new(MemoryStorage::new()));
+        let usages = || vec![KeyUsage::DigitalSignature, KeyUsage::ClientAuth];
+        // wrong organization, wrong CN prefix, extra SAN, extra org
+        for csr in [
+            node_csr(
+                "system:node:test",
+                &["system:masters"],
+                &[],
+                CLIENT_KUBELET,
+                usages(),
+            ),
+            node_csr("admin", &["system:nodes"], &[], CLIENT_KUBELET, usages()),
+            node_csr(
+                "system:node:test",
+                &["system:nodes"],
+                &["a.example.com"],
+                CLIENT_KUBELET,
+                usages(),
+            ),
+            node_csr(
+                "system:node:test",
+                &["system:nodes", "system:masters"],
+                &[],
+                CLIENT_KUBELET,
+                usages(),
+            ),
+        ] {
+            assert!(!controller.should_auto_approve(&csr).unwrap());
+        }
+        // unparseable request fails closed
+        let mut csr = node_csr(
+            "system:node:test",
+            &["system:nodes"],
+            &[],
+            CLIENT_KUBELET,
+            usages(),
+        );
+        csr.spec.request = "bm90IGEgY3Ny".to_string();
+        assert!(!controller.should_auto_approve(&csr).unwrap());
     }
 }

@@ -704,8 +704,25 @@ fn check_volume_provisions(
     Ok((true, true, out))
 }
 
-/// `FindPodVolumes` (binder.go:285-391).
+/// `FindPodVolumes` (binder.go:285-391); an error counts as a failed
+/// `predicate` stage (binder.go:316-320).
 pub fn find_pod_volumes(
+    pod: &Pod,
+    claims: &PodVolumeClaims,
+    node: &Node,
+    snap: &VolumeSnapshot,
+) -> Result<(PodVolumes, Vec<&'static str>), String> {
+    let r = find_pod_volumes_inner(pod, claims, node, snap);
+    if r.is_err() {
+        crate::metrics::metrics()
+            .volume_scheduling_stage_failed
+            .with_label_values(&["predicate"])
+            .inc();
+    }
+    r
+}
+
+fn find_pod_volumes_inner(
     _pod: &Pod,
     claims: &PodVolumeClaims,
     node: &Node,

@@ -86,6 +86,18 @@ impl Fake {
 
 #[tonic::async_trait]
 impl Identity for Fake {
+    async fn get_plugin_info(
+        &self,
+        _r: tonic::Request<GetPluginInfoRequest>,
+    ) -> Result<tonic::Response<GetPluginInfoResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("GetPluginInfo"))
+    }
+    async fn probe(
+        &self,
+        _r: tonic::Request<ProbeRequest>,
+    ) -> Result<tonic::Response<ProbeResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("Probe"))
+    }
     async fn get_plugin_capabilities(
         &self,
         _r: Request<GetPluginCapabilitiesRequest>,
@@ -109,6 +121,18 @@ impl Identity for Fake {
 
 #[tonic::async_trait]
 impl Controller for Fake {
+    async fn list_snapshots(
+        &self,
+        _r: tonic::Request<ListSnapshotsRequest>,
+    ) -> Result<tonic::Response<ListSnapshotsResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("ListSnapshots"))
+    }
+    async fn validate_volume_capabilities(
+        &self,
+        _r: tonic::Request<ValidateVolumeCapabilitiesRequest>,
+    ) -> Result<tonic::Response<ValidateVolumeCapabilitiesResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("ValidateVolumeCapabilities"))
+    }
     async fn controller_get_capabilities(
         &self,
         _r: Request<ControllerGetCapabilitiesRequest>,

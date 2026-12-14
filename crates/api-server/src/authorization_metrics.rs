@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::authz::{Authorizer, Decision, Opinion, RequestAttributes};
 use kubernetes_rs_common::Result;
-use prometheus::{register, IntCounterVec, Opts};
+use prometheus::{IntCounterVec, Opts};
 use std::sync::{Arc, LazyLock, Once};
 
 pub static DECISIONS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
@@ -30,7 +30,10 @@ static REGISTER: Once = Once::new();
 /// `RegisterMetrics` (metrics.go:47-51).
 pub fn register_metrics() {
     REGISTER.call_once(|| {
-        let _ = register(Box::new(DECISIONS_TOTAL.clone()));
+        let _ = kubernetes_rs_common::observability::register_tracked(
+            prometheus::default_registry(),
+            &*DECISIONS_TOTAL,
+        );
     });
 }
 

@@ -60,6 +60,22 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
+/// A webhook denial is `ToStatusErr`'s Status returned as an error
+/// (`return rejectionErr.Status`); read it back as a `Deny` of its message.
+fn denial_response(
+    e: kubernetes_rs_common::Error,
+) -> kubernetes_rs_common::admission::AdmissionResponse {
+    match e {
+        kubernetes_rs_common::Error::Status(s) => {
+            assert!(s.code.is_some_and(|c| c >= 400));
+            kubernetes_rs_common::admission::AdmissionResponse::Deny(
+                s.message.clone().unwrap_or_default(),
+            )
+        }
+        other => panic!("expected a denial Status, got {other:?}"),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // HTTP harness
 // ---------------------------------------------------------------------------
@@ -825,7 +841,7 @@ async fn should_be_able_to_deny_pod_and_configmap_creation() {
                     &admin_user_info(),
                 )
                 .await
-                .unwrap()
+                .unwrap_or_else(denial_response)
         }
     };
 
@@ -958,7 +974,7 @@ async fn should_be_able_to_deny_attaching_pod() {
             &admin_user_info(),
         )
         .await
-        .unwrap();
+        .unwrap_or_else(denial_response);
     match resp {
         AdmissionResponse::Deny(_) => {}
         other => panic!("attach must be denied, got {other:?}"),
@@ -1066,7 +1082,7 @@ async fn should_be_able_to_deny_custom_resource_creation_update_and_deletion() {
                     &admin_user_info(),
                 )
                 .await
-                .unwrap()
+                .unwrap_or_else(denial_response)
         }
     };
 
@@ -1891,7 +1907,7 @@ async fn should_deny_crd_creation() {
                     &admin_user_info(),
                 )
                 .await
-                .unwrap()
+                .unwrap_or_else(denial_response)
         }
     };
 
@@ -3177,7 +3193,7 @@ async fn should_mutate_everything_except_skip_me_configmaps() {
 /// [sig-api-machinery] AdmissionWebhook — a validating webhook scoped to the
 /// DELETE operation on a CORE resource must be invoked when that resource is
 /// deleted through the HTTP DELETE handler, and its denial must turn into a
-/// 403 with the upstream "admission webhook denied the request" prefix.
+/// 403 with the upstream `admission webhook "<name>" denied the request` message.
 ///
 /// This exercises the api-server's *handler wiring* (not just the manager):
 /// before this change, only custom resources ran webhooks on DELETE, so core
@@ -3236,9 +3252,10 @@ async fn should_deny_configmap_deletion_via_http_handler() {
         "delete must be denied by webhook: {body}"
     );
     let msg = body["message"].as_str().unwrap_or_default();
-    assert!(
-        msg.contains("admission webhook denied the request") && msg.contains("nope, keep it"),
-        "deny message should carry the webhook reason: {body}"
+    // `ToStatusErr` (statuserror.go:28-56): the exact message.
+    assert_eq!(
+        msg, "admission webhook \"deny.delete.io\" denied the request: nope, keep it",
+        "deny message should name the webhook and carry its reason: {body}"
     );
 
     // The configmap must still exist (deletion was rejected pre-storage).
@@ -3456,8 +3473,7 @@ async fn should_deny_deployment_deletion_via_http_handler() {
     );
     let msg = body["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("admission webhook denied the request")
-            && msg.contains("no deployers allowed"),
+        msg.contains("denied the request") && msg.contains("no deployers allowed"),
         "deny message should carry the webhook reason: {body}"
     );
 
@@ -3516,7 +3532,7 @@ async fn should_deny_service_deletion_via_http_handler() {
     );
     let msg = body["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("admission webhook denied the request") && msg.contains("service is precious"),
+        msg.contains("denied the request") && msg.contains("service is precious"),
         "deny message should carry the webhook reason: {body}"
     );
 
@@ -3574,8 +3590,7 @@ async fn should_deny_job_deletion_via_http_handler() {
     );
     let msg = body["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("admission webhook denied the request")
-            && msg.contains("job is still running"),
+        msg.contains("denied the request") && msg.contains("job is still running"),
         "deny message should carry the webhook reason: {body}"
     );
 
@@ -3632,8 +3647,7 @@ async fn should_deny_namespace_deletion_via_http_handler() {
     );
     let msg = body["message"].as_str().unwrap_or_default();
     assert!(
-        msg.contains("admission webhook denied the request")
-            && msg.contains("namespace is protected"),
+        msg.contains("denied the request") && msg.contains("namespace is protected"),
         "deny message should carry the webhook reason: {body}"
     );
 

@@ -412,6 +412,34 @@ struct Args {
     #[arg(long, default_value = "/etc/kubernetes/pki")]
     pki_dir: String,
 
+    /// Upstream `--horizontal-pod-autoscaler-tolerance`
+    /// (`cmd/kube-controller-manager/app/options/hpacontroller.go:41`, default
+    /// 0.1): the minimum change (from 1.0) in the desired-to-actual metrics
+    /// ratio for the HPA to consider scaling.
+    #[arg(long, default_value_t = 0.1)]
+    horizontal_pod_autoscaler_tolerance: f64,
+
+    /// Upstream `--horizontal-pod-autoscaler-sync-period`
+    /// (`options/hpacontroller.go:40`, default 15s,
+    /// `config/v1alpha1/defaults.go:41`).
+    #[arg(long, default_value = "15s", value_parser = parse_clean_up_period)]
+    horizontal_pod_autoscaler_sync_period: std::time::Duration,
+
+    /// Upstream `--horizontal-pod-autoscaler-downscale-stabilization`
+    /// (`hpacontroller.go:41`, default 5m, `defaults.go:44`).
+    #[arg(long, default_value = "5m", value_parser = parse_clean_up_period)]
+    horizontal_pod_autoscaler_downscale_stabilization: std::time::Duration,
+
+    /// Upstream `--horizontal-pod-autoscaler-cpu-initialization-period`
+    /// (default 5m, `defaults.go:47`).
+    #[arg(long, default_value = "5m", value_parser = parse_clean_up_period)]
+    horizontal_pod_autoscaler_cpu_initialization_period: std::time::Duration,
+
+    /// Upstream `--horizontal-pod-autoscaler-initial-readiness-delay`
+    /// (default 30s, `defaults.go:50`).
+    #[arg(long, default_value = "30s", value_parser = parse_clean_up_period)]
+    horizontal_pod_autoscaler_initial_readiness_delay: std::time::Duration,
+
     /// Skip api-server cert verification for the HPA metrics client. Defaults to
     /// true because the cluster ships a self-signed api-server cert.
     #[arg(long, default_value_t = true)]
@@ -520,10 +548,24 @@ struct Args {
     )]
     legacy_service_account_token_clean_up_period: std::time::Duration,
 
+    /// Endpoint-family flags (`options/endpoint*controller.go`).
+    #[command(flatten)]
+    endpoint_flags: kubernetes_rs_controller_manager::flags_endpoint::EndpointFlags,
+
     /// Upstream `--leader-elect` (`leaderelectionconfig.go:26-30`), a pflag
     /// bool: bare or `=true` enables; overrides `--enable-leader-election`.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     leader_elect: Option<bool>,
+
+    /// `--concurrent-*-syncs` (`options/*controller.go`).
+    #[command(flatten)]
+    concurrent_syncs_flags:
+        kubernetes_rs_controller_manager::flags_concurrent_syncs::ConcurrentSyncsFlags,
+
+    /// Node-lifecycle grace-period flags (`options/nodelifecyclecontroller.go`).
+    #[command(flatten)]
+    node_lifecycle_flags:
+        kubernetes_rs_controller_manager::flags_node_lifecycle::NodeLifecycleFlags,
 
     /// Upstream `--leader-elect-lease-duration` (Go duration, e.g. `15s`).
     #[arg(long)]
@@ -542,6 +584,11 @@ struct Args {
     #[arg(long)]
     leader_elect_resource_lock: Option<String>,
 
+    /// Sync-period and volume-provisioning flags (`options/namespacecontroller.go` et al.).
+    #[command(flatten)]
+    sync_period_volume_flags:
+        kubernetes_rs_controller_manager::flags_sync_period_volume::SyncPeriodVolumeFlags,
+
     /// Upstream `--profiling` (`controller-manager/options/debugging.go:46`).
     /// Accepted for argv compatibility; no pprof handlers are served.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
@@ -552,10 +599,22 @@ struct Args {
     contention_profiling: Option<bool>,
 
     /// Upstream `--controllers` (`controller-manager/options/generic.go:65`).
-    /// Accepted for argv compatibility; the controller set is not selectable
-    /// yet, so it is ignored with a WARN.
+    /// Selects which controllers run; aliases are resolved and `*`/`-name`
+    /// follow `IsControllerEnabled`. Empty means `*`.
     #[arg(long, value_delimiter = ',')]
     controllers: Vec<String>,
+
+    /// Upstream `--enable-leader-migration`
+    /// (`staging/src/k8s.io/controller-manager/pkg/leadermigration/options/options.go:52`).
+    /// Accepted, ignored: leader migration only matters for the in-tree to
+    /// cloud-controller-manager split, and kubernetes-rs has no in-tree cloud
+    /// providers, so there is nothing to migrate between.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    enable_leader_migration: Option<bool>,
+
+    /// Upstream `--leader-migration-config` (`options.go:53`). Accepted, ignored.
+    #[arg(long)]
+    leader_migration_config: Option<String>,
 
     /// Upstream `--use-service-account-credentials`
     /// (`cloud-provider/options/kubecloudshared.go:57`). Accepted, ignored.
@@ -567,6 +626,10 @@ struct Args {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     configure_cloud_routes: Option<bool>,
 
+    /// Per-signer `--cluster-signing-*-{cert,key}-file` flags.
+    #[command(flatten)]
+    csr_signing_flags: kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningFlags,
+
     /// Upstream `--root-ca-file` (`serviceaccountcontroller.go:38`). Accepted, ignored.
     #[arg(long)]
     root_ca_file: Option<String>,
@@ -577,13 +640,20 @@ struct Args {
     #[arg(long)]
     service_account_private_key_file: Option<String>,
 
-    /// Upstream `--cluster-signing-cert-file` (`csrsigningcontroller.go:38`).
-    /// Accepted, ignored.
+    /// Upstream `--cluster-signing-duration`
+    /// (`options/csrsigningcontroller.go:48`, default 365 days): the longest
+    /// lifetime signed certificates are given.
+    #[arg(long, default_value = "8760h", value_parser = parse_clean_up_period)]
+    cluster_signing_duration: std::time::Duration,
+
+    /// Upstream `--cluster-signing-cert-file` (`csrsigningcontroller.go:38`):
+    /// the CA certificate the in-process CSR signer issues with. With
+    /// `--cluster-signing-key-file` it takes precedence over the
+    /// `KUBERNETES_RS_CA_CERT_FILE`/`KUBERNETES_RS_CA_KEY_FILE` environment.
     #[arg(long)]
     cluster_signing_cert_file: Option<String>,
 
     /// Upstream `--cluster-signing-key-file` (`csrsigningcontroller.go:39`).
-    /// Accepted, ignored.
     #[arg(long)]
     cluster_signing_key_file: Option<String>,
 }
@@ -648,7 +718,14 @@ impl Args {
                 self.contention_profiling == Some(true),
                 "--contention-profiling",
             ),
-            (!self.controllers.is_empty(), "--controllers"),
+            (
+                self.enable_leader_migration == Some(true),
+                "--enable-leader-migration",
+            ),
+            (
+                self.leader_migration_config.is_some(),
+                "--leader-migration-config",
+            ),
             (
                 self.use_service_account_credentials.is_some(),
                 "--use-service-account-credentials",
@@ -658,21 +735,54 @@ impl Args {
                 "--configure-cloud-routes",
             ),
             (self.root_ca_file.is_some(), "--root-ca-file"),
-            (
-                self.cluster_signing_cert_file.is_some(),
-                "--cluster-signing-cert-file",
-            ),
-            (
-                self.cluster_signing_key_file.is_some(),
-                "--cluster-signing-key-file",
-            ),
         ];
-        given
+        let mut out: Vec<&'static str> = given
             .into_iter()
             .filter(|(g, _)| *g)
             .map(|(_, n)| n)
-            .collect()
+            .collect();
+        out.extend(self.endpoint_flags.given());
+        out.extend(self.concurrent_syncs_flags.given());
+        out.extend(self.sync_period_volume_flags.given());
+        out
     }
+}
+
+/// The CA the in-process CSR signer uses, ported from
+/// `newCertificateSigningRequestSigningController`
+/// (cmd/kube-controller-manager/app/certificates.go:54-63, 74-79):
+///
+/// - both `--cluster-signing-cert-file` and `--cluster-signing-key-file` set:
+///   load them; a load failure is returned and aborts startup (the signer
+///   constructors' error is returned, certificates.go:75-78);
+/// - exactly one set: `missingSingleSigningFile` with no per-signer files, so
+///   upstream skips the signer ("Skipping CSR signer controller because no
+///   csr cert/key was specified", certificates.go:57-60). It never falls back
+///   to another CA, so neither do we;
+/// - neither set: the kubernetes-rs-only `KUBERNETES_RS_CA_*` environment
+///   (upstream has no equivalent).
+///
+/// `--cluster-signing-duration` applies to whichever CA is chosen.
+fn signing_authority(
+    args: &Args,
+) -> Result<Option<Arc<controllers::cert_authority::CertificateAuthority>>> {
+    let ca = match (
+        args.cluster_signing_cert_file.as_deref(),
+        args.cluster_signing_key_file.as_deref(),
+    ) {
+        (Some(cert), Some(key)) => Some(
+            controllers::cert_authority::CertificateAuthority::from_files(cert, key).map_err(
+                |e| anyhow::anyhow!("failed to init certificate signing controller: {e:#}"),
+            )?,
+        ),
+        (Some(_), None) | (None, Some(_)) => {
+            tracing::info!("Skipping CSR signer controller because no csr cert/key was specified");
+            None
+        }
+        (None, None) => controllers::cert_authority::load_cluster_ca_from_env()
+            .and_then(|ca| Arc::try_unwrap(ca).ok()),
+    };
+    Ok(ca.map(|ca| Arc::new(ca.with_cert_ttl(args.cluster_signing_duration))))
 }
 
 /// Parse a Go duration (`time.ParseDuration`) for a clap flag.
@@ -754,17 +864,23 @@ fn aggregate_errors(errs: &[String]) -> String {
     }
 }
 
-/// Serve `GET /metrics`, `/statusz` and `/flagz` over the secure port behind
-/// the authentication and authorization filters, as
+/// Serve `GET /metrics`, `/healthz`, `/statusz` and `/flagz` over the secure
+/// port behind the authentication and authorization filters, as
 /// `cmd/kube-controller-manager/app/controllermanager.go:195-240` does:
 /// `BuildHandlerChain(unsecuredMux, &c.Authorization, &c.Authentication)`.
 /// Like upstream there is no insecure port, and a failure to set up secure
 /// serving is fatal.
+///
+/// `healthz` is the leader-election watchdog (when leader election is on);
+/// it is installed before the statusz handler, whose listed paths include
+/// `/healthz`. The watchdog is served before the elector exists and reports
+/// healthy until it is wired in (healthzadaptor.go:45-56).
 async fn serve_secure(
     args: &Args,
     gather: fn() -> String,
     effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    healthz: Option<Arc<kubernetes_rs_controller_manager::healthz::LeaderElectionWatchdog>>,
 ) -> Result<()> {
     let component = component_secure_serving(args);
     let errs = component.validate();
@@ -775,6 +891,16 @@ async fn serve_secure(
         "/metrics",
         axum::routing::get(move || async move { gather() }),
     );
+    // `healthz.InstallHandler` (controllermanager.go:217): `/healthz` on the
+    // mux, before `/metrics`, `/flagz` and `/statusz` are added. When no
+    // watchdog is supplied (leader election disabled) the handler installs
+    // the ping fallback, as upstream does with no checks.
+    let mut checks: Vec<Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker>> = Vec::new();
+    if let Some(w) = healthz {
+        let w: Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker> = w;
+        checks.push(w);
+    }
+    let app = kubernetes_rs_middleware::healthz::install_handler(app, checks);
     // `flagz.Install` behind the `ComponentFlagz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:219-223).
     let app = kubernetes_rs_common::flagz::install_if_enabled(
@@ -785,11 +911,20 @@ async fn serve_secure(
     // `statusz.Install` behind the `ComponentStatusz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:225-234), with
     // `ComponentGlobalsRegistry.EffectiveVersionFor(DefaultKubeComponent)`
-    // and the listed paths of the mux (here only `/metrics`).
+    // and the listed paths of the mux (here `/healthz`, `/metrics` and, with `ComponentFlagz`, `/flagz`).
+    //
+    // `unsecuredMux.ListedPaths()` includes `/flagz` exactly when
+    // `flagz.Install` ran above, i.e. when `ComponentFlagz` is enabled.
+    let mut listed_paths = vec!["/healthz".to_string(), "/metrics".to_string()];
+    if kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::ComponentFlagz,
+    ) {
+        listed_paths.push("/flagz".to_string());
+    }
     let app =
         kubernetes_rs_common::statusz::install_if_enabled(app, "kube-controller-manager", || {
             kubernetes_rs_common::statusz::Registry::new(Some(effective_version))
-                .with_listed_paths(vec!["/metrics".to_string()])
+                .with_listed_paths(listed_paths)
         });
     component
         .serve(app)
@@ -812,11 +947,13 @@ async fn run_api_mode(
 
     // API mode runs the lib's controllers, so serve the lib's registry (the
     // bin compiles its own copy of `controllers`, with a separate registry).
+    // API mode has no leader election; the /healthz ping fallback is served.
     serve_secure(
         &args,
         kubernetes_rs_controller_manager::controllers::gather_metrics,
         effective_version,
         flags,
+        None,
     )
     .await?;
 
@@ -879,6 +1016,7 @@ fn api_mode_config(
     insecure: bool,
 ) -> Result<kubernetes_rs_controller_manager::ControllerManagerConfig> {
     Ok(kubernetes_rs_controller_manager::ControllerManagerConfig {
+        csr_sar_reviewer: None,
         sync_interval: args.sync_interval,
         pv_recycler: recycler_config!(args, kubernetes_rs_controller_manager::controllers::pv_recycler)?,
         // The standalone binary spawns these itself (with leader election).
@@ -985,6 +1123,15 @@ async fn main() -> Result<()> {
 
     kubernetes_rs_common::tracing::init_basic_tracing("controller-manager", &args.log_level)?;
 
+    // `Validate` (options/generic.go:114-122): unknown controller names fail startup.
+    let controllers_errs =
+        kubernetes_rs_controller_core::known_controllers::validate_controllers_flag(
+            &args.controllers,
+        );
+    if !controllers_errs.is_empty() {
+        anyhow::bail!("invalid --controllers: {}", controllers_errs.join("; "));
+    }
+
     for flag in args.ignored_upstream_flags() {
         warn!("{flag} is accepted for upstream argv compatibility and ignored (not implemented)");
     }
@@ -1003,6 +1150,26 @@ async fn main() -> Result<()> {
             );
         }
     }
+    // options.go `Validate()`: endpoint-family bounds.
+    let endpoint_flags_errs = args.endpoint_flags.validate();
+    if !endpoint_flags_errs.is_empty() {
+        anyhow::bail!("invalid flags: {}", endpoint_flags_errs.join("; "));
+    }
+    // options.go `Validate()`: `concurrent-*-syncs` must be > 0 where upstream checks.
+    let concurrent_syncs_flags_errs = args.concurrent_syncs_flags.validate();
+    if !concurrent_syncs_flags_errs.is_empty() {
+        anyhow::bail!("invalid flags: {}", concurrent_syncs_flags_errs.join("; "));
+    }
+    {
+        // options.go `Validate()` (csrsigningcontroller.go:78-120).
+        let errs = args.csr_signing_flags.validate(
+            args.cluster_signing_cert_file.as_deref(),
+            args.cluster_signing_key_file.as_deref(),
+        );
+        if !errs.is_empty() {
+            anyhow::bail!("invalid flags: {}", errs.join("; "));
+        }
+    }
     let le = args
         .leader_election_settings()
         .map_err(|e| anyhow::anyhow!(e))?;
@@ -1016,7 +1183,24 @@ async fn main() -> Result<()> {
         return run_api_mode(args, effective_version, flags).await;
     }
 
-    serve_secure(&args, controllers::gather_metrics, effective_version, flags).await?;
+    // `/healthz` checks: the leader-election watchdog (controllermanager.go:204-213).
+    // The secure port is served before the elector exists; the watchdog
+    // reports healthy until it is wired in (healthzadaptor.go:45-56).
+    let healthz_watchdog = le.enabled.then(|| {
+        Arc::new(
+            kubernetes_rs_controller_manager::healthz::LeaderElectionWatchdog::with_default_timeout(
+            ),
+        )
+    });
+
+    serve_secure(
+        &args,
+        controllers::gather_metrics,
+        effective_version,
+        flags,
+        healthz_watchdog.clone(),
+    )
+    .await?;
 
     info!(
         "Starting kubernetes-rs Controller Manager {}",
@@ -1098,8 +1282,16 @@ async fn main() -> Result<()> {
                     }),
                     on_new_leader: None,
                 },
+                watch_dog: None,
             },
         )?);
+
+        // Wire the watchdog to the elector (healthzadaptor.go:62-67): the
+        // secure port is already serving, so the check reads the elector at
+        // request time.
+        if let Some(watchdog) = healthz_watchdog.as_ref() {
+            watchdog.set_elector(elector.clone());
+        }
 
         // Start leader election in background (`go leaderElectAndRun`).
         let elector_clone = elector.clone();
@@ -1115,22 +1307,65 @@ async fn main() -> Result<()> {
         None
     };
 
+    // --controllers selection (IsControllerEnabled, controllermanager.go).
+    let controller_selector =
+        kubernetes_rs_controller_manager::controller_selector::ControllerSelector::new(
+            &args.controllers,
+        )
+        // bootstrap.go:35,59 / core.go:1107: disabled by default; the kubernetes-rs
+        // flags take them out of that set, `--controllers` still wins.
+        .enable_by_flag(&[
+            (
+                "bootstrap-signer-controller",
+                args.bootstrap_signer_controller,
+            ),
+            ("token-cleaner-controller", args.token_cleaner_controller),
+            (
+                "selinux-warning-controller",
+                args.selinux_warning_controller,
+            ),
+        ]);
+
     // Macro to spawn controllers with leader election support
     macro_rules! spawn_controller {
         ($name:expr, $elector:expr, $fut:expr) => {{
-            let elector_clone = $elector.clone();
-            tokio::spawn(async move {
-                // Wait until we're the leader (if leader election is enabled)
-                if let Some(ref elector) = elector_clone {
-                    loop {
-                        while !elector.is_leader() {
-                            tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-                        }
-                        info!("{} starting (leader acquired)", $name);
+            if !controller_selector.is_enabled($name) {
+                info!("{} is disabled by --controllers", $name);
+            } else {
+                let elector_clone = $elector.clone();
+                tokio::spawn(async move {
+                    // Wait until we're the leader (if leader election is enabled)
+                    if let Some(ref elector) = elector_clone {
+                        loop {
+                            while !elector.is_leader() {
+                                tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+                            }
+                            info!("{} starting (leader acquired)", $name);
 
-                        // Run controller under crash supervision: a panic inside
-                        // tokio::spawn is otherwise swallowed and the controller
-                        // silently stops reconciling forever (#1775).
+                            // Run controller under crash supervision: a panic inside
+                            // tokio::spawn is otherwise swallowed and the controller
+                            // silently stops reconciling forever (#1775).
+                            kubernetes_rs_controller_manager::supervise_controller(
+                                $name,
+                                None,
+                                std::time::Duration::from_secs(1),
+                                || $fut,
+                            )
+                            .await;
+
+                            // Check if we're still the leader
+                            if !elector.is_leader() {
+                                warn!("{} stopped (lost leadership)", $name);
+                                continue;
+                            }
+                            break;
+                        }
+                    } else {
+                        // No leader election, run directly — still supervised, so a
+                        // panicking controller is logged and restarted rather than
+                        // disappearing (#1775: a futures Unfold panic killed the
+                        // ResourceQuota controller and froze every quota's
+                        // status.used until the process was restarted).
                         kubernetes_rs_controller_manager::supervise_controller(
                             $name,
                             None,
@@ -1138,29 +1373,9 @@ async fn main() -> Result<()> {
                             || $fut,
                         )
                         .await;
-
-                        // Check if we're still the leader
-                        if !elector.is_leader() {
-                            warn!("{} stopped (lost leadership)", $name);
-                            continue;
-                        }
-                        break;
                     }
-                } else {
-                    // No leader election, run directly — still supervised, so a
-                    // panicking controller is logged and restarted rather than
-                    // disappearing (#1775: a futures Unfold panic killed the
-                    // ResourceQuota controller and froze every quota's
-                    // status.used until the process was restarted).
-                    kubernetes_rs_controller_manager::supervise_controller(
-                        $name,
-                        None,
-                        std::time::Duration::from_secs(1),
-                        || $fut,
-                    )
-                    .await;
-                }
-            })
+                });
+            }
         }};
     }
 
@@ -1486,7 +1701,9 @@ async fn main() -> Result<()> {
             let controller = provisioner.clone();
             async move {
                 if let Err(e) = controller.run().await {
+                    // klog.Fatalf / FlushAndExit(1): the supervisor restarts the process.
                     tracing::error!("CSI provisioner error: {}", e);
+                    std::process::exit(1);
                 }
             }
         });
@@ -1501,7 +1718,11 @@ async fn main() -> Result<()> {
             controllers::csi_attacher::CsiAttacher::new(
                 storage.clone(),
                 driver,
-                kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket),
+                kubernetes_rs_csi::controller_client::CsiControllerClient::with_endpoint(socket)
+                    .with_timeout(kubernetes_rs_csi::controller_client::DEFAULT_ATTACHER_TIMEOUT)
+                    .with_driver_name_timeout(
+                        kubernetes_rs_csi::controller_client::ATTACHER_DRIVER_NAME_TIMEOUT,
+                    ),
             )
             .with_default_fs_type(args.csi_default_fstype.clone())
             .with_reconcile_sync(std::time::Duration::from_secs(
@@ -1513,7 +1734,9 @@ async fn main() -> Result<()> {
             let controller = attacher.clone();
             async move {
                 if let Err(e) = controller.run().await {
+                    // csi-attacher main.go: `klog.FlushAndExit(.., 1)`.
                     tracing::error!("CSI attacher error: {e}");
+                    std::process::exit(1);
                 }
             }
         });
@@ -1545,7 +1768,7 @@ async fn main() -> Result<()> {
     }
 
     // BootstrapSigner (`newBootstrapSignerController`, bootstrap.go:30-53), opt-in.
-    if args.bootstrap_signer_controller {
+    {
         let bootstrap_signer =
             Arc::new(controllers::bootstrap_signer::Signer::new(storage.clone()));
         spawn_controller!("BootstrapSigner controller", leader_elector, {
@@ -1559,7 +1782,7 @@ async fn main() -> Result<()> {
     }
 
     // TokenCleaner (`newTokenCleanerController`, bootstrap.go:55-80), opt-in.
-    if args.token_cleaner_controller {
+    {
         let token_cleaner = Arc::new(controllers::bootstrap_token_cleaner::TokenCleaner::new(
             storage.clone(),
         ));
@@ -1574,7 +1797,9 @@ async fn main() -> Result<()> {
     }
 
     // `newSELinuxWarningControllerDescriptor` (core.go:1107), opt-in.
-    if args.selinux_warning_controller && controllers::selinux_warning::feature_gates_enabled() {
+    if controller_selector.is_upstream_enabled("selinux-warning-controller")
+        && controllers::selinux_warning::feature_gates_enabled()
+    {
         let selinux_warning = Arc::new(
             controllers::selinux_warning::SELinuxWarningController::new(storage.clone()),
         );
@@ -1693,10 +1918,16 @@ async fn main() -> Result<()> {
         token: None,
         insecure_skip_tls_verify: args.metrics_insecure_skip_tls_verify,
     };
-    let hpa_controller = Arc::new(HorizontalPodAutoscalerController::with_config(
-        storage.clone(),
-        hpa_metrics_cfg,
-    ));
+    let hpa_controller = Arc::new(
+        HorizontalPodAutoscalerController::with_config(storage.clone(), hpa_metrics_cfg)
+            .with_tolerance(args.horizontal_pod_autoscaler_tolerance)
+            .with_sync_period(args.horizontal_pod_autoscaler_sync_period)
+            .with_timing(
+                args.horizontal_pod_autoscaler_downscale_stabilization,
+                args.horizontal_pod_autoscaler_cpu_initialization_period,
+                args.horizontal_pod_autoscaler_initial_readiness_delay,
+            ),
+    );
     spawn_controller!("HPA controller", leader_elector, {
         let controller = hpa_controller.clone();
         async move {
@@ -1785,20 +2016,35 @@ async fn main() -> Result<()> {
     // Start CertificateSigningRequest controller, enabling the in-process signer
     // when a cluster CA is provided via env (KUBERNETES_RS_CA_CERT_FILE/KEY_FILE).
     let csr_controller = {
-        let mut controller = CertificateSigningRequestController::new(storage.clone());
-        if let Some(ca) = controllers::cert_authority::load_cluster_ca_from_env() {
-            controller = controller.with_certificate_authority(ca);
-        }
+        let controller = CertificateSigningRequestController::new(storage.clone())
+            .with_approving(controller_selector.csr_approving_enabled())
+            .with_signing_configuration(
+                controller_selector.csr_signing_enabled(),
+                &args.csr_signing_flags,
+                args.cluster_signing_duration,
+                || signing_authority(&args),
+            )?;
         Arc::new(controller)
     };
-    spawn_controller!("CertificateSigningRequest controller", leader_elector, {
-        let controller = csr_controller.clone();
-        async move {
-            if let Err(e) = controller.run().await {
-                tracing::error!("CertificateSigningRequest controller error: {}", e);
+    // One struct plays the signing and the approving roles; each role follows
+    // its own upstream controller selection, and the controller starts when
+    // either is selected.
+    if controller_selector.csr_signing_enabled() || controller_selector.csr_approving_enabled() {
+        spawn_controller!("CertificateSigningRequest controller", leader_elector, {
+            let controller = csr_controller.clone();
+            async move {
+                if let Err(e) = controller.run().await {
+                    tracing::error!("CertificateSigningRequest controller error: {}", e);
+                }
             }
-        }
-    });
+        });
+    } else {
+        info!(
+            "CertificateSigningRequest controller is disabled by --controllers \
+             (certificatesigningrequest-signing-controller and \
+             certificatesigningrequest-approving-controller are both off)"
+        );
+    }
 
     // Start the pod garbage collector (`newPodGarbageCollectorController`,
     // cmd/kube-controller-manager/app/core.go:564-576).
@@ -2081,15 +2327,21 @@ async fn main() -> Result<()> {
     });
 
     // Start Node controller (watch-based)
-    let node_controller = Arc::new(NodeController::with_eviction_config(
-        storage.clone(),
-        controllers::node_lifecycle_zone::EvictionConfig {
-            eviction_limiter_qps: args.node_eviction_rate,
-            secondary_eviction_limiter_qps: args.secondary_node_eviction_rate,
-            large_cluster_threshold: args.large_cluster_size_threshold,
-            unhealthy_zone_threshold: args.unhealthy_zone_threshold,
-        },
-    ));
+    let node_controller = Arc::new(
+        NodeController::with_eviction_config(
+            storage.clone(),
+            controllers::node_lifecycle_zone::EvictionConfig {
+                eviction_limiter_qps: args.node_eviction_rate,
+                secondary_eviction_limiter_qps: args.secondary_node_eviction_rate,
+                large_cluster_threshold: args.large_cluster_size_threshold,
+                unhealthy_zone_threshold: args.unhealthy_zone_threshold,
+            },
+        )
+        .with_grace_periods(
+            args.node_lifecycle_flags.node_startup_grace_period,
+            args.node_lifecycle_flags.node_monitor_grace_period,
+        ),
+    );
     spawn_controller!("Node controller", leader_elector, {
         let controller = node_controller.clone();
         async move {
@@ -2189,6 +2441,136 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod hpa_tolerance_flag_tests {
+    use super::*;
+
+    #[test]
+    fn hpa_tolerance_flag_defaults_to_upstream_and_parses() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(args.horizontal_pod_autoscaler_tolerance, 0.1);
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--horizontal-pod-autoscaler-tolerance=0.25",
+        ])
+        .unwrap();
+        assert_eq!(args.horizontal_pod_autoscaler_tolerance, 0.25);
+    }
+}
+
+#[cfg(test)]
+mod hpa_timing_flag_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn hpa_timing_flags_default_to_upstream_and_parse() {
+        let a = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(
+            a.horizontal_pod_autoscaler_sync_period,
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_downscale_stabilization,
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_cpu_initialization_period,
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_initial_readiness_delay,
+            Duration::from_secs(30)
+        );
+        let a = Args::try_parse_from([
+            "controller-manager",
+            "--horizontal-pod-autoscaler-sync-period=1m",
+            "--horizontal-pod-autoscaler-downscale-stabilization=10m",
+        ])
+        .unwrap();
+        assert_eq!(
+            a.horizontal_pod_autoscaler_sync_period,
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_downscale_stabilization,
+            Duration::from_secs(600)
+        );
+    }
+}
+
+#[cfg(test)]
+mod leader_migration_flag_tests {
+    use super::*;
+
+    /// options_test.go (leadermigration): the flags parse; they are reported
+    /// as ignored rather than rejected or silently dropped.
+    #[test]
+    fn leader_migration_flags_are_accepted_and_reported() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--enable-leader-migration",
+            "--leader-migration-config=/etc/leader-migration.yaml",
+        ])
+        .unwrap();
+        assert_eq!(args.enable_leader_migration, Some(true));
+        assert_eq!(
+            args.ignored_upstream_flags(),
+            vec!["--enable-leader-migration", "--leader-migration-config"]
+        );
+        let args = Args::try_parse_from(["controller-manager", "--enable-leader-migration=false"])
+            .unwrap();
+        assert!(args.ignored_upstream_flags().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod cluster_signing_flag_tests {
+    use super::*;
+
+    #[test]
+    fn cluster_signing_flags_default_and_parse() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(
+            args.cluster_signing_duration,
+            std::time::Duration::from_secs(365 * 24 * 3600)
+        );
+        assert!(
+            signing_authority(&args).unwrap().is_none()
+                || std::env::var("KUBERNETES_RS_CA_CERT_FILE").is_ok()
+        );
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-duration=48h",
+            "--cluster-signing-cert-file=/nonexistent/ca.crt",
+            "--cluster-signing-key-file=/nonexistent/ca.key",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.cluster_signing_duration,
+            std::time::Duration::from_secs(48 * 3600)
+        );
+        // Unreadable CA material fails startup (certificates.go:75-78).
+        assert!(signing_authority(&args).is_err());
+        // Exactly one file: signer skipped, never another CA (certificates.go:57-60).
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-cert-file=/nonexistent/ca.crt",
+        ])
+        .unwrap();
+        assert!(signing_authority(&args).unwrap().is_none());
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-duration=48h",
+            "--cluster-signing-cert-file=/nonexistent/ca.crt",
+            "--cluster-signing-key-file=/nonexistent/ca.key",
+        ])
+        .unwrap();
+        // Not reported as ignored any more.
+        assert!(args.ignored_upstream_flags().is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -2470,13 +2852,7 @@ mod upstream_argv_tests {
         // The accepted-but-ignored flags are reported, never silent.
         assert_eq!(
             args.ignored_upstream_flags(),
-            vec![
-                "--controllers",
-                "--use-service-account-credentials",
-                "--root-ca-file",
-                "--cluster-signing-cert-file",
-                "--cluster-signing-key-file",
-            ]
+            vec!["--use-service-account-credentials", "--root-ca-file",]
         );
     }
 

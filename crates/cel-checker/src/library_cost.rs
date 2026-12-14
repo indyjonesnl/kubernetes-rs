@@ -176,6 +176,22 @@ impl CostEstimator for LibraryCostEstimator<'_> {
                     call(self.size_estimate(target).multiply_by_cost_factor(trav))
                 }
             }
+            // cel-go `ext/sets.go` `estimateSetsCost(costFactor)`:
+            // `arg0Size.Multiply(arg1Size).MultiplyByCostFactor(f).Add(1)`,
+            // factor 1 for contains/intersects and 2 for equivalent.
+            "sets.contains" | "sets.intersects" | "sets.equivalent" if args.len() == 2 => {
+                let factor = if function == "sets.equivalent" {
+                    2.0
+                } else {
+                    1.0
+                };
+                let (a, b) = (self.size_estimate(&args[0]), self.size_estimate(&args[1]));
+                call(
+                    a.multiply(b)
+                        .multiply_by_cost_factor(factor)
+                        .add(CostEstimate::fixed(1)),
+                )
+            }
             "url" | "jsonpatch.escapeKey" if args.len() == 1 => {
                 let sz = self.size_estimate(&args[0]);
                 call_sized(sz.multiply_by_cost_factor(trav), sz)

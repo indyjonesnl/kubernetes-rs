@@ -111,4 +111,80 @@ mod tests {
             ]
         );
     }
+    fn with_spec(f: impl FnOnce(&mut kubernetes_rs_common::resources::NodeSpec)) -> Node {
+        let mut n = node(serde_json::json!({}));
+        f(n.spec.as_mut().unwrap());
+        n
+    }
+
+    fn config_source() -> Option<kubernetes_rs_common::resources::node::NodeConfigSource> {
+        Some(kubernetes_rs_common::resources::node::NodeConfigSource { config_map: None })
+    }
+
+    /// `dropDisabledFields` (strategy.go:94-105): `spec.configSource` is cleared
+    /// on create, and on update unless the old node already used it.
+    #[test]
+    fn config_source_is_dropped_on_create_and_on_update_unless_in_use() {
+        let mut created = with_spec(|s| s.config_source = config_source());
+        Strategy.prepare_for_create(&ctx(), &mut created);
+        assert!(created.spec.unwrap().config_source.is_none());
+
+        let old = with_spec(|_| {});
+        let mut updated = with_spec(|s| s.config_source = config_source());
+        Strategy.prepare_for_update(&ctx(), &mut updated, &old);
+        assert!(updated.spec.unwrap().config_source.is_none());
+
+        let old = with_spec(|s| s.config_source = config_source());
+        let mut updated = with_spec(|s| s.config_source = config_source());
+        Strategy.prepare_for_update(&ctx(), &mut updated, &old);
+        assert!(updated.spec.unwrap().config_source.is_some());
+    }
+
+    /// `TestWarningOnUpdateAndCreate` (strategy_test.go:288-377): (old, new, text).
+    #[test]
+    fn config_source_and_external_id_warn_like_upstream() {
+        let cs =
+            |n: &mut kubernetes_rs_common::resources::NodeSpec| n.config_source = config_source();
+        let ext = |n: &mut kubernetes_rs_common::resources::NodeSpec| {
+            n.external_id = Some("externalID".into())
+        };
+        let cases: Vec<(Node, Node, &str)> = vec![
+            (with_spec(|_| {}), with_spec(|_| {}), ""),
+            (
+                with_spec(|_| {}),
+                with_spec(cs),
+                "spec.configSource: the feature is removed",
+            ),
+            (
+                with_spec(cs),
+                with_spec(cs),
+                "spec.configSource: the feature is removed",
+            ),
+            (with_spec(cs), with_spec(|_| {}), ""),
+            (
+                with_spec(|_| {}),
+                with_spec(ext),
+                "spec.externalID: this field is deprecated, and is unused by Kubernetes",
+            ),
+            (
+                with_spec(ext),
+                with_spec(ext),
+                "spec.externalID: this field is deprecated, and is unused by Kubernetes",
+            ),
+            (with_spec(ext), with_spec(|_| {}), ""),
+        ];
+        for (i, (old, new, text)) in cases.iter().enumerate() {
+            // The harness's nodes carry podCIDRs 10.0.0.0/24, which does not warn.
+            for got in [
+                Strategy.warnings_on_update(&ctx(), new, old),
+                Strategy.warnings_on_create(&ctx(), new),
+            ] {
+                if text.is_empty() {
+                    assert!(got.is_empty(), "case {i}: {got:?}");
+                } else {
+                    assert_eq!(got, vec![text.to_string()], "case {i}");
+                }
+            }
+        }
+    }
 }

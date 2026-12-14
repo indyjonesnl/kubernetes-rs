@@ -117,7 +117,11 @@ pub async fn list_csinodes(
             .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut nodes, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut nodes,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("storage.k8s.io", "v1", "CSINode"),
+    )?;
 
     let mut list = List::new("CSINodeList", "storage.k8s.io/v1", nodes);
     list.metadata.resource_version = Some(

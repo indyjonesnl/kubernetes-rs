@@ -336,6 +336,18 @@ pub fn resize_container_filter(pod_uid: &str, container_name: &str) -> v1::Conta
     }
 }
 
+/// The container a resize acts on: the newest RUNNING instance. Exited
+/// instances of the same pod UID and container name (restarts) are never a
+/// target; updating one would be accepted by the runtime and leave the live
+/// container untouched.
+pub fn select_resize_target(containers: Vec<v1::Container>) -> Option<v1::Container> {
+    let running = v1::ContainerState::ContainerRunning as i32;
+    containers
+        .into_iter()
+        .filter(|c| c.state == running)
+        .max_by_key(|c| c.created_at)
+}
+
 /// True if the prior status shows a container that actually ran at least once
 /// (as opposed to a pre-start `Waiting`/`PodInitializing` placeholder). Mirrors
 /// upstream's `containerStatus != nil` guard — its runtime-derived `podStatus`
@@ -535,6 +547,12 @@ pub struct CriContainerRuntime {
     /// `imageManager.backOff` + `prevPullErrMsg` (`image_manager.go`), shared
     /// across clones so every pod sync sees the same back-off state.
     pub pull_back_off: Arc<crate::image_manager::PullBackOff>,
+    /// `kubeGenericRuntimeManager.runtimeName` (kuberuntime_manager.go:303): the
+    /// CRI `Version` RPC's `runtime_name`, the `<type>` of every reported
+    /// container id (`containerd://<id>`). Upstream reads it once while building
+    /// the manager; here the first status mapping resolves it. `Arc` so clones
+    /// share the value.
+    pub runtime_name: Arc<tokio::sync::OnceCell<String>>,
     /// `imageManager.imagePullManager` (`image_manager.go`): credential
     /// verification for already-present images
     /// (`KubeletEnsureSecretPulledImages`). `None` is upstream's
@@ -542,6 +560,59 @@ pub struct CriContainerRuntime {
     /// without checking who may access it.
     pub image_pull_manager:
         Option<Arc<dyn crate::image_manager::image_pull_manager_core::ImagePullManager>>,
+    /// Inputs of `configureContainerSwapResources` (`memorySwapBehavior`,
+    /// swap controller availability, machine memory/swap capacity). `None`
+    /// configures no swap resources.
+    pub swap_environment: Option<crate::swap_util::SwapEnvironment>,
+    /// Pod cgroup placement (`runtimeHelper.GetPodCgroupParent`). `None` leaves
+    /// `LinuxPodSandboxConfig.cgroup_parent` empty, as with `cgroupsPerQOS=false`.
+    pub pod_cgroup_parent: Option<translate::PodCgroupParent>,
+    /// `imageManager.puller` (`image_manager.go:90-95`): serial by default
+    /// (`serializeImagePulls` defaults to true), shared across clones so the
+    /// limit holds across every pod sync.
+    pub image_puller: crate::image_manager::image_puller::ImagePuller,
+    /// `throttleImagePulling` (`images/helpers.go:32`): token bucket guarding
+    /// `PullImage`; `None` when `registryPullQPS` is 0.
+    pub image_pull_throttle: Option<Arc<crate::image_manager::image_pull_throttle::PullThrottle>>,
+}
+
+/// The `kubecontainer.ImageService` of one pull: binds the image spec,
+/// sandbox config and memoised credentials to the runtime's pull path.
+struct PullService<'a> {
+    rt: &'a CriContainerRuntime,
+    cri: &'a mut CriClient,
+    spec: v1::ImageSpec,
+    pod: Option<&'a Pod>,
+    sandbox_cfg: Option<&'a v1::PodSandboxConfig>,
+    creds_cell: &'a PullCredsCell,
+}
+
+impl crate::image_manager::image_puller::ImageService for PullService<'_> {
+    type Creds = crate::credentialprovider::TrackedAuthConfig;
+
+    async fn pull_image(
+        &mut self,
+    ) -> anyhow::Result<(String, Option<crate::credentialprovider::TrackedAuthConfig>)> {
+        self.rt
+            .pull_image(
+                self.cri,
+                self.spec.clone(),
+                self.pod,
+                self.sandbox_cfg,
+                self.creds_cell,
+            )
+            .await
+    }
+
+    /// `puller.go:58-61`: best-effort `GetImageSize` (an `ImageStatus`).
+    async fn get_image_size(&mut self) -> u64 {
+        self.cri
+            .image_status_spec(self.spec.clone(), false)
+            .await
+            .ok()
+            .flatten()
+            .map_or(0, |i| i.size)
+    }
 }
 
 /// Memoised pull credentials of one `EnsureImageExists` call (`sync.OnceValues`).
@@ -572,14 +643,47 @@ impl CriContainerRuntime {
             host_ips: Arc::new(std::sync::Mutex::new(Vec::new())),
             node_allocatable: crate::machine_info::shared_allocatable(Default::default()),
             pull_back_off: Arc::new(crate::image_manager::PullBackOff::default()),
+            runtime_name: Arc::new(tokio::sync::OnceCell::new()),
             image_pull_manager: None,
+            image_puller: crate::image_manager::image_puller::ImagePuller::new(true, None),
+            swap_environment: None,
+            pod_cgroup_parent: None,
+            image_pull_throttle: None,
         })
+    }
+
+    /// Select the puller from `serializeImagePulls` / `maxParallelImagePulls`
+    /// (`NewImageManager`, `image_manager.go:90-95`). Call before the runtime
+    /// handle is shared.
+    pub fn with_image_pulls(mut self, serialize: bool, max_parallel: Option<i32>) -> Self {
+        self.image_puller =
+            crate::image_manager::image_puller::ImagePuller::new(serialize, max_parallel);
+        self
+    }
+
+    /// Set the swap configuration applied to every container's CRI resources.
+    #[must_use]
+    pub fn with_swap_environment(mut self, env: crate::swap_util::SwapEnvironment) -> Self {
+        self.swap_environment = Some(env);
+        self
     }
 
     /// A clone of the CRI client (its channels are shared) for components that
     /// speak to the runtime directly, such as the image GC manager.
     pub fn cri_client(&self) -> CriClient {
         self.cri.clone()
+    }
+
+    /// The runtime name from the CRI `Version` RPC, fetched once and cached
+    /// (`kubeGenericRuntimeManager.runtimeName`).
+    async fn runtime_name(&self) -> Result<&str> {
+        self.runtime_name
+            .get_or_try_init(|| async {
+                let mut cri = self.cri.clone();
+                Ok(cri.version().await?.runtime_name)
+            })
+            .await
+            .map(String::as_str)
     }
 
     /// Query the CRI runtime's identity (Version RPC) and format it as the
@@ -598,6 +702,20 @@ impl CriContainerRuntime {
     pub async fn runtime_status(&self) -> Result<v1::StatusResponse> {
         let mut cri = self.cri.clone();
         Ok(cri.runtime_status(false).await?)
+    }
+
+    /// `kubeGenericRuntimeManager.UpdatePodCIDR`
+    /// (kuberuntime_manager.go:2114-2127): hand the pod CIDR to the runtime
+    /// through `UpdateRuntimeConfig`.
+    pub async fn update_pod_cidr(&self, pod_cidr: &str) -> Result<()> {
+        let mut cri = self.cri.clone();
+        cri.update_runtime_config(v1::RuntimeConfig {
+            network_config: Some(v1::NetworkConfig {
+                pod_cidr: pod_cidr.to_string(),
+            }),
+        })
+        .await?;
+        Ok(())
     }
 
     /// Apply `KubeletConfiguration.runtimeRequestTimeout` to every CRI call
@@ -669,6 +787,19 @@ impl CriContainerRuntime {
     pub fn with_resolv_conf(mut self, path: &str) -> Self {
         self.resolv_conf = path.to_string();
         self
+    }
+
+    /// Set the sandbox `cgroup_parent` placement from the kubelet cgroup flags
+    /// (`cgroupRoot`, `cgroupsPerQOS`, `cgroupDriver`).
+    pub fn with_cgroup_config(
+        mut self,
+        cgroup_root: &str,
+        cgroups_per_qos: bool,
+        cgroup_driver: &str,
+    ) -> std::result::Result<Self, String> {
+        self.pod_cgroup_parent =
+            translate::PodCgroupParent::new(cgroup_root, cgroups_per_qos, cgroup_driver)?;
+        Ok(self)
     }
 
     /// Set the node name used as the involved object of node-scoped DNS events.
@@ -856,7 +987,12 @@ impl CriContainerRuntime {
     /// `PodSandboxConfig` rides on `PullImage` (`EnsureImageExists`'s
     /// `podSandboxConfig`, `images/image_manager.go:160`).
     pub async fn pod_sandbox_config(&self, pod: &Pod) -> anyhow::Result<v1::PodSandboxConfig> {
-        let mut cfg = translate::sandbox_config(pod, &self.log_dir_for(pod));
+        let mut cfg = translate::sandbox_config_with_cgroup_parent(
+            pod,
+            &self.log_dir_for(pod),
+            self.pod_cgroup_parent.as_ref(),
+        )
+        .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         cfg.dns_config = Some(self.pod_dns(pod).await?);
         Ok(cfg)
     }
@@ -1084,52 +1220,43 @@ impl CriContainerRuntime {
         )
         .await;
         let started = std::time::Instant::now();
-        let (image_ref, used_creds) = match self
-            .pull_image(
-                cri,
-                spec.clone(),
-                event_ctx.map(|(p, _)| p),
-                sandbox_cfg,
-                creds_cell,
-            )
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                log_it(
-                    EventType::Warning,
-                    "Failed",
-                    format!("Failed to pull image {image:?}: {e}"),
-                )
-                .await;
-                let (message, kind) = im::eval_cri_pull_err(image, &e.to_string());
-                self.pull_back_off.record_failure(
-                    &back_off_key,
-                    kind,
-                    &message,
-                    std::time::Instant::now(),
-                );
-                return Err(ImageManagerError { kind, message }.into());
-            }
+        // `m.puller.pullImage` (`image_manager.go:358`).
+        let mut service = PullService {
+            rt: self,
+            cri,
+            spec,
+            pod: event_ctx.map(|(p, _)| p),
+            sandbox_cfg,
+            creds_cell,
         };
+        let pulled = self.image_puller.pull_image(&mut service).await;
+        if let Some(e) = pulled.err {
+            log_it(
+                EventType::Warning,
+                "Failed",
+                format!("Failed to pull image {image:?}: {e}"),
+            )
+            .await;
+            let (message, kind) = im::eval_cri_pull_err(image, &e.to_string());
+            self.pull_back_off.record_failure(
+                &back_off_key,
+                kind,
+                &message,
+                std::time::Instant::now(),
+            );
+            return Err(ImageManagerError { kind, message }.into());
+        }
+        let (image_ref, used_creds, size) =
+            (pulled.image_ref, pulled.credentials_used, pulled.image_size);
         // `m.backOff.GC()` (`image_manager.go:378`).
         self.pull_back_off.record_success(std::time::Instant::now());
-        // `puller.go:58-61`: best-effort `GetImageSize` (an `ImageStatus`).
-        let size = if image_ref.is_empty() {
-            0
-        } else {
-            cri.image_status_spec(spec, false)
-                .await
-                .ok()
-                .flatten()
-                .map_or(0, |i| i.size)
-        };
-        let took = im::go_duration_string(started.elapsed());
+        let took = im::go_duration_string(pulled.pull_duration);
+        let took_incl_waiting = im::go_duration_string(started.elapsed());
         log_it(
             EventType::Normal,
             "Pulled",
             format!(
-                "Successfully pulled image {image:?} in {took} ({took} including waiting). Image size: {size} bytes."
+                "Successfully pulled image {image:?} in {took} ({took_incl_waiting} including waiting). Image size: {size} bytes."
             ),
         )
         .await;
@@ -1191,10 +1318,22 @@ impl CriContainerRuntime {
         sandbox_cfg: Option<&v1::PodSandboxConfig>,
         creds_cell: &PullCredsCell,
     ) -> anyhow::Result<(String, Option<crate::credentialprovider::TrackedAuthConfig>)> {
+        // Credentials are resolved first: `EnsureImageExists` calls
+        // `lookupPullCredentials` (`image_manager.go:276`) before
+        // `puller.pullImage` (`:358`), and only then reaches the throttle.
         let creds = self
             .pull_credentials(creds_cell, pod, &spec.image)
             .await?
             .clone();
+        // `throttledImageService.PullImage` (`images/helpers.go:47-52`) wraps
+        // the runtime manager's `PullImage`, which loops over all credentials
+        // itself (`kuberuntime_image.go:50-68`): one token per logical pull,
+        // not per credential attempt.
+        if let Some(t) = &self.image_pull_throttle {
+            if !t.try_accept() {
+                anyhow::bail!("pull QPS exceeded");
+            }
+        }
         if creds.is_empty() {
             return cri
                 .pull_image_spec(spec, sandbox_cfg.cloned())
@@ -1421,7 +1560,12 @@ impl CriContainerRuntime {
             .await?
             .ok_or_else(|| anyhow::anyhow!("no sandbox for pod {}", pod.metadata.name))?;
         let log_dir = self.log_dir_for(pod);
-        let mut sandbox_cfg = translate::sandbox_config(pod, &log_dir);
+        let mut sandbox_cfg = translate::sandbox_config_with_cgroup_parent(
+            pod,
+            &log_dir,
+            self.pod_cgroup_parent.as_ref(),
+        )
+        .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
         let mut cri = self.cri.clone();
         let image_volume_pulls = self.get_image_volumes(pod, &sandbox_cfg).await?;
@@ -1703,6 +1847,7 @@ impl CriContainerRuntime {
             &mount_attrs,
             supports_rro,
             image_volumes,
+            self.swap_environment.as_ref(),
         )
         .map_err(|msg| {
             anyhow::anyhow!(
@@ -1710,6 +1855,31 @@ impl CriContainerRuntime {
                 container.name
             )
         })?;
+        // `getImageUser` + `verifyRunAsNonRoot` (`generateContainerConfig`,
+        // kuberuntime_container.go:350-358), then the image-user fallback for
+        // `RunAsUser`/`RunAsUsername` (`security_context.go:51-57`). Errors here
+        // are `ErrCreateContainerConfig`, like the rest of the config build.
+        let image = cri
+            .image_status(&container.image, false)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "CreateContainerConfigError: container {}: {e}",
+                    container.name
+                )
+            })?;
+        let (image_uid, image_username) = translate::image_user(image.as_ref());
+        translate::verify_run_as_non_root(pod, container, image_uid, &image_username).map_err(
+            |msg| {
+                anyhow::anyhow!(
+                    "CreateContainerConfigError: container {}: {msg}",
+                    container.name
+                )
+            },
+        )?;
+        if let Some(sc) = cfg.linux.as_mut().and_then(|l| l.security_context.as_mut()) {
+            translate::apply_image_user(sc, image_uid, &image_username);
+        }
         self.inject_service_env(&mut cfg);
         self.inject_service_links(pod, &mut cfg).await;
 
@@ -2042,7 +2212,10 @@ impl CriContainerRuntime {
             if cfg.envs.iter().any(|e| e.key == key) {
                 continue; // explicit pod env overrides the injected default
             }
-            cfg.envs.push(v1::KeyValue { key, value });
+            cfg.envs.push(v1::KeyValue {
+                value: value.into_bytes(),
+                key,
+            });
         }
     }
 
@@ -2072,7 +2245,10 @@ impl CriContainerRuntime {
             if cfg.envs.iter().any(|e| e.key == key) {
                 continue;
             }
-            cfg.envs.push(v1::KeyValue { key, value });
+            cfg.envs.push(v1::KeyValue {
+                value: value.into_bytes(),
+                key,
+            });
         }
     }
 
@@ -2118,7 +2294,12 @@ impl CriContainerRuntime {
         // host-path map the container translation mounts.
         let host_paths = self.create_pod_volumes(pod).await?;
 
-        let mut sandbox_cfg = translate::sandbox_config(pod, &log_dir);
+        let mut sandbox_cfg = translate::sandbox_config_with_cgroup_parent(
+            pod,
+            &log_dir,
+            self.pod_cgroup_parent.as_ref(),
+        )
+        .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
         // Append volume-derived supplemental groups to the sandbox SC too
         // (upstream `generatePodSandboxLinuxConfig` also applies them), so the
@@ -2351,6 +2532,7 @@ impl CriContainerRuntime {
             }
         }
 
+        let runtime_name = self.runtime_name().await?;
         let mut out = Vec::with_capacity(names.len());
         for name in names {
             match by_name.get(name) {
@@ -2366,7 +2548,7 @@ impl CriContainerRuntime {
                     let mut mapped = full
                         .status
                         .as_ref()
-                        .map(|s| status::map_container_status(s, allocated, old))
+                        .map(|s| status::map_container_status(s, runtime_name, allocated, old))
                         .unwrap_or_else(|| waiting_status(name));
                     self.apply_termination_message(pod, name, &mut mapped);
                     out.push(mapped);
@@ -3371,17 +3553,30 @@ impl CriContainerRuntime {
         &self,
         pod_uid: &str,
         container: &Container,
+        container_id: Option<&str>,
     ) -> Result<()> {
         let Some(resources) = translate::linux_resources(container) else {
             return Ok(());
         };
+        // The exact container of the kubelet's runtime status
+        // (`kubeContainerStatus.ID`, passed through `doPodResizeAction`).
+        if let Some(id) = container_id {
+            let mut cri = self.cri.clone();
+            cri.update_container_resources(id, resources).await?;
+            return Ok(());
+        }
         let container_name = container.name.as_str();
         let mut cri = self.cri.clone();
         let filter = resize_container_filter(pod_uid, container_name);
         // A miss used to `return Ok(())`, so a resize that resolved to no
         // container reported success and the caller logged "Updated container
         // ... (resize)" over a no-op. Surface it instead.
-        let Some(running) = cri.list_containers(Some(filter)).await?.into_iter().next() else {
+        // Several instances share a pod UID and container name after
+        // restarts; upstream resizes the exact container of the runtime
+        // status (`kubeContainerStatus.ID`, kuberuntime_manager.go
+        // doPodResizeAction), the newest one that is running.
+        let found = cri.list_containers(Some(filter)).await?;
+        let Some(running) = select_resize_target(found) else {
             return Err(CriRuntimeError::ResizeTargetNotFound {
                 pod_uid: pod_uid.to_string(),
                 container: container_name.to_string(),
@@ -3390,6 +3585,34 @@ impl CriContainerRuntime {
         cri.update_container_resources(&running.id, resources)
             .await?;
         Ok(())
+    }
+
+    /// `PodCPUAndMemoryStats` memory half: `memory.usageBytes` per container
+    /// name of the pod, from the runtime's container stats.
+    pub async fn container_memory_usage(
+        &self,
+        pod: &Pod,
+    ) -> Result<std::collections::HashMap<String, u64>> {
+        let Some(sandbox_id) = self.sandbox_id_for_pod(pod).await? else {
+            return Ok(Default::default());
+        };
+        let filter = v1::ContainerStatsFilter {
+            pod_sandbox_id: sandbox_id,
+            ..Default::default()
+        };
+        let mut cri = self.cri.clone();
+        let mut out = std::collections::HashMap::new();
+        for s in cri.list_container_stats(Some(filter)).await? {
+            let name = s
+                .attributes
+                .as_ref()
+                .and_then(|a| a.metadata.as_ref().map(|m| m.name.clone()))
+                .unwrap_or_default();
+            if let Some(usage) = s.memory.and_then(|m| m.usage_bytes.map(|v| v.value)) {
+                out.insert(name, usage);
+            }
+        }
+        Ok(out)
     }
 
     /// Per-container CPU/memory usage for the given pods, keyed by pod name.
@@ -4029,6 +4252,29 @@ pub fn create_sub_path_dirs(
                 );
             }
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::allocation::actuation::ContainerResizer for CriContainerRuntime {
+    async fn update_container_resources(
+        &self,
+        pod_uid: &str,
+        container: &Container,
+        container_id: Option<&str>,
+    ) -> std::result::Result<(), String> {
+        CriContainerRuntime::update_container_resources(self, pod_uid, container, container_id)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn container_memory_usage(
+        &self,
+        pod: &Pod,
+    ) -> std::result::Result<std::collections::HashMap<String, u64>, String> {
+        CriContainerRuntime::container_memory_usage(self, pod)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 

@@ -212,16 +212,28 @@ pub fn replace_query(opts: &ReplaceOptions) -> String {
     } else {
         opts.field_manager.as_str()
     };
-    let mut q = format!("?fieldManager={fm}");
+    // Query parameters are URL-encoded like client-go's `url.Values.Encode()`
+    // (`Helper.WithFieldManager` -> `VersionedParams`), so reserved characters
+    // in the field manager survive.
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    ser.append_pair("fieldManager", fm);
     if opts.dry_run == "server" {
-        q.push_str("&dryRun=All");
+        ser.append_pair("dryRun", "All");
     }
-    q
+    format!("?{}", ser.finish())
 }
 
-/// `util.CreateOrUpdateAnnotation(o.createAnnotation, obj, ..)`.
+/// `util.CreateOrUpdateAnnotation(o.createAnnotation, obj, ..)`
+/// (kubectl/pkg/util/apply.go:141-146): with `--save-config` create the
+/// annotation; otherwise `updateApplyAnnotation` (:121-126) refreshes it only
+/// when the object already carries a non-empty one.
 fn create_or_update_annotation(opts: &ReplaceOptions, object: &mut Value) {
-    if opts.save_config {
+    let has_original = object
+        .pointer("/metadata/annotations")
+        .and_then(|a| a.get(crate::commands::apply::LAST_APPLIED_ANNOTATION))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    if opts.save_config || has_original {
         crate::commands::apply::set_last_applied_annotation(object);
     }
 }

@@ -1377,7 +1377,7 @@ pub fn dynamic_resources_state_slices(
 /// (`resourceclaim.Name`/`IsForPod`, see [`crate::dra_claim`]);
 /// extended-resource DRA, device binding conditions and the corresponding
 /// parts of PreBind are not ported. The in-flight map lives in a scheduler-wide
-/// [`crate::dra_claim_tracker`] tracker; the claim-event-fed
+/// [`crate::dra_allocated::ClaimTracker`]; the claim-event-fed
 /// `AllocatedDevices` and the retry on concurrent modification are tracked in
 /// #5515. Claims and slices are read once in PreFilter rather than per node.
 pub struct DynamicResources;

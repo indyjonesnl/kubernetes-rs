@@ -203,6 +203,17 @@ impl ClaimTracker {
             .is_some()
     }
 
+    /// The in-flight claims, which `ListAllAllocatedDevices` adds to the
+    /// allocated devices (`dra_manager.go:246-254`).
+    pub fn pending_claims(&self) -> Vec<ResourceClaim> {
+        self.in_flight_allocations
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect()
+    }
+
     /// `ListAllAllocatedDevices` (`dra_manager.go:241-262`): the set from the
     /// events plus whatever is in flight, or `ConcurrentModification` when the
     /// set changed in the meantime.

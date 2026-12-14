@@ -224,7 +224,7 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// `pvcCache`), refreshed from the volume listers every cycle.
     pub volume_binder: Arc<std::sync::Mutex<crate::volume_assume::VolumeBinder>>,
     /// DynamicResources' `inFlightAllocations`.
-    pub claim_tracker: Arc<crate::dra_claim_tracker::ClaimTracker>,
+    pub claim_tracker: Arc<crate::dra_allocated::ClaimTracker>,
     /// Poll interval of `BindPodVolumes` (1s upstream).
     pub volume_bind_poll: Duration,
     /// `Scheduler.nextStartNodeIndex` (scheduler.go): where the next cycle
@@ -4188,7 +4188,7 @@ pub(crate) async fn bind_pod<S: Storage + Send + Sync + 'static>(
 struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     data: &'a DataPlane<S>,
     binder: &'a std::sync::Mutex<crate::volume_assume::VolumeBinder>,
-    claims: &'a crate::dra_claim_tracker::ClaimTracker,
+    claims: &'a crate::dra_allocated::ClaimTracker,
     /// `VolumeBindingArgs.BindTimeoutSeconds` and the poll interval of
     /// `BindPodVolumes`.
     bind_timeout: Duration,

@@ -132,17 +132,31 @@ fn validate_overhead(overhead: &Overhead, fld_path: &Path) -> ErrorList {
     let Some(pod_fixed) = &overhead.pod_fixed else {
         return Vec::new();
     };
-    validate_overhead_limits(pod_fixed, &fld_path.child("podFixed"))
+    // Upstream node validation passes `PodValidationOptions{}`
+    // (pkg/apis/node/validation/validation.go:55-58): hugepage values must be
+    // divisible. The "HugePages require cpu or memory" error stays at the
+    // podFixed path, unchanged from the existing RuntimeClass behaviour.
+    let pf_path = fld_path.child("podFixed");
+    validate_overhead_limits(
+        pod_fixed,
+        &pf_path,
+        &pf_path,
+        &crate::validation::pod_options::PodValidationOptions::default(),
+    )
 }
 
 /// The limits branch of `ValidateContainerResourceRequirements`
 /// (validation.go:7821) for a requirements struct holding only `Limits`.
-/// `limits_path` is the path of the `limits` map (`limPath`). Shared by
+/// `pf_path` is the path of the `limits` map (`limPath`); `fld_path` is the
+/// requirements root (`fldPath`) where "HugePages require cpu or memory" is
+/// reported (validation.go:7889). Shared by
 /// RuntimeClass `overhead.podFixed` and Pod `spec.overhead`
 /// (`validateOverhead`, validation.go:369).
 pub(crate) fn validate_overhead_limits(
     pod_fixed: &std::collections::HashMap<String, String>,
     pf_path: &Path,
+    fld_path: &Path,
+    opts: &crate::validation::pod_options::PodValidationOptions,
 ) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
 
@@ -171,6 +185,17 @@ pub(crate) fn validate_overhead_limits(
                 if is_extended_resource_name(name) && !q.is_integer() {
                     errs.push(Error::invalid(&kpath, value.clone(), "must be an integer"));
                 }
+                // validateResourceQuantityHugePageValue (validation.go:7844-7848,
+                // :7957-7966) with opts.AllowIndivisibleHugePagesValues.
+                if is_huge_page_resource_name(name) {
+                    if let Some(e) =
+                        crate::validation::pod_resources::validate_resource_quantity_huge_page_value(
+                            name, &q, opts,
+                        )
+                    {
+                        errs.push(Error::invalid(&kpath, q.canonical_string(), e));
+                    }
+                }
             }
             Err(e) => errs.push(Error::invalid(&kpath, value.clone(), e.to_string())),
         }
@@ -185,7 +210,10 @@ pub(crate) fn validate_overhead_limits(
 
     // Upstream: HugePages limits require an accompanying cpu or memory entry.
     if !contains_cpu_or_memory && contains_huge_pages {
-        errs.push(Error::forbidden(pf_path, "HugePages require cpu or memory"));
+        errs.push(Error::forbidden(
+            fld_path,
+            "HugePages require cpu or memory",
+        ));
     }
 
     errs

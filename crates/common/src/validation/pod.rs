@@ -690,6 +690,8 @@ fn validate_pod_spec_for(
         errs.extend(crate::validation::runtimeclass::validate_overhead_limits(
             overhead,
             &fld_path.child("overhead").child("limits"),
+            &fld_path.child("overhead"),
+            opts,
         ));
     }
 

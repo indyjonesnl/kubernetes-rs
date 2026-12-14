@@ -128,9 +128,59 @@ impl RestMapper {
 
     /// Resolve by plural / singular / short-name / Kind (case-insensitive).
     pub fn resolve(&self, reference: &str) -> Option<&ResourceMapping> {
-        self.by_key
-            .get(&reference.to_lowercase())
-            .map(|&i| &self.mappings[i])
+        let lower = reference.to_lowercase();
+        if let Some(&i) = self.by_key.get(&lower) {
+            return Some(&self.mappings[i]);
+        }
+        self.resolve_qualified(&lower)
+    }
+
+    /// Group-qualified references, `resource.group` and
+    /// `resource.version.group`. Ported from apimachinery
+    /// `schema.ParseResourceArg` (runtime/schema/group_version.go:29) and
+    /// `ParseGroupResource` (:87): with two or more dots the arg is read both
+    /// as `resource.version.group` (SplitN 3) and as `resource.group` (split at
+    /// the first dot); the fully qualified reading is tried first.
+    fn resolve_qualified(&self, lower: &str) -> Option<&ResourceMapping> {
+        let names = |m: &ResourceMapping, r: &str| {
+            m.plural.eq_ignore_ascii_case(r)
+                || m.singular.eq_ignore_ascii_case(r)
+                || m.kind.eq_ignore_ascii_case(r)
+                || m.short_names.iter().any(|s| s.eq_ignore_ascii_case(r))
+        };
+        if lower.matches('.').count() >= 2 {
+            let mut s = lower.splitn(3, '.');
+            let (res, ver, grp) = (s.next()?, s.next()?, s.next()?);
+            if let Some(m) = self
+                .mappings
+                .iter()
+                .find(|m| m.group.eq_ignore_ascii_case(grp) && m.version == ver && names(m, res))
+            {
+                return Some(m);
+            }
+        }
+        let (res, grp) = lower.split_once('.')?;
+        self.mappings
+            .iter()
+            .find(|m| m.group.eq_ignore_ascii_case(grp) && names(m, res))
+    }
+
+    /// `RESTMapping(gvk.GroupKind(), gvk.Version)` as used by the resource
+    /// builder (cli-runtime resource/mapper.go:66): resolve by the object's
+    /// `apiVersion` + `kind`, not by Kind alone. Discovery here holds one
+    /// (preferred) version per resource, so the requested version is carried
+    /// onto the returned mapping, as upstream builds the path from it.
+    pub fn resolve_gvk(&self, api_version: &str, kind: &str) -> Option<ResourceMapping> {
+        let (group, version) = api_version.rsplit_once('/').unwrap_or(("", api_version));
+        let mut m = self
+            .mappings
+            .iter()
+            .find(|m| m.group == group && m.kind == kind)?
+            .clone();
+        if !version.is_empty() {
+            m.version = version.to_string();
+        }
+        Some(m)
     }
 
     /// Returns all mappings in preference order (core group first).

@@ -79,6 +79,12 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     config: Option<String>,
 
+    /// Fail to start if swap is enabled (upstream `--fail-swap-on`,
+    /// cmd/kubelet/app/options/options.go; default true via
+    /// SetDefaults_KubeletConfiguration). An explicit `--fail-swap-on` overrides `failSwapOn` in `--config`.
+    #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
+    fail_swap_on: Option<bool>,
+
     /// Root directory for managing kubelet files (volume data, plugin state, etc.)
     #[arg(long, value_name = "DIR")]
     root_dir: Option<String>,
@@ -90,6 +96,14 @@ struct Args {
     /// Directory where volume plugins are installed
     #[arg(long, value_name = "DIR")]
     volume_plugin_dir: Option<String>,
+
+    /// Deprecated and rejected: upstream removed runonce mode
+    /// (options.go:466, validation.go:153-155).
+    /// pflag bool semantics: `--runonce` and `--runonce=false` both parse, and
+    /// only an explicitly set flag overrides the config file
+    /// (server.go kubeletConfigFlagPrecedence, fs.Visit).
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    runonce: Option<bool>,
 
     /// Log level (trace, debug, info, warn, error)
     #[arg(long)]
@@ -199,6 +213,16 @@ struct Args {
     /// `--tls-private-key-file`: key for `--tls-cert-file`.
     #[arg(long)]
     tls_private_key_file: Option<String>,
+
+    /// `--tls-cipher-suites` (options.go:411): comma-separated TLS 1.2 cipher
+    /// suite names for the kubelet server; overrides `tlsCipherSuites`.
+    #[arg(long, value_delimiter = ',')]
+    tls_cipher_suites: Option<Vec<String>>,
+
+    /// `--tls-min-version` (options.go:417): `VersionTLS12` or `VersionTLS13`;
+    /// overrides `tlsMinVersion`.
+    #[arg(long)]
+    tls_min_version: Option<String>,
 
     /// `--client-ca-file` (options.go:389): PEM bundle for x509 client
     /// certificate authentication.
@@ -390,6 +414,11 @@ fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration> {
     }
     kubernetes_rs_common::feature_gates::set_from_map(&from_file)
         .map_err(|e| anyhow::anyhow!("invalid featureGates in {path}: {e}"))?;
+    // options.go: --runonce overrides the file's runOnce before validation.
+    // server.go kubeletConfigFlagPrecedence: only an explicitly set flag wins.
+    if let Some(v) = args.runonce {
+        config.run_once = v;
+    }
     config.validate()?;
     Ok(config)
 }
@@ -422,6 +451,17 @@ async fn main() -> Result<()> {
         info!("Loading kubelet configuration from: {}", config_path);
         Some(load_config_file(&args, config_path)?)
     } else {
+        // options.go registers --runonce into KubeletConfiguration.RunOnce and
+        // ValidateKubeletConfiguration (validation.go:153-155) rejects it, with
+        // or without a config file: run the same validation on the flag-built
+        // default config rather than an early exit.
+        if let Some(v) = args.runonce {
+            KubeletConfiguration {
+                run_once: v,
+                ..Default::default()
+            }
+            .validate()?;
+        }
         None
     };
 
@@ -448,9 +488,25 @@ async fn main() -> Result<()> {
     // runtimeRequestTimeout from the config file (None => upstream default 2m).
     let runtime_request_timeout = config_file.as_ref().and_then(|c| c.runtime_request_timeout);
 
+    // memorySwap.swapBehavior from the config file (empty => NoSwap).
+    let memory_swap_behavior = config_file
+        .as_ref()
+        .map(|c| c.memory_swap.swap_behavior.clone())
+        .unwrap_or_default();
+
     let node_status_max_images = config_file
         .as_ref()
         .map_or(50, |c| c.effective_node_status_max_images());
+
+    // serializeImagePulls / maxParallelImagePulls (puller selection of
+    // NewImageManager, image_manager.go:90-95).
+    let (serialize_image_pulls, max_parallel_image_pulls) =
+        config_file.as_ref().map_or((true, None), |c| {
+            (
+                c.effective_serialize_image_pulls(),
+                c.max_parallel_image_pulls,
+            )
+        });
 
     // ImageGCPolicy (kubelet.go:509-515); unset fields take the v1beta1 defaults.
     let image_gc_policy = {
@@ -470,6 +526,19 @@ async fn main() -> Result<()> {
     let crash_loop_backoff_max = config_file
         .as_ref()
         .and_then(|c| c.effective_max_container_restart_period_gated());
+
+    // `failSwapOn` (NewContainerManager, container_manager_linux.go:210-224).
+    // Default true as upstream (v1beta1/defaults.go SetDefaults_KubeletConfiguration);
+    // deployments on swap hosts pass `--fail-swap-on=false` / `failSwapOn: false`.
+    // A command-line flag overrides the config file, as upstream
+    // (kubeletConfigFlagPrecedence, cmd/kubelet/app/server.go).
+    let fail_swap_on = config::resolve_fail_swap_on(args.fail_swap_on, config_file.as_ref());
+    if fail_swap_on {
+        let swap_on = kubernetes_rs_kubelet::swap_util::is_swap_on()
+            .map_err(|e| anyhow::anyhow!("failed to determine if swap is on: {e}"))?;
+        kubernetes_rs_kubelet::swap_util::check_fail_swap_on(true, swap_on)
+            .map_err(|e| anyhow::anyhow!(e))?;
+    }
 
     // --node-labels (options.go:110,300-301): parse + validate, then thread
     // into the kubelet for the initial node registration.
@@ -728,6 +797,17 @@ async fn main() -> Result<()> {
 
     // Create kubelet before starting the API server so /healthz can read
     // the live sync-loop monitor.
+    // `parseResourceList` (cmd/kubelet/app/server.go:1326) fails startup on an
+    // unreservable resource or an unparseable/negative quantity.
+    for reserved in [
+        config_file
+            .as_ref()
+            .and_then(|c| c.system_reserved.as_ref()),
+        config_file.as_ref().and_then(|c| c.kube_reserved.as_ref()),
+    ] {
+        kubernetes_rs_kubelet::reservation::parse_resource_list(reserved)
+            .map_err(|e| anyhow::anyhow!("invalid node reservation: {e}"))?;
+    }
     let kubelet = Arc::new(
         Kubelet::new_with_eviction(
             runtime_config.node_name.clone(),
@@ -749,6 +829,8 @@ async fn main() -> Result<()> {
             kubernetes_rs_kubelet::kubelet::service_account_token_manager(&Default::default())?,
         )
         .await?
+        .with_image_pull_manager(&config_file.clone().unwrap_or_default())
+        .await?
         .with_hostname(&hostname)
         .with_resolv_conf(&args.resolv_conf)
         .with_pod_manifest_path(args.pod_manifest_path.clone())
@@ -758,9 +840,15 @@ async fn main() -> Result<()> {
         .with_static_pod_url(static_pod_url.as_deref(), &static_pod_url_header)?
         .with_node_status_report_frequency(node_status_report_frequency)
         .with_runtime_request_timeout(runtime_request_timeout)
+        .with_memory_swap_behavior(&memory_swap_behavior)
         .with_crash_loop_backoff_max(crash_loop_backoff_max)
+        .with_image_pulls(serialize_image_pulls, max_parallel_image_pulls)
         .with_image_gc_policy(image_gc_policy)
         .with_container_log_config(container_log_config)
+        .with_node_reserved(
+            config_file.as_ref().and_then(|c| c.system_reserved.clone()),
+            config_file.as_ref().and_then(|c| c.kube_reserved.clone()),
+        )
         .with_volume_stats_agg_period(volume_stats_agg_period)
         .with_node_status_max_images(node_status_max_images)
         .with_shutdown_grace_periods(
@@ -771,6 +859,14 @@ async fn main() -> Result<()> {
             config_file
                 .as_ref()
                 .and_then(|c| c.shutdown_grace_period_by_pod_priority.clone()),
+        )
+        .with_max_pods(
+            config_file
+                .as_ref()
+                .map_or(110, |c| c.effective_max_pods() as i64),
+            config_file
+                .as_ref()
+                .map_or(0, |c| c.effective_pods_per_core() as i64),
         )
         .with_node_labels(node_labels)
         .with_register_with_taints(register_with_taints),
@@ -887,6 +983,24 @@ async fn main() -> Result<()> {
         (!authn_config.client_ca_file.is_empty()).then(|| authn_config.client_ca_file.clone());
     let tls_cert_file = args.tls_cert_file.clone();
     let tls_private_key_file = args.tls_private_key_file.clone();
+    // Flags override the config file (`kubeletFlags` applied over
+    // `KubeletConfiguration`).
+    let tls_cipher_suites = args
+        .tls_cipher_suites
+        .clone()
+        .or_else(|| {
+            config_file
+                .as_ref()
+                .and_then(|c| c.tls_cipher_suites.clone())
+        })
+        .unwrap_or_default();
+    let tls_min_version = args
+        .tls_min_version
+        .clone()
+        .or_else(|| config_file.as_ref().and_then(|c| c.tls_min_version.clone()))
+        .unwrap_or_default();
+    // server.go InitializeTLS: parse (and fail startup) before serving.
+    let tls_policy = serving_tls::tls_policy(&tls_cipher_suites, &tls_min_version)?;
     tokio::spawn(async move {
         let _keep_auth_stop = _auth_stop_tx;
         let app = server::build_server_router(
@@ -925,10 +1039,11 @@ async fn main() -> Result<()> {
             (None, None) => None,
             _ => panic!("--tls-cert-file and --tls-private-key-file must be set together"),
         };
-        let tls = serving_tls::kubelet_serving_tls_with_options(
+        let tls = serving_tls::kubelet_serving_tls_with_policy(
             &tls_node_name,
             client_ca_file.as_deref(),
             tls_files,
+            Some(&tls_policy),
         )
         .expect("build kubelet serving TLS config");
         axum_server::bind_rustls(addr, tls.clone())
@@ -1021,6 +1136,24 @@ mod feature_gates_flag_tests {
 
     /// A `featureGates` entry in the config file changes runtime behaviour,
     /// not just validation: the /logs/ query handler reads the process gate.
+    #[test]
+    #[serial]
+    fn runonce_flag_is_rejected_by_config_validation() {
+        reset_to_defaults();
+        let f =
+            write_cfg("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n");
+        let err = load_config_file(&parse("--runonce"), f.path().to_str().unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), config::RUN_ONCE_DEPRECATED);
+        // Explicit --runonce=false overrides runOnce: true from the file.
+        let f2 = write_cfg(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nrunOnce: true\n",
+        );
+        assert!(load_config_file(&parse("--feature-gates="), f2.path().to_str().unwrap()).is_err());
+        let cfg = load_config_file(&parse("--runonce=false"), f2.path().to_str().unwrap()).unwrap();
+        assert!(!cfg.run_once);
+        reset_to_defaults();
+    }
+
     #[test]
     #[serial]
     fn config_file_gate_reaches_runtime() {

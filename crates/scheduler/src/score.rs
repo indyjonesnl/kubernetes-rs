@@ -139,6 +139,12 @@ pub struct ResourceAllocationScorer {
     /// "used to decide whether to use Requested or NonZeroRequested for cpu
     /// and memory": BalancedAllocation sets it, Fit does not.
     pub use_requested: bool,
+    /// `resourceAllocationScorer.enablePodLevelResources`
+    /// (resource_allocation.go:55, :231): whether `spec.resources` counts.
+    /// `NewBalancedAllocation` sets it (balanced_allocation.go:184); `NewFit`
+    /// does not, so Fit's score ignores pod-level resources (fit.go:63-92,
+    /// :224 sets only `Fit.enablePodLevelResources`, used by Filter).
+    pub enable_pod_level_resources: bool,
 }
 
 impl ResourceAllocationScorer {
@@ -172,6 +178,7 @@ impl ResourceAllocationScorer {
             strategy,
             resources: s.resources.clone(),
             use_requested: false,
+            enable_pod_level_resources: false,
         })
     }
 
@@ -181,6 +188,7 @@ impl ResourceAllocationScorer {
             strategy: Strategy::Balanced,
             resources,
             use_requested: true,
+            enable_pod_level_resources: true,
         }
     }
 
@@ -198,16 +206,60 @@ impl ResourceAllocationScorer {
         Self::balanced(args.resources)
     }
 
-    /// `calculatePodResourceRequestList` (resource_allocation.go:239-246).
+    /// `calculatePodResourceRequestList` (resource_allocation.go:239-246) over
+    /// `calculatePodResourceRequest` (:211-237): one `PodRequests` call with
+    /// `UseStatusResources: enableInPlacePodVerticalScaling` and, unless
+    /// `useRequested`, `NonMissingContainerRequests` = the scheduler's default
+    /// cpu/memory requests. Pod-level resources apply inside `pod_requests_opts`
+    /// when `PodLevelResources` is on (`SkipPodLevelResources: !enable...`).
     pub fn pod_requests(&self, pod: &Pod) -> Vec<i64> {
-        let raw = pod_request_amounts(pod);
-        let (cpu0, mem0) = non_zero_request_amounts(pod);
+        // `SkipPodLevelResources: !r.enablePodLevelResources` (:231).
+        let stripped;
+        let pod = if !self.enable_pod_level_resources
+            && pod.spec.as_ref().is_some_and(|s| s.resources.is_some())
+        {
+            let mut p = pod.clone();
+            if let Some(s) = p.spec.as_mut() {
+                s.resources = None;
+            }
+            stripped = p;
+            &stripped
+        } else {
+            pod
+        };
+        use kubernetes_rs_common::quantity::{Format, Quantity};
+        use kubernetes_rs_common::quota::{pod_requests_opts, ResourceList};
+        let use_status = crate::advanced::use_status_resources();
+        let non_missing = (!self.use_requested).then(|| {
+            let mut l = ResourceList::new();
+            l.insert(
+                "cpu".to_string(),
+                Quantity::from_milli_value(
+                    crate::advanced::DEFAULT_MILLI_CPU_REQUEST,
+                    Format::DecimalSI,
+                ),
+            );
+            l.insert(
+                "memory".to_string(),
+                Quantity::from_value(crate::advanced::DEFAULT_MEMORY_REQUEST, Format::DecimalSI),
+            );
+            l
+        });
+        let requests = pod_requests_opts(pod, non_missing.as_ref(), use_status);
+        let clamp = |v: i128| v.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
         self.resources
             .iter()
-            .map(|r| match r.name.as_str() {
-                "cpu" if !self.use_requested => cpu0,
-                "memory" if !self.use_requested => mem0,
-                n => raw.get(n).copied().unwrap_or(0),
+            .map(|r| {
+                requests
+                    .get(r.name.as_str())
+                    .map(|q| {
+                        if r.name == "cpu" {
+                            clamp(q.milli_value())
+                        } else {
+                            clamp(q.value())
+                        }
+                    })
+                    .unwrap_or(0)
             })
             .collect()
     }
@@ -537,22 +589,46 @@ pub struct PluginScores {
     pub scores: Vec<i64>,
 }
 
-/// The weighted-sum phase of `RunScorePlugins` (framework.go:1352-1378):
-/// every normalised score must be within `[0, 100]`.
-pub fn total_scores(plugins: &[PluginScores], num_nodes: usize) -> Result<Vec<i64>, String> {
-    let mut totals = vec![0i64; num_nodes];
-    for p in plugins {
-        for (i, &s) in p.scores.iter().enumerate() {
+/// The weighted-sum phase of `RunScorePlugins` (framework.go:1350-1378):
+/// `Parallelizer().Until(ctx, len(nodes), ...)` over the nodes, summing each
+/// plugin's `score * weight`; every normalised score must be within
+/// `[0, 100]`. The first invalid score is the error (upstream's `errCh`
+/// keeps one and cancels the rest).
+pub fn total_scores(
+    plugins: &[PluginScores],
+    num_nodes: usize,
+    parallelizer: crate::parallelize::Parallelizer,
+) -> Result<Vec<i64>, String> {
+    let totals: Vec<std::sync::atomic::AtomicI64> = (0..num_nodes)
+        .map(|_| std::sync::atomic::AtomicI64::new(0))
+        .collect();
+    let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    parallelizer.until_cancellable(num_nodes, "Score", &cancelled, |i| {
+        let mut sum = 0i64;
+        for p in plugins {
+            let Some(&s) = p.scores.get(i) else { continue };
             if !(MIN_NODE_SCORE..=MAX_NODE_SCORE).contains(&s) {
-                return Err(format!(
-                    "plugin \"{}\" returns an invalid score {}, it should in the range of [{}, {}] after normalizing",
-                    p.name, s, MIN_NODE_SCORE, MAX_NODE_SCORE
-                ));
+                let mut slot = first_err.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.is_none() {
+                    *slot = Some(format!(
+                        "plugin \"{}\" returns an invalid score {}, it should in the range of [{}, {}] after normalizing",
+                        p.name, s, MIN_NODE_SCORE, MAX_NODE_SCORE
+                    ));
+                }
+                // Release pairs with the Acquire load in `until_cancellable`
+                // (upstream: `errCh.SendErrorWithCancel(err, cancel)`).
+                cancelled.store(true, std::sync::atomic::Ordering::Release);
+                return;
             }
-            totals[i] += s * p.weight;
+            sum += s * p.weight;
         }
+        totals[i].store(sum, std::sync::atomic::Ordering::Relaxed);
+    });
+    if let Some(e) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(e);
     }
-    Ok(totals)
+    Ok(totals.into_iter().map(|t| t.into_inner()).collect())
 }
 
 /// `sortedNodeScores` (schedule_one.go:904-927) over `nodeScoreHeap`

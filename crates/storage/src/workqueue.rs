@@ -9,11 +9,15 @@
 //! - **Fair FIFO**: keys processed in arrival order
 //! - **Shutdown**: graceful drain via `shutdown()`
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 
+use crate::ratelimiter::{
+    BucketRateLimiter, ItemExponentialFailureRateLimiter, MaxOfRateLimiter, RateLimiter,
+};
 use crate::workqueue_metrics::{QueueMetrics, UNFINISHED_WORK_UPDATE_PERIOD};
 use crate::WatchEvent;
 
@@ -48,6 +52,12 @@ pub struct WorkQueueConfig {
     pub base_delay: Duration,
     /// Maximum backoff duration. Default: 5 minutes.
     pub max_delay: Duration,
+    /// kubernetes-rs-only (client-go's queue has none): a key re-dirtied
+    /// within this long of being dequeued is re-queued after the remainder, to
+    /// damp self-write feedback loops. Default
+    /// [`DEFAULT_MIN_REPROCESS_INTERVAL`]; [`Duration::ZERO`] gives
+    /// client-go's `Done` (queue.go:289-305): re-queue immediately.
+    pub min_reprocess_interval: Duration,
 }
 
 impl Default for WorkQueueConfig {
@@ -56,6 +66,7 @@ impl Default for WorkQueueConfig {
             // Match K8s client-go defaults: 5ms base, 1000s max
             base_delay: Duration::from_millis(5),
             max_delay: Duration::from_secs(1000),
+            min_reprocess_interval: DEFAULT_MIN_REPROCESS_INTERVAL,
         }
     }
 }
@@ -66,6 +77,24 @@ pub struct WorkQueue {
     pub inner: Arc<Mutex<WorkQueueInner>>,
     pub notify: Arc<Notify>,
     pub config: Arc<WorkQueueConfig>,
+    /// Signalled by `done()` when `processing` empties; awaited by
+    /// `shut_down_with_drain`.
+    drained: Arc<Notify>,
+    /// `stopCh` of `updateUnfinishedWorkLoop` (queue.go:175-179): signalled by
+    /// `shutdown`/`shut_down_with_drain`, which then wait for the task
+    /// (`wg.Wait()`, queue.go:307-319, :327-342).
+    metrics_stop: Arc<Notify>,
+    /// `true` once the loop has exited (or never ran): every shutdown caller
+    /// waits on it, as every caller runs `wg.Wait()`.
+    metrics_exited: Arc<tokio::sync::watch::Sender<bool>>,
+    /// `FixedItemIntervalRateLimiter` (kubernetes `pkg/controller/podautoscaler/rate_limiters.go:25-51`):
+    /// when set, `requeue_rate_limited` always delays by this interval
+    /// (`When` returns the interval), `num_requeues` reports 1 and `forget`
+    /// is a no-op, instead of the default per-item exponential backoff.
+    pub fixed_interval: Option<Duration>,
+    /// Per-item back-off plus overall bucket, `DefaultTypedControllerRateLimiter`
+    /// (default_rate_limiters.go:44-52) with the config's exponential bounds.
+    limiter: Arc<dyn RateLimiter<String>>,
 }
 
 pub struct WorkQueueInner {
@@ -75,10 +104,14 @@ pub struct WorkQueueInner {
     pub dirty: HashSet<String>,
     /// Keys currently being processed by a worker.
     pub processing: HashSet<String>,
-    /// Number of consecutive failures per key.
-    pub failures: HashMap<String, u32>,
     /// Keys delayed until a deadline (waiting for backoff).
     pub delayed: HashMap<String, Instant>,
+    /// Min-heap over `delayed` deadlines (`waitForPriorityQueue`,
+    /// delaying_queue.go:38-84), so promotion pops only matured entries
+    /// instead of scanning every delayed key on each `get()`. Entries are
+    /// removed lazily: one is live only while `delayed[key]` still holds the
+    /// same deadline (a later `add`/earlier re-insert leaves a stale twin).
+    delayed_heap: BinaryHeap<Reverse<(Instant, String)>>,
     /// When each key was last dequeued for processing.
     /// Used to prevent self-write feedback loops: if a key is re-dirtied
     /// within `min_reprocess_interval` of being dequeued, the re-queue
@@ -86,6 +119,9 @@ pub struct WorkQueueInner {
     pub last_dequeued: HashMap<String, Instant>,
     /// Whether the queue has been shut down.
     pub shutdown: bool,
+    /// `q.drain` (queue.go): set by `ShutDownWithDrain`, cleared by a later
+    /// `ShutDown`, which forces the drain wait to stop.
+    pub drain: bool,
     /// `workqueue_*` metrics; `None` for an unnamed queue (client-go
     /// `newQueueMetrics`: an empty name selects `noMetrics`).
     pub metrics: Option<QueueMetrics>,
@@ -95,7 +131,7 @@ pub struct WorkQueueInner {
 /// when a controller writes back to its own watched resource (e.g. status
 /// updates). Set to 200ms — fast enough for test convergence, long enough
 /// to coalesce self-triggered events (status write -> watch -> re-enqueue).
-const MIN_REPROCESS_INTERVAL: Duration = Duration::from_millis(200);
+pub const DEFAULT_MIN_REPROCESS_INTERVAL: Duration = Duration::from_millis(200);
 
 impl Default for WorkQueue {
     fn default() -> Self {
@@ -125,10 +161,16 @@ impl WorkQueue {
         if q.inner.try_lock().is_ok_and(|i| i.metrics.is_some()) {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let weak = Arc::downgrade(&q.inner);
+                let stop = q.metrics_stop.clone();
+                let exited = q.metrics_exited.clone();
+                exited.send_replace(false);
                 handle.spawn(async move {
                     let mut tick = tokio::time::interval(UNFINISHED_WORK_UPDATE_PERIOD);
                     loop {
-                        tick.tick().await;
+                        tokio::select! {
+                            _ = tick.tick() => {}
+                            _ = stop.notified() => break,
+                        }
                         let Some(inner) = weak.upgrade() else { break };
                         let mut inner = inner.lock().await;
                         if inner.shutdown {
@@ -138,9 +180,21 @@ impl WorkQueue {
                             m.update_unfinished_work();
                         }
                     }
+                    // Also reached when the queue was dropped (`weak` dead).
+                    exited.send_replace(true);
                 });
             }
         }
+        q
+    }
+
+    /// A named queue whose rate limiter is the upstream HPA one:
+    /// `workqueue.NewTypedRateLimitingQueueWithConfig(NewDefaultHPARateLimiter(interval), ...)`
+    /// (`horizontal.go:156-161`), a `FixedItemIntervalRateLimiter`
+    /// (`rate_limiters.go:53-57`). A zero interval requeues immediately.
+    pub fn named_with_fixed_interval(name: &str, interval: Duration) -> Self {
+        let mut q = Self::named(name);
+        q.fixed_interval = Some(interval);
         q
     }
 
@@ -155,14 +209,26 @@ impl WorkQueue {
                 queue: VecDeque::new(),
                 dirty: HashSet::new(),
                 processing: HashSet::new(),
-                failures: HashMap::new(),
                 delayed: HashMap::new(),
+                delayed_heap: BinaryHeap::new(),
                 last_dequeued: HashMap::new(),
                 shutdown: false,
+                drain: false,
                 metrics,
             })),
             notify: Arc::new(Notify::new()),
+            limiter: Arc::new(MaxOfRateLimiter::new(vec![
+                Box::new(ItemExponentialFailureRateLimiter::<String>::new(
+                    config.base_delay,
+                    config.max_delay,
+                )),
+                Box::new(BucketRateLimiter::new(10.0, 100)),
+            ])),
             config: Arc::new(config),
+            drained: Arc::new(Notify::new()),
+            metrics_stop: Arc::new(Notify::new()),
+            metrics_exited: Arc::new(tokio::sync::watch::channel(true).0),
+            fixed_interval: None,
         }
     }
 
@@ -219,9 +285,25 @@ impl WorkQueue {
         let deadline = Instant::now() + delay;
         // delaying_queue.go `insert`: "if the entry already exists, update
         // the time only if it would cause the item to be queued sooner".
-        let entry = inner.delayed.entry(key).or_insert(deadline);
-        if deadline < *entry {
-            *entry = deadline;
+        // A heap entry is pushed only for a new key or an earlier deadline;
+        // otherwise nothing changes (upstream returns without touching the
+        // heap), so repeated AddAfter calls cannot grow `delayed_heap`.
+        let push = match inner.delayed.entry(key.clone()) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(deadline);
+                true
+            }
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                if deadline < *e.get() {
+                    e.insert(deadline);
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if push {
+            inner.delayed_heap.push(Reverse((deadline, key)));
         }
         drop(inner);
         // Wake up get() so it can recalculate its sleep deadline
@@ -262,21 +344,35 @@ impl WorkQueue {
     /// both properties, since a pool over this queue depends on them.
     pub async fn get(&self) -> Option<String> {
         loop {
-            {
+            // Register for wake-ups BEFORE taking the lock and keep the
+            // registration across the unlock: `shutdown()` uses
+            // `notify_waiters()`, which stores no permit, so a `Notified`
+            // created after the lock was released could miss it and park the
+            // worker forever. client-go gets this for free because
+            // `cond.Wait` releases the same mutex `ShutDown` holds
+            // (queue.go Get :265-285, ShutDown :307).
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let next_deadline = {
                 let mut inner = self.inner.lock().await;
                 if inner.shutdown && inner.queue.is_empty() {
                     return None;
                 }
 
-                // Promote delayed items that are now ready
+                // Promote delayed items that are now ready (`waitingLoop`,
+                // delaying_queue.go:276-307: pop the heap while the head is due).
                 let now = Instant::now();
-                let ready: Vec<String> = inner
-                    .delayed
-                    .iter()
-                    .filter(|(_, &deadline)| now >= deadline)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for key in ready {
+                while let Some(Reverse((deadline, _))) = inner.delayed_heap.peek() {
+                    if *deadline > now {
+                        break;
+                    }
+                    let Reverse((deadline, key)) = inner.delayed_heap.pop().expect("peeked");
+                    // Stale twin: the key was promoted, re-added or moved earlier.
+                    if inner.delayed.get(&key) != Some(&deadline) {
+                        continue;
+                    }
                     inner.delayed.remove(&key);
                     // `waitingLoop` hands the matured entry to `Add`
                     // (delaying_queue.go:305): a key being processed is only
@@ -301,30 +397,35 @@ impl WorkQueue {
                     }
                     return Some(key);
                 }
-            }
-
-            // Nothing ready — wait for notification or next delayed deadline
-            let next_deadline = {
-                let inner = self.inner.lock().await;
                 if inner.shutdown {
                     return None;
                 }
-                inner.delayed.values().copied().min()
+                // Skip stale heap heads so the sleep targets a live deadline.
+                loop {
+                    let Some(Reverse((deadline, key))) = inner.delayed_heap.peek() else {
+                        break None;
+                    };
+                    if inner.delayed.get(key) == Some(deadline) {
+                        break Some(*deadline);
+                    }
+                    inner.delayed_heap.pop();
+                }
             };
 
+            // Nothing ready — wait for notification or next delayed deadline
             match next_deadline {
                 Some(deadline) => {
                     let now = Instant::now();
                     if deadline > now {
                         tokio::select! {
-                            _ = self.notify.notified() => {}
+                            _ = &mut notified => {}
                             _ = tokio::time::sleep(deadline - now) => {}
                         }
                     }
                     // Loop back to check/promote
                 }
                 None => {
-                    self.notify.notified().await;
+                    notified.await;
                 }
             }
         }
@@ -342,6 +443,7 @@ impl WorkQueue {
             m.done(key);
         }
         inner.processing.remove(key);
+        let processing_empty = inner.processing.is_empty();
         // The dequeue time is only needed for the re-queue decision below;
         // take it out so the map does not keep one entry per key ever
         // processed (client-go `Done`, queue.go:289-305, keeps no such
@@ -352,19 +454,36 @@ impl WorkQueue {
             // Check if this key was dequeued recently — if so, delay to
             // prevent self-write feedback loops (controller writes status,
             // which triggers watch event, which re-enqueues same key).
+            //
+            // client-go's `Done` has no such cooldown (queue.go:289-305): it
+            // re-pushes a dirty key at once. The HPA queue's fixed-interval
+            // limiter (`When` = the sync period, zero meaning "now") must not
+            // gain an extra 200ms when a matured requeue lands while its key is
+            // still being processed, so the cooldown is skipped for it.
             let now = Instant::now();
-            if let Some(dequeued_at) = last_dequeued {
+            if let Some(dequeued_at) = last_dequeued.filter(|_| self.fixed_interval.is_none()) {
                 let elapsed = now - dequeued_at;
-                if elapsed < MIN_REPROCESS_INTERVAL {
+                // The cooldown is ours, not client-go's (`Done` re-queues a dirty
+                // key at once, queue.go:289-299). Once the queue is shutting down a
+                // cooled-down key would never be handed out again (`get()` stops at
+                // an empty queue and nothing promotes `delayed`), so a re-added
+                // key would be lost and a drain could not tell: re-queue at once.
+                if elapsed < self.config.min_reprocess_interval && !inner.shutdown {
                     // Too soon — delay the re-queue
-                    let remaining = MIN_REPROCESS_INTERVAL - elapsed;
+                    let remaining = self.config.min_reprocess_interval - elapsed;
                     if let Some(m) = inner.metrics.as_mut() {
                         m.defer();
                     }
                     inner.dirty.remove(key);
                     inner.delayed.insert(key.to_string(), now + remaining);
+                    inner
+                        .delayed_heap
+                        .push(Reverse((now + remaining, key.to_string())));
                     drop(inner);
                     self.notify.notify_one();
+                    if processing_empty {
+                        self.drained.notify_waiters();
+                    }
                     return;
                 }
             }
@@ -372,42 +491,110 @@ impl WorkQueue {
             inner.queue.push_back(key.to_string());
             drop(inner);
             self.notify.notify_one();
+            // `ShutDownWithDrain` returns once `processing` is empty
+            // (queue.go:339-341) even though this key is queued again; it
+            // does not wait for the queue.
+            if processing_empty {
+                self.drained.notify_waiters();
+            }
+        } else if processing_empty {
+            // `ShutDownWithDrain` waits on `cond.Wait` until processing is
+            // empty (queue.go:327-342); `Done` signals it (:299-300).
+            drop(inner);
+            self.drained.notify_waiters();
         }
     }
 
-    /// Re-queue a key with exponential backoff. Called when reconciliation
-    /// fails. Increments the failure counter and delays the re-queue.
+    /// `AddRateLimited`: re-queue a key after `limiter.When(key)`, the max of
+    /// its exponential back-off and the overall bucket. Called when
+    /// reconciliation fails.
     pub async fn requeue_rate_limited(&self, key: String) {
-        let delay = {
-            let mut inner = self.inner.lock().await;
-            let failures = inner.failures.entry(key.clone()).or_insert(0);
-            *failures += 1;
-            backoff_duration(*failures, self.config.base_delay, self.config.max_delay)
-        };
+        // `AddRateLimited` is `AddAfter(item, limiter.When(item))`; the fixed
+        // limiter's `When` is its interval and it keeps no per-item state.
+        if let Some(interval) = self.fixed_interval {
+            self.add_after(key, interval).await;
+            return;
+        }
+        let delay = self.limiter.when(&key);
         self.add_after(key, delay).await;
     }
 
     /// `NumRequeues`: how many times the key has been rate-limit requeued
     /// since the last `forget`.
     pub async fn num_requeues(&self, key: &str) -> u32 {
-        let inner = self.inner.lock().await;
-        inner.failures.get(key).copied().unwrap_or(0)
+        // `FixedItemIntervalRateLimiter.NumRequeues` is always 1.
+        if self.fixed_interval.is_some() {
+            return 1;
+        }
+        self.limiter.num_requeues(&key.to_string()) as u32
     }
 
-    /// Clear the failure counter for a key. Called after successful
+    /// `Forget`: clear the failure counter for a key. Called after successful
     /// reconciliation.
     pub async fn forget(&self, key: &str) {
-        let mut inner = self.inner.lock().await;
-        inner.failures.remove(key);
+        // `FixedItemIntervalRateLimiter.Forget` does nothing.
+        if self.fixed_interval.is_some() {
+            return;
+        }
+        self.limiter.forget(&key.to_string());
     }
 
     /// Signal shutdown. After this, `get()` returns `None` once the
     /// queue is drained.
     pub async fn shutdown(&self) {
         let mut inner = self.inner.lock().await;
+        // `ShutDown` (queue.go:307-319): `q.drain = false`, which also
+        // releases any `ShutDownWithDrain` still waiting.
+        inner.drain = false;
         inner.shutdown = true;
         drop(inner);
         self.notify.notify_waiters();
+        self.drained.notify_waiters();
+        self.stop_metrics_task();
+        self.wait_metrics_task().await;
+    }
+
+    /// Ask the unfinished-work loop to stop (`close(q.stopCh)`).
+    fn stop_metrics_task(&self) {
+        self.metrics_stop.notify_one();
+    }
+
+    /// `defer q.wg.Wait()`: every shutdown caller waits for the loop to exit.
+    async fn wait_metrics_task(&self) {
+        let mut rx = self.metrics_exited.subscribe();
+        let _ = rx.wait_for(|exited| *exited).await;
+    }
+
+    /// `ShuttingDown` (queue.go:344).
+    pub async fn shutting_down(&self) -> bool {
+        self.inner.lock().await.shutdown
+    }
+
+    /// `ShutDownWithDrain` (queue.go:327-342): shut down, then block until
+    /// every key a worker is processing has been `done()`, or until a later
+    /// `shutdown()` clears the drain flag (`for q.processing.Len() != 0 &&
+    /// q.drain`).
+    pub async fn shut_down_with_drain(&self) {
+        {
+            let mut inner = self.inner.lock().await;
+            inner.drain = true;
+            inner.shutdown = true;
+        }
+        self.notify.notify_waiters();
+        self.stop_metrics_task();
+        loop {
+            let drained = self.drained.notified();
+            tokio::pin!(drained);
+            drained.as_mut().enable();
+            {
+                let inner = self.inner.lock().await;
+                if inner.processing.is_empty() || !inner.drain {
+                    break;
+                }
+            }
+            drained.await;
+        }
+        self.wait_metrics_task().await;
     }
 
     /// Returns the number of keys currently waiting in the queue.
@@ -432,4 +619,24 @@ pub fn backoff_duration(failures: u32, base: Duration, max: Duration) -> Duratio
     let delay_ms = (base.as_millis() as u64).saturating_mul(multiplier);
     let delay = Duration::from_millis(delay_ms.min(max.as_millis() as u64));
     delay.min(max)
+}
+
+#[cfg(test)]
+mod delay_heap_tests {
+    use super::*;
+
+    /// delaying_queue.go `insert`: an existing key with an earlier-or-equal
+    /// deadline leaves the heap untouched; an earlier deadline adds one entry.
+    #[tokio::test]
+    async fn repeated_add_after_does_not_grow_heap() {
+        let q = WorkQueue::new();
+        for _ in 0..50 {
+            q.add_after("k".to_string(), Duration::from_secs(60)).await;
+        }
+        assert_eq!(q.inner.lock().await.delayed_heap.len(), 1);
+        q.add_after("k".to_string(), Duration::from_secs(30)).await;
+        assert_eq!(q.inner.lock().await.delayed_heap.len(), 2);
+        q.add_after("k".to_string(), Duration::from_secs(90)).await;
+        assert_eq!(q.inner.lock().await.delayed_heap.len(), 2);
+    }
 }

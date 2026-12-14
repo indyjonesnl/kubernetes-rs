@@ -78,7 +78,8 @@ mod tests {
         let s = st(Error::generic_server_response(
             418, "", "", "", "", "", 0, false,
         ));
-        assert_eq!(s.reason.as_deref(), Some("Unknown"));
+        // StatusReasonUnknown is "" (meta/v1 types.go:845): no reason on the wire.
+        assert_eq!(s.reason.as_deref(), None);
         assert_eq!(
             s.message.as_deref(),
             Some(

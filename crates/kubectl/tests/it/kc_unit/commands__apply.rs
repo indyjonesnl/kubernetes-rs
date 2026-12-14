@@ -94,7 +94,7 @@ mod tests {
     fn test_build_query_string_field_manager_with_force() {
         let options = ApplyOptions {
             server_side: true,
-            force: true,
+            force_conflicts: true,
             field_manager: "my-manager".to_string(),
             ..Default::default()
         };
@@ -344,7 +344,7 @@ mod tests {
     fn test_build_query_string_combined() {
         let options = ApplyOptions {
             server_side: true,
-            force: true,
+            force_conflicts: true,
             field_manager: "test-mgr".to_string(),
             dry_run: Some("server".to_string()),
             validate: Some("strict".to_string()),
@@ -681,6 +681,7 @@ mod tests {
             dry_run: Some("server".to_string()),
             server_side: true,
             force: true,
+            force_conflicts: false,
             recursive: true,
             field_manager: "custom-manager".to_string(),
             output: Some("json".to_string()),
@@ -919,5 +920,225 @@ mod tests {
                 .is_none(),
             "annotation must not self-reference"
         );
+    }
+
+    #[test]
+    fn plan_set_last_applied_follows_upstream() {
+        use serde_json::json;
+        let file = json!({"kind": "ConfigMap", "metadata": {"name": "c"}, "data": {"a": "1"}});
+        let ann = serde_json::to_string(&file).unwrap();
+        let live_with =
+            json!({"metadata": {"name": "c", "annotations": {LAST_APPLIED_ANNOTATION: ann}}});
+        let live_without = json!({"metadata": {"name": "c"}});
+        // same config: no change
+        assert_eq!(
+            plan_set_last_applied(&live_with, &file, false, "c").unwrap(),
+            SetLastAppliedPlan::NoChange
+        );
+        // missing annotation without --create-annotation
+        assert_eq!(
+            plan_set_last_applied(&live_without, &file, false, "c").unwrap_err().to_string(),
+            "no last-applied-configuration annotation found on resource: c, to create the annotation, run the command with --create-annotation"
+        );
+        // missing annotation with --create-annotation: patch
+        let SetLastAppliedPlan::Patch(p) =
+            plan_set_last_applied(&live_without, &file, true, "c").unwrap()
+        else {
+            panic!("expected patch")
+        };
+        assert_eq!(p["metadata"]["annotations"][LAST_APPLIED_ANNOTATION], ann);
+        // changed config: patch
+        let changed = json!({"kind": "ConfigMap", "metadata": {"name": "c"}, "data": {"a": "2"}});
+        assert!(matches!(
+            plan_set_last_applied(&live_with, &changed, false, "c").unwrap(),
+            SetLastAppliedPlan::Patch(_)
+        ));
+    }
+
+    #[test]
+    fn strip_comments_compares_yaml_annotation_with_json() {
+        // StripComments (helpers.go:849): YAML with comments == its JSON.
+        assert_eq!(
+            strip_comments("# c\nb: 2\na: 1 # trailing\n"),
+            strip_comments("{\"a\":1,\"b\":2}")
+        );
+        // ManualStrip fallback drops full-line comments on unparsable input.
+        assert_eq!(strip_comments("# x\n: : [\n"), ": : [\n");
+    }
+
+    #[test]
+    fn plan_no_change_when_annotation_is_commented_yaml() {
+        use serde_json::json;
+        let file = json!({"kind": "ConfigMap", "metadata": {"name": "c"}});
+        let live = json!({"metadata": {"annotations": {LAST_APPLIED_ANNOTATION:
+            "# comment\nkind: ConfigMap\nmetadata:\n  name: c\n"}}});
+        assert_eq!(
+            plan_set_last_applied(&live, &file, false, "c").unwrap(),
+            SetLastAppliedPlan::NoChange
+        );
+    }
+
+    #[test]
+    fn get_apply_patch_is_merge_patch_of_unstripped_json() {
+        use serde_json::json;
+        // GetApplyPatch does not strip an existing annotation from the file.
+        let file = json!({"kind": "Pod", "metadata": {"name": "p", "annotations": {"a": "b"}}});
+        let (patch, diff) = get_apply_patch(&file).unwrap();
+        assert_eq!(diff, serde_json::to_string(&file).unwrap());
+        assert_eq!(
+            patch,
+            json!({"metadata": {"annotations": {LAST_APPLIED_ANNOTATION: diff}}})
+        );
+    }
+
+    #[test]
+    fn namespace_defaulted_and_enforced() {
+        use serde_json::json;
+        let mut o = json!({"kind": "Pod", "metadata": {"name": "p"}});
+        assert_eq!(
+            default_and_require_namespace(&mut o, true, "ns1", true).unwrap(),
+            Some("ns1".to_string())
+        );
+        assert_eq!(o["metadata"]["namespace"], "ns1");
+        let mut o = json!({"kind": "Pod", "metadata": {"name": "p", "namespace": "other"}});
+        let err = default_and_require_namespace(&mut o, true, "ns1", true).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the namespace from the provided object \"other\" does not match the namespace \"ns1\". You must pass '--namespace=other' to perform this operation."
+        );
+        // not enforced: the manifest namespace wins
+        assert_eq!(
+            default_and_require_namespace(&mut o, true, "ns1", false).unwrap(),
+            Some("other".to_string())
+        );
+        // cluster-scoped: untouched
+        let mut o = json!({"kind": "Node", "metadata": {"name": "n"}});
+        assert_eq!(
+            default_and_require_namespace(&mut o, false, "ns1", true).unwrap(),
+            None
+        );
+        assert!(o["metadata"].get("namespace").is_none());
+    }
+
+    #[test]
+    fn flatten_expands_lists() {
+        use serde_json::json;
+        let out = flatten_lists(vec![
+            json!({"kind": "List", "items": [{"kind": "Pod"}, {"kind": "Service"}]}),
+            json!({"kind": "Node"}),
+        ]);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[1]["kind"], "Service");
+    }
+
+    #[test]
+    fn merge_patch_deletes_and_nests() {
+        use serde_json::json;
+        assert_eq!(
+            create_merge_patch(
+                &json!({"a": 1, "b": {"c": 1}}),
+                &json!({"b": {"c": 2}, "d": 3})
+            ),
+            json!({"a": null, "b": {"c": 2}, "d": 3})
+        );
+    }
+}
+
+/// `ApplyOptions.Validate` (apply.go:391-424).
+mod apply_validate {
+    use kubernetes_rs_kubectl::commands::apply::{validate_options, ApplyOptions};
+
+    #[test]
+    fn force_conflicts_requires_server_side() {
+        let o = ApplyOptions {
+            force_conflicts: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_options(&o).unwrap_err(),
+            "--force-conflicts only works with --server-side"
+        );
+    }
+
+    #[test]
+    fn force_conflicts_with_server_side_is_fine() {
+        let o = ApplyOptions {
+            force_conflicts: true,
+            server_side: true,
+            ..Default::default()
+        };
+        assert!(validate_options(&o).is_ok());
+    }
+
+    #[test]
+    fn force_is_rejected_with_server_side_and_server_dry_run() {
+        let ss = ApplyOptions {
+            force: true,
+            server_side: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_options(&ss).unwrap_err(),
+            "--force cannot be used with --server-side"
+        );
+        let dr = ApplyOptions {
+            force: true,
+            dry_run: Some("server".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_options(&dr).unwrap_err(),
+            "--dry-run=server cannot be used with --force"
+        );
+    }
+
+    #[test]
+    fn client_dry_run_is_rejected_with_server_side() {
+        for v in ["client", "true"] {
+            let o = ApplyOptions {
+                server_side: true,
+                dry_run: Some(v.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                validate_options(&o).unwrap_err(),
+                "--dry-run=client doesn't work with --server-side (did you mean --dry-run=server instead?)"
+            );
+        }
+        let ok = ApplyOptions {
+            server_side: true,
+            dry_run: Some("server".into()),
+            ..Default::default()
+        };
+        assert!(validate_options(&ok).is_ok());
+    }
+
+    #[test]
+    fn resolve_gvk_distinguishes_groups_sharing_a_kind() {
+        use kubernetes_rs_kubectl::discovery::{ResourceMapping, RestMapper};
+        let m = |group: &str, version: &str, plural: &str| ResourceMapping {
+            group: group.into(),
+            version: version.into(),
+            kind: "Event".into(),
+            plural: plural.into(),
+            singular: "event".into(),
+            namespaced: true,
+            verbs: vec![],
+            short_names: vec![],
+        };
+        let mapper = RestMapper::new(vec![
+            m("", "v1", "events"),
+            m("events.k8s.io", "v1", "events"),
+        ]);
+        // Kind-only lookup picks the core group; GVK lookup must not.
+        assert_eq!(mapper.resolve("Event").unwrap().group, "");
+        let g = mapper.resolve_gvk("events.k8s.io/v1", "Event").unwrap();
+        assert_eq!(
+            (g.group.as_str(), g.version.as_str()),
+            ("events.k8s.io", "v1")
+        );
+        let c = mapper.resolve_gvk("v1", "Event").unwrap();
+        assert_eq!(c.group, "");
+        assert!(mapper.resolve_gvk("other.io/v1", "Event").is_none());
     }
 }

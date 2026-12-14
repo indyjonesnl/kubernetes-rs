@@ -60,6 +60,7 @@ fn node_with_taints(name: &str, labels: &[(&str, &str)], taints: Vec<Taint>) -> 
         provider_id: None,
         taints: Some(taints),
         unschedulable: None,
+        ..Default::default()
     });
     n
 }
@@ -1237,6 +1238,7 @@ fn node_affinity_and_taint_both_must_pass() {
             provider_id: None,
             taints: Some(vec![taint("dedicated", Some("gpu"), "NoSchedule")]),
             unschedulable: None,
+            ..Default::default()
         });
         n
     };

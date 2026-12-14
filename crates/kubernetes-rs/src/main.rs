@@ -139,6 +139,16 @@ struct Args {
     #[arg(long = "token-cleaner-controller", default_value_t = false)]
     token_cleaner_controller: bool,
 
+    /// Run the SELinux warning controller (`selinux-warning-controller`): a
+    /// warning event and metric when two pods share a volume with conflicting
+    /// SELinux labels. Upstream registers it `isDisabledByDefault: true`
+    /// (cmd/kube-controller-manager/app/core.go:1107-1120) and requires the
+    /// `SELinuxChangePolicy` feature gate (`feature_gates_enabled()`,
+    /// controllers/selinux_warning/mod.rs), so it is opt-in here too; same
+    /// flag as the standalone controller-manager.
+    #[arg(long = "selinux-warning-controller", default_value_t = false)]
+    selinux_warning_controller: bool,
+
     /// Node name for the embedded kubelet
     #[arg(long, default_value = "node-1")]
     node_name: String,
@@ -298,10 +308,6 @@ struct Args {
     /// address. Default binds all interfaces inside the container.
     #[arg(long, default_value = "0.0.0.0:53")]
     dns_bind: String,
-
-    /// Path to the console SPA build directory (enables web console at /console/)
-    #[arg(long)]
-    console_dir: Option<String>,
 
     /// Kubernetes service host override for pods (e.g. "api-server" in containerized deployments).
     /// Falls back to KUBERNETES_SERVICE_HOST_OVERRIDE env var if not set.
@@ -564,7 +570,6 @@ async fn async_main() -> Result<()> {
         tls_self_signed: args.tls,
         tls_san: args.tls_san.clone(),
         skip_auth: args.skip_auth,
-        console_dir: args.console_dir.map(std::path::PathBuf::from),
         client_ca_file: args.client_ca_file.clone(),
         service_cluster_ip_range: args.service_cluster_ip_range.clone(),
         enable_aggregator_routing: args.enable_aggregator_routing,
@@ -653,6 +658,8 @@ async fn async_main() -> Result<()> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let cm_config = kubernetes_rs_controller_manager::ControllerManagerConfig {
+        csr_sar_reviewer: None,
+        csr_signing: Default::default(),
         sync_interval: args.sync_interval,
         // `newPersistentVolumeBinderController` (core.go:322-325): a bad
         // recycler template aborts startup.
@@ -665,7 +672,7 @@ async fn async_main() -> Result<()> {
         csi_attachers,
         attach_detach_controller: args.attach_detach_controller,
         bootstrap_signer_controller: args.bootstrap_signer_controller,
-        selinux_warning_controller: false,
+        selinux_warning_controller: args.selinux_warning_controller,
         terminated_pod_gc_threshold:
             kubernetes_rs_controller_manager::controllers::podgc::DEFAULT_TERMINATED_POD_GC_THRESHOLD,
         token_cleaner_controller: args.token_cleaner_controller,
@@ -1082,5 +1089,27 @@ mod worker_threads_tests {
     fn env_override_is_left_to_tokio() {
         assert_eq!(default_worker_threads(Some("64".into()), 4), None);
         assert_eq!(default_worker_threads(Some("".into()), 4), None);
+    }
+}
+
+#[cfg(test)]
+mod selinux_warning_controller_flag_tests {
+    use super::*;
+
+    /// The flag defaults to off, matching upstream's
+    /// `isDisabledByDefault: true` (cmd/kube-controller-manager/app/core.go:1107).
+    #[test]
+    fn defaults_to_false() {
+        let a = Args::try_parse_from(["kubernetes-rs"]).unwrap();
+        assert!(!a.selinux_warning_controller);
+    }
+
+    /// The flag opts the embedded controller in — same spelling and default
+    /// as the standalone controller-manager binary. `cm_config` is built from
+    /// these args (`selinux_warning_controller: args.selinux_warning_controller`).
+    #[test]
+    fn flag_opts_in() {
+        let a = Args::try_parse_from(["kubernetes-rs", "--selinux-warning-controller"]).unwrap();
+        assert!(a.selinux_warning_controller);
     }
 }

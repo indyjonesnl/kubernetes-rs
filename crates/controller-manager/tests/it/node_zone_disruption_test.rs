@@ -71,6 +71,7 @@ fn zoned_node(name: &str, zone: &str, ready_fresh: bool) -> Node {
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         }),
     }
 }

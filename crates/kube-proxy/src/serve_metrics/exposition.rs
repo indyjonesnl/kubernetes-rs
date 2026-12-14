@@ -84,12 +84,16 @@ fn metrics() -> &'static Metrics {
             &["code"],
         )
         .expect("static proxy live counter");
-        prometheus::default_registry()
-            .register(Box::new(healthz.clone()))
-            .expect("proxy health metrics registered once");
-        prometheus::default_registry()
-            .register(Box::new(livez.clone()))
-            .expect("proxy live metrics registered once");
+        kubernetes_rs_common::observability::register_tracked(
+            prometheus::default_registry(),
+            &healthz,
+        )
+        .expect("proxy health metrics registered once");
+        kubernetes_rs_common::observability::register_tracked(
+            prometheus::default_registry(),
+            &livez,
+        )
+        .expect("proxy live metrics registered once");
         // legacyregistry/registry.go:63-65 registers scrape instrumentation
         // with Prometheus.DefaultRegisterer, a distinct registry from the
         // legacy gatherer. These counters are not returned by /metrics.
@@ -320,52 +324,60 @@ pub fn kube_proxy_metrics() -> &'static KubeProxyMetrics {
 /// metrics.go:309-358 `RegisterMetrics(mode)`: register the collectors for
 /// `mode` in the legacy registry, once per process. The healthz/livez
 /// counters (also registered there) are registered by [`metrics`].
+/// `Gauge.SetToCurrentTime`: seconds since the Unix epoch.
+pub fn set_to_current_time(gauge: &prometheus::Gauge) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or_default();
+    gauge.set(now);
+}
+
 pub fn register_metrics(mode: &str) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let m = kube_proxy_metrics();
         let reg = prometheus::default_registry();
-        let add = |c: Box<dyn prometheus::core::Collector>| {
-            reg.register(c).expect("kube-proxy metrics registered once");
-        };
+        macro_rules! add {
+            ($c:expr) => {
+                kubernetes_rs_common::observability::register_tracked(reg, $c)
+                    .expect("kube-proxy metrics registered once")
+            };
+        }
         // Core kube-proxy metrics for all backends (:314-325).
-        add(Box::new(m.sync_proxy_rules_latency.clone()));
-        add(Box::new(m.sync_proxy_rules_last_queued_timestamp.clone()));
-        add(Box::new(m.sync_proxy_rules_last_timestamp.clone()));
-        add(Box::new(m.endpoint_changes_pending.clone()));
-        add(Box::new(m.endpoint_changes_total.clone()));
-        add(Box::new(m.service_changes_pending.clone()));
-        add(Box::new(m.service_changes_total.clone()));
-        add(Box::new(m.network_programming_latency.clone()));
-        add(Box::new(
-            m.sync_proxy_rules_no_local_endpoints_total.clone(),
-        ));
-        let conntrack = |add: &dyn Fn(Box<dyn prometheus::core::Collector>)| {
-            add(Box::new(m.reconcile_conntrack_flows_latency.clone()));
-            add(Box::new(
-                m.reconcile_conntrack_flows_deleted_entries_total.clone(),
-            ));
+        add!(&m.sync_proxy_rules_latency);
+        add!(&m.sync_proxy_rules_last_queued_timestamp);
+        add!(&m.sync_proxy_rules_last_timestamp);
+        add!(&m.endpoint_changes_pending);
+        add!(&m.endpoint_changes_total);
+        add!(&m.service_changes_pending);
+        add!(&m.service_changes_total);
+        add!(&m.network_programming_latency);
+        add!(&m.sync_proxy_rules_no_local_endpoints_total);
+        let conntrack = || {
+            add!(&m.reconcile_conntrack_flows_latency);
+            add!(&m.reconcile_conntrack_flows_deleted_entries_total);
         };
         match mode {
             "iptables" => {
-                add(Box::new(m.sync_full_proxy_rules_latency.clone()));
-                add(Box::new(m.sync_partial_proxy_rules_latency.clone()));
-                add(Box::new(m.iptables_restore_failures_total.clone()));
-                add(Box::new(m.iptables_partial_restore_failures_total.clone()));
-                add(Box::new(m.iptables_rules_total.clone()));
-                add(Box::new(m.iptables_rules_last_sync.clone()));
-                conntrack(&add);
+                add!(&m.sync_full_proxy_rules_latency);
+                add!(&m.sync_partial_proxy_rules_latency);
+                add!(&m.iptables_restore_failures_total);
+                add!(&m.iptables_partial_restore_failures_total);
+                add!(&m.iptables_rules_total);
+                add!(&m.iptables_rules_last_sync);
+                conntrack();
             }
             "ipvs" => {
-                add(Box::new(m.iptables_restore_failures_total.clone()));
-                conntrack(&add);
+                add!(&m.iptables_restore_failures_total);
+                conntrack();
             }
             "nftables" => {
-                add(Box::new(m.sync_full_proxy_rules_latency.clone()));
-                add(Box::new(m.sync_partial_proxy_rules_latency.clone()));
-                add(Box::new(m.nftables_sync_failures_total.clone()));
-                add(Box::new(m.nftables_cleanup_failures_total.clone()));
-                conntrack(&add);
+                add!(&m.sync_full_proxy_rules_latency);
+                add!(&m.sync_partial_proxy_rules_latency);
+                add!(&m.nftables_sync_failures_total);
+                add!(&m.nftables_cleanup_failures_total);
+                conntrack();
             }
             // kernelspace: no winkernel-specific metrics.
             _ => {}

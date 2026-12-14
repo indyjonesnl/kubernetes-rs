@@ -123,6 +123,33 @@ mod tests {
         assert!(!c.effective_fail_swap_on());
     }
 
+    #[test]
+    fn resolve_fail_swap_on_default_flag_and_file_precedence() {
+        use kubernetes_rs_kubelet::config::resolve_fail_swap_on;
+        // Upstream default is true with neither flag nor config.
+        assert!(resolve_fail_swap_on(None, None));
+        assert!(resolve_fail_swap_on(
+            None,
+            Some(&KubeletConfiguration::default())
+        ));
+        // --fail-swap-on=false disables it.
+        assert!(!resolve_fail_swap_on(Some(false), None));
+        // The flag wins over the config file (kubeletConfigFlagPrecedence).
+        let off = KubeletConfiguration {
+            fail_swap_on: Some(false),
+            ..Default::default()
+        };
+        let on = KubeletConfiguration {
+            fail_swap_on: Some(true),
+            ..Default::default()
+        };
+        assert!(resolve_fail_swap_on(Some(true), Some(&off)));
+        assert!(!resolve_fail_swap_on(Some(false), Some(&on)));
+        // No flag: the file value applies.
+        assert!(!resolve_fail_swap_on(None, Some(&off)));
+        assert!(resolve_fail_swap_on(None, Some(&on)));
+    }
+
     // ---- validation ----
 
     #[test]
@@ -153,6 +180,23 @@ mod tests {
         };
         let err = c.validate().unwrap_err().to_string();
         assert!(err.contains("must be a positive number"), "err: {err}");
+    }
+
+    // validation.go:153-155 (RunOnce is deprecated; runonce.go was removed).
+    #[test]
+    fn validate_rejects_run_once() {
+        let c = KubeletConfiguration {
+            run_once: true,
+            ..Default::default()
+        };
+        let err = c.validate().unwrap_err().to_string();
+        assert_eq!(err, RUN_ONCE_DEPRECATED);
+        let parsed: KubeletConfiguration = serde_yaml::from_str(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nrunOnce: true\n",
+        )
+        .unwrap();
+        assert!(parsed.run_once);
+        assert!(!KubeletConfiguration::default().run_once);
     }
 
     #[test]

@@ -82,6 +82,33 @@ mod tests {
             .expect("issued leaf must be signed by the CA key");
     }
 
+    /// `--cluster-signing-duration` is the cap and the default lifetime
+    /// (signer.go `duration`).
+    #[test]
+    fn cluster_signing_duration_caps_lifetime() {
+        let (ca_cert_pem, ca_key_pem) = make_ca();
+        let ca = CertificateAuthority::from_pem(&ca_cert_pem, &ca_key_pem)
+            .unwrap()
+            .with_cert_ttl(std::time::Duration::from_secs(24 * 3600));
+        let csr = make_csr("system:node:node-1");
+        let usages = [KeyUsage::DigitalSignature, KeyUsage::ClientAuth];
+        for (requested, want) in [
+            (None, 24 * 3600),
+            (Some(90 * 24 * 3600), 24 * 3600),
+            (Some(3600), 3600),
+        ] {
+            let issued = ca.sign(&csr, &usages, requested).unwrap();
+            let pem = ::pem::parse(&issued).unwrap();
+            let leaf = parse(&pem);
+            let v = leaf.validity();
+            // PermissiveSigningPolicy: NotBefore is backdated 5m; NotAfter
+            // only for lifetimes of 8h or more (policies.go:68-96).
+            let span = v.not_after.timestamp() - v.not_before.timestamp();
+            let extra = if want < 8 * 3600 { 300 } else { 0 };
+            assert_eq!(span, want + extra, "requested {requested:?}");
+        }
+    }
+
     #[test]
     fn sign_applies_usages_from_spec_not_csr() {
         let (ca_cert_pem, ca_key_pem) = make_ca();
@@ -220,5 +247,297 @@ mod tests {
         let v = cert.validity();
         assert_eq!(v.not_after.timestamp(), ca_end);
         assert!(v.not_before.timestamp() <= chrono::Utc::now().timestamp() - 290);
+    }
+
+    // Port of upstream TestKeyUsagesFromStrings
+    // (pkg/controller/certificates/authority/policies_test.go:28-93).
+    fn ku(v: &[&str]) -> Vec<KeyUsage> {
+        v.iter()
+            .map(|s| serde_json::from_value(serde_json::json!(s)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn map_usages_signing_is_digital_signature() {
+        let (k, e) = map_usages(&ku(&["signing"])).unwrap();
+        assert_eq!(k, vec![KeyUsagePurpose::DigitalSignature]);
+        assert!(e.is_empty());
+    }
+
+    #[test]
+    fn map_usages_client_auth_dedups() {
+        let (k, e) = map_usages(&ku(&["client auth", "client auth"])).unwrap();
+        assert!(k.is_empty());
+        assert_eq!(e, vec![ExtendedKeyUsagePurpose::ClientAuth]);
+    }
+
+    #[test]
+    fn map_usages_cert_sign_encipher_only() {
+        let (k, e) = map_usages(&ku(&["cert sign", "encipher only"])).unwrap();
+        assert_eq!(
+            k,
+            vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::EncipherOnly]
+        );
+        assert!(e.is_empty());
+    }
+
+    #[test]
+    fn map_usages_ocsp_smime_sorted_like_go() {
+        let (k, e) = map_usages(&ku(&[
+            "ocsp signing",
+            "crl sign",
+            "s/mime",
+            "content commitment",
+        ]))
+        .unwrap();
+        assert_eq!(
+            k,
+            vec![KeyUsagePurpose::CrlSign, KeyUsagePurpose::ContentCommitment]
+        );
+        // ExtKeyUsageEmailProtection (4) sorts before ExtKeyUsageOCSPSigning (9).
+        assert_eq!(
+            e,
+            vec![
+                ExtendedKeyUsagePurpose::EmailProtection,
+                ExtendedKeyUsagePurpose::OcspSigning
+            ]
+        );
+    }
+
+    #[test]
+    fn map_usages_ipsec_and_sgc_are_mapped_not_dropped() {
+        let (_, e) = map_usages(&ku(&[
+            "netscape sgc",
+            "microsoft sgc",
+            "ipsec user",
+            "ipsec tunnel",
+            "ipsec end system",
+        ]))
+        .unwrap();
+        assert_eq!(e.len(), 5);
+    }
+
+    #[test]
+    fn map_usages_unsupported_string_errors() {
+        let err = map_usages(&ku(&["unsupported string", "server auth", "other"])).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"unrecognized usage values: ["unsupported string", "other"]"#
+        );
+    }
+
+    #[test]
+    fn sign_fails_on_unrecognized_usage_and_emits_ocsp_eku() {
+        let (ca_cert_pem, ca_key_pem) = make_ca();
+        let ca = CertificateAuthority::from_pem(&ca_cert_pem, &ca_key_pem).unwrap();
+        let csr = make_csr("x");
+        assert!(ca.sign(&csr, &ku(&["bogus"]), None).is_err());
+        let issued = ca.sign(&csr, &ku(&["ocsp signing"]), None).unwrap();
+        let der = ::pem::parse(&issued).unwrap();
+        let leaf = parse(&der);
+        let eku = leaf.extended_key_usage().unwrap().unwrap().value;
+        assert!(eku.ocsp_signing);
+    }
+
+    // ---- CA reload: ca_provider.go `currentCA` / dynamic_serving_content.go ----
+
+    fn write_ca(dir: &std::path::Path, cert: &str, key: &str) {
+        std::fs::write(dir.join("ca.crt"), cert).unwrap();
+        std::fs::write(dir.join("ca.key"), key).unwrap();
+    }
+
+    fn files_ca(dir: &std::path::Path) -> anyhow::Result<CertificateAuthority> {
+        CertificateAuthority::from_files(
+            dir.join("ca.crt").to_str().unwrap(),
+            dir.join("ca.key").to_str().unwrap(),
+        )
+    }
+
+    /// The issuer CN of the leaf the CA signs now.
+    fn issuer_cn(ca: &CertificateAuthority) -> anyhow::Result<String> {
+        let leaf = ca.sign(&make_csr("leaf"), &[KeyUsage::ClientAuth], None)?;
+        let pem = ::pem::parse(leaf).unwrap();
+        let cert = parse(&pem);
+        let cn = cert
+            .issuer()
+            .iter_common_name()
+            .next()
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        Ok(cn)
+    }
+
+    fn make_named_ca(cn: &str) -> (String, String) {
+        let mut params = CertificateParams::new(Vec::new()).unwrap();
+        params.distinguished_name.push(DnType::CommonName, cn);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        (params.self_signed(&key).unwrap().pem(), key.serialize_pem())
+    }
+
+    #[test]
+    fn rotated_ca_files_are_used_for_the_next_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c1, k1) = make_named_ca("ca-one");
+        write_ca(dir.path(), &c1, &k1);
+        let ca = files_ca(dir.path()).unwrap();
+        assert_eq!(issuer_cn(&ca).unwrap(), "ca-one");
+
+        let (c2, k2) = make_named_ca("ca-two");
+        write_ca(dir.path(), &c2, &k2);
+        ca.reload_from_files().unwrap();
+        assert_eq!(issuer_cn(&ca).unwrap(), "ca-two");
+    }
+
+    #[test]
+    fn failed_reload_keeps_the_old_ca() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c1, k1) = make_named_ca("ca-one");
+        write_ca(dir.path(), &c1, &k1);
+        let ca = files_ca(dir.path()).unwrap();
+
+        // New certificate, old key: `tls.X509KeyPair` rejects the pair.
+        let (c2, _k2) = make_named_ca("ca-two");
+        write_ca(dir.path(), &c2, &k1);
+        let err = ca.reload_from_files().unwrap_err();
+        assert!(format!("{err:#}").contains("does not match"), "{err:#}");
+        assert_eq!(issuer_cn(&ca).unwrap(), "ca-one");
+
+        // Garbage and empty files keep the old CA too.
+        write_ca(dir.path(), "not pem", "not pem");
+        assert!(ca.reload_from_files().is_err());
+        write_ca(dir.path(), "", "");
+        assert!(ca.reload_from_files().is_err());
+        assert_eq!(issuer_cn(&ca).unwrap(), "ca-one");
+
+        // The matching pair arrives: picked up.
+        let (c3, k3) = make_named_ca("ca-three");
+        write_ca(dir.path(), &c3, &k3);
+        ca.reload_from_files().unwrap();
+        assert_eq!(issuer_cn(&ca).unwrap(), "ca-three");
+    }
+
+    #[test]
+    fn ca_file_must_hold_exactly_one_certificate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c1, k1) = make_named_ca("ca-one");
+        let (c2, _) = make_named_ca("ca-two");
+        write_ca(dir.path(), &format!("{c1}{c2}"), &k1);
+        let err = files_ca(dir.path()).err().unwrap();
+        assert!(
+            format!("{err:#}").contains("expected 1 certificate, found 2"),
+            "{err:#}"
+        );
+
+        // A reload to two certificates: the pair loads (first cert matches the
+        // key) but `currentCA` fails to parse it, so signing errors until the
+        // file is fixed; the old CA is not lost.
+        write_ca(dir.path(), &c1, &k1);
+        let ca = files_ca(dir.path()).unwrap();
+        write_ca(dir.path(), &format!("{c1}{c2}"), &k1);
+        ca.reload_from_files().unwrap();
+        let err = issuer_cn(&ca).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("expected 1 certificate, found 2"),
+            "{err:#}"
+        );
+        write_ca(dir.path(), &c1, &k1);
+        ca.reload_from_files().unwrap();
+        assert_eq!(issuer_cn(&ca).unwrap(), "ca-one");
+    }
+
+    #[test]
+    fn empty_ca_file_names_are_rejected() {
+        assert!(CertificateAuthority::from_files("", "").is_err());
+    }
+
+    #[tokio::test]
+    async fn reloader_task_picks_up_rotated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c1, k1) = make_named_ca("ca-one");
+        write_ca(dir.path(), &c1, &k1);
+        let ca = files_ca(dir.path()).unwrap();
+        let task = ca.run_reloader().unwrap();
+        // Let the watch be established before rotating.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        // Cert first, key second: the intermediate mismatch is skipped and
+        // the key's event completes the rotation.
+        let (c2, k2) = make_named_ca("ca-two");
+        std::fs::write(dir.path().join("ca.crt"), &c2).unwrap();
+        std::fs::write(dir.path().join("ca.key"), &k2).unwrap();
+        let mut got = String::new();
+        for _ in 0..100 {
+            got = issuer_cn(&ca).unwrap();
+            if got == "ca-two" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        task.abort();
+        assert_eq!(got, "ca-two");
+    }
+
+    // ---- CA key formats (`keyutil.ParsePrivateKeyPEM` accepts PKCS1, SEC1, PKCS8)
+    // and the leaf's Authority Key Identifier ----
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/it/testdata/ca_formats/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn ca_keys_in_pkcs1_sec1_and_pkcs8_load_and_sign() {
+        let mut failures: Vec<String> = Vec::new();
+        for (cert, key, cn) in [
+            ("rsa.crt", "rsa1.key", "rsa-ca"), // PKCS#1 RSA PRIVATE KEY
+            ("rsa.crt", "rsa8.key", "rsa-ca"), // PKCS#8
+            ("ec.crt", "ec1.key", "ec-ca"),    // SEC1 EC PRIVATE KEY
+        ] {
+            let ca = match CertificateAuthority::from_pem(&fixture(cert), &fixture(key)) {
+                Ok(ca) => ca,
+                Err(e) => {
+                    failures.push(format!("{cert}/{key}: {e:#}"));
+                    continue;
+                }
+            };
+            assert_eq!(issuer_cn(&ca).unwrap(), cn, "{cert}/{key}");
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[test]
+    fn leaf_authority_key_identifier_is_the_cas_subject_key_identifier() {
+        // x509.CreateCertificate sets the leaf's AuthorityKeyId to the parent's
+        // SubjectKeyId (when the parent has one).
+        let (cert_pem, key_pem) = make_ca();
+        let ca = CertificateAuthority::from_pem(&cert_pem, &key_pem).unwrap();
+        let leaf = ca
+            .sign(&make_csr("leaf"), &[KeyUsage::ClientAuth], None)
+            .unwrap();
+        let ca_der = ::pem::parse(&cert_pem).unwrap();
+        let leaf_der = ::pem::parse(leaf).unwrap();
+        let ca_x = parse(&ca_der);
+        let leaf_x = parse(&leaf_der);
+        let ski = ca_x
+            .iter_extensions()
+            .find_map(|e| match e.parsed_extension() {
+                ParsedExtension::SubjectKeyIdentifier(k) => Some(k.0.to_vec()),
+                _ => None,
+            });
+        let aki = leaf_x
+            .iter_extensions()
+            .find_map(|e| match e.parsed_extension() {
+                ParsedExtension::AuthorityKeyIdentifier(k) => {
+                    k.key_identifier.as_ref().map(|k| k.0.to_vec())
+                }
+                _ => None,
+            });
+        assert_eq!(aki, ski);
     }
 }

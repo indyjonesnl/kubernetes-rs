@@ -294,8 +294,14 @@ mod tests {
             static_bindings: vec![binding(&pv1, &pvc1), binding(&pv2, &pvc2)],
             dynamic_provisions: vec![],
         };
+        let failed = kubernetes_rs_scheduler::metrics::metrics()
+            .volume_scheduling_stage_failed
+            .with_label_values(&["assume"]);
+        let before = failed.get();
         let all = b.assume_pod_volumes(&pod_with(&[&pvc1]), "node1", &mut vols);
         assert!(all.is_err());
+        // binder.go:408-412 VolumeSchedulingStageFailed("assume")
+        assert!(failed.get() > before);
         assert_same!(b.pv_cache.get("pv1").unwrap(), &pv1);
         assert_eq!(
             vols.static_bindings.len(),

@@ -376,9 +376,11 @@ fn whitespace_only_is_rejected() {
 }
 
 #[test]
-fn only_suffix_is_rejected() {
-    assert_pod_rejects(json!("Ki"), "suffix without number");
-    assert!(Quantity::parse("Ki").is_err());
+fn only_suffix_parses_as_zero() {
+    // Upstream `parseQuantityString` (quantity.go:164-262) turns an empty
+    // numerator into "0", so "Ki" is 0Ki. Confirmed by real Go in
+    // conformance/oracle/crdcel (quantity-parse-2).
+    assert!(Quantity::parse("Ki").unwrap().is_zero());
 }
 
 #[test]

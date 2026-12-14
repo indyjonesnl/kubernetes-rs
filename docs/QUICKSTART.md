@@ -1,6 +1,6 @@
 # kubernetes-rs Quick Start
 
-Get a Rust-based Kubernetes cluster running locally with a built-in web console.
+Get a Rust-based Kubernetes cluster running locally.
 
 ## Prerequisites
 
@@ -62,18 +62,6 @@ docker compose up -d
 bash scripts/bootstrap-cluster.sh
 ```
 
-## Open the Console
-
-The web console deploys automatically with the cluster:
-
-```
-https://localhost:6443/console/
-```
-
-Accept the self-signed certificate warning. You'll see the cluster overview with health rings, live metrics, and a topology map.
-
-See the [Console User Guide](CONSOLE_USER_GUIDE.md) for a full walkthrough of every feature.
-
 ## Use kubectl
 
 First generate a kubeconfig that embeds the kubernetes-rs CA cert. This
@@ -102,7 +90,7 @@ Standard `kubectl` works because kubernetes-rs implements the same REST API as u
 
 | Component | Details |
 |---|---|
-| API Server | Port 6443, HTTPS, REST API + Watch + RBAC + Webhooks + **Web Console** |
+| API Server | Port 6443, HTTPS, REST API + Watch + RBAC + Webhooks |
 | Scheduler | Affinity, taints/tolerations, priority, preemption |
 | Controller Manager | 31 controllers (Deployment, StatefulSet, Job, DaemonSet, HPA, etc.) |
 | Kubelet (node-1, node-2) | Container runtime via CRI (containerd + crun), probes, volumes |
@@ -147,17 +135,15 @@ Full Kubernetes in a single process with embedded SQLite -- no Docker Compose, n
 
 ```bash
 cargo build -p kubernetes-rs --release
-./target/release/kubernetes-rs --data-dir ./cluster.db --console-dir ./console/dist
+./target/release/kubernetes-rs --data-dir ./cluster.db
 ```
 
 Or with Redis instead of SQLite:
 
 ```bash
 cargo build -p kubernetes-rs --features redis --release
-./target/release/kubernetes-rs --storage-backend redis --redis-url redis://localhost:6379 --console-dir ./console/dist
+./target/release/kubernetes-rs --storage-backend redis --redis-url redis://localhost:6379
 ```
-
-Open `https://localhost:6443/console/` for the web console.
 
 **Note:** The all-in-one binary still needs a CRI runtime (containerd) reachable at `CONTAINER_RUNTIME_ENDPOINT` (default `unix:///run/containerd/containerd.sock`) for the kubelet to create containers.
 
@@ -219,10 +205,6 @@ podman compose logs api-server | tail -20   # check for errors
 
 The first build compiles all Rust crates inside the container (~1 hour without cache). Subsequent builds use the layer cache and are much faster. For local iteration, use `cargo build` directly.
 
-### Console shows no data
-
-The console needs the cluster to be bootstrapped. Run `bash scripts/bootstrap-cluster.sh` if you haven't.
-
 ## What's Different from Real Kubernetes
 
 kubernetes-rs is a ground-up reimplementation — not a fork. Every component is written from scratch in Rust.
@@ -231,12 +213,10 @@ kubernetes-rs is a ground-up reimplementation — not a fork. Every component is
 - 90% conformance pass rate (398/441 tests) across 149 rounds of testing
 - Uses CRI (CRI v1 gRPC → containerd → crun) as the container runtime
 - Standard `kubectl` works against it (same REST API)
-- Built-in web console with topology visualization, live metrics, and pod log streaming
 - Supports CNI plugins (Calico, Cilium, Flannel) on Linux
 
 ## Next Steps
 
-- **[Console User Guide](CONSOLE_USER_GUIDE.md)** — topology, metrics, resource management, live logs
 - **[Authentication Guide](AUTHENTICATION.md)** — secure the cluster with JWT tokens and RBAC
 - **[CNI Networking Guide](CNI_INTEGRATION.md)** — configure third-party CNI plugins
 - **[AWS Deployment](AWS_DEPLOYMENT.md)** — production deployment on AWS

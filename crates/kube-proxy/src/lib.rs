@@ -1,3 +1,4 @@
+pub mod canary;
 pub mod config;
 pub mod conntrack;
 pub mod conntrack_sysctl;
@@ -6,8 +7,11 @@ pub mod endpointslice_cache;
 pub mod iptables;
 pub mod linebuffer;
 pub mod localdetector;
+pub mod node_manager;
 pub mod node_net;
 pub mod nodeport_addresses;
+pub mod platform;
+pub mod proxier_rules;
 pub mod proxy;
 pub mod runner;
 pub mod serve_metrics;
@@ -27,6 +31,8 @@ use tracing::{info, warn};
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KubeProxyConfig {
+    /// `--init-only` (options.go `InitAndExit`): do the privileged init, then exit.
+    pub init_only: bool,
     pub node_name: String,
     pub sync_interval: u64,
     /// ClusterIP CIDR — must match the apiserver's
@@ -55,6 +61,8 @@ pub struct KubeProxyConfig {
     pub nodeport_addresses: Vec<String>,
     /// `--iptables-localhost-nodeports` (`iptables.localhostNodePorts`, default true).
     pub localhost_nodeports: bool,
+    /// `--iptables-masquerade-bit` (default 14, options.go / defaults.go).
+    pub masquerade_bit: u32,
     /// `--detect-local-mode` (KubeProxyConfiguration.DetectLocalMode); empty means
     /// no local-traffic detection (`LocalModeUnspecified`).
     pub detect_local_mode: String,
@@ -64,11 +72,14 @@ pub struct KubeProxyConfig {
     pub pod_bridge_interface: String,
     /// `--pod-interface-name-prefix` (DetectLocal.InterfaceNamePrefix).
     pub pod_interface_name_prefix: String,
+    /// `--masquerade-all` (`Linux.MasqueradeAll`).
+    pub masquerade_all: bool,
 }
 
 impl Default for KubeProxyConfig {
     fn default() -> Self {
         Self {
+            init_only: false,
             node_name: String::new(),
             sync_interval: 1,
             cluster_cidr: iptables::DEFAULT_CLUSTER_CIDR.to_string(),
@@ -78,10 +89,12 @@ impl Default for KubeProxyConfig {
             enable_profiling: false,
             nodeport_addresses: Vec::new(),
             localhost_nodeports: true,
+            masquerade_bit: 14,
             detect_local_mode: String::new(),
             detect_local_cluster_cidrs: Vec::new(),
             pod_bridge_interface: String::new(),
             pod_interface_name_prefix: String::new(),
+            masquerade_all: false,
         }
     }
 }
@@ -161,10 +174,30 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     config: KubeProxyConfig,
     diagnostics: serve_metrics::DiagnosticsOptions,
 ) -> anyhow::Result<()> {
+    // validateKubeProxyIPTablesConfiguration MasqueradeBit (validation.go:94-116):
+    // enforce [0, 31] here too, not only in the CLI, and before any blocking
+    // startup (iptables check, NodeCIDR wait), since `1 << bit` overflows.
+    if config.masquerade_bit > 31 {
+        anyhow::bail!(
+            "invalid iptables masquerade bit {}: must be within the range [0, 31]",
+            config.masquerade_bit
+        );
+    }
+
     info!(
         "Starting kubernetes-rs Kube-proxy for node: {}",
         config.node_name
     );
+
+    // options.go:374-381 / iptables/proxier.go:257-260: with --init-only, do
+    // the privileged system setup (sysctls) and exit before any proxier runs.
+    if config.init_only {
+        iptables::IptablesManager::new(config.cluster_cidr.clone(), config.nodeport_range.clone())
+            .with_nodeport_addresses(&config.nodeport_addresses, config.localhost_nodeports)
+            .init_only_sysctls()?;
+        info!("System initialized and --init-only specified");
+        return Ok(());
+    }
 
     // iptables invocation is blocking; offload to a worker thread so the runtime
     // is not stalled even briefly during startup.
@@ -196,6 +229,23 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     } else {
         Vec::new()
     };
+    // `NodeManager.OnNodeChange` (node.go:175-186): with `watchPodCIDRs`
+    // (DetectLocalModeNodeCIDR) a PodCIDR change exits the process.
+    if config.detect_local_mode == config::LOCAL_MODE_NODE_CIDR {
+        node_manager::watch_pod_cidrs(
+            Arc::clone(&storage),
+            config.node_name.clone(),
+            node_pod_cidrs.clone(),
+            Arc::new(|code| {
+                // Flush buffered log output so the "PodCIDRs changed" line
+                // is not lost when the process exits.
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().flush();
+                std::process::exit(code)
+            }),
+        );
+    }
     let (local_detector_v4, _local_detector_v6) = iptables::get_local_detectors(
         &config.detect_local_mode,
         &config.detect_local_cluster_cidrs,
@@ -213,8 +263,31 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
             &config.nodeport_addresses,
             config.localhost_nodeports,
         )?
-        .with_local_detector(local_detector_v4),
+        .with_local_detector(local_detector_v4)
+        .with_masquerade_bit(config.masquerade_bit)
+        .with_masquerade_all(config.masquerade_all),
     ));
+
+    // The proxier's syncRunner equivalent: one queue the watch loop and the
+    // canary monitor both feed, drained by the sync worker in `run_loop`.
+    let queue = WorkQueue::new();
+
+    let _canary_guard = {
+        let force = kube_proxy.lock().await.force_sync_handle();
+        let ops = Arc::new(iptables::IptablesManager::new(
+            config.cluster_cidr.clone(),
+            config.nodeport_range.clone(),
+        ));
+        // proxier.go:315: Monitor(kubeProxyCanaryChain, [mangle, nat, filter],
+        // forceSyncProxyRules, syncPeriod).
+        let reload =
+            canary::force_sync_reload(force, queue.clone(), tokio::runtime::Handle::current());
+        canary::spawn_monitor(
+            ops,
+            reload,
+            std::time::Duration::from_secs(config.sync_interval.max(1)),
+        )
+    };
 
     // newProxyServer's configz registration is fatal on duplicate names and
     // stores the effective component config (server.go:189-193). Serialize the
@@ -235,6 +308,13 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     health.watch_node(Arc::clone(&storage), config.node_name.clone());
     // SyncLoop reports its initial update before it begins (proxier.go:533-535).
     health.updated("IPv4");
+    // SyncLoop synthesizes the "last change queued" time while the informers
+    // sync (iptables/proxier.go:537-539).
+    serve_metrics::set_to_current_time(
+        &serve_metrics::kube_proxy_metrics()
+            .sync_proxy_rules_last_queued_timestamp
+            .with_label_values(&["IPv4"]),
+    );
     // iptables/proxier.go:267 NewServiceHealthServer(nodeName, recorder,
     // nodePortAddresses, healthzServer). The recorder comes from the shared
     // storage recorder (server.go:234-235 builds the upstream one from the
@@ -273,7 +353,7 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     // independently of informer/sync work. Failed watch establishment must
     // not postpone BindAddressHardFail.
     tokio::select! {
-        result = run_loop(storage, config, kube_proxy, health) => result,
+        result = run_loop(storage, config, kube_proxy, health, queue) => result,
         Some(error) = diagnostic_errors.recv() => Err(error),
     }
 }
@@ -283,6 +363,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
     config: KubeProxyConfig,
     kube_proxy: Arc<tokio::sync::Mutex<KubeProxy<S>>>,
     health: serve_metrics::ProxyHealthServer,
+    queue: WorkQueue,
 ) -> anyhow::Result<()> {
     info!("Kube-proxy initialized successfully");
     info!("Syncing services every {} seconds", config.sync_interval);
@@ -322,8 +403,6 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
     }
 
     let sync_interval = tokio::time::Duration::from_secs(config.sync_interval);
-
-    let queue = WorkQueue::new();
 
     let worker_queue = queue.clone();
     let worker_proxy = Arc::clone(&kube_proxy);
@@ -412,7 +491,14 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            health.queued_update("IPv4");
+                            {
+                                health.queued_update("IPv4");
+                                serve_metrics::set_to_current_time(
+                                    &serve_metrics::kube_proxy_metrics()
+                                        .sync_proxy_rules_last_queued_timestamp
+                                        .with_label_values(&["IPv4"]),
+                                );
+                            }
                             queue.add(RECONCILE_ALL_SENTINEL.into()).await;
                         }
                         Some(Err(e)) => {
@@ -429,7 +515,14 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            health.queued_update("IPv4");
+                            {
+                                health.queued_update("IPv4");
+                                serve_metrics::set_to_current_time(
+                                    &serve_metrics::kube_proxy_metrics()
+                                        .sync_proxy_rules_last_queued_timestamp
+                                        .with_label_values(&["IPv4"]),
+                                );
+                            }
                             queue.add(RECONCILE_ALL_SENTINEL.into()).await;
                         }
                         Some(Err(e)) => {
@@ -446,7 +539,14 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            health.queued_update("IPv4");
+                            {
+                                health.queued_update("IPv4");
+                                serve_metrics::set_to_current_time(
+                                    &serve_metrics::kube_proxy_metrics()
+                                        .sync_proxy_rules_last_queued_timestamp
+                                        .with_label_values(&["IPv4"]),
+                                );
+                            }
                             queue.add(RECONCILE_ALL_SENTINEL.into()).await;
                         }
                         Some(Err(e)) => {
@@ -463,7 +563,14 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                     match event {
                         Some(Ok(_)) => {
                             // Proxier.Sync (iptables/proxier.go:523-528).
-                            health.queued_update("IPv4");
+                            {
+                                health.queued_update("IPv4");
+                                serve_metrics::set_to_current_time(
+                                    &serve_metrics::kube_proxy_metrics()
+                                        .sync_proxy_rules_last_queued_timestamp
+                                        .with_label_values(&["IPv4"]),
+                                );
+                            }
                             queue.add(RECONCILE_ALL_SENTINEL.into()).await;
                         }
                         Some(Err(e)) => {

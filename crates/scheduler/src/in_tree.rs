@@ -50,6 +50,8 @@ pub fn new_filter_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<
         names::NODE_UNSCHEDULABLE => Some(Arc::new(NodeUnschedulable)),
         names::NODE_NAME => Some(Arc::new(NodeName)),
         names::NODE_VOLUME_LIMITS => Some(Arc::new(NodeVolumeLimits)),
+        names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
+        names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
         names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpreadFilter {
@@ -74,6 +76,8 @@ pub fn new_pre_filter_plugin(
             ignored: args.fit_ignored.cloned().unwrap_or_default(),
         })),
         names::NODE_VOLUME_LIMITS => Some(Arc::new(NodeVolumeLimits)),
+        names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
+        names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
         names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinity)),
@@ -1324,11 +1328,37 @@ const DYNAMIC_RESOURCES_STATE_KEY: &str = "PreFilterDynamicResources";
 struct DynamicResourcesState {
     claims: Vec<kubernetes_rs_common::resources::ResourceClaim>,
     slices: Vec<kubernetes_rs_common::resources::ResourceSlice>,
+    /// `stateData.allocator`: set when the scheduler has claims to allocate.
+    allocator: Option<crate::dra_setup::AllocatorSetup>,
+    /// `stateData.nodeAllocations`: what Filter's `Allocate` found per node,
+    /// for Reserve.
+    node_allocations: std::sync::Mutex<
+        std::collections::HashMap<
+            String,
+            Vec<kubernetes_rs_common::resources::dra::AllocationResult>,
+        >,
+    >,
+    /// `informationsForClaim[index].allocation`: the allocation Reserve
+    /// picked for the claim at `index`, which PreBind writes.
+    allocations: std::sync::Mutex<
+        std::collections::HashMap<usize, kubernetes_rs_common::resources::dra::AllocationResult>,
+    >,
     /// `state.claims.set(index, claim)` (dynamicresources.go:1100-1101): the
     /// claims as PreBind updated them, for Unreserve.
     updated: std::sync::Mutex<
         std::collections::HashMap<usize, kubernetes_rs_common::resources::ResourceClaim>,
     >,
+}
+
+/// The ResourceSlices PreFilter stored for the cycle (after DeviceTaintRule
+/// patching), for tests that assert the patched result.
+#[doc(hidden)]
+pub fn dynamic_resources_state_slices(
+    state: &CycleState,
+) -> Option<Vec<kubernetes_rs_common::resources::ResourceSlice>> {
+    state
+        .read::<DynamicResourcesState>(DYNAMIC_RESOURCES_STATE_KEY)
+        .map(|s| s.slices.clone())
 }
 
 /// `dynamicresources.DynamicResources` (`plugins/dynamicresources/dynamicresources.go`):
@@ -1337,22 +1367,62 @@ struct DynamicResourcesState {
 /// any; Filter (:631-) rejects a node outside an allocated claim's node
 /// selector.
 ///
-/// Deviations: kubernetes-rs has no structured-parameters allocator, so an
-/// unallocated claim cannot be satisfied and rejects every node
-/// ("cannot allocate all claims"), and an allocated claim's devices must be
+/// Filter runs the structured-parameters allocator (`dra_allocate`) for the
+/// claims that are not allocated yet and keeps the per-node result for Reserve.
+///
+/// Deviations: an allocated claim's devices must be
 /// advertised by a ResourceSlice of the node (driver, pool, device). A
-/// ResourceClaimTemplate reference is treated as the claim's name, as the
-/// previous inline check did (no `resourceclaim.Name` owner lookup);
-/// extended-resource DRA, device binding conditions, in-flight allocations
-/// and the allocator half of Reserve and PreBind (an unallocated claim never
-/// gets this far) are not ported; PreBind only records the pod in the
-/// claims' `reservedFor` and Unreserve takes it out. Claims and slices are read once in
-/// PreFilter rather than per node.
+/// ResourceClaimTemplate reference is resolved through the pod's
+/// `status.resourceClaimStatuses` and the claim's owner is checked
+/// (`resourceclaim.Name`/`IsForPod`, see [`crate::dra_claim`]);
+/// extended-resource DRA, device binding conditions and the corresponding
+/// parts of PreBind are not ported. The in-flight map lives in a scheduler-wide
+/// [`crate::dra_allocated::ClaimTracker`]; the claim-event-fed
+/// `AllocatedDevices` and the retry on concurrent modification are tracked in
+/// #5515. Claims and slices are read once in PreFilter rather than per node.
 pub struct DynamicResources;
 
 impl Plugin for DynamicResources {
     fn name(&self) -> &'static str {
         names::DYNAMIC_RESOURCES
+    }
+}
+
+/// `claim.Status.Allocation`.
+fn claim_allocation(
+    c: &kubernetes_rs_common::resources::ResourceClaim,
+) -> Option<&kubernetes_rs_common::resources::dra::AllocationResult> {
+    c.status.as_ref().and_then(|s| s.allocation.as_ref())
+}
+
+/// `statusUnschedulable` for PreFilter.
+fn unresolvable_unschedulable(m: String) -> (Option<PreFilterResult>, Status) {
+    (None, Status::new(Code::Unschedulable, vec![m]))
+}
+
+/// `validateDeviceClass` (dynamicresources.go:588-603). A lookup error other
+/// than NotFound is ignored, as upstream does ("If the class cannot be
+/// retrieved, allocation cannot proceed" but only NotFound is reported).
+async fn validate_device_class(
+    handle: &dyn Handle,
+    device_class_name: &str,
+    request_name: &str,
+) -> Option<Status> {
+    if device_class_name.is_empty() {
+        return Some(Status::from_error(format!(
+            "request {request_name}: unsupported request type"
+        )));
+    }
+    match handle.device_class(device_class_name).await {
+        // Here the pod is "unschedulable": it sleeps in the unschedulable
+        // queue until a DeviceClass event occurs.
+        Ok(None) => Some(Status::new(
+            Code::Unschedulable,
+            vec![format!(
+                "request {request_name}: device class {device_class_name} does not exist"
+            )],
+        )),
+        _ => None,
     }
 }
 
@@ -1383,27 +1453,85 @@ impl PreFilterPlugin for DynamicResources {
         };
         let mut claims = Vec::with_capacity(refs.len());
         for r in refs {
-            let name = match (&r.resource_claim_name, &r.resource_claim_template_name) {
-                (Some(n), _) | (None, Some(n)) => n,
-                (None, None) => {
-                    return unresolvable("ResourceClaim reference has no name or template".into())
-                }
+            // `foreachPodResourceClaim` (dynamicresources.go:366-400):
+            // `resourceclaim.Name`, a nil name is skipped, then the claim must
+            // exist, not be deleting and, for a template claim, be owned by
+            // the pod (`resourceclaim.IsForPod`).
+            let (name, must_check_owner) = match crate::dra_claim::name(pod, r) {
+                Ok(v) => v,
+                Err(e) => return unresolvable(e),
             };
-            match handle.resource_claim(ns, name).await {
+            let Some(name) = name else { continue };
+            match handle.resource_claim(ns, &name).await {
                 Ok(c) if c.metadata.deletion_timestamp.is_some() => {
                     return unresolvable(format!("resourceclaim {name:?} is being deleted"))
                 }
-                Ok(c) => claims.push(c),
+                Ok(c) => {
+                    if must_check_owner {
+                        if let Err(e) = crate::dra_claim::is_for_pod(pod, &c) {
+                            return unresolvable(e);
+                        }
+                    }
+                    claims.push(c)
+                }
                 Err(e) => return unresolvable(e),
             }
         }
-        let needs_slices = claims.iter().any(|c| {
-            c.status
-                .as_ref()
-                .and_then(|s| s.allocation.as_ref())
-                .is_some_and(|a| !a.devices.results.is_empty())
-        });
-        let slices = if needs_slices {
+        let mut num_claims_to_allocate = 0;
+        for claim in &claims {
+            if claim_allocation(claim).is_some() {
+                continue;
+            }
+            num_claims_to_allocate += 1;
+            // Allocation in flight? Better wait for that to finish, see
+            // inFlightAllocations (dynamicresources.go:453-458).
+            if handle.claim_has_pending_allocation(&claim.metadata.uid) {
+                return unresolvable_unschedulable(format!(
+                    "resource claim {} is in the process of being allocated",
+                    crate::dra_allocator::kobj(claim)
+                ));
+            }
+            // Check all requests and device classes. If a class does not
+            // exist, scheduling cannot proceed, no matter how the claim is
+            // being allocated (dynamicresources.go:467-496).
+            for request in &claim.spec.devices.requests {
+                if let Some(exactly) = &request.exactly {
+                    if let Some(st) =
+                        validate_device_class(handle, &exactly.device_class_name, &request.name)
+                            .await
+                    {
+                        return (None, st);
+                    }
+                } else if !request.first_available.is_empty() {
+                    if !crate::dra_setup::allocator_features().prioritized_list {
+                        return unresolvable_unschedulable(format!(
+                            "resource claim {}, request {}: has subrequests, but the DRAPrioritizedList feature is disabled",
+                            crate::dra_allocator::kobj(claim),
+                            request.name
+                        ));
+                    }
+                    for sub in &request.first_available {
+                        let qualified = format!("{}/{}", request.name, sub.name);
+                        if let Some(st) =
+                            validate_device_class(handle, &sub.device_class_name, &qualified).await
+                        {
+                            return (None, st);
+                        }
+                    }
+                } else {
+                    return unresolvable_unschedulable(format!(
+                        "resource claim {}, request {}: unknown request type",
+                        crate::dra_allocator::kobj(claim),
+                        request.name
+                    ));
+                }
+            }
+        }
+        let needs_slices = num_claims_to_allocate > 0
+            || claims
+                .iter()
+                .any(|c| claim_allocation(c).is_some_and(|a| !a.devices.results.is_empty()));
+        let mut slices = if needs_slices {
             match handle.resource_slices().await {
                 Ok(s) => s,
                 Err(e) => return (None, Status::from_error(e)),
@@ -1411,11 +1539,83 @@ impl PreFilterPlugin for DynamicResources {
         } else {
             Vec::new()
         };
+        // The tracker applies DeviceTaintRules to ResourceSlices when
+        // DRADeviceTaintRules is on (scheduler.go tracker setup; the
+        // dynamicresources PreFilter consumes the patched slices via
+        // `ListPatchedResourceSlices`).
+        if needs_slices
+            && kubernetes_rs_common::feature_gates::enabled(
+                kubernetes_rs_common::feature_gates::Feature::DRADeviceTaintRules,
+            )
+        {
+            match handle.device_taint_rules().await {
+                Ok(rules) => {
+                    for slice in &mut slices {
+                        *slice = crate::device_taint_rules::apply_device_taint_rules(slice, &rules);
+                    }
+                }
+                Err(e) => return (None, Status::from_error(e)),
+            }
+        }
+        let allocator = if num_claims_to_allocate > 0 {
+            // Claims (and thus their devices) are treated as "allocated" when
+            // they carry an allocation; this does not change during
+            // filtering, so it is determined once.
+            let all_claims = match handle.resource_claims().await {
+                Ok(c) => c,
+                Err(e) => {
+                    return (
+                        None,
+                        Status::from_error(format!("gather allocation state: {e}")),
+                    )
+                }
+            };
+            let allocated_devices = crate::dra_allocated::list_all_allocated_devices(
+                &all_claims,
+                &handle.claims_pending_allocation(),
+            );
+            let mut classes = crate::dra_setup::ClassMap::default();
+            for claim in claims.iter().filter(|c| claim_allocation(c).is_none()) {
+                for request in &claim.spec.devices.requests {
+                    let names = request
+                        .exactly
+                        .iter()
+                        .map(|e| e.device_class_name.as_str())
+                        .chain(
+                            request
+                                .first_available
+                                .iter()
+                                .map(|s| s.device_class_name.as_str()),
+                        );
+                    for name in names {
+                        if name.is_empty() || classes.0.contains_key(name) {
+                            continue;
+                        }
+                        if let Ok(Some(class)) = handle.device_class(name).await {
+                            classes
+                                .0
+                                .insert(name.to_string(), std::sync::Arc::new(class));
+                        }
+                    }
+                }
+            }
+            Some(crate::dra_setup::AllocatorSetup::new(
+                crate::dra_setup::allocator_features(),
+                allocated_devices,
+                classes,
+                slices.clone(),
+            ))
+        } else {
+            None
+        };
         state.write(
             DYNAMIC_RESOURCES_STATE_KEY,
             DynamicResourcesState {
                 claims,
                 slices,
+                allocator,
+                node_allocations: Default::default(),
+                allocations: Default::default(),
                 updated: Default::default(),
             },
         );
@@ -1425,18 +1625,70 @@ impl PreFilterPlugin for DynamicResources {
 
 #[async_trait]
 impl ReservePlugin for DynamicResources {
-    /// dynamicresources.go:919-1016. Claims that are allocated are only
+    /// dynamicresources.go:919-1014. Claims that are allocated are only
     /// assumed to be reservable ("we assume that reserving will work and only
-    /// do it for real during binding"); claims the scheduler would have to
-    /// allocate need the allocator, which cannot reach this point since
-    /// Filter rejects them.
+    /// do it for real during binding"). For the claims the scheduler
+    /// allocates, the per-node result of Filter is recorded for PreBind and
+    /// signalled as in flight so that other pods do not take the devices.
     async fn reserve(
         &self,
-        _state: &CycleState,
+        state: &CycleState,
         _pod: &Pod,
-        _node_name: &str,
-        _handle: &dyn Handle,
+        node_name: &str,
+        handle: &dyn Handle,
     ) -> Status {
+        let Some(s) = state.read::<DynamicResourcesState>(DYNAMIC_RESOURCES_STATE_KEY) else {
+            return Status::success();
+        };
+        let to_allocate: Vec<(usize, &kubernetes_rs_common::resources::ResourceClaim)> = s
+            .claims
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| claim_allocation(c).is_none())
+            .collect();
+        if to_allocate.is_empty() {
+            // Nothing left to do.
+            return Status::success();
+        }
+        // Prepare allocation of claims handled by the scheduler.
+        if s.allocator.is_some() {
+            let allocations = s
+                .node_allocations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(node_name)
+                .cloned()
+                .unwrap_or_default();
+            if allocations.is_empty() {
+                // We checked before that the node is suitable. This shouldn't
+                // have failed, so treat this as an error.
+                return Status::from_error("claim allocation not found for node".to_string());
+            }
+            // Sanity check: do we have results for all pending claims?
+            if allocations.len() != to_allocate.len() {
+                return Status::from_error(format!(
+                    "internal error, have {} allocations, {} claims to allocate, want {} claims",
+                    allocations.len(),
+                    to_allocate.len(),
+                    to_allocate.len()
+                ));
+            }
+            for ((index, claim), allocation) in to_allocate.into_iter().zip(allocations) {
+                s.allocations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(index, allocation.clone());
+                // Strictly speaking, only the allocation is needed; the full
+                // object is kept realistic for debugging and the allocator.
+                let mut claim = claim.clone();
+                let finalizers = claim.metadata.finalizers.get_or_insert_with(Vec::new);
+                if !finalizers.iter().any(|f| f == CLAIM_FINALIZER) {
+                    finalizers.push(CLAIM_FINALIZER.to_string());
+                }
+                claim.status.get_or_insert_with(Default::default).allocation = Some(allocation);
+                handle.signal_claim_pending_allocation(&claim.metadata.uid.clone(), &claim);
+            }
+        }
         Status::success()
     }
 
@@ -1458,11 +1710,15 @@ impl ReservePlugin for DynamicResources {
         let updated = s.updated.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for (index, original) in s.claims.iter().enumerate() {
             let claim = updated.get(&index).unwrap_or(original);
+            // If allocation was in-flight, then it's not anymore
+            // (dynamicresources.go:1034-1038; there is no assume cache whose
+            // claim would need restoring).
+            handle.remove_claim_pending_allocation(&claim.metadata.uid);
             let allocated = claim
                 .status
                 .as_ref()
                 .is_some_and(|st| st.allocation.is_some());
-            if !allocated || !is_reserved_for_pod(pod, claim) {
+            if !allocated || !crate::dra_claim::is_reserved_for_pod(pod, claim) {
                 continue;
             }
             let ns = claim.metadata.namespace.as_deref().unwrap_or("default");
@@ -1493,16 +1749,11 @@ impl ReservePlugin for DynamicResources {
     }
 }
 
+/// `resourceapi.Finalizer`.
+const CLAIM_FINALIZER: &str = "resource.kubernetes.io/delete-protection";
+
 /// `retry.DefaultRetry` (`Steps: 5`).
 const CLAIM_UPDATE_ATTEMPTS: usize = 5;
-
-/// `resourceclaim.IsReservedForPod`.
-fn is_reserved_for_pod(pod: &Pod, claim: &kubernetes_rs_common::resources::ResourceClaim) -> bool {
-    claim
-        .status
-        .as_ref()
-        .is_some_and(|s| s.reserved_for.iter().any(|r| r.uid == pod.metadata.uid))
-}
 
 #[async_trait]
 impl PreBindPlugin for DynamicResources {
@@ -1515,8 +1766,9 @@ impl PreBindPlugin for DynamicResources {
     }
 
     /// dynamicresources.go:1068-1128 and `bindClaim` (:1146-1244), without
-    /// allocation or device binding conditions: every claim that does not
-    /// list the pod gets the pod appended to `status.reservedFor`.
+    /// device binding conditions: every claim that does not list the pod gets
+    /// the pod appended to `status.reservedFor`, and the allocation Reserve
+    /// recorded for it is written together with the finalizer.
     async fn pre_bind(
         &self,
         state: &CycleState,
@@ -1528,10 +1780,23 @@ impl PreBindPlugin for DynamicResources {
             return Status::success();
         };
         for (index, claim) in s.claims.iter().enumerate() {
-            if is_reserved_for_pod(pod, claim) {
+            if crate::dra_claim::is_reserved_for_pod(pod, claim) {
                 continue;
             }
-            match bind_claim(claim, pod, handle).await {
+            let allocation = s
+                .allocations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&index)
+                .cloned();
+            let result = bind_claim(claim, allocation.as_ref(), pod, handle).await;
+            // The scheduler was handling allocation. Now that has completed,
+            // either successfully or with a failure (the deferred
+            // RemoveClaimPendingAllocation of bindClaim, :1175-1179).
+            if allocation.is_some() {
+                handle.remove_claim_pending_allocation(&claim.metadata.uid);
+            }
+            match result {
                 Ok(updated) => {
                     tracing::debug!(pod = %pod.metadata.name, node = node_name, claim = %updated.metadata.name, "reserved");
                     s.updated
@@ -1552,6 +1817,7 @@ impl PreBindPlugin for DynamicResources {
 /// the latest claim is fetched and the update retried.
 async fn bind_claim(
     claim: &kubernetes_rs_common::resources::ResourceClaim,
+    allocation: Option<&kubernetes_rs_common::resources::dra::AllocationResult>,
     pod: &Pod,
     handle: &dyn Handle,
 ) -> Result<kubernetes_rs_common::resources::ResourceClaim, String> {
@@ -1579,6 +1845,44 @@ async fn bind_claim(
                 ns, claim.metadata.name
             ));
         }
+        // Do we need to store an allocation result from Reserve?
+        if let Some(allocation) = allocation {
+            if claim
+                .status
+                .as_ref()
+                .is_some_and(|s| s.allocation.is_some())
+            {
+                return Err(format!(
+                    "claim {}/{} got allocated elsewhere in the meantime",
+                    ns, claim.metadata.name
+                ));
+            }
+            // The finalizer needs to be added in a normal update. If we were
+            // interrupted in the past, it might already be set and we simply
+            // continue.
+            let finalizers = claim.metadata.finalizers.get_or_insert_with(Vec::new);
+            if !finalizers.iter().any(|f| f == CLAIM_FINALIZER) {
+                finalizers.push(CLAIM_FINALIZER.to_string());
+                match handle.update_resource_claim(&claim).await {
+                    Ok(updated) => claim = updated,
+                    Err(ClaimWriteError::Conflict(m)) => {
+                        last = m;
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "add finalizer to claim {}/{}: {e}",
+                            ns, claim.metadata.name
+                        ))
+                    }
+                }
+            }
+            claim.status.get_or_insert_with(Default::default).allocation = Some(allocation.clone());
+        }
+
+        // We can simply try to add the pod here without checking
+        // preconditions. The apiserver will tell us with a non-conflict error
+        // if this isn't possible.
         claim
             .status
             .get_or_insert_with(Default::default)
@@ -1593,10 +1897,17 @@ async fn bind_claim(
             Ok(updated) => return Ok(updated),
             Err(ClaimWriteError::Conflict(m)) => last = m,
             Err(e) => {
-                return Err(format!(
-                    "add reservation to claim {}/{}: {e}",
-                    ns, claim.metadata.name
-                ))
+                return Err(if allocation.is_some() {
+                    format!(
+                        "add allocation and reservation to claim {}/{}: {e}",
+                        ns, claim.metadata.name
+                    )
+                } else {
+                    format!(
+                        "add reservation to claim {}/{}: {e}",
+                        ns, claim.metadata.name
+                    )
+                })
             }
         }
     }
@@ -1616,10 +1927,8 @@ impl FilterPlugin for DynamicResources {
         for claim in &s.claims {
             let Some(allocation) = claim.status.as_ref().and_then(|st| st.allocation.as_ref())
             else {
-                return Status::new(
-                    Code::Unschedulable,
-                    vec!["cannot allocate all claims".to_string()],
-                );
+                // Not allocated yet: the allocator below decides.
+                continue;
             };
             // This node selector only gets set if the claim is allocated.
             if let Some(selector) = &allocation.node_selector {
@@ -1643,6 +1952,47 @@ impl FilterPlugin for DynamicResources {
                         vec!["resourceclaim not available on the node".to_string()],
                     );
                 }
+            }
+        }
+        // Use the allocator to check the node and cache the result in case
+        // the node is picked (dynamicresources.go:684-740, 762-768).
+        if let Some(setup) = &s.allocator {
+            let to_allocate: Vec<_> = s
+                .claims
+                .iter()
+                .filter(|c| {
+                    c.status
+                        .as_ref()
+                        .and_then(|st| st.allocation.as_ref())
+                        .is_none()
+                })
+                .cloned()
+                .collect();
+            match setup.allocate(node, &to_allocate) {
+                Err(e) if e.failed_allocation_on_node => {
+                    // Not a fatal error, allocation on other nodes may proceed.
+                    return Status::new(Code::Unschedulable, vec![e.message]);
+                }
+                // This should only fail if there is something wrong with the
+                // claim or class: abort scheduling of the pod.
+                Err(e) => return Status::from_error(e.message),
+                // Check for exact length just to be sure. In practice this is
+                // all-or-nothing.
+                Ok(a) => match a {
+                    Some(a) if a.len() == to_allocate.len() => {
+                        // Reserve uses this information.
+                        s.node_allocations
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(node.metadata.name.clone(), a);
+                    }
+                    _ => {
+                        return Status::new(
+                            Code::Unschedulable,
+                            vec!["cannot allocate all claims".to_string()],
+                        )
+                    }
+                },
             }
         }
         Status::success()
@@ -1763,8 +2113,42 @@ impl SignPlugin for BalancedAllocation {
     }
 }
 
-/// `volumerestrictions.VolumeRestrictions` as a signer (its Filter still runs
-/// inline); this object only carries `SignPod`.
+/// `volumerestrictions.ErrReasonDiskConflict`.
+pub const ERR_REASON_DISK_CONFLICT: &str = "node(s) had no available disk";
+/// `volumerestrictions.ErrReasonReadWriteOncePodConflict`.
+pub const ERR_REASON_READ_WRITE_ONCE_POD_CONFLICT: &str = "node(s) unavailable due to PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod";
+
+/// `preFilterStateKey` of the VolumeRestrictions plugin.
+const VOLUME_RESTRICTIONS_STATE_KEY: &str = "PreFilterVolumeRestrictions";
+
+/// `volumerestrictions.preFilterState`: the pod's ReadWriteOncePod PVCs and
+/// how many of them scheduled pods already reference.
+#[derive(Clone)]
+struct VolumeRestrictionsState {
+    read_write_once_pod_pvcs: HashSet<String>,
+    conflicting_pvc_ref_count: i64,
+}
+
+impl VolumeRestrictionsState {
+    /// `conflictingPVCRefCountForPod`: how many of `pod`'s PVC references are
+    /// one of the ReadWriteOncePod PVCs.
+    fn conflicting_pvc_ref_count_for_pod(&self, pod: &Pod) -> i64 {
+        pod.spec
+            .iter()
+            .flat_map(|s| s.volumes.iter().flatten())
+            .filter_map(|v| v.persistent_volume_claim.as_ref())
+            .filter(|c| self.read_write_once_pod_pvcs.contains(&c.claim_name))
+            .count() as i64
+    }
+}
+
+/// `volumerestrictions.VolumeRestrictions`
+/// (`plugins/volumerestrictions/volume_restrictions.go`): PreFilter (:174-201)
+/// finds the pod's ReadWriteOncePod PVCs and whether a scheduled pod already
+/// uses one, and Skips when the pod has no legacy disk volume and no
+/// conflicting PVC; Filter (:318-327) rejects a node that holds a conflicting
+/// GCE PD / AWS EBS / RBD / ISCSI volume, and any node when a
+/// ReadWriteOncePod PVC is in use.
 pub struct VolumeRestrictions;
 
 impl Plugin for VolumeRestrictions {
@@ -1780,8 +2164,242 @@ impl SignPlugin for VolumeRestrictions {
     }
 }
 
-/// `volumezone.VolumeZone` as a signer (its Filter still runs inline); this
-/// object only carries `SignPod`.
+#[async_trait]
+impl PreFilterPlugin for VolumeRestrictions {
+    async fn pre_filter(
+        &self,
+        state: &mut CycleState,
+        pod: &Pod,
+        _nodes: &[Node],
+        all_pods: &[Pod],
+        handle: &dyn Handle,
+    ) -> (Option<PreFilterResult>, Status) {
+        use crate::queue::volume_hints::volume_restrictions::needs_restrictions_check;
+        let volumes = pod
+            .spec
+            .iter()
+            .flat_map(|s| s.volumes.iter().flatten())
+            .collect::<Vec<_>>();
+        let needs_check = volumes.iter().any(|v| needs_restrictions_check(v));
+
+        // `readWriteOncePodPVCsForPod` (:254-272).
+        let ns = pod.metadata.namespace.as_deref().unwrap_or("");
+        let mut pvcs: HashSet<String> = HashSet::new();
+        if volumes.iter().any(|v| v.persistent_volume_claim.is_some()) {
+            let snapshot = match handle.volume_binding_snapshot(ns).await {
+                Ok(s) => s,
+                Err(e) => return (None, Status::from_error(e)),
+            };
+            for v in &volumes {
+                let Some(claim) = &v.persistent_volume_claim else {
+                    continue;
+                };
+                let pvc = snapshot.pvcs.iter().find(|p| {
+                    p.metadata.namespace.as_deref().unwrap_or("") == ns
+                        && p.metadata.name == claim.claim_name
+                });
+                let Some(pvc) = pvc else {
+                    // `apierrors.IsNotFound(err)` (:185-187).
+                    return (
+                        None,
+                        Status::new(
+                            Code::UnschedulableAndUnresolvable,
+                            vec![format!(
+                                "persistentvolumeclaim {:?} not found",
+                                claim.claim_name
+                            )],
+                        ),
+                    );
+                };
+                let read_write_once_pod = pvc
+                    .spec
+                    .access_modes
+                    .iter()
+                    .flatten()
+                    .any(|m| format!("{m:?}") == "ReadWriteOncePod");
+                if read_write_once_pod {
+                    pvcs.insert(pvc.metadata.name.clone());
+                }
+            }
+        }
+
+        // `calPreFilterState` (:239-252): `IsPVCUsedByPods` is membership in
+        // the snapshot's set of PVCs referenced by pods bound to a node
+        // (`createUsedPVCSet`).
+        let used: HashSet<(&str, &str)> = all_pods
+            .iter()
+            .filter(|p| {
+                p.spec
+                    .as_ref()
+                    .and_then(|s| s.node_name.as_deref())
+                    .is_some_and(|n| !n.is_empty())
+            })
+            .flat_map(|p| {
+                let pns = p.metadata.namespace.as_deref().unwrap_or("");
+                p.spec
+                    .iter()
+                    .flat_map(|s| s.volumes.iter().flatten())
+                    .filter_map(move |v| {
+                        v.persistent_volume_claim
+                            .as_ref()
+                            .map(|c| (pns, c.claim_name.as_str()))
+                    })
+            })
+            .collect();
+        let conflicting = pvcs
+            .iter()
+            .filter(|c| used.contains(&(ns, c.as_str())))
+            .count() as i64;
+
+        if !needs_check && conflicting == 0 {
+            return (None, Status::new(Code::Skip, Vec::new()));
+        }
+        // `write_cloneable`: AddPod / RemovePod patch it through `read_mut`
+        // (volume_restrictions.go:204-221), on the clone each node gets.
+        state.write_cloneable(
+            VOLUME_RESTRICTIONS_STATE_KEY,
+            VolumeRestrictionsState {
+                read_write_once_pod_pvcs: pvcs,
+                conflicting_pvc_ref_count: conflicting,
+            },
+        );
+        (None, Status::success())
+    }
+
+    fn pre_filter_extensions(&self) -> Option<&dyn PreFilterExtensions> {
+        Some(self)
+    }
+}
+
+/// `getPreFilterState` + `updateWithPod` (:71-73, :204-221).
+fn update_volume_restrictions_state(state: &mut CycleState, pod: &Pod, delta: i64) -> Status {
+    match state.read_mut::<VolumeRestrictionsState>(VOLUME_RESTRICTIONS_STATE_KEY) {
+        Some(s) => {
+            s.conflicting_pvc_ref_count += delta * s.conflicting_pvc_ref_count_for_pod(pod);
+            Status::success()
+        }
+        None => missing_state(VOLUME_RESTRICTIONS_STATE_KEY),
+    }
+}
+
+impl PreFilterExtensions for VolumeRestrictions {
+    fn add_pod(
+        &self,
+        state: &mut CycleState,
+        _pod_to_schedule: &Pod,
+        pod_to_add: &Pod,
+        _node_info: &NodeInfo<'_>,
+    ) -> Status {
+        update_volume_restrictions_state(state, pod_to_add, 1)
+    }
+
+    fn remove_pod(
+        &self,
+        state: &mut CycleState,
+        _pod_to_schedule: &Pod,
+        pod_to_remove: &Pod,
+        _node_info: &NodeInfo<'_>,
+    ) -> Status {
+        update_volume_restrictions_state(state, pod_to_remove, -1)
+    }
+}
+
+#[async_trait]
+impl FilterPlugin for VolumeRestrictions {
+    async fn filter(&self, state: &CycleState, pod: &Pod, node_info: &NodeInfo<'_>) -> Status {
+        use crate::queue::volume_hints::volume_restrictions::{
+            is_volume_conflict, needs_restrictions_check,
+        };
+        // `satisfyVolumeConflicts` (:276-289).
+        for v in pod.spec.iter().flat_map(|s| s.volumes.iter().flatten()) {
+            if !needs_restrictions_check(v) {
+                continue;
+            }
+            if node_info.pods().any(|ev| is_volume_conflict(v, ev)) {
+                return Status::new(
+                    Code::Unschedulable,
+                    vec![ERR_REASON_DISK_CONFLICT.to_string()],
+                );
+            }
+        }
+        let Some(s) = state.read::<VolumeRestrictionsState>(VOLUME_RESTRICTIONS_STATE_KEY) else {
+            return missing_state(VOLUME_RESTRICTIONS_STATE_KEY);
+        };
+        // `satisfyReadWriteOncePod` (:292-300).
+        if s.conflicting_pvc_ref_count > 0 {
+            return Status::new(
+                Code::Unschedulable,
+                vec![ERR_REASON_READ_WRITE_ONCE_POD_CONFLICT.to_string()],
+            );
+        }
+        Status::success()
+    }
+}
+
+const VOLUME_ZONE_STATE_KEY: &str = "PreFilterVolumeZone";
+
+/// `volumezone.ErrReasonConflict`.
+pub const ERR_REASON_VOLUME_ZONE_CONFLICT: &str = "node(s) had no available volume zone";
+
+/// `volumezone.topologyLabels` (volume_zone.go:84-89).
+const VOLUME_ZONE_TOPOLOGY_LABELS: [&str; 4] = [
+    "failure-domain.beta.kubernetes.io/zone",
+    "failure-domain.beta.kubernetes.io/region",
+    "topology.kubernetes.io/zone",
+    "topology.kubernetes.io/region",
+];
+
+/// `volumezone.translateToGALabel` (volume_zone.go:91-99).
+fn translate_to_ga_label(label: &str) -> &str {
+    match label {
+        "failure-domain.beta.kubernetes.io/region" => "topology.kubernetes.io/region",
+        "failure-domain.beta.kubernetes.io/zone" => "topology.kubernetes.io/zone",
+        o => o,
+    }
+}
+
+/// `volumezone.pvTopology`.
+struct PvTopology {
+    key: &'static str,
+    values: HashSet<String>,
+}
+
+struct VolumeZoneState {
+    pod_pv_topologies: Vec<PvTopology>,
+}
+
+/// `volumehelpers.LabelZonesToSet` (cloud-provider/volume/helpers/zones.go:
+/// 33-35, 52-66): split on `__`, trim, an empty element is an error.
+fn label_zones_to_set(v: &str) -> Option<HashSet<String>> {
+    let mut set = HashSet::new();
+    for z in v.split("__") {
+        let z = z.trim();
+        if z.is_empty() {
+            return None;
+        }
+        set.insert(z.to_string());
+    }
+    Some(set)
+}
+
+/// `VolumeZone.getPVTopologies` (volume_zone.go:387-404): a label whose value
+/// does not parse is ignored.
+fn pv_topologies(pv: &kubernetes_rs_common::resources::PersistentVolume) -> Vec<PvTopology> {
+    let mut out = Vec::new();
+    for key in VOLUME_ZONE_TOPOLOGY_LABELS {
+        if let Some(v) = pv.metadata.labels.as_ref().and_then(|l| l.get(key)) {
+            if let Some(values) = label_zones_to_set(v) {
+                out.push(PvTopology { key, values });
+            }
+        }
+    }
+    out
+}
+
+/// `volumezone.VolumeZone` (`plugins/volumezone/volume_zone.go`): PreFilter
+/// (:119-130) resolves the topology labels of the PVs bound to the pod's
+/// PVCs and Skips when there are none; Filter (:198-246) requires each of
+/// them to match the node's equivalent (beta or GA) label.
 pub struct VolumeZone;
 
 impl Plugin for VolumeZone {
@@ -1794,6 +2412,149 @@ impl SignPlugin for VolumeZone {
     /// volume_zone.go:107-112.
     fn sign_pod(&self, pod: &Pod) -> (Vec<SignFragment>, Status) {
         volumes_fragment(pod)
+    }
+}
+
+#[async_trait]
+impl PreFilterPlugin for VolumeZone {
+    /// `getPVbyPod` (:133-175).
+    async fn pre_filter(
+        &self,
+        state: &mut CycleState,
+        pod: &Pod,
+        _nodes: &[Node],
+        _all_pods: &[Pod],
+        handle: &dyn Handle,
+    ) -> (Option<PreFilterResult>, Status) {
+        use crate::volume_binding::claim_class;
+        use kubernetes_rs_common::resources::volume::VolumeBindingMode;
+        let unresolvable = |m: String| Status::new(Code::UnschedulableAndUnresolvable, vec![m]);
+        let ns = pod.metadata.namespace.as_deref().unwrap_or("");
+        let claims: Vec<&str> = pod
+            .spec
+            .iter()
+            .flat_map(|s| s.volumes.iter().flatten())
+            .filter_map(|v| v.persistent_volume_claim.as_ref())
+            .map(|c| c.claim_name.as_str())
+            .collect();
+        let mut topologies = Vec::new();
+        if !claims.is_empty() {
+            let snapshot = match handle.volume_binding_snapshot(ns).await {
+                Ok(s) => s,
+                Err(e) => return (None, Status::from_error(e)),
+            };
+            for name in claims {
+                if name.is_empty() {
+                    return (
+                        None,
+                        unresolvable("PersistentVolumeClaim had no name".into()),
+                    );
+                }
+                let Some(pvc) = snapshot.pvcs.iter().find(|p| {
+                    p.metadata.namespace.as_deref().unwrap_or("") == ns && p.metadata.name == name
+                }) else {
+                    return (
+                        None,
+                        unresolvable(format!("persistentvolumeclaim {name:?} not found")),
+                    );
+                };
+                let pv_name = pvc.spec.volume_name.clone().unwrap_or_default();
+                if pv_name.is_empty() {
+                    let sc_name = claim_class(pvc);
+                    if sc_name.is_empty() {
+                        return (
+                            None,
+                            unresolvable(
+                                "PersistentVolumeClaim had no pv name and storageClass name".into(),
+                            ),
+                        );
+                    }
+                    let Some(class) = snapshot.classes.iter().find(|c| c.metadata.name == sc_name)
+                    else {
+                        return (
+                            None,
+                            unresolvable(format!(
+                                "storageclass.storage.k8s.io {sc_name:?} not found"
+                            )),
+                        );
+                    };
+                    match &class.volume_binding_mode {
+                        None => {
+                            return (
+                                None,
+                                unresolvable(format!(
+                                    "VolumeBindingMode not set for StorageClass {sc_name:?}"
+                                )),
+                            )
+                        }
+                        // Skip unbound volumes.
+                        Some(VolumeBindingMode::WaitForFirstConsumer) => continue,
+                        Some(_) => {
+                            return (None, unresolvable("PersistentVolume had no name".into()))
+                        }
+                    }
+                }
+                let Some(pv) = snapshot.pvs.iter().find(|p| p.metadata.name == pv_name) else {
+                    return (
+                        None,
+                        unresolvable(format!("persistentvolume {pv_name:?} not found")),
+                    );
+                };
+                topologies.extend(pv_topologies(pv));
+            }
+        }
+        if topologies.is_empty() {
+            return (None, Status::new(Code::Skip, Vec::new()));
+        }
+        state.write(
+            VOLUME_ZONE_STATE_KEY,
+            VolumeZoneState {
+                pod_pv_topologies: topologies,
+            },
+        );
+        (None, Status::success())
+    }
+
+    fn pre_filter_extensions(&self) -> Option<&dyn PreFilterExtensions> {
+        None
+    }
+}
+
+#[async_trait]
+impl FilterPlugin for VolumeZone {
+    async fn filter(&self, state: &CycleState, pod: &Pod, node_info: &NodeInfo<'_>) -> Status {
+        // Fast path (:202-204).
+        if pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.volumes.as_ref())
+            .is_none_or(|v| v.is_empty())
+        {
+            return Status::success();
+        }
+        // Upstream falls back to recomputing the topologies when PreFilter
+        // wrote no state; the framework only reaches Filter that way when
+        // PreFilter was not run, which this runtime never does.
+        let Some(s) = state.read::<VolumeZoneState>(VOLUME_ZONE_STATE_KEY) else {
+            return Status::success();
+        };
+        let labels = node_info.node().metadata.labels.as_ref();
+        let has = |k: &str| labels.is_some_and(|l| l.contains_key(k));
+        if !VOLUME_ZONE_TOPOLOGY_LABELS.iter().any(|k| has(k)) {
+            // A single-zone cluster's node may carry no topology labels.
+            return Status::success();
+        }
+        for t in &s.pod_pv_topologies {
+            let v =
+                labels.and_then(|l| l.get(t.key).or_else(|| l.get(translate_to_ga_label(t.key))));
+            if !v.is_some_and(|v| t.values.contains(v)) {
+                return Status::new(
+                    Code::UnschedulableAndUnresolvable,
+                    vec![ERR_REASON_VOLUME_ZONE_CONFLICT.to_string()],
+                );
+            }
+        }
+        Status::success()
     }
 }
 
@@ -1983,6 +2744,14 @@ impl PreScorePlugin for NodeAffinityPlugin {
                 n.preferred_during_scheduling_ignored_during_execution
                     .clone()
             });
+        // `getPodPreferredNodeAffinity` (:240-247): a term that does not parse
+        // is an Error status (`framework.AsStatus(err)`), not a non-match.
+        if let Some(err) = preferred
+            .as_deref()
+            .and_then(kubernetes_rs_common::affinity::preferred_scheduling_terms_error)
+        {
+            return Status::new(Code::Error, vec![err]);
+        }
         if preferred.is_none() && self.added_pref_sched_terms.is_none() {
             return Status::new(Code::Skip, Vec::new());
         }
@@ -2237,6 +3006,7 @@ impl PreScorePlugin for InterPodAffinityScore {
             all_pods,
             &namespaces,
             &self.args,
+            state.parallelizer(),
         ) {
             Ok(Some(s)) => {
                 state.write(INTER_POD_AFFINITY_SCORE_STATE_KEY, s);
@@ -2322,6 +3092,7 @@ impl PreScorePlugin for PodTopologySpreadScore {
             &by_node,
             &self.args,
             default_selector.as_ref(),
+            state.parallelizer(),
         ) {
             Ok(Some(s)) => {
                 state.write(POD_TOPOLOGY_SPREAD_SCORE_STATE_KEY, s);

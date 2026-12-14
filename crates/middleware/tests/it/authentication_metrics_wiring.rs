@@ -43,6 +43,7 @@ impl TokenAuthenticator for Fixed {
     async fn authenticate_token(&self, _token: &str) -> AuthResult {
         match &self.0 {
             Ok(true) => Ok(Some(Response {
+                audiences: Vec::new(),
                 user: UserInfo {
                     username: "u".into(),
                     uid: String::new(),

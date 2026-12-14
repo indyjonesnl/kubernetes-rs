@@ -252,6 +252,15 @@ mod proxy_filter {
                 "GET",
                 false,
             ),
+            // TestFilterServer test25 (proxy_server_test.go).
+            (
+                d,
+                m,
+                "/api/v1/nodes/somenode/proxy/run/somenamespace/somepod/somecontainer?cmd=id",
+                "localhost",
+                "POST",
+                false,
+            ),
             (d, m, "/api/v1/pods", "evil.com", "GET", false),
             (d, m, "/api/v1/pods", "localhost.evil.com", "GET", false),
             (d, m, "/api/v1/pods", "127a0b0c1", "GET", false),
@@ -326,5 +335,115 @@ mod proxy_filter {
         s.read_to_string(&mut out).await.unwrap();
         assert!(out.starts_with("HTTP/1.1 403"), "{out}");
         assert!(out.contains("Forbidden"));
+    }
+}
+
+/// `--reject-methods='POST,PUT,PATCH'` / `--accept-paths` style flag values
+/// (proxy.go:128-134 and `MakeRegexpArrayOrDie`) build the filter that
+/// `kubectl proxy` now installs.
+mod proxy_flag_filters {
+    use kubernetes_rs_kubectl::commands::proxy::*;
+
+    #[test]
+    fn reject_methods_flag_value_is_a_comma_separated_regexp_list() {
+        let f = FilterServer::new(
+            DEFAULT_PATH_ACCEPT_RE,
+            DEFAULT_PATH_REJECT_RE,
+            DEFAULT_HOST_ACCEPT_RE,
+            "^POST$,^PUT$,^PATCH$",
+        )
+        .unwrap();
+        assert!(f.accept("GET", "/api/v1/pods", "localhost"));
+        for m in ["POST", "PUT", "PATCH"] {
+            assert!(!f.accept(m, "/api/v1/pods", "localhost"), "{m}");
+        }
+    }
+
+    #[test]
+    fn accept_paths_and_hosts_flag_values_narrow_the_filter() {
+        let f = FilterServer::new(
+            "^/api/v1/namespaces/.*",
+            DEFAULT_PATH_REJECT_RE,
+            "^example\\.com$",
+            DEFAULT_METHOD_REJECT_RE,
+        )
+        .unwrap();
+        assert!(f.accept("GET", "/api/v1/namespaces/a", "example.com"));
+        assert!(!f.accept("GET", "/apis/apps/v1", "example.com"));
+        assert!(!f.accept("GET", "/api/v1/namespaces/a", "localhost"));
+    }
+
+    /// 1.35 `DefaultPathRejectRE` (proxy_server.go:43) lists exactly three
+    /// paths: pods exec, pods attach and nodes proxy/run.
+    #[test]
+    fn default_filter_rejects_upstream_default_paths() {
+        assert_eq!(
+            DEFAULT_PATH_REJECT_RE,
+            "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run"
+        );
+        let f = FilterServer::with_defaults();
+        assert!(!f.accept("GET", "/api/v1/namespaces/d/pods/p/exec", "localhost"));
+        assert!(!f.accept("POST", "/api/v1/namespaces/d/pods/p/attach", "localhost"));
+        assert!(!f.accept("GET", "/api/v1/nodes/n/proxy/run", "localhost"));
+        assert!(f.accept("GET", "/api/v1/namespaces/d/pods/p/log", "localhost"));
+    }
+
+    #[test]
+    fn default_filter_accepts_loopback_hosts_only() {
+        assert_eq!(DEFAULT_PATH_ACCEPT_RE, "^.*");
+        assert_eq!(DEFAULT_METHOD_REJECT_RE, "^$");
+        let f = FilterServer::with_defaults();
+        for h in ["localhost", "127.0.0.1", "[::1]"] {
+            assert!(f.accept("GET", "/api/v1/pods", h), "{h}");
+        }
+        for h in ["evil.com", "localhost.evil.com", "10.0.0.1"] {
+            assert!(!f.accept("GET", "/api/v1/pods", h), "{h}");
+        }
+        // The default method regexp "^$" matches only the empty method.
+        assert!(f.accept("DELETE", "/api/v1/pods", "localhost"));
+    }
+
+    #[test]
+    fn reject_paths_overrides_accept_paths() {
+        let f = FilterServer::new(
+            "^/api/.*",
+            "^/api/v1/secrets",
+            DEFAULT_HOST_ACCEPT_RE,
+            DEFAULT_METHOD_REJECT_RE,
+        )
+        .unwrap();
+        assert!(f.accept("GET", "/api/v1/pods", "localhost"));
+        assert!(!f.accept("GET", "/api/v1/secrets", "localhost"));
+    }
+
+    #[tokio::test]
+    async fn disable_filter_passes_everything() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let cfg = ProxyConfig {
+            address: "127.0.0.1".to_string(),
+            port: 0,
+            api_server: "http://127.0.0.1:1".to_string(),
+            token: None,
+            skip_tls_verify: false,
+        };
+        let l = bind_listener(&cfg).await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(serve(l, cfg, None));
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            b"GET /api/v1/namespaces/d/pods/p/exec HTTP/1.1\r\nHost: evil.com\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        // Not filtered: the request reaches the (unreachable) upstream and
+        // fails there, but is never answered 403 Forbidden.
+        assert!(!out.starts_with("HTTP/1.1 403"), "{out}");
+    }
+
+    #[test]
+    fn invalid_regexp_is_an_error() {
+        assert!(FilterServer::new("(", "", "", "").is_err());
     }
 }

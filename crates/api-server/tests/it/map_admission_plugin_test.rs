@@ -237,6 +237,7 @@ async fn admit(state: &ApiServerState, op: Operation) -> ConfigMap {
         user: &user,
         dry_run: false,
         forbid_create: false,
+        options: Default::default(),
     };
     let cm: ConfigMap = serde_json::from_value(json!({
         "apiVersion": "v1", "kind": "ConfigMap",

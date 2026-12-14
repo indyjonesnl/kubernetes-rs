@@ -27,22 +27,108 @@ pub fn encode_varint(buf: &mut Vec<u8>, mut value: u64) {
     }
 }
 
-/// Content type emitted for the v3 protobuf response.
-/// Client-go negotiates this via the matching Accept header when calling
-/// `OpenAPIV3Client.Paths()`; we use a substring match on `proto-openapi.spec.v3`
-/// so quality values / fallbacks like `, application/json` still resolve.
-/// K8s ref: staging/src/k8s.io/client-go/openapi3/root.go
-const V3_PROTO_CONTENT_TYPE: &str = "application/com.github.proto-openapi.spec.v3@v1.0+protobuf";
+/// Content type of the v3 protobuf response: both protobuf subtypes answer
+/// with the non-deprecated one (handler3/handler.go:44-45, :252-255).
+const V3_PROTO_CONTENT_TYPE: &str = "application/com.github.proto-openapi.spec.v3.v1.0+protobuf";
+/// The v2 equivalent (handler/handler.go:43-44).
+const V2_PROTO_CONTENT_TYPE: &str = "application/com.github.proto-openapi.spec.v2.v1.0+protobuf";
 
-/// Does the Accept header request the gnostic v3 proto envelope?
-/// Substring match keeps the check lenient w.r.t. quality values and the
-/// `application/json` fallback that client-go always tacks on.
-fn wants_v3_protobuf(headers: &HeaderMap) -> bool {
-    headers
+/// The wire format an OpenAPI Accept header selected.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OpenApiFormat {
+    Json,
+    Protobuf,
+}
+
+/// The first Accept clause (in `goautoneg.ParseAccept` order) matching one of
+/// the `accepted` `(subtype, format)` pairs under `application/`; no Accept
+/// header means `*/*`; `None` is upstream's 406
+/// (kube-openapi handler/handler.go:141-190, handler3/handler.go:226-285).
+fn negotiate_openapi(
+    headers: &HeaderMap,
+    accepted: &[(&str, OpenApiFormat)],
+) -> Option<OpenApiFormat> {
+    let accept = headers
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.contains("proto-openapi.spec.v3"))
-        .unwrap_or(false)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("*/*");
+    for (typ, sub) in kubernetes_rs_discovery::negotiation::accept_clauses(accept) {
+        for (accepts_sub, format) in accepted {
+            if typ != "application" && typ != "*" {
+                continue;
+            }
+            if sub != *accepts_sub && sub != "*" {
+                continue;
+            }
+            return Some(*format);
+        }
+    }
+    None
+}
+
+const V3_FORMATS: [(&str, OpenApiFormat); 3] = [
+    ("json", OpenApiFormat::Json),
+    (
+        "com.github.proto-openapi.spec.v3.v1.0+protobuf",
+        OpenApiFormat::Protobuf,
+    ),
+    (
+        "com.github.proto-openapi.spec.v3@v1.0+protobuf",
+        OpenApiFormat::Protobuf,
+    ),
+];
+
+const V2_FORMATS: [(&str, OpenApiFormat); 3] = [
+    ("json", OpenApiFormat::Json),
+    (
+        "com.github.proto-openapi.spec.v2@v1.0+protobuf",
+        OpenApiFormat::Protobuf,
+    ),
+    (
+        "com.github.proto-openapi.spec.v2.v1.0+protobuf",
+        OpenApiFormat::Protobuf,
+    ),
+];
+
+/// `If-None-Match` as `http.ServeContent` reads it (`checkIfNoneMatch`): a
+/// list of entity tags, `*`, weak comparison.
+fn if_none_match_hits(headers: &HeaderMap, quoted_etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .map(str::trim)
+                .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == quoted_etag)
+        })
+}
+
+/// `Vary: Accept`, `Etag` and a 304 for a matching `If-None-Match`
+/// (`http.ServeContent`), around a body already serialised in `content_type`.
+fn serve_with_etag(
+    headers: &HeaderMap,
+    content_type: &'static str,
+    etag: &str,
+    body: Vec<u8>,
+) -> Response {
+    let quoted = format!("\"{etag}\"");
+    let mut resp = if if_none_match_hits(headers, &quoted) {
+        Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .body(Body::empty())
+            .unwrap()
+    } else {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let h = resp.headers_mut();
+    h.insert(header::ETAG, quoted.parse().unwrap());
+    h.insert(header::VARY, "Accept".parse().unwrap());
+    resp
 }
 
 /// GET /openapi/v3
@@ -129,7 +215,11 @@ async fn local_document(
             return Some(doc.clone());
         }
     }
-    let doc = build_local_document(gv, &crds)?;
+    let mut doc = build_local_document(gv, &crds)?;
+    kubernetes_rs_discovery::filter_openapi_paths(
+        &mut doc,
+        crate::request_scope::runtime_config_serves_path,
+    );
     let json = serde_json::to_vec(&doc).unwrap_or_default();
     let etag = crate::openapiv3_aggregator::compute_etag(&json);
     let entry = Arc::new((doc, etag));
@@ -240,6 +330,8 @@ async fn local_root_paths(
         }
     }
 
+    // `--runtime-config`: a disabled group version publishes no document.
+    paths.retain(|key, _| openapi_path_served(key));
     paths
 }
 
@@ -340,6 +432,15 @@ fn serve_group_version_with_etag(
     etag: &str,
 ) -> Response {
     let quoted = format!("\"{etag}\"");
+    // An Accept header naming no served format is a 406, before the hash
+    // redirect (handler3.HandleGroupVersion).
+    if negotiate_openapi(headers, &V3_FORMATS).is_none() {
+        return Response::builder()
+            .status(StatusCode::NOT_ACCEPTABLE)
+            .header(header::VARY, "Accept")
+            .body(Body::empty())
+            .unwrap();
+    }
     let hash = query
         .into_iter()
         .flat_map(|q| q.split('&'))
@@ -356,10 +457,7 @@ fn serve_group_version_with_etag(
                 .unwrap();
         }
     }
-    let not_modified = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|t| t.trim() == quoted));
+    let not_modified = if_none_match_hits(headers, &quoted);
     let mut resp = if not_modified {
         Response::builder()
             .status(StatusCode::NOT_MODIFIED)
@@ -453,6 +551,28 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
         return Some(doc.clone());
     }
     let gv_path = gv;
+    // A CRD group version serves the merge of its CRDs' specs
+    // (apiextensions-apiserver `openapiv3` controller's `updateGroupVersion`),
+    // only established CRDs are published.
+    let crd_doc = {
+        let (group, version) = parse_gv_path(gv_path);
+        let group_crds: Vec<serde_json::Value> = crds
+            .iter()
+            .filter(|c| {
+                crate::crd_openapi::is_established(c)
+                    && c.pointer("/spec/group").and_then(|v| v.as_str()) == Some(group.as_str())
+            })
+            .cloned()
+            .collect();
+        let doc = crate::crd_openapi::crd_v3_documents(&group_crds)
+            .remove(&(group.clone(), version.clone()));
+        // A CRD group version that is not a built-in one is the CRD document
+        // alone; one sharing a built-in group version is merged into it below.
+        if doc.is_some() && upstream_v3_paths(&group, &version).is_none() {
+            return doc;
+        }
+        doc
+    };
     // Cache the static OpenAPI v3 spec — it doesn't change at runtime
     // (CRD definitions are in v2, not v3 for our implementation)
     use std::sync::OnceLock;
@@ -481,299 +601,211 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
         drop_superseded_stub_schemas(&mut spec_json, upstream);
     }
 
-    // Query storage for CRDs matching this group/version and inject their schemas.
-    {
-        // Build a components/schemas map for CRD definitions
-        let schemas = spec_json
-            .pointer_mut("/components/schemas")
-            .and_then(|v| v.as_object_mut());
-
-        // If components/schemas doesn't exist, create it via the top-level object
-        let needs_create = schemas.is_none();
-        if needs_create {
-            if let Some(obj) = spec_json.as_object_mut() {
-                let components = obj
-                    .entry("components")
-                    .or_insert_with(|| serde_json::json!({}));
-                if let Some(comp_obj) = components.as_object_mut() {
-                    comp_obj
-                        .entry("schemas")
-                        .or_insert_with(|| serde_json::json!({}));
-                }
-            }
-        }
-
-        for crd in crds {
-            let group = crd
-                .pointer("/spec/group")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let kind = crd
-                .pointer("/spec/names/kind")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-
-            // Only include CRDs matching the requested group/version
-            if !requested_group.is_empty() && group != requested_group {
-                continue;
-            }
-
-            let versions = crd.pointer("/spec/versions").and_then(|v| v.as_array());
-            for version in versions.into_iter().flatten() {
-                let served = version
-                    .get("served")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                if !served {
-                    continue;
-                }
-                let ver = version.get("name").and_then(|v| v.as_str()).unwrap_or("");
-
-                if !requested_version.is_empty() && ver != requested_version {
-                    continue;
-                }
-
-                // Build definition key matching K8s ToRESTFriendlyName format:
-                // group/version/kind -> reverse group domain parts, join with dots
-                let group_parts: Vec<&str> = group.rsplitn(10, '.').collect();
-                let def_key = format!("{}.{}.{}", group_parts.join("."), ver, kind);
-
-                // Build the schema from CRD validation. Same publishing
-                // semantics as the v2 endpoint — see
-                // build_crd_schema_definition for the case analysis.
-                let crd_preserves = crd
-                    .pointer("/spec/preserveUnknownFields")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let schema_value =
-                    build_crd_schema_definition(crd_preserves, version, group, kind, ver);
-
-                // Insert into components/schemas
-                if let Some(schemas) = spec_json
-                    .pointer_mut("/components/schemas")
-                    .and_then(|v| v.as_object_mut())
-                {
-                    schemas.insert(def_key.clone(), schema_value);
-                }
-
-                // Add OpenAPI paths for this CRD resource.
-                // kubectl explain requires paths to map resource names to schemas.
-                let plural = crd
-                    .pointer("/spec/names/plural")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let scope = crd
-                    .pointer("/spec/scope")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Namespaced");
-                if !plural.is_empty() {
-                    let schema_ref =
-                        serde_json::json!({"$ref": format!("#/components/schemas/{}", def_key)});
-                    let ok_response = serde_json::json!({
-                        "description": "OK",
-                        "content": {
-                            "application/json": {
-                                "schema": schema_ref
-                            }
-                        }
-                    });
-                    let get_op = serde_json::json!({
-                        "operationId": format!("read{}{}{}",
-                            if scope == "Namespaced" { "Namespaced" } else { "" }, kind, ver),
-                        "responses": { "200": ok_response },
-                        "tags": [format!("{}_v1", group.replace('.', "_"))],
-                        "x-kubernetes-group-version-kind": {
-                            "group": group, "version": ver, "kind": kind
-                        }
-                    });
-                    if let Some(paths) = spec_json
-                        .pointer_mut("/paths")
-                        .and_then(|v| v.as_object_mut())
-                    {
-                        if scope == "Namespaced" {
-                            let list_path = format!(
-                                "/apis/{}/{}/namespaces/{{namespace}}/{}",
-                                group, ver, plural
-                            );
-                            let item_path = format!(
-                                "/apis/{}/{}/namespaces/{{namespace}}/{}/{{name}}",
-                                group, ver, plural
-                            );
-                            paths
-                                .entry(list_path)
-                                .or_insert_with(|| serde_json::json!({"get": get_op}));
-                            paths
-                                .entry(item_path)
-                                .or_insert_with(|| serde_json::json!({"get": get_op}));
-                        } else {
-                            let list_path = format!("/apis/{}/{}/{}", group, ver, plural);
-                            let item_path = format!("/apis/{}/{}/{}/{{name}}", group, ver, plural);
-                            paths
-                                .entry(list_path)
-                                .or_insert_with(|| serde_json::json!({"get": get_op}));
-                            paths
-                                .entry(item_path)
-                                .or_insert_with(|| serde_json::json!({"get": get_op}));
-                        }
-                    }
-                }
-            }
-        }
-
-        // The injected CRD schemas reference ObjectMeta via the v2-style
-        // `#/definitions/...` ref (build_crd_schema_definition is shared with the
-        // v2 endpoint). In the v3 document refs must resolve under
-        // `#/components/schemas/...`, and the referenced meta types must exist
-        // there — otherwise `kubectl explain <crd>.metadata` shows the field as
-        // <ObjectMeta> with no FIELDS (the ref dangles). Add the meta v1 schemas
-        // (with their full property set) and rewrite the injected refs.
-        if let Some(schemas) = spec_json
-            .pointer_mut("/components/schemas")
-            .and_then(|v| v.as_object_mut())
-        {
-            schemas
-                .entry("io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta".to_string())
-                .or_insert_with(meta_v1_object_meta_schema);
-            schemas
-                .entry("io.k8s.apimachinery.pkg.apis.meta.v1.OwnerReference".to_string())
-                .or_insert_with(meta_v1_owner_reference_schema);
-        }
-        rewrite_definition_refs_to_components(&mut spec_json);
+    // The vendored upstream `paths` supersede the hand-written built-in ones:
+    // every verb, subresource and `x-kubernetes-action` of the group version, as
+    // kube-openapi's builder publishes them. CRD paths already generated above
+    // are kept: the CRD controller publishes a CRD's operations into the same
+    // group-version document as the built-in ones (apiextensions-apiserver
+    // pkg/controller/openapi/builder + customresource_discovery_controller.go),
+    // and built-in operations are never overwritten by them.
+    if let Some(upstream) = upstream_v3_paths(&requested_group, &requested_version) {
+        merge_vendored_paths(&mut spec_json, upstream);
     }
-
+    if let Some(crd_doc) = crd_doc {
+        merge_crd_document(&mut spec_json, &crd_doc);
+    }
+    retain_group_version_paths(&mut spec_json, gv_path);
     Some(spec_json)
 }
 
-/// Serialize a v3 document as JSON, or as gnostic `openapi.v3.Document`
-/// protobuf when the client asks for it.
-fn openapi_v3_response(headers: &HeaderMap, spec_json: &serde_json::Value) -> Response {
-    let json_bytes = serde_json::to_vec(spec_json).unwrap_or_default();
+/// Add the paths and schemas of a CRD group-version document next to the
+/// built-in ones of a group version the CRD shares; built-in entries win.
+fn merge_crd_document(doc: &mut serde_json::Value, crd_doc: &serde_json::Value) {
+    for pointer in ["/paths", "/components/schemas"] {
+        let Some(extra) = crd_doc.pointer(pointer).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        let target = if parent.is_empty() {
+            doc.as_object_mut()
+        } else {
+            doc.pointer_mut(parent).and_then(|v| v.as_object_mut())
+        };
+        let Some(target) = target else { continue };
+        let entry = target
+            .entry(key.to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(m) = entry.as_object_mut() {
+            for (k, v) in extra {
+                m.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+}
 
-    if wants_v3_protobuf(headers) {
+/// Replace the built-in paths of `doc` with the vendored `upstream` paths and
+/// keep the remaining (CRD) paths: upstream wins per path and per verb, existing
+/// entries only fill what upstream does not define.
+fn merge_vendored_paths(doc: &mut serde_json::Value, upstream: serde_json::Value) {
+    let existing = doc
+        .get("paths")
+        .and_then(|p| p.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let mut merged = match upstream {
+        serde_json::Value::Object(m) => m,
+        _ => return,
+    };
+    for (path, item) in existing {
+        match merged.get_mut(&path) {
+            None => {
+                merged.insert(path, item);
+            }
+            Some(serde_json::Value::Object(ops)) => {
+                if let serde_json::Value::Object(extra) = item {
+                    for (verb, op) in extra {
+                        ops.entry(verb).or_insert(op);
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    doc["paths"] = serde_json::Value::Object(merged);
+}
+
+/// A kube-openapi v3 document lists only the operations of its own group
+/// version (handler3 serves one builder output per `<api|apis/group>/<version>`;
+/// api/openapi-spec/v3/apis__apps__v1_openapi.json holds `/apis/apps/v1/...`
+/// paths only). The hand-written document carries every resource's paths, so
+/// keep those under this group version's prefix.
+fn retain_group_version_paths(spec_json: &mut serde_json::Value, gv: &str) {
+    let prefix = format!("/{}/", gv.trim_matches('/'));
+    if let Some(paths) = spec_json
+        .pointer_mut("/paths")
+        .and_then(|v| v.as_object_mut())
+    {
+        paths.retain(|p, _| p.starts_with(&prefix));
+    }
+}
+
+/// Serialize a v3 document as JSON, or as gnostic `openapi.v3.Document`
+/// protobuf, by the negotiated Accept clause; an Accept header naming neither
+/// is a 406 (handler3.HandleGroupVersion).
+fn openapi_v3_response(headers: &HeaderMap, spec_json: &serde_json::Value) -> Response {
+    let Some(format) = negotiate_openapi(headers, &V3_FORMATS) else {
+        return Response::builder()
+            .status(StatusCode::NOT_ACCEPTABLE)
+            .header(header::VARY, "Accept")
+            .body(Body::empty())
+            .unwrap();
+    };
+    let json_bytes = serde_json::to_vec(spec_json).unwrap_or_default();
+    // Both formats carry the ETag of the JSON (handler3 `pbCache` reuses the
+    // JSON cache's etag).
+    let etag = crate::openapiv3_aggregator::compute_etag(&json_bytes);
+
+    if format == OpenApiFormat::Protobuf {
         match gnostic::openapi_v3_json_to_protobuf(&json_bytes) {
             Ok(proto_bytes) => {
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, V3_PROTO_CONTENT_TYPE)
-                    .body(Body::from(proto_bytes))
-                    .unwrap();
+                return serve_with_etag(headers, V3_PROTO_CONTENT_TYPE, &etag, proto_bytes);
             }
             Err(e) => {
                 info!(
                     "Failed to convert OpenAPI v3 spec to protobuf: {}, falling back to JSON",
                     e
                 );
-                // Fall through to JSON response
             }
         }
     }
-
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json_bytes))
-        .unwrap()
+    serve_with_etag(headers, "application/json", &etag, json_bytes)
 }
 
-/// Upstream's generated `components.schemas` for a group-version, vendored
-/// from release-1.35 `api/openapi-spec/v3` by
-/// `scripts/sync-upstream-openapi.sh`. Every group-version the `/openapi/v3`
-/// index publishes is served from upstream's definitions.
-pub(crate) fn upstream_v3_schemas(
-    group: &str,
-    version: &str,
-) -> Option<&'static serde_json::Map<String, serde_json::Value>> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
+pub(crate) use crate::registry::upstream_schemas::upstream_v3_schemas;
+
+/// Upstream's generated `paths` (every operation: verbs, subresources,
+/// `x-kubernetes-action`, parameters) of a group-version, vendored from
+/// release-1.35 `api/openapi-spec/v3` by `scripts/sync-upstream-openapi.sh`
+/// (kube-openapi `pkg/builder` output). Parsed per request, not cached, to keep
+/// the resident footprint flat.
+fn upstream_v3_paths(group: &str, version: &str) -> Option<serde_json::Value> {
     let src: &'static str = match (group, version) {
-        ("", "v1") => include_str!("../../openapi/upstream/v1.35/api__v1.schemas.json"),
-        ("admissionregistration.k8s.io", "v1") => include_str!(
-            "../../openapi/upstream/v1.35/admissionregistration.k8s.io__v1.schemas.json"
-        ),
+        ("admissionregistration.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/admissionregistration.k8s.io__v1.paths.json")
+        }
         ("admissionregistration.k8s.io", "v1beta1") => include_str!(
-            "../../openapi/upstream/v1.35/admissionregistration.k8s.io__v1beta1.schemas.json"
+            "../../openapi/upstream/v1.35/admissionregistration.k8s.io__v1beta1.paths.json"
         ),
+        ("", "v1") => include_str!("../../openapi/upstream/v1.35/api__v1.paths.json"),
         ("apiextensions.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/apiextensions.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/apiextensions.k8s.io__v1.paths.json")
         }
         ("apiregistration.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/apiregistration.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/apiregistration.k8s.io__v1.paths.json")
         }
-        ("apps", "v1") => include_str!("../../openapi/upstream/v1.35/apps__v1.schemas.json"),
+        ("apps", "v1") => include_str!("../../openapi/upstream/v1.35/apps__v1.paths.json"),
         ("authentication.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/authentication.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/authentication.k8s.io__v1.paths.json")
         }
         ("authorization.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/authorization.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/authorization.k8s.io__v1.paths.json")
         }
         ("autoscaling", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/autoscaling__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/autoscaling__v1.paths.json")
         }
         ("autoscaling", "v2") => {
-            include_str!("../../openapi/upstream/v1.35/autoscaling__v2.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/autoscaling__v2.paths.json")
         }
-        ("batch", "v1") => include_str!("../../openapi/upstream/v1.35/batch__v1.schemas.json"),
+        ("batch", "v1") => include_str!("../../openapi/upstream/v1.35/batch__v1.paths.json"),
         ("certificates.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1.paths.json")
         }
         ("certificates.k8s.io", "v1alpha1") => {
-            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1alpha1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1alpha1.paths.json")
         }
         ("certificates.k8s.io", "v1beta1") => {
-            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1beta1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1beta1.paths.json")
         }
         ("coordination.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/coordination.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/coordination.k8s.io__v1.paths.json")
         }
         ("discovery.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/discovery.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/discovery.k8s.io__v1.paths.json")
         }
         ("events.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/events.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/events.k8s.io__v1.paths.json")
         }
-        ("flowcontrol.apiserver.k8s.io", "v1") => include_str!(
-            "../../openapi/upstream/v1.35/flowcontrol.apiserver.k8s.io__v1.schemas.json"
-        ),
+        ("flowcontrol.apiserver.k8s.io", "v1") => {
+            include_str!("../../openapi/upstream/v1.35/flowcontrol.apiserver.k8s.io__v1.paths.json")
+        }
         ("networking.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/networking.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/networking.k8s.io__v1.paths.json")
         }
         ("node.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/node.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/node.k8s.io__v1.paths.json")
         }
-        ("policy", "v1") => include_str!("../../openapi/upstream/v1.35/policy__v1.schemas.json"),
+        ("policy", "v1") => include_str!("../../openapi/upstream/v1.35/policy__v1.paths.json"),
         ("rbac.authorization.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/rbac.authorization.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/rbac.authorization.k8s.io__v1.paths.json")
         }
         ("resource.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/resource.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/resource.k8s.io__v1.paths.json")
         }
         ("resource.k8s.io", "v1alpha3") => {
-            include_str!("../../openapi/upstream/v1.35/resource.k8s.io__v1alpha3.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/resource.k8s.io__v1alpha3.paths.json")
         }
         ("scheduling.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/scheduling.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/scheduling.k8s.io__v1.paths.json")
         }
-        ("storagemigration.k8s.io", "v1beta1") => include_str!(
-            "../../openapi/upstream/v1.35/storagemigration.k8s.io__v1beta1.schemas.json"
-        ),
         ("storage.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/storage.k8s.io__v1.schemas.json")
+            include_str!("../../openapi/upstream/v1.35/storage.k8s.io__v1.paths.json")
+        }
+        ("storagemigration.k8s.io", "v1beta1") => {
+            include_str!("../../openapi/upstream/v1.35/storagemigration.k8s.io__v1beta1.paths.json")
         }
         _ => return None,
     };
-    // One parsed copy per group-version, leaked so callers get `'static`.
-    type Schemas = serde_json::Map<String, serde_json::Value>;
-    static CACHE: OnceLock<Mutex<HashMap<(String, String), &'static Schemas>>> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
-    let key = (group.to_string(), version.to_string());
-    if let Some(hit) = cache.get(&key) {
-        return Some(hit);
-    }
-    let parsed: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(src).unwrap_or_default();
-    let leaked: &'static _ = Box::leak(Box::new(parsed));
-    cache.insert(key, leaked);
-    Some(leaked)
+    serde_json::from_str(src).ok()
 }
 
 /// Remove the hand-written stub schemas (`generate_openapi_spec`, keyed by the
@@ -877,7 +909,23 @@ fn openapi_path_served(path: &str) -> bool {
             kubernetes_rs_common::feature_gates::Feature::StorageVersionMigrator,
         );
     }
-    true
+    // `--runtime-config`: no document for a disabled group version.
+    crate::request_scope::runtime_config_serves_path(&format!("/{}", path.trim_matches('/')))
+}
+
+/// [`openapi_path_served`] for a v2 `paths` key (`/api/v1/...`,
+/// `/apis/<group>/<version>/...`, `/apis/<group>/`); other paths are served.
+fn v2_path_served(path: &str) -> bool {
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let gv_served = match parts.as_slice() {
+        ["apis", group] => openapi_path_served(&format!("apis/{group}")),
+        ["apis", group, version, ..] => openapi_path_served(&format!("apis/{group}/{version}")),
+        _ => true,
+    };
+    // `--runtime-config` on the complete path, as the v3 documents and the
+    // served `/openapi/v2` do (`filter_openapi_paths`): a disabled resource or
+    // core version drops its operations.
+    gv_served && crate::request_scope::runtime_config_serves_path(path)
 }
 
 /// Parse the group and version from an OpenAPI v3 path.
@@ -939,7 +987,7 @@ fn merge_aggregated_swagger(local: serde_json::Value) -> Result<serde_json::Valu
         .unwrap_or(local))
 }
 
-/// GET /openapi/v2 and /swagger.json
+/// GET /openapi/v2 (`/swagger.json` is no longer served: apiserver/pkg/server/routes/openapi.go:47 registers `/openapi/v2` only)
 /// Returns an OpenAPI v2 (Swagger) specification.
 ///
 /// Supports both protobuf and JSON Accept headers.
@@ -952,6 +1000,15 @@ pub async fn get_swagger_spec(
     State(state): State<Arc<ApiServerState>>,
     headers: HeaderMap,
 ) -> Response {
+    // An Accept header naming no served format is a 406
+    // (kube-openapi handler/handler.go:141-190).
+    let Some(format) = negotiate_openapi(&headers, &V2_FORMATS) else {
+        return Response::builder()
+            .status(StatusCode::NOT_ACCEPTABLE)
+            .header(header::VARY, "Accept")
+            .body(Body::empty())
+            .unwrap();
+    };
     // Read CRDs from storage as raw JSON to preserve nested schemas.
     // Using typed deserialization (CustomResourceDefinition) loses nested
     // schemas in JSONSchemaPropsOrArray untagged enums. Raw JSON preserves
@@ -970,6 +1027,11 @@ pub async fn get_swagger_spec(
         .await
         .unwrap_or_default();
 
+    // Only established CRDs are published (openapi controller `sync`).
+    let crds: Vec<serde_json::Value> = crds
+        .into_iter()
+        .filter(crate::crd_openapi::is_established)
+        .collect();
     let spec = build_swagger_spec_for_crds(&crds);
     // The OpenAPI v2 specs of the aggregated APIServices join the built-in
     // document (kube-aggregator `specAggregator`'s `cached.MergeList`).
@@ -998,12 +1060,13 @@ pub async fn get_swagger_spec(
         );
     }
 
+    let mut spec = spec;
+    // `--runtime-config`: a disabled version/resource is not in the spec.
+    kubernetes_rs_discovery::filter_openapi_paths(
+        &mut spec,
+        crate::request_scope::runtime_config_serves_path,
+    );
     let json_bytes = serde_json::to_vec(&spec).unwrap_or_default();
-
-    let accept = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
 
     // Cache the protobuf conversion to avoid regenerating on every request.
     // The swagger spec changes when CRDs are created/deleted. We use a simple
@@ -1013,60 +1076,44 @@ pub async fn get_swagger_spec(
     static PROTO_CACHE: OnceLock<Mutex<(u64, Vec<u8>)>> = OnceLock::new();
     let cache = PROTO_CACHE.get_or_init(|| Mutex::new((0, Vec::new())));
 
-    let wants_protobuf = accept.contains("proto-openapi.spec.v2");
-    if wants_protobuf {
-        // Simple hash of JSON bytes for cache invalidation
+    if format == OpenApiFormat::Protobuf {
         let hash = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             json_bytes.hash(&mut hasher);
             hasher.finish()
         };
-        // Check cache
-        {
+        let cached = {
             let cached = cache.lock().unwrap();
-            if cached.0 == hash && !cached.1.is_empty() {
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(
-                        header::CONTENT_TYPE,
-                        "application/com.github.proto-openapi.spec.v2.v1.0+protobuf",
-                    )
-                    .body(Body::from(cached.1.clone()))
-                    .unwrap();
-            }
-        }
-        match gnostic::swagger_json_to_protobuf(&json_bytes) {
-            Ok(proto_bytes) => {
-                // Cache for future requests
-                {
-                    let mut cached = cache.lock().unwrap();
-                    *cached = (hash, proto_bytes.clone());
+            (cached.0 == hash && !cached.1.is_empty()).then(|| cached.1.clone())
+        };
+        let proto_bytes = match cached {
+            Some(b) => Some(b),
+            None => match gnostic::swagger_json_to_protobuf(&json_bytes) {
+                Ok(proto_bytes) => {
+                    *cache.lock().unwrap() = (hash, proto_bytes.clone());
+                    Some(proto_bytes)
                 }
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(
-                        header::CONTENT_TYPE,
-                        "application/com.github.proto-openapi.spec.v2.v1.0+protobuf",
-                    )
-                    .body(Body::from(proto_bytes))
-                    .unwrap();
-            }
-            Err(e) => {
-                info!(
-                    "Failed to convert swagger to protobuf: {}, falling back to JSON",
-                    e
-                );
-                // Fall through to JSON response
-            }
+                Err(e) => {
+                    info!(
+                        "Failed to convert swagger to protobuf: {}, falling back to JSON",
+                        e
+                    );
+                    None
+                }
+            },
+        };
+        if let Some(proto_bytes) = proto_bytes {
+            // The protobuf cache reuses the JSON ETag ("We can re-use the same
+            // etag as json because of the Vary header",
+            // kube-openapi handler/handler.go:96-97).
+            let etag = crate::openapiv3_aggregator::compute_etag(&json_bytes);
+            return serve_with_etag(&headers, V2_PROTO_CONTENT_TYPE, &etag, proto_bytes);
         }
     }
 
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json_bytes))
-        .unwrap()
+    let etag = crate::openapiv3_aggregator::compute_etag(&json_bytes);
+    serve_with_etag(&headers, "application/json", &etag, json_bytes)
 }
 
 /// Build a complete swagger v2 spec given a list of CRDs (as raw JSON).
@@ -1079,151 +1126,22 @@ pub async fn get_swagger_spec(
 ///
 /// K8s ref: staging/src/k8s.io/apiextensions-apiserver/pkg/controller/openapi/builder/builder.go
 pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Value {
-    let mut paths = serde_json::Map::new();
-    let mut definitions = serde_json::Map::new();
-
-    for crd in crds {
-        let group = crd
-            .pointer("/spec/group")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let plural = crd
-            .pointer("/spec/names/plural")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let kind = crd
-            .pointer("/spec/names/kind")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let scope = crd
-            .pointer("/spec/scope")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Namespaced");
-
-        // CRD-level preserveUnknownFields applies to all versions unless
-        // overridden at the schema level. K8s ref: builder.go:392-407
-        let crd_preserves = crd
-            .pointer("/spec/preserveUnknownFields")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        let versions = crd.pointer("/spec/versions").and_then(|v| v.as_array());
-        for version in versions.into_iter().flatten() {
-            // Skip versions that are not served — they must NOT appear in the
-            // published OpenAPI spec. Conformance test
-            // "removes definition from spec when one version gets changed to
-            // not be served" depends on this filter being applied at
-            // publish-time so toggling served=false is reflected.
-            let served = version
-                .get("served")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if !served {
-                continue;
-            }
-            let ver = version.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if ver.is_empty() || group.is_empty() || kind.is_empty() {
-                continue;
-            }
-
-            // Build definition key like "io.example.stable.v1.CronTab"
-            // (reverse-domain group + version + kind), matching K8s
-            // ToRESTFriendlyName format.
-            let group_parts: Vec<&str> = group.rsplitn(10, '.').collect();
-            let def_key = format!("{}.{}.{}", group_parts.join("."), ver, kind);
-
-            let schema_value =
-                build_crd_schema_definition(crd_preserves, version, group, kind, ver);
-            info!(
-                "OpenAPI: publishing CRD definition {} (group={}, kind={}, version={})",
-                def_key, group, kind, ver
-            );
-            definitions.insert(def_key.clone(), schema_value);
-
-            // Add path entries for the CRD's API endpoints.
-            let base_path = format!("/apis/{}/{}", group, ver);
-            if scope == "Namespaced" {
-                let ns_path = format!("{}/namespaces/{{namespace}}/{}", base_path, plural);
-                let ns_item_path = format!("{}/{{name}}", ns_path);
-                paths.insert(
-                    ns_path,
-                    serde_json::json!({
-                        "get": {"description": format!("list {}", kind)},
-                        "post": {"description": format!("create {}", kind)}
-                    }),
-                );
-                paths.insert(
-                    ns_item_path,
-                    serde_json::json!({
-                        "get": {"description": format!("get {}", kind)},
-                        "put": {"description": format!("update {}", kind)},
-                        "delete": {"description": format!("delete {}", kind)}
-                    }),
-                );
-            } else {
-                let cluster_path = format!("{}/{}", base_path, plural);
-                let cluster_item_path = format!("{}/{{name}}", cluster_path);
-                paths.insert(
-                    cluster_path,
-                    serde_json::json!({
-                        "get": {"description": format!("list {}", kind)},
-                        "post": {"description": format!("create {}", kind)}
-                    }),
-                );
-                paths.insert(
-                    cluster_item_path,
-                    serde_json::json!({
-                        "get": {"description": format!("get {}", kind)},
-                        "put": {"description": format!("update {}", kind)},
-                        "delete": {"description": format!("delete {}", kind)}
-                    }),
-                );
-            }
+    let static_spec = static_swagger_spec();
+    // The CRD paths and definitions come from the ported apiextensions-apiserver
+    // builder, merged into the static spec like the apiextensions OpenAPI
+    // controller's `updateSpecLocked` does.
+    match crate::crd_openapi::crd_swagger(&static_spec, crds) {
+        Ok(spec) => spec,
+        Err(e) => {
+            tracing::error!("OpenAPI /v2: {e}");
+            static_spec
         }
     }
+}
 
-    // Add standard K8s definitions referenced by CRD schemas.
-    // CRD schemas use $ref to io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta
-    // so it must exist in the definitions section.
-    // K8s ref: staging/src/k8s.io/apiextensions-apiserver/pkg/controller/openapi/builder/builder.go
-    definitions.insert(
-        "io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta".to_string(),
-        serde_json::json!({
-            "description": "ObjectMeta is metadata that all persisted resources must have, which includes all objects users must create.",
-            "type": "object",
-            "properties": {
-                "name": { "type": "string", "description": "Name must be unique within a namespace." },
-                "namespace": { "type": "string", "description": "Namespace defines the space within which each name must be unique." },
-                "labels": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of string keys and values that can be used to organize and categorize objects." },
-                "annotations": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Annotations is an unstructured key value map stored with a resource." },
-                "uid": { "type": "string", "description": "UID is the unique in time and space value for this object." },
-                "resourceVersion": { "type": "string", "description": "An opaque value that represents the internal version of this object." },
-                "generation": { "type": "integer", "format": "int64", "description": "A sequence number representing a specific generation of the desired state." },
-                "creationTimestamp": { "type": "string", "format": "date-time", "description": "CreationTimestamp is a timestamp representing the server time when this object was created." },
-                "deletionTimestamp": { "type": "string", "format": "date-time", "description": "DeletionTimestamp is RFC 3339 date and time at which this resource will be deleted." },
-                "deletionGracePeriodSeconds": { "type": "integer", "format": "int64", "description": "Number of seconds allowed for this object to gracefully terminate." },
-                "ownerReferences": { "type": "array", "items": { "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.OwnerReference" } },
-                "finalizers": { "type": "array", "items": { "type": "string" } },
-                "managedFields": { "type": "array", "items": { "type": "object" } }
-            }
-        }),
-    );
-    definitions.insert(
-        "io.k8s.apimachinery.pkg.apis.meta.v1.OwnerReference".to_string(),
-        serde_json::json!({
-            "description": "OwnerReference contains enough information to let you identify an owning object.",
-            "type": "object",
-            "required": ["apiVersion", "kind", "name", "uid"],
-            "properties": {
-                "apiVersion": { "type": "string" },
-                "kind": { "type": "string" },
-                "name": { "type": "string" },
-                "uid": { "type": "string" },
-                "controller": { "type": "boolean" },
-                "blockOwnerDeletion": { "type": "boolean" }
-            }
-        }),
-    );
+/// The static spec the CRD specs merge into: the built-in definitions.
+fn static_swagger_spec() -> serde_json::Value {
+    let mut definitions = serde_json::Map::new();
 
     // Built-in core/v1 GVK schemas.
     //
@@ -1262,6 +1180,21 @@ pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Va
             });
         if !unserved {
             definitions.insert(key.clone(), def.clone());
+        }
+    }
+
+    // Upstream's generated v2 `paths` (every verb and subresource with
+    // `x-kubernetes-action`; kube-openapi `pkg/builder` output published as
+    // api/openapi-spec/swagger.json) replace the hand-written ones of the
+    // built-in group versions, gated like the v3 documents
+    // ([`openapi_path_served`]). CRD paths are generated above and kept.
+    let upstream_paths: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(include_str!("../../openapi/upstream/v1.35/v2.paths.json"))
+            .unwrap_or_default();
+    let mut paths = serde_json::Map::new();
+    for (p, ops) in upstream_paths {
+        if v2_path_served(&p) {
+            paths.insert(p, ops);
         }
     }
 
@@ -1394,361 +1327,120 @@ fn core_v1_builtin_definitions() -> Vec<(String, serde_json::Value)> {
         })
         .collect()
 }
+#[cfg(test)]
+mod gv_path_tests {
+    use super::*;
 
-/// The meta/v1 ObjectMeta schema, with its full property set, for the
-/// OpenAPI v3 `components/schemas` map. `kubectl explain <crd>.metadata`
-/// resolves the CRD's `metadata` `$ref` to this and lists its FIELDS
-/// (creationTimestamp, name, labels, …). Mirrors the v2 definition emitted by
-/// `build_swagger_spec_for_crds`, but ref'd under `#/components/schemas/`.
-fn meta_v1_object_meta_schema() -> serde_json::Value {
-    serde_json::json!({
-        "description": "ObjectMeta is metadata that all persisted resources must have, which includes all objects users must create.",
-        "type": "object",
-        "properties": {
-            "name": { "type": "string", "description": "Name must be unique within a namespace." },
-            "generateName": { "type": "string", "description": "GenerateName is an optional prefix used by the server to generate a unique name." },
-            "namespace": { "type": "string", "description": "Namespace defines the space within which each name must be unique." },
-            "selfLink": { "type": "string", "description": "Deprecated: selfLink is a legacy read-only field that is no longer populated by the system." },
-            "labels": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Map of string keys and values that can be used to organize and categorize objects." },
-            "annotations": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Annotations is an unstructured key value map stored with a resource." },
-            "uid": { "type": "string", "description": "UID is the unique in time and space value for this object." },
-            "resourceVersion": { "type": "string", "description": "An opaque value that represents the internal version of this object." },
-            "generation": { "type": "integer", "format": "int64", "description": "A sequence number representing a specific generation of the desired state." },
-            "creationTimestamp": { "type": "string", "format": "date-time", "description": "CreationTimestamp is a timestamp representing the server time when this object was created." },
-            "deletionTimestamp": { "type": "string", "format": "date-time", "description": "DeletionTimestamp is RFC 3339 date and time at which this resource will be deleted." },
-            "deletionGracePeriodSeconds": { "type": "integer", "format": "int64", "description": "Number of seconds allowed for this object to gracefully terminate." },
-            "ownerReferences": { "type": "array", "items": { "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.OwnerReference" }, "description": "List of objects depended by this object." },
-            "finalizers": { "type": "array", "items": { "type": "string" }, "description": "Must be empty before the object is deleted from the registry." }
-        }
-    })
-}
+    /// kube-openapi handler3 documents hold only their own group version's
+    /// operations.
+    #[test]
+    fn v3_document_lists_only_its_group_version_paths() {
+        let mut doc = serde_json::json!({"paths": {
+            "/api/v1/pods": {},
+            "/apis/apps/v1/deployments": {},
+            "/apis/apps/v1beta1/deployments": {},
+        }});
+        retain_group_version_paths(&mut doc, "apis/apps/v1");
+        let keys: Vec<&String> = doc["paths"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["/apis/apps/v1/deployments"]);
+        let mut doc = serde_json::json!({"paths": {"/api/v1/pods": {}, "/apis/apps/v1/x": {}}});
+        retain_group_version_paths(&mut doc, "api/v1");
+        let keys: Vec<&String> = doc["paths"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["/api/v1/pods"]);
+    }
 
-/// The meta/v1 OwnerReference schema for `components/schemas` (referenced by
-/// [`meta_v1_object_meta_schema`]).
-fn meta_v1_owner_reference_schema() -> serde_json::Value {
-    serde_json::json!({
-        "description": "OwnerReference contains enough information to let you identify an owning object.",
-        "type": "object",
-        "required": ["apiVersion", "kind", "name", "uid"],
-        "properties": {
-            "apiVersion": { "type": "string", "description": "API version of the referent." },
-            "kind": { "type": "string", "description": "Kind of the referent." },
-            "name": { "type": "string", "description": "Name of the referent." },
-            "uid": { "type": "string", "description": "UID of the referent." },
-            "controller": { "type": "boolean", "description": "If true, this reference points to the managing controller." },
-            "blockOwnerDeletion": { "type": "boolean", "description": "If true, AND if the owner has the \"foregroundDeletion\" finalizer, then the owner cannot be deleted from the key-value store until this reference is removed." }
-        }
-    })
-}
+    /// The built-in documents carry upstream's operations: subresources and
+    /// `x-kubernetes-action` (kube-openapi `pkg/builder`).
+    #[test]
+    fn v3_built_in_document_has_vendored_operations() {
+        let doc = build_local_document("apis/apps/v1", &[]).expect("apps/v1 document");
+        let paths = doc["paths"].as_object().unwrap();
+        let scale = &paths["/apis/apps/v1/namespaces/{namespace}/deployments/{name}/scale"];
+        assert_eq!(scale["get"]["x-kubernetes-action"], "get");
+        assert_eq!(scale["patch"]["x-kubernetes-action"], "patch");
+        let list = &paths["/apis/apps/v1/namespaces/{namespace}/deployments"];
+        assert_eq!(list["delete"]["x-kubernetes-action"], "deletecollection");
+        assert!(paths.keys().all(|p| p.starts_with("/apis/apps/v1/")));
+        let core = build_local_document("api/v1", &[]).expect("api/v1 document");
+        assert!(core["paths"]["/api/v1/namespaces/{namespace}/pods/{name}/exec"].is_object());
+    }
 
-/// Rewrite every `$ref` of the form `#/definitions/<X>` to
-/// `#/components/schemas/<X>` in-place. The CRD schema builder is shared with
-/// the v2 (swagger) endpoint and emits v2-style `#/definitions/` refs; the v3
-/// document resolves refs under `#/components/schemas/`. The base v3 spec never
-/// uses `#/definitions/`, so this only touches the injected CRD schemas.
-fn rewrite_definition_refs_to_components(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            // Recurse into children first (skip the `$ref` string itself).
-            for (k, v) in map.iter_mut() {
-                if k != "$ref" {
-                    rewrite_definition_refs_to_components(v);
-                }
+    /// A CRD sharing a built-in group/version keeps its paths next to the
+    /// vendored built-in operations (built-in operations win on collision).
+    #[test]
+    fn v3_built_in_document_keeps_crd_paths() {
+        let crd = serde_json::json!({
+            "spec": {
+                "group": "apps",
+                "scope": "Namespaced",
+                "names": {"kind": "Widget", "listKind": "WidgetList", "plural": "widgets"},
+                "versions": [{"name": "v1", "served": true, "storage": true,
+                    "schema": {"openAPIV3Schema": {"type": "object"}}}]
             }
-            // Rewrite the v2 `#/definitions/` prefix to v3 `#/components/schemas/`.
-            if let Some(serde_json::Value::String(s)) = map.get_mut("$ref") {
-                if let Some(rest) = s.strip_prefix("#/definitions/") {
-                    *s = format!("#/components/schemas/{}", rest);
-                }
-            }
-            // OpenAPI v3: a Schema Object with `$ref` set ignores all sibling
-            // keywords (description, etc.) — unlike v2. CRD properties like
-            // `metadata` carry both a `$ref` and a `description` ("Standard
-            // object's metadata. ..."); without this, `kubectl explain
-            // <crd>.metadata` resolves the ref and prints the ObjectMeta TYPE
-            // description instead of the field one (conformance:
-            // CustomResourcePublishOpenAPI "with validation schema"). Move the
-            // `$ref` under `allOf` so the siblings are honored while the ref
-            // still expands the fields.
-            // (Only a string `$ref` is a reference: JSONSchemaProps has a
-            // *property* named `$ref` whose value is a schema object.)
-            if map.get("$ref").is_some_and(serde_json::Value::is_string) && map.len() > 1 {
-                if let Some(r) = map.remove("$ref") {
-                    map.insert("allOf".to_string(), serde_json::json!([{ "$ref": r }]));
-                }
-            }
-        }
-        serde_json::Value::Array(arr) => {
-            for v in arr.iter_mut() {
-                rewrite_definition_refs_to_components(v);
-            }
-        }
-        _ => {}
+        });
+        let doc = build_local_document("apis/apps/v1", &[crd]).expect("apps/v1 document");
+        let paths = doc["paths"].as_object().unwrap();
+        assert!(paths["/apis/apps/v1/namespaces/{namespace}/widgets"]["get"].is_object());
+        let list = &paths["/apis/apps/v1/namespaces/{namespace}/deployments"];
+        assert_eq!(list["delete"]["x-kubernetes-action"], "deletecollection");
     }
 }
 
-/// Build the per-version CRD schema definition that's inserted into the spec's
-/// definitions map. Handles the three cases that upstream kube-apiserver
-/// distinguishes:
-///   * preserveUnknownFields (CRD- or schema-level) — replace with a bare object
-///   * has openAPIV3Schema — strip Go-omitempty defaults, inject the GVK extension
-///   * no schema — emit a minimal object skeleton with the GVK extension
-///
-/// In all cases the standard metadata/apiVersion/kind properties are added,
-/// matching upstream conformance expectations:
-/// "works for CRD with validation schema" and
-/// "works for CRD without validation schema".
-fn build_crd_schema_definition(
-    crd_preserves: bool,
-    version: &serde_json::Value,
-    group: &str,
-    kind: &str,
-    ver: &str,
-) -> serde_json::Value {
-    let gvk = serde_json::json!([{
-        "group": group,
-        "kind": kind,
-        "version": ver,
-    }]);
+#[cfg(test)]
+mod v2_path_tests {
+    use super::*;
 
-    if let Some(schema_val) = version.pointer("/schema/openAPIV3Schema") {
-        let schema_preserves = schema_val
-            .get("x-kubernetes-preserve-unknown-fields")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        if crd_preserves || schema_preserves {
-            // Replace entire schema with just {type: object}.
-            // K8s ref: builder.go:393-395
-            let mut def = serde_json::json!({
-                "type": "object",
-                "x-kubernetes-group-version-kind": gvk,
-            });
-            add_standard_crd_properties(&mut def);
-            return def;
-        }
-
-        let mut cleaned = schema_val.clone();
-        strip_false_extensions(&mut cleaned);
-        if let Some(obj) = cleaned.as_object_mut() {
-            obj.insert("x-kubernetes-group-version-kind".to_string(), gvk);
-        }
-        add_standard_crd_properties(&mut cleaned);
-        return cleaned;
+    /// `/openapi/v2` carries upstream's operations for the built-in group
+    /// versions (swagger.json `paths`).
+    #[test]
+    fn v2_document_has_vendored_built_in_operations() {
+        let doc = build_swagger_spec_for_crds(&[]);
+        let paths = doc["paths"].as_object().unwrap();
+        let scale = &paths["/apis/apps/v1/namespaces/{namespace}/deployments/{name}/scale"];
+        assert_eq!(scale["get"]["x-kubernetes-action"], "get");
+        assert!(paths["/api/v1/namespaces/{namespace}/pods/{name}/exec"].is_object());
+        assert!(paths.contains_key("/version/"));
     }
 
-    // No openAPIV3Schema declared. K8s still publishes a definition stub so
-    // kubectl explain / discovery sees the GVK. Conformance test
-    // "works for CRD without validation schema" depends on the definition
-    // being present.
-    let mut def = serde_json::json!({
-        "type": "object",
-        "x-kubernetes-group-version-kind": gvk,
-    });
-    add_standard_crd_properties(&mut def);
-    def
-}
-
-/// Add standard K8s properties (metadata, apiVersion, kind) to a CRD schema definition.
-/// K8s always adds these to CRD OpenAPI definitions.
-/// K8s ref: staging/src/k8s.io/apiextensions-apiserver/pkg/controller/openapi/builder/builder.go
-pub fn add_standard_crd_properties(schema: &mut serde_json::Value) {
-    if let Some(obj) = schema.as_object_mut() {
-        let properties = obj
-            .entry("properties")
-            .or_insert_with(|| serde_json::json!({}));
-        if let Some(props) = properties.as_object_mut() {
-            // K8s CRD definitions reference the standard ObjectMeta definition
-            // instead of inlining "type: object". This matches
-            // staging/src/k8s.io/apiextensions-apiserver/pkg/controller/openapi/builder/builder.go
-            props.entry("metadata".to_string()).or_insert_with(|| {
-                serde_json::json!({
-                    "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta",
-                    "description": "Standard object's metadata. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#metadata"
-                })
-            });
-            props.entry("apiVersion".to_string()).or_insert_with(|| {
-                serde_json::json!({
-                    "description": "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
-                    "type": "string"
-                })
-            });
-            props.entry("kind".to_string()).or_insert_with(|| {
-                serde_json::json!({
-                    "description": "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
-                    "type": "string"
-                })
-            });
-        }
+    /// `--runtime-config` gates v2 paths per resource and for core versions.
+    #[serial_test::serial]
+    #[test]
+    fn v2_path_gating_follows_runtime_config() {
+        use kubernetes_rs_discovery::{resource_config::ResourceConfig, set_runtime_config};
+        let gv = |g: &str, v: &str| (g.to_string(), v.to_string());
+        let mut c = ResourceConfig::new();
+        c.enable_versions(&[gv("", "v1"), gv("apps", "v1")]);
+        c.disable_resources(&[("apps".into(), "v1".into(), "daemonsets".into())]);
+        set_runtime_config(Some(c));
+        assert!(!v2_path_served(
+            "/apis/apps/v1/namespaces/{namespace}/daemonsets"
+        ));
+        assert!(v2_path_served(
+            "/apis/apps/v1/namespaces/{namespace}/deployments"
+        ));
+        assert!(v2_path_served("/api/v1/namespaces/{namespace}/pods"));
+        let mut c = ResourceConfig::new();
+        c.enable_versions(&[gv("apps", "v1")]);
+        c.disable_versions(&[gv("", "v1")]);
+        set_runtime_config(Some(c));
+        assert!(!v2_path_served("/api/v1/namespaces/{namespace}/pods"));
+        assert!(v2_path_served("/version/"));
+        set_runtime_config(None);
     }
-}
 
-/// Recursively strip default/empty values from a CRD JSON schema to match
-/// K8s Go's omitempty behavior. Go omitempty skips false booleans, empty
-/// strings, nil pointers, and zero values. Our Rust serialization includes
-/// these as explicit values in stored JSON.
-///
-/// K8s ref: JSONSchemaProps fields in apiextensions/v1/types.go all use
-/// `json:",omitempty"` which omits zero values.
-pub fn strip_false_extensions(value: &mut serde_json::Value) {
-    if let Some(obj) = value.as_object_mut() {
-        // K8s v2 conversion: when x-kubernetes-preserve-unknown-fields is true,
-        // clear items and properties (kubectl can't handle them).
-        // Also clear type if it was "object" with preserve-unknown-fields.
-        // K8s ref: controller/openapi/v2/conversion.go:68-89
-        if obj.get("x-kubernetes-preserve-unknown-fields") == Some(&serde_json::Value::Bool(true)) {
-            obj.remove("items");
-            obj.remove("properties");
-            // If type is "object" with preserve-unknown-fields, clear it
-            if obj.get("type") == Some(&serde_json::json!("object")) {
-                obj.remove("type");
-            }
-        }
-
-        // K8s v2: when nullable is true, clear type, items, properties
-        // K8s ref: conversion.go:56-66
-        if obj.get("nullable") == Some(&serde_json::Value::Bool(true)) {
-            obj.remove("type");
-            obj.remove("items");
-            obj.remove("properties");
-        }
-
-        // Other boolean fields: strip only when false (Go omitempty)
-        // x-kubernetes-* booleans are added by toKubeOpenAPI() only when true,
-        // so they should be stripped when false but kept when true.
-        let false_fields = [
-            "exclusiveMaximum",
-            "exclusiveMinimum",
-            "uniqueItems",
-            "nullable",
-            "x-kubernetes-embedded-resource",
-            "x-kubernetes-int-or-string",
-            "x-kubernetes-preserve-unknown-fields",
-        ];
-        for key in &false_fields {
-            if obj.get(*key) == Some(&serde_json::Value::Bool(false)) {
-                obj.remove(*key);
-            }
-        }
-
-        // Fields that should be omitted when empty string (Go omitempty on string)
-        let empty_string_fields = [
-            "id",
-            "$schema",
-            "$ref",
-            "description",
-            "type",
-            "format",
-            "title",
-            "pattern",
-            "discriminator",
-        ];
-        for key in &empty_string_fields {
-            if let Some(serde_json::Value::String(s)) = obj.get(*key) {
-                if s.is_empty() {
-                    obj.remove(*key);
-                }
-            }
-        }
-
-        // NOTE: maximum/minimum/multipleOf/maxLength/minLength/maxItems/minItems/
-        // maxProperties/minProperties are deliberately NOT stripped when 0. Upstream
-        // they are pointers (`*float64`/`*int64`, `omitempty`), so only nil is
-        // omitted and an explicit 0 is serialised.
-        // K8s ref: apiextensions/v1/types_jsonschema.go:80-94. Our CRD model
-        // (common/resources/crd.rs) is Option<_> and skips None, so an absent
-        // field never reaches here as 0 (#2946).
-
-        // Empty arrays should be omitted (Go omitempty on slices)
-        let array_fields = ["required", "enum", "allOf", "oneOf", "anyOf"];
-        for key in &array_fields {
-            if let Some(serde_json::Value::Array(arr)) = obj.get(*key) {
-                if arr.is_empty() {
-                    obj.remove(*key);
-                }
-            }
-        }
-
-        // Empty objects should be omitted (Go omitempty on maps/structs)
-        let empty_obj_fields = [
-            "properties",
-            "additionalProperties",
-            "definitions",
-            "patternProperties",
-            "dependencies",
-            "externalDocs",
-        ];
-        for key in &empty_obj_fields {
-            if let Some(serde_json::Value::Object(m)) = obj.get(*key) {
-                if m.is_empty() {
-                    obj.remove(*key);
-                }
-            }
-        }
-
-        // Remove "additionalProperties": false — Go omitempty treats
-        // the zero-value JSONSchemaPropsOrBool as omitted.
-        // K8s only includes additionalProperties when it's explicitly
-        // set to a non-default value.
-        if obj.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
-            obj.remove("additionalProperties");
-        }
-
-        // Remove "default" when it's null — Go omits nil *JSON fields
-        if obj.get("default") == Some(&serde_json::Value::Null) {
-            obj.remove("default");
-        }
-
-        // Remove "example" when it's null
-        if obj.get("example") == Some(&serde_json::Value::Null) {
-            obj.remove("example");
-        }
-
-        // Remove "x-kubernetes-list-type" and "x-kubernetes-map-type" when empty
-        for key in [
-            "x-kubernetes-list-type",
-            "x-kubernetes-map-type",
-            "x-kubernetes-list-map-keys",
-        ] {
-            match obj.get(key) {
-                Some(serde_json::Value::String(s)) if s.is_empty() => {
-                    obj.remove(key);
-                }
-                Some(serde_json::Value::Array(a)) if a.is_empty() => {
-                    obj.remove(key);
-                }
-                Some(serde_json::Value::Null) => {
-                    obj.remove(key);
-                }
-                _ => {}
-            }
-        }
-
-        // Unwrap JSONSchemaPropsOrArray: K8s CRD schemas store "items" as
-        // {"schema": {...}} (Go's JSONSchemaPropsOrArray serialization).
-        // OpenAPI v2 expects "items" to be a direct schema object.
-        // K8s ref: vendor/k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1/types_jsonschema.go
-        if let Some(items) = obj.get("items") {
-            if let Some(items_obj) = items.as_object() {
-                if items_obj.len() == 1 && items_obj.contains_key("schema") {
-                    if let Some(inner_schema) = items_obj.get("schema") {
-                        let unwrapped = inner_schema.clone();
-                        obj.insert("items".to_string(), unwrapped);
-                    }
-                }
-            }
-        }
-
-        // Recurse into all nested objects/arrays
-        let keys: Vec<String> = obj.keys().cloned().collect();
-        for key in keys {
-            if let Some(v) = obj.get_mut(&key) {
-                strip_false_extensions(v);
-            }
-        }
-    } else if let Some(arr) = value.as_array_mut() {
-        for item in arr.iter_mut() {
-            strip_false_extensions(item);
-        }
+    #[serial_test::serial]
+    #[test]
+    fn v2_path_gating_follows_openapi_path_served() {
+        assert!(v2_path_served("/api/v1/pods"));
+        assert!(v2_path_served("/version/"));
+        assert!(v2_path_served("/apis/apps/v1/deployments"));
+        let gated = kubernetes_rs_common::feature_gates::enabled(
+            kubernetes_rs_common::feature_gates::Feature::StorageVersionMigrator,
+        );
+        assert_eq!(
+            v2_path_served("/apis/storagemigration.k8s.io/v1beta1/storageversionmigrations"),
+            gated
+        );
+        assert_eq!(v2_path_served("/apis/storagemigration.k8s.io/"), gated);
     }
 }

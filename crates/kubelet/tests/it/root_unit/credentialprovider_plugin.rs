@@ -91,6 +91,23 @@ fn decode_errors() {
 }
 
 #[test]
+fn v1_config_decodes_all_token_attributes() {
+    let data = V1ALPHA1
+        .replace("v1alpha1\nproviders", "v1\nproviders")
+        .replace(
+            "    args:",
+            "    tokenAttributes:\n      serviceAccountTokenAudience: aud\n      cacheType: ServiceAccount\n      requireServiceAccount: false\n      requiredServiceAccountAnnotationKeys: [a.io/x]\n      optionalServiceAccountAnnotationKeys: [b.io/y]\n    args:",
+        );
+    let (cfg, _) = read_one(&data).unwrap();
+    let t = cfg.providers[0].token_attributes.as_ref().unwrap();
+    assert_eq!(t.service_account_token_audience, "aud");
+    assert_eq!(t.cache_type, "ServiceAccount");
+    assert_eq!(t.require_service_account, Some(false));
+    assert_eq!(t.required_service_account_annotation_keys, vec!["a.io/x"]);
+    assert_eq!(t.optional_service_account_annotation_keys, vec!["b.io/y"]);
+}
+
+#[test]
 fn directory_is_merged_in_lexical_order_and_filters_extensions() {
     let d = tempfile::tempdir().unwrap();
     let one = |name: &str| V1ALPHA1.replace("name: test", &format!("name: {name}"));
@@ -269,9 +286,30 @@ fn token_attribute_validation_messages_match_upstream() {
         })], true),
         "providers.tokenAttributes.requiredServiceAccountAnnotationKeys: Forbidden: requireServiceAccount cannot be false when requiredServiceAccountAnnotationKeys is set"
     );
-    let mut p = token(|_| {});
-    p.api_version = "credentialprovider.kubelet.k8s.io/v1alpha1".into();
-    assert_eq!(errs(vec![p], true), "providers.tokenAttributes: Forbidden: tokenAttributes is only supported for credentialprovider.kubelet.k8s.io/v1 API version");
+    for v in ["v1alpha1", "v1beta1"] {
+        let mut p = token(|_| {});
+        p.api_version = format!("credentialprovider.kubelet.k8s.io/{v}");
+        assert_eq!(errs(vec![p], true), "providers.tokenAttributes: Forbidden: tokenAttributes is only supported for credentialprovider.kubelet.k8s.io/v1 API version");
+    }
+    assert_eq!(
+        errs(
+            vec![token(
+                |t| t.optional_service_account_annotation_keys = vec![
+                    "now-with-dashes/simple".into(),
+                    "now-with-dashes/simple".into()
+                ]
+            )],
+            true
+        ),
+        r#"providers.tokenAttributes.optionalServiceAccountAnnotationKeys: Duplicate value: "now-with-dashes/simple""#
+    );
+    let bad_opt = errs(
+        vec![token(|t| {
+            t.optional_service_account_annotation_keys = vec!["cantendwithadash-".into()]
+        })],
+        true,
+    );
+    assert!(bad_opt.starts_with(r#"providers.tokenAttributes.optionalServiceAccountAnnotationKeys: Invalid value: "cantendwithadash-": name part must consist of"#), "{bad_opt}");
     let bad = errs(
         vec![token(|t| {
             t.required_service_account_annotation_keys = vec!["cantendwithadash-".into()]

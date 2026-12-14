@@ -1,0 +1,210 @@
+[
+ {
+  "id": "limitranger.pod/init_container_defaults",
+  "reason": "LimitRanger Admit also defaults init containers (limitranger/admission.go:269-271 mergePodResourceRequirements); Rust only defaults containers. Issue #4998",
+  "rust": {
+   "accepted": true,
+   "containers": [
+    {
+     "name": "c0",
+     "resources": {
+      "limits": {
+       "cpu": "1"
+      },
+      "requests": {
+       "cpu": "100m"
+      }
+     }
+    }
+   ],
+   "initContainers": [
+    {
+     "name": "i0",
+     "resources": {
+      "limits": {},
+      "requests": {}
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "limitranger.pod/ratio_no_request",
+  "reason": "maxLimitRequestRatio rejects a container with no request (limitRequestRatioConstraint, admission.go:360-393); Rust accepts. Issue #4998",
+  "rust": {
+   "accepted": true,
+   "containers": [
+    {
+     "name": "c0",
+     "resources": {
+      "limits": {
+       "cpu": "400m"
+      },
+      "requests": {}
+     }
+    }
+   ],
+   "initContainers": []
+  }
+ },
+ {
+  "id": "limitranger.pod/ratio_no_limit",
+  "reason": "maxLimitRequestRatio rejects a container with no limit (limitRequestRatioConstraint, admission.go:360-393); Rust accepts. Issue #4998",
+  "rust": {
+   "accepted": true,
+   "containers": [
+    {
+     "name": "c0",
+     "resources": {
+      "limits": {},
+      "requests": {
+       "cpu": "100m"
+      }
+     }
+    }
+   ],
+   "initContainers": []
+  }
+ },
+ {
+  "id": "limitranger.pod/ratio_zero_request",
+  "reason": "maxLimitRequestRatio rejects a zero request (limitRequestRatioConstraint, admission.go:360-393); Rust accepts. Issue #4998",
+  "rust": {
+   "accepted": true,
+   "containers": [
+    {
+     "name": "c0",
+     "resources": {
+      "limits": {
+       "cpu": "400m"
+      },
+      "requests": {
+       "cpu": "0"
+      }
+     }
+    }
+   ],
+   "initContainers": []
+  }
+ },
+ {
+  "id": "limitranger.pod/init_container_min",
+  "reason": "init containers are checked against type:Container min (PodValidateLimitFunc, admission.go:497-512); Rust skips them. Issue #4998",
+  "rust": {
+   "accepted": true,
+   "containers": [
+    {
+     "name": "c0",
+     "resources": {
+      "limits": {
+       "cpu": "200m"
+      },
+      "requests": {
+       "cpu": "200m"
+      }
+     }
+    }
+   ],
+   "initContainers": [
+    {
+     "name": "i0",
+     "resources": {
+      "limits": {
+       "cpu": "200m"
+      },
+      "requests": {
+       "cpu": "10m"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "limitranger.pod/init_container_max",
+  "reason": "init containers are checked against type:Container max (PodValidateLimitFunc, admission.go:497-512); Rust skips them. Issue #4998",
+  "rust": {
+   "accepted": true,
+   "containers": [
+    {
+     "name": "c0",
+     "resources": {
+      "limits": {
+       "cpu": "10m"
+      },
+      "requests": {
+       "cpu": "10m"
+      }
+     }
+    }
+   ],
+   "initContainers": [
+    {
+     "name": "i0",
+     "resources": {
+      "limits": {
+       "cpu": "200m"
+      },
+      "requests": {
+       "cpu": "10m"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "limitranger.pod/pod_init_dominates_max",
+  "reason": "type:Pod totals take the max over init containers (podRequests/podLimits, admission.go:574-); Rust ignores init containers. Issue #4998",
+  "rust": {
+   "accepted": true,
+   "containers": [
+    {
+     "name": "c0",
+     "resources": {
+      "limits": {
+       "cpu": "100m"
+      },
+      "requests": {
+       "cpu": "100m"
+      }
+     }
+    }
+   ],
+   "initContainers": [
+    {
+     "name": "i0",
+     "resources": {
+      "limits": {
+       "cpu": "2"
+      },
+      "requests": {
+       "cpu": "2"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "limitranger.pod/pod_ratio",
+  "reason": "type:Pod maxLimitRequestRatio is enforced on summed requests/limits (admission.go:536-540); Rust has no Pod ratio check. Issue #4998",
+  "rust": {
+   "accepted": true,
+   "containers": [
+    {
+     "name": "c0",
+     "resources": {
+      "limits": {
+       "cpu": "500m"
+      },
+      "requests": {
+       "cpu": "100m"
+      }
+     }
+    }
+   ],
+   "initContainers": []
+  }
+ }
+]

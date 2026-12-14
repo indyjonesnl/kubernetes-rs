@@ -933,6 +933,31 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         }
     }
 
+    /// `Update` of a ResourceClaim (the normal update that carries
+    /// finalizer changes, dynamicresources.go `bindClaim`).
+    pub async fn update_resource_claim<T>(&self, ns: &str, name: &str, claim: &T) -> Result<T>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        match self {
+            DataPlane::Storage(s) => {
+                s.update(&build_key("resourceclaims", Some(ns), name), claim)
+                    .await
+            }
+            DataPlane::Api(a) => a
+                .client
+                .put(
+                    &format!(
+                        "/apis/resource.k8s.io/v1/namespaces/{}/resourceclaims/{}",
+                        ns, name
+                    ),
+                    claim,
+                )
+                .await
+                .map_err(api_err_to_common),
+        }
+    }
+
     /// `UpdateStatus` of a ResourceClaim: the stored claim with its status.
     pub async fn update_resource_claim_status<T>(
         &self,
@@ -962,6 +987,41 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         }
     }
 
+    /// Get one DeviceClass (cluster-scoped) by name
+    /// (`draManager.DeviceClasses().Get`).
+    pub async fn get_device_class<T>(&self, name: &str) -> Result<T>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        match self {
+            DataPlane::Storage(s) => s.get(&build_key("deviceclasses", None, name)).await,
+            DataPlane::Api(a) => a
+                .client
+                .get(&format!("/apis/resource.k8s.io/v1/deviceclasses/{name}"))
+                .await
+                .map_err(get_err_to_common),
+        }
+    }
+
+    /// List every ResourceClaim in all namespaces (the claim informer cache
+    /// `claimTracker.ListAllAllocatedDevices` is built from).
+    pub async fn list_resource_claims<T>(&self) -> Result<Vec<T>>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        match self {
+            DataPlane::Storage(s) => {
+                s.list(&kubernetes_rs_storage::build_prefix("resourceclaims", None))
+                    .await
+            }
+            DataPlane::Api(a) => a
+                .client
+                .get_list("/apis/resource.k8s.io/v1/resourceclaims")
+                .await
+                .map_err(get_err_to_common),
+        }
+    }
+
     /// List every ResourceSlice (DRA device topology).
     pub async fn list_resource_slices<T>(&self) -> Result<Vec<T>>
     where
@@ -975,6 +1035,27 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
             DataPlane::Api(a) => a
                 .client
                 .get_list("/apis/resource.k8s.io/v1/resourceslices")
+                .await
+                .map_err(get_err_to_common),
+        }
+    }
+
+    /// List every DeviceTaintRule (`resource.k8s.io/v1alpha3`, alpha).
+    pub async fn list_device_taint_rules<T>(&self) -> Result<Vec<T>>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    {
+        match self {
+            DataPlane::Storage(s) => {
+                s.list(&kubernetes_rs_storage::build_prefix(
+                    "devicetaintrules",
+                    None,
+                ))
+                .await
+            }
+            DataPlane::Api(a) => a
+                .client
+                .get_list("/apis/resource.k8s.io/v1alpha3/devicetaintrules")
                 .await
                 .map_err(get_err_to_common),
         }
@@ -1157,6 +1238,7 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
     /// dedup); the scheduler owns that recorder, so `Storage` here is a no-op
     /// placeholder — the scheduler calls its own recorder directly in storage
     /// mode and only routes through here in API mode.
+    #[allow(clippy::too_many_arguments)]
     pub async fn emit_event_api(
         &self,
         component: &str,
@@ -1165,6 +1247,8 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         message: &str,
         event_type: EventType,
         involved: (&str, &str, &str, &str),
+        action: Option<&str>,
+        reporting_instance: &str,
     ) {
         if let DataPlane::Api(a) = self {
             let type_str = match event_type {
@@ -1172,7 +1256,15 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
                 EventType::Warning => "Warning",
             };
             a.new_recorder(component)
-                .event(ns, reason, message, type_str, involved)
+                .event_with_details(
+                    ns,
+                    reason,
+                    message,
+                    type_str,
+                    involved,
+                    action,
+                    Some(reporting_instance),
+                )
                 .await;
         }
     }

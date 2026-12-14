@@ -112,7 +112,7 @@ log "from config: cluster_dns='${CLUSTER_DNS:-<none>}' cluster_domain='${CLUSTER
 # --config deliberately omitted (K8s-Duration parse gap — see header note).
 [ -n "$CONFIG_PATH" ] && log "NOTE dropping --config=$CONFIG_PATH (kubernetes-rs-kubelet cannot parse k0s KubeletConfiguration Duration strings)"
 
-set -- --hostname-override="$NODE_NAME"
+set -- --hostname-override="$NODE_NAME" --fail-swap-on=false
 [ -n "$KUBECONFIG_PATH" ] && set -- "$@" --kubeconfig="$KUBECONFIG_PATH"
 [ -n "$API_URL" ]         && set -- "$@" --api-server-url="$API_URL"
 [ -n "$ROOT_DIR" ]        && set -- "$@" --root-dir="$ROOT_DIR"

@@ -104,6 +104,11 @@ fn retry_watcher(
                     Ok(WatchEvent::Modified(o)) => ("MODIFIED", o),
                     Ok(WatchEvent::Deleted(o)) => ("DELETED", o),
                     Ok(WatchEvent::Bookmark(o)) => ("BOOKMARK", o),
+                    // `watch_stream` never yields the reduced bookmark.
+                    Ok(WatchEvent::BookmarkResourceVersion(rv)) => (
+                        "BOOKMARK",
+                        serde_json::json!({"metadata": {"resourceVersion": rv}}),
+                    ),
                     Err(e) => {
                         let _ = tx.send(Err(format!("watch from rv {last_rv}: {e}")));
                         return;

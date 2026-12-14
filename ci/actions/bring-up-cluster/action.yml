@@ -23,22 +23,19 @@ inputs:
     default: v1.35.0
   image-tag:
     description: >-
-      GHCR image tag to pull (e.g. sha-<sha> or main) instead of building
-      locally. Empty = build locally (previous behavior). On pull failure the
-      action logs a warning and falls back to the local build.
+      GHCR image tag to pull instead of building locally. Use the immutable
+      sha-<full-git-sha> tag: the pulled images are then verified against the
+      org.opencontainers.image.revision label. A pull failure is a hard error
+      (no fallback to a source build or to another tag). Empty = explicit
+      request for a local source build.
     required: false
     default: ""
   require-prebuilt:
     description: >-
-      When "true" AND image-tag is set, a failed GHCR pull is a HARD ERROR
-      (exit 1) instead of a silent fall-back to the local build. Use this on
-      paths where the tag MUST exist — e.g. the canary's workflow_run trigger,
-      which fires right after "Publish images" succeeded for the exact sha, so
-      a missing sha-<head_sha> tag means the GHCR packages are still private
-      (the one-time visibility flip was forgotten) rather than a transient
-      miss. Default "false" keeps the pull-or-build fallback (#1108).
+      Deprecated and ignored: an explicit image-tag now always hard-fails when
+      the images are not pullable. Kept so existing callers keep parsing.
     required: false
-    default: "false"
+    default: "true"
 outputs:
   kubeconfig:
     description: Path to the generated kubeconfig
@@ -162,16 +159,14 @@ runs:
 
     - name: Pull prebuilt images or build locally
       # With inputs.image-tag set, try the GHCR-published images first
-      # (publish-images.yml pushes sha-<sha> + main tags on every main push).
+      # (publish-images.yml pushes an immutable sha-<sha> tag on every main push; :main moves only after tests pass). A pull failure is a hard error: there is no fallback to a local build or another tag.
       # GHCR_OVERLAY + KUBERNETES_RS_IMAGE_TAG are exported to GITHUB_ENV so the
-      # up/restart steps below compose with the same image names. Pull failure
-      # (tag missing, registry down, publish still running) falls back to the
-      # local build — same path as image-tag="".
+      # up/restart steps below compose with the same image names. image-tag=""
+      # is the explicit request for a local source build.
       shell: bash
       env:
         COMPOSE_STACK: ${{ inputs.compose-file }}
         IMAGE_TAG: ${{ inputs.image-tag }}
-        REQUIRE_PREBUILT: ${{ inputs.require-prebuilt }}
       run: |
         set -euo pipefail
         # Stamp the git SHA into the binaries (logged at startup) so a running
@@ -208,32 +203,36 @@ runs:
             echo "KUBERNETES_RS_IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
             echo "CONTROL_PLANE_IMAGE_REGISTRY=ghcr.io/indyjonesnl/kubernetes-rs" >> "$GITHUB_ENV"
             echo "using prebuilt images: tag=$IMAGE_TAG"
+            # Prove the pulled images are the commit the tag names. sha-<full>
+            # tags are checked against the label; mutable tags (main, musl, ...)
+            # are allowed only when a caller asks for them explicitly and are
+            # reported loudly because they do not identify the code under test.
+            mapfile -t pulled < <(docker compose -f "$COMPOSE_STACK" -f compose.ghcr.yml --profile build config --images | grep '^ghcr.io/indyjonesnl/kubernetes-rs/' | sort -u)
+            if [[ "$IMAGE_TAG" == sha-* ]]; then
+              bash scripts/ci/verify-image-revision.sh "${IMAGE_TAG#sha-}" "${pulled[@]}"
+              {
+                echo "### Artifact identity"
+                echo "Expected commit: \`${IMAGE_TAG#sha-}\`"
+                for i in "${pulled[@]}"; do
+                  echo "- \`$i\` -> \`$(docker image inspect "$i" -f '{{ index .RepoDigests 0 }}')\`"
+                done
+              } >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::image-tag=$IMAGE_TAG is a MOVING tag: it does not identify the commit under test. Use sha-<full-sha>."
+            fi
             exit 0
           fi
-          # Pull failed. On require-prebuilt paths the tag MUST exist (publish
-          # just succeeded for this exact sha), so a miss means the GHCR
-          # packages are still private — hard-fail instead of silently
-          # compiling locally forever (#1108).
-          if [ "${REQUIRE_PREBUILT:-false}" = "true" ]; then
-            echo "::error::prebuilt images tag=$IMAGE_TAG not pullable on a require-prebuilt path — the 7 ghcr.io/indyjonesnl/kubernetes-rs/* packages are likely still private (flip them to public, see PR #1106 checklist) or the publish did not push this tag. Refusing to fall back to a local build."
-            {
-              echo "### ❌ Prebuilt-image pull failed (hard error)"
-              echo
-              echo "Tag \`$IMAGE_TAG\` was not pullable and \`require-prebuilt\` is set."
-              echo "Most likely the \`ghcr.io/indyjonesnl/kubernetes-rs/*\` packages are still **private** — flip them to public (one-time, PR #1106 post-merge checklist)."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          # Soft fallback path: surface the fallback in the job summary so a
-          # forgotten visibility flip is visible at a glance, not buried in the
-          # step log where it builds locally and stays green forever (#1108).
-          echo "::warning::prebuilt images tag=$IMAGE_TAG not pullable — falling back to local build"
+          # Pull failed. An explicit image-tag is a request for THAT artifact:
+          # never fall back to a local build or to another tag (a silent
+          # fallback would test different binaries than the caller asked for).
+          # Callers that want a source build pass image-tag="" explicitly.
+          echo "::error::images for tag=$IMAGE_TAG are not pullable. Refusing to build from source or fall back to another tag. Either the publish for this commit has not finished/failed (publish-images.yml), or the ghcr.io/indyjonesnl/kubernetes-rs/* packages are not public."
           {
-            echo "### ⚠️ Prebuilt-image fallback: built locally"
+            echo "### ❌ Requested image tag not pullable"
             echo
-            echo "Tag \`$IMAGE_TAG\` was not pullable, so images were **compiled locally**."
-            echo "If this persists, the \`ghcr.io/indyjonesnl/kubernetes-rs/*\` packages may still be private (PR #1106 post-merge checklist)."
+            echo "Tag \`$IMAGE_TAG\` was not pullable. No fallback is attempted: the run would otherwise test different binaries than requested."
           } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
         fi
         docker compose -f "$COMPOSE_STACK" --profile build build --parallel
 

@@ -29,7 +29,7 @@ use crate::registry::rest::{
     RequestContext, RestCreateStrategy, RestDeleteStrategy, RestStorage, RestUpdateStrategy,
     UpdatedObjectInfo, ValidateObject, ValidateObjectUpdate,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 // `pkg/apis/batch/types.go` label keys.
 const LEGACY_JOB_NAME_LABEL: &str = "job-name";
@@ -44,7 +44,7 @@ pub const PARALLELISM_SOFT_LIMIT_FOR_UNLIMITED_COMPLETIONS: i32 = 10_000;
 /// The v1 defaulting a decoded Job goes through: `SetDefaults_Job`
 /// (pkg/apis/batch/v1/defaults.go) and the pod template's defaults.
 pub fn convert_to_internal(job: &mut Job) {
-    crate::handlers::defaults::apply_job_defaults(job);
+    kubernetes_rs_apiserver_defaults::defaults::apply_job_defaults(job);
 }
 
 /// `generateSelectorIfNeeded` (strategy.go:221-225). `manualSelector` is
@@ -297,7 +297,7 @@ impl RestStorage<Job> for JobRest {
 
     /// The REST embeds `*genericregistry.Store`, so `GetResetFields` is promoted
     /// from it (store.go:1698-1703).
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
         RestStorage::get_reset_fields(&self.store)
     }
 

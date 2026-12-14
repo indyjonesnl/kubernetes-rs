@@ -8,8 +8,11 @@
 //! source synchronously (`kubernetes_rs_client::token_source::TokenSource`),
 //! so the refresh runs in a background task instead and the client reads the
 //! last good token. Deliberate deviation: when a refresh fails the previous
-//! token stays in use and the refresh is retried, where upstream returns the
-//! error to the failing request.
+//! token stays in use and the refresh is retried, but only while the token is
+//! still valid. Once it has expired `token()` returns an error, as
+//! `oauth2.ReuseTokenSource` does when refreshing an expired token fails
+//! (golang.org/x/oauth2 `reuseTokenSource.Token`: valid cached token, else
+//! `source.Token()` and its error).
 
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -46,6 +49,9 @@ impl SharedSaToken {
 impl TokenSource for SharedSaToken {
     fn token(&self) -> Result<Token, String> {
         let t = self.current.read().unwrap();
+        if Instant::now() >= t.valid_until {
+            return Err("ServiceAccount token expired and could not be refreshed".to_string());
+        }
         Ok(Token {
             access_token: t.access_token.clone(),
             expiry: t.expiry,

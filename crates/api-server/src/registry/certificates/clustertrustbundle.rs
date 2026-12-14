@@ -6,7 +6,7 @@
 //! the `metadata` fields; the Store's list/watch filter on the serialized
 //! object (`handlers::filtering`), where `spec.signerName` already resolves.
 //! The `ClusterTrustBundleAttest` admission plugin is in
-//! [`crate::admission::certificates`].
+//! `admission::certificates`.
 
 use std::sync::Arc;
 

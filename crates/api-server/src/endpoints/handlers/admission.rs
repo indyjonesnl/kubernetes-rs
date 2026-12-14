@@ -375,7 +375,7 @@ impl Admission<'_> {
         self.plugin("NodeRestriction", op, ADMIT, async {
             if let Some(pod) = pod.as_ref() {
                 if create && namespace.is_some() {
-                    crate::handlers::node_restriction::admit_pod_create(
+                    crate::node_restriction::admit_pod_create(
                         &**storage,
                         &kubernetes_rs_middleware::AuthContext {
                             user: self.user.clone(),
@@ -389,7 +389,7 @@ impl Admission<'_> {
             {
                 let pcr: kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest =
                     recast_obj(&*obj)?;
-                crate::handlers::node_restriction::admit_pod_certificate_request(
+                crate::node_restriction::admit_pod_certificate_request(
                     &**storage,
                     &kubernetes_rs_middleware::AuthContext {
                         user: self.user.clone(),
@@ -1541,7 +1541,7 @@ impl Admission<'_> {
         self.plugin("NodeRestriction", &op, ADMIT, async {
             if self.is_core("pods") {
                 let pod: Pod = recast_obj(old)?;
-                crate::handlers::node_restriction::admit_pod_delete(
+                crate::node_restriction::admit_pod_delete(
                     &kubernetes_rs_middleware::AuthContext {
                         user: self.user.clone(),
                     },

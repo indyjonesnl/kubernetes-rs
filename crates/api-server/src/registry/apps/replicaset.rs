@@ -23,13 +23,13 @@ use crate::registry::rest::{
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
 use crate::registry::scale::{Scalable, ScaleRest};
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// The v1 defaulting a decoded ReplicaSet goes through:
 /// `SetDefaults_ReplicaSet` (pkg/apis/apps/v1/defaults.go) and the pod
 /// template's defaults.
 pub fn convert_to_internal(rs: &mut ReplicaSet) {
-    crate::handlers::defaults::apply_replicaset_defaults(rs);
+    kubernetes_rs_apiserver_defaults::defaults::apply_replicaset_defaults(rs);
 }
 
 /// `rsStrategy` (strategy.go:46-52).

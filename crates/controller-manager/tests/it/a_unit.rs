@@ -1,5 +1,6 @@
 //! Unit tests moved out of `src/` so the lib is not compiled a second time as a test target.
 #![allow(non_snake_case)]
+mod controller_selector;
 mod controllers__attach_detach;
 mod controllers__bootstrap_signer;
 mod controllers__bootstrap_token_cleaner;
@@ -21,7 +22,9 @@ mod controllers__csr_cleaner;
 mod controllers__csr_sar_approver;
 mod controllers__csr_signer_verify;
 mod controllers__daemonset;
+mod controllers__daemonset_util;
 mod controllers__deployment;
+mod controllers__deployment_util;
 mod controllers__device_taint_eviction;
 mod controllers__dynamic_provisioner;
 mod controllers__endpoints;
@@ -37,8 +40,13 @@ mod controllers__hpa_behavior;
 mod controllers__hpa_metrics_client;
 mod controllers__hpa_pod_grouping;
 mod controllers__hpa_replica_calculator;
+mod controllers__pod_control;
 mod controllers__sa_token_api;
 mod controllers__sa_token_refresher;
 mod controllers__sa_token_source;
 mod controllers__stateful_set_utils;
+mod flags_concurrent_syncs;
+mod flags_csr_signing;
 mod flags_endpoint;
+mod flags_node_lifecycle;
+mod flags_sync_period_volume;

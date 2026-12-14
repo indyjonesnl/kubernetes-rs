@@ -511,7 +511,7 @@ impl<S: Storage> ObjectDefaulter for StorageObjectDefaulter<S> {
 #[async_trait]
 impl ObjectDefaulter for SchemeObjectDefaulter {
     async fn default_object(&self, _resource: &GroupVersionResource, object: &mut Value) {
-        use crate::handlers::defaults as d;
+        use kubernetes_rs_apiserver_defaults::defaults as d;
         use kubernetes_rs_common::resources as r;
         let api_version = object["apiVersion"].as_str().unwrap_or_default();
         let group = api_version.split_once('/').map_or("", |(g, _)| g);

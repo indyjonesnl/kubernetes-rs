@@ -4,7 +4,7 @@ use crate::registry::rest::{
     GroupResource, NamespaceScopedStrategy, RequestContext, RestCreateStrategy, RestDeleteStrategy,
     RestUpdateStrategy,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 use kubernetes_rs_common::resources::Ingress;
 use kubernetes_rs_common::validation::field::ErrorList;

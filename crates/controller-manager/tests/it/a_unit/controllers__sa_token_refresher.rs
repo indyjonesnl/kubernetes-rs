@@ -49,8 +49,31 @@ fn set_replaces_the_served_token() {
     let t = |s: &str| SaToken {
         access_token: s.into(),
         expiry: std::time::Instant::now(),
+        valid_until: std::time::Instant::now() + Duration::from_secs(60),
     };
     let shared = SharedSaToken::new(t("a"));
     shared.set(t("b"));
     assert_eq!(shared.token().unwrap().access_token, "b");
+}
+
+#[test]
+fn expired_token_is_an_error() {
+    let now = std::time::Instant::now();
+    let shared = SharedSaToken::new(SaToken {
+        access_token: "a".into(),
+        expiry: now,
+        valid_until: now,
+    });
+    assert!(shared.token().unwrap_err().contains("expired"));
+}
+
+#[test]
+fn stale_but_valid_token_is_still_served() {
+    let now = std::time::Instant::now();
+    let shared = SharedSaToken::new(SaToken {
+        access_token: "a".into(),
+        expiry: now,
+        valid_until: now + Duration::from_secs(60),
+    });
+    assert_eq!(shared.token().unwrap().access_token, "a");
 }

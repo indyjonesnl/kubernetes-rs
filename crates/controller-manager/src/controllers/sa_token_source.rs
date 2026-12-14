@@ -62,6 +62,9 @@ pub struct TokenRequestResult {
 pub struct SaToken {
     pub access_token: String,
     pub expiry: Instant,
+    /// When the token itself stops being valid (no leeway). Used by the
+    /// background refresher to stop serving a token it failed to replace.
+    pub valid_until: Instant,
 }
 
 /// `tokenSourceImpl`.
@@ -138,9 +141,11 @@ impl<A: ServiceAccountTokenApi> SaTokenSource<A> {
         // Possible clock skew: pin to the minimum token lifetime (:219-223).
         let lifetime = tr.lifetime.max(MIN_TOKEN_LIFETIME);
         let leeway = lifetime.mul_f64(self.leeway_percent as f64 / 100.0);
+        let now = Instant::now();
         Ok(SaToken {
             access_token: tr.token,
-            expiry: Instant::now() + lifetime - leeway,
+            expiry: now + lifetime - leeway,
+            valid_until: now + lifetime,
         })
     }
 }

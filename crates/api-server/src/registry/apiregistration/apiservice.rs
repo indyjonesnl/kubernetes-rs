@@ -66,8 +66,8 @@ impl RestCreateStrategy<APIService> for Strategy {
 
 impl RestUpdateStrategy<APIService> for Strategy {
     /// `GetResetFields` (staging/src/k8s.io/kube-aggregator/pkg/registry/apiservice/strategy.go:55): status.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
             .with("apiregistration.k8s.io/v1", &[&["status"]])
             .with("apiregistration.k8s.io/v1beta1", &[&["status"]])
     }
@@ -114,8 +114,8 @@ impl NamespaceScopedStrategy for StatusStrategy {
 
 impl RestUpdateStrategy<APIService> for StatusStrategy {
     /// `GetResetFields` (staging/src/k8s.io/kube-aggregator/pkg/registry/apiservice/strategy.go:127): spec, metadata.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
             .with("apiregistration.k8s.io/v1", &[&["spec"], &["metadata"]])
             .with(
                 "apiregistration.k8s.io/v1beta1",

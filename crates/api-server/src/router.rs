@@ -1357,7 +1357,7 @@ pub fn build_router_with_lifecycle(
         // Watch namespaces (cluster-scoped)
         .route(
             "/api/v1/watch/namespaces",
-            get(handlers::watch::watch_namespaces),
+            get(handlers::watch_resources::watch_namespaces),
         )
         // ComponentStatus (cluster-scoped, deprecated but still used)
         .route(
@@ -1440,7 +1440,7 @@ pub fn build_router_with_lifecycle(
         // Watch pods in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/pods",
-            get(handlers::watch::watch_pods),
+            get(handlers::watch_resources::watch_pods),
         )
         // Pods (all namespaces)
         .route(
@@ -1480,12 +1480,12 @@ pub fn build_router_with_lifecycle(
         // Watch services in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/services",
-            get(handlers::watch::watch_services),
+            get(handlers::watch_resources::watch_services),
         )
         // Watch services (all namespaces, legacy /watch/ prefix)
         .route(
             "/api/v1/watch/services",
-            get(handlers::watch::watch_all_services),
+            get(handlers::watch_resources::watch_all_services),
         )
         // Services (all namespaces)
         .route(
@@ -1511,7 +1511,7 @@ pub fn build_router_with_lifecycle(
         // Watch endpoints in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/endpoints",
-            get(handlers::watch::watch_endpoints),
+            get(handlers::watch_resources::watch_endpoints),
         )
         // ConfigMaps
         .route(
@@ -1533,7 +1533,7 @@ pub fn build_router_with_lifecycle(
         // Watch configmaps in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/configmaps",
-            get(handlers::watch::watch_configmaps),
+            get(handlers::watch_resources::watch_configmaps),
         )
         // Secrets
         .route(
@@ -1555,7 +1555,7 @@ pub fn build_router_with_lifecycle(
         // Watch secrets in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/secrets",
-            get(handlers::watch::watch_secrets),
+            get(handlers::watch_resources::watch_secrets),
         )
         // Nodes
         .route(
@@ -1582,7 +1582,7 @@ pub fn build_router_with_lifecycle(
         // Watch nodes (cluster-scoped)
         .route(
             "/api/v1/watch/nodes",
-            get(handlers::watch::watch_nodes),
+            get(handlers::watch_resources::watch_nodes),
         )
         // Apps v1 API - Deployments
         .route(
@@ -1616,7 +1616,7 @@ pub fn build_router_with_lifecycle(
         // Watch deployments in a namespace
         .route(
             "/apis/apps/v1/watch/namespaces/:namespace/deployments",
-            get(handlers::watch::watch_deployments),
+            get(handlers::watch_resources::watch_deployments),
         )
         // Apps v1 API - ReplicaSets
         .route(
@@ -1650,7 +1650,7 @@ pub fn build_router_with_lifecycle(
         // Watch replicasets in a namespace
         .route(
             "/apis/apps/v1/watch/namespaces/:namespace/replicasets",
-            get(handlers::watch::watch_replicasets),
+            get(handlers::watch_resources::watch_replicasets),
         )
         // Apps v1 API - StatefulSets
         .route(
@@ -1684,7 +1684,7 @@ pub fn build_router_with_lifecycle(
         // Watch statefulsets in a namespace
         .route(
             "/apis/apps/v1/watch/namespaces/:namespace/statefulsets",
-            get(handlers::watch::watch_statefulsets),
+            get(handlers::watch_resources::watch_statefulsets),
         )
         // Apps v1 API - DaemonSets
         .route(
@@ -1712,7 +1712,7 @@ pub fn build_router_with_lifecycle(
         // Watch daemonsets in a namespace
         .route(
             "/apis/apps/v1/watch/namespaces/:namespace/daemonsets",
-            get(handlers::watch::watch_daemonsets),
+            get(handlers::watch_resources::watch_daemonsets),
         )
         // Batch v1 API - Jobs
         .route(
@@ -1740,7 +1740,7 @@ pub fn build_router_with_lifecycle(
         // Watch jobs in a namespace
         .route(
             "/apis/batch/v1/watch/namespaces/:namespace/jobs",
-            get(handlers::watch::watch_jobs),
+            get(handlers::watch_resources::watch_jobs),
         )
         // Batch v1 API - CronJobs
         .route(
@@ -1768,7 +1768,7 @@ pub fn build_router_with_lifecycle(
         // Watch cronjobs in a namespace
         .route(
             "/apis/batch/v1/watch/namespaces/:namespace/cronjobs",
-            get(handlers::watch::watch_cronjobs),
+            get(handlers::watch_resources::watch_cronjobs),
         )
         // ServiceAccounts
         .route(
@@ -1790,7 +1790,7 @@ pub fn build_router_with_lifecycle(
         // Watch serviceaccounts in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/serviceaccounts",
-            get(handlers::watch::watch_serviceaccounts),
+            get(handlers::watch_resources::watch_serviceaccounts),
         )
         // RBAC - Roles
         .route(
@@ -1872,7 +1872,7 @@ pub fn build_router_with_lifecycle(
         // Watch persistentvolumes (cluster-scoped)
         .route(
             "/api/v1/watch/persistentvolumes",
-            get(handlers::watch::watch_persistentvolumes),
+            get(handlers::watch_resources::watch_persistentvolumes),
         )
         // PersistentVolumeClaims (namespace-scoped)
         .route(
@@ -1902,7 +1902,7 @@ pub fn build_router_with_lifecycle(
         // Watch persistentvolumeclaims in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/persistentvolumeclaims",
-            get(handlers::watch::watch_persistentvolumeclaims),
+            get(handlers::watch_resources::watch_persistentvolumeclaims),
         )
         // StorageClasses (cluster-scoped)
         .route(
@@ -2037,7 +2037,7 @@ pub fn build_router_with_lifecycle(
         // Watch events in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/events",
-            get(handlers::watch::watch_events),
+            get(handlers::watch_resources::watch_events),
         )
         // Events via events.k8s.io/v1 API group (separate handlers for correct apiVersion)
         .route(
@@ -2075,7 +2075,7 @@ pub fn build_router_with_lifecycle(
         )
         .route(
             "/api/v1/watch/namespaces/:namespace/resourcequotas",
-            get(handlers::watch::watch_resourcequotas),
+            get(handlers::watch_resources::watch_resourcequotas),
         )
         // ResourceQuotas (all namespaces)
         .route(
@@ -2084,7 +2084,7 @@ pub fn build_router_with_lifecycle(
         )
         .route(
             "/api/v1/watch/resourcequotas",
-            get(handlers::watch::watch_resourcequotas_all),
+            get(handlers::watch_resources::watch_resourcequotas_all),
         )
         // LimitRanges (namespace-scoped)
         .route(
@@ -2275,7 +2275,7 @@ pub fn build_router_with_lifecycle(
         )
         .route(
             "/apis/storagemigration.k8s.io/v1beta1/watch/storageversionmigrations",
-            get(handlers::watch::watch_storageversionmigrations),
+            get(handlers::watch_resources::watch_storageversionmigrations),
         )
         // Coordination v1 API - Leases (namespace-scoped)
         .route(
@@ -2402,7 +2402,7 @@ pub fn build_router_with_lifecycle(
         )
         .route(
             "/apis/certificates.k8s.io/v1beta1/watch/clustertrustbundles",
-            get(handlers::watch::watch_clustertrustbundles),
+            get(handlers::watch_resources::watch_clustertrustbundles),
         )
         // Certificates v1alpha1 API - ClusterTrustBundles, the same storage
         // as v1beta1 (storage_certificates.go:122-138; same gate)
@@ -2425,11 +2425,11 @@ pub fn build_router_with_lifecycle(
         )
         .route(
             "/apis/certificates.k8s.io/v1beta1/watch/podcertificaterequests",
-            get(handlers::watch::watch_all_podcertificaterequests),
+            get(handlers::watch_resources::watch_all_podcertificaterequests),
         )
         .route(
             "/apis/certificates.k8s.io/v1beta1/watch/namespaces/:namespace/podcertificaterequests",
-            get(handlers::watch::watch_podcertificaterequests),
+            get(handlers::watch_resources::watch_podcertificaterequests),
         )
         // Discovery API - EndpointSlices (namespace-scoped)
         .route(
@@ -2453,7 +2453,7 @@ pub fn build_router_with_lifecycle(
         // Watch endpointslices in a namespace
         .route(
             "/apis/discovery.k8s.io/v1/watch/namespaces/:namespace/endpointslices",
-            get(handlers::watch::watch_endpointslices),
+            get(handlers::watch_resources::watch_endpointslices),
         )
         // Autoscaling v1 API - HorizontalPodAutoscalers (namespace-scoped)
         .route(
@@ -2798,7 +2798,7 @@ pub fn build_router_with_lifecycle(
         )
         .route(
             "/apis/networking.k8s.io/v1/watch/servicecidrs",
-            get(handlers::watch::watch_servicecidrs),
+            get(handlers::watch_resources::watch_servicecidrs),
         )
         .route(
             "/apis/networking.k8s.io/v1/servicecidrs/:name/status",
@@ -2822,7 +2822,7 @@ pub fn build_router_with_lifecycle(
         )
         .route(
             "/apis/networking.k8s.io/v1/watch/ipaddresses",
-            get(handlers::watch::watch_ipaddresses),
+            get(handlers::watch_resources::watch_ipaddresses),
         )
         // Networking v1 API - IngressClasses (cluster-scoped)
         .route(
@@ -2854,7 +2854,7 @@ pub fn build_router_with_lifecycle(
         )
         .route(
             "/apis/node.k8s.io/v1/watch/runtimeclasses",
-            get(handlers::watch::watch_runtimeclasses),
+            get(handlers::watch_resources::watch_runtimeclasses),
         )
         // Core v1 API - PodTemplates (namespace-scoped)
         .route(
@@ -3001,31 +3001,31 @@ pub fn build_router_with_lifecycle(
         // Watch routes for remaining resource types
         .route(
             "/apis/apiextensions.k8s.io/v1/watch/customresourcedefinitions",
-            get(handlers::watch::watch_crds),
+            get(handlers::watch_resources::watch_crds),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1/watch/validatingwebhookconfigurations",
-            get(handlers::watch::watch_validatingwebhookconfigurations),
+            get(handlers::watch_resources::watch_validatingwebhookconfigurations),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1/watch/mutatingwebhookconfigurations",
-            get(handlers::watch::watch_mutatingwebhookconfigurations),
+            get(handlers::watch_resources::watch_mutatingwebhookconfigurations),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1/watch/validatingadmissionpolicies",
-            get(handlers::watch::watch_validatingadmissionpolicies),
+            get(handlers::watch_resources::watch_validatingadmissionpolicies),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1/watch/validatingadmissionpolicybindings",
-            get(handlers::watch::watch_validatingadmissionpolicybindings),
+            get(handlers::watch_resources::watch_validatingadmissionpolicybindings),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1beta1/watch/mutatingadmissionpolicies",
-            get(handlers::watch::watch_mutatingadmissionpolicies),
+            get(handlers::watch_resources::watch_mutatingadmissionpolicies),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1beta1/watch/mutatingadmissionpolicybindings",
-            get(handlers::watch::watch_mutatingadmissionpolicybindings),
+            get(handlers::watch_resources::watch_mutatingadmissionpolicybindings),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1beta1/watch/validatingadmissionpolicies",
@@ -3037,27 +3037,27 @@ pub fn build_router_with_lifecycle(
         )
         .route(
             "/apis/policy/v1/watch/namespaces/:namespace/poddisruptionbudgets",
-            get(handlers::watch::watch_poddisruptionbudgets),
+            get(handlers::watch_resources::watch_poddisruptionbudgets),
         )
         .route(
             "/apis/policy/v1/watch/poddisruptionbudgets",
-            get(handlers::watch::watch_poddisruptionbudgets_all),
+            get(handlers::watch_resources::watch_poddisruptionbudgets_all),
         )
         .route(
             "/api/v1/watch/namespaces/:namespace/limitranges",
-            get(handlers::watch::watch_limitranges),
+            get(handlers::watch_resources::watch_limitranges),
         )
         .route(
             "/api/v1/watch/namespaces/:namespace/replicationcontrollers",
-            get(handlers::watch::watch_replicationcontrollers),
+            get(handlers::watch_resources::watch_replicationcontrollers),
         )
         .route(
             "/apis/scheduling.k8s.io/v1/watch/priorityclasses",
-            get(handlers::watch::watch_priorityclasses),
+            get(handlers::watch_resources::watch_priorityclasses),
         )
         .route(
             "/apis/storage.k8s.io/v1/watch/storageclasses",
-            get(handlers::watch::watch_storageclasses),
+            get(handlers::watch_resources::watch_storageclasses),
         )
         .route(
             "/apis/autoscaling/v1/watch/namespaces/:namespace/horizontalpodautoscalers",
@@ -3069,51 +3069,51 @@ pub fn build_router_with_lifecycle(
         )
         .route(
             "/apis/rbac.authorization.k8s.io/v1/watch/clusterroles",
-            get(handlers::watch::watch_clusterroles),
+            get(handlers::watch_resources::watch_clusterroles),
         )
         .route(
             "/apis/rbac.authorization.k8s.io/v1/watch/clusterrolebindings",
-            get(handlers::watch::watch_clusterrolebindings),
+            get(handlers::watch_resources::watch_clusterrolebindings),
         )
         .route(
             "/apis/rbac.authorization.k8s.io/v1/watch/namespaces/:namespace/roles",
-            get(handlers::watch::watch_roles),
+            get(handlers::watch_resources::watch_roles),
         )
         .route(
             "/apis/rbac.authorization.k8s.io/v1/watch/namespaces/:namespace/rolebindings",
-            get(handlers::watch::watch_rolebindings),
+            get(handlers::watch_resources::watch_rolebindings),
         )
         .route(
             "/apis/coordination.k8s.io/v1/watch/namespaces/:namespace/leases",
-            get(handlers::watch::watch_leases),
+            get(handlers::watch_resources::watch_leases),
         )
         .route(
             "/apis/networking.k8s.io/v1/watch/namespaces/:namespace/ingresses",
-            get(handlers::watch::watch_ingresses),
+            get(handlers::watch_resources::watch_ingresses),
         )
         .route(
             "/apis/networking.k8s.io/v1/watch/namespaces/:namespace/networkpolicies",
-            get(handlers::watch::watch_networkpolicies),
+            get(handlers::watch_resources::watch_networkpolicies),
         )
         .route(
             "/apis/certificates.k8s.io/v1/watch/certificatesigningrequests",
-            get(handlers::watch::watch_certificatesigningrequests),
+            get(handlers::watch_resources::watch_certificatesigningrequests),
         )
         .route(
             "/apis/flowcontrol.apiserver.k8s.io/v1/watch/flowschemas",
-            get(handlers::watch::watch_flowschemas),
+            get(handlers::watch_resources::watch_flowschemas),
         )
         .route(
             "/apis/flowcontrol.apiserver.k8s.io/v1/watch/prioritylevelconfigurations",
-            get(handlers::watch::watch_prioritylevelconfigurations),
+            get(handlers::watch_resources::watch_prioritylevelconfigurations),
         )
         .route(
             "/api/v1/watch/namespaces/:namespace/podtemplates",
-            get(handlers::watch::watch_podtemplates),
+            get(handlers::watch_resources::watch_podtemplates),
         )
         .route(
             "/apis/apps/v1/watch/namespaces/:namespace/controllerrevisions",
-            get(handlers::watch::watch_controllerrevisions),
+            get(handlers::watch_resources::watch_controllerrevisions),
         )
         // CRD fallback — must be inside protected_routes so auth middleware applies
         .fallback(custom_resource_fallback);

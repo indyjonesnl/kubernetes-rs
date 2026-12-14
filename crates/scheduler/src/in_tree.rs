@@ -1371,9 +1371,11 @@ pub fn dynamic_resources_state_slices(
 /// `status.resourceClaimStatuses` and the claim's owner is checked
 /// (`resourceclaim.Name`/`IsForPod`, see [`crate::dra_claim`]);
 /// extended-resource DRA, device binding conditions, in-flight allocations
-/// and the allocator half of Reserve and PreBind (an unallocated claim never
-/// gets this far) are not ported; PreBind only records the pod in the
-/// claims' `reservedFor` and Unreserve takes it out. Claims and slices are read once in
+/// and the allocator half of Reserve and PreBind are not ported yet. Until
+/// they are, Reserve refuses a node for which Filter had to allocate claims
+/// (the allocation would be dropped and the pod bound with unallocated
+/// claims), so such a pod stays unschedulable as before; PreBind only
+/// records the pod in the claims' `reservedFor` and Unreserve takes it out. Claims and slices are read once in
 /// PreFilter rather than per node.
 pub struct DynamicResources;
 
@@ -1611,16 +1613,31 @@ impl PreFilterPlugin for DynamicResources {
 impl ReservePlugin for DynamicResources {
     /// dynamicresources.go:919-1016. Claims that are allocated are only
     /// assumed to be reservable ("we assume that reserving will work and only
-    /// do it for real during binding"); claims the scheduler would have to
-    /// allocate need the allocator, which cannot reach this point since
-    /// Filter rejects them.
+    /// do it for real during binding"). Upstream records the allocation Filter
+    /// found for the node (`nodeAllocations`) as pending and PreBind persists
+    /// it; neither is ported yet, so a node with such an allocation is refused
+    /// here instead of letting the pod bind with unallocated claims.
     async fn reserve(
         &self,
-        _state: &CycleState,
+        state: &CycleState,
         _pod: &Pod,
-        _node_name: &str,
+        node_name: &str,
         _handle: &dyn Handle,
     ) -> Status {
+        let Some(s) = state.read::<DynamicResourcesState>(DYNAMIC_RESOURCES_STATE_KEY) else {
+            return Status::success();
+        };
+        let pending = s
+            .node_allocations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(node_name);
+        if pending {
+            return Status::from_error(format!(
+                "ResourceClaims need allocating on node {node_name}: persisting allocations \
+                 (Reserve and PreBind) is not ported yet"
+            ));
+        }
         Status::success()
     }
 

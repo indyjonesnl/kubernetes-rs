@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use kubernetes_rs_common::resources::dra::DeviceClass;
 use kubernetes_rs_common::resources::{Node, Pod, ResourceClaim, ResourceSlice};
 use kubernetes_rs_scheduler::fwk::{
-    Code, CycleState, FilterPlugin, Handle, NoHandle, NodeInfo, PreFilterPlugin,
+    Code, CycleState, FilterPlugin, Handle, NoHandle, NodeInfo, PreFilterPlugin, ReservePlugin,
 };
 use kubernetes_rs_scheduler::in_tree::DynamicResources;
 use serde_json::{json, Value};
@@ -137,6 +137,37 @@ async fn unallocated_claim_is_allocated_by_the_allocator_on_a_node_with_the_devi
     let (code, reasons) = filter(&h, &pod(Some("c")), &node("other", "a")).await;
     assert_eq!(code, Code::Unschedulable);
     assert_eq!(reasons, vec!["cannot allocate all claims"]);
+}
+
+#[tokio::test]
+async fn reserve_refuses_a_node_whose_claims_were_allocated_by_filter() {
+    // Filter found an allocation for node "n"; persisting it (Reserve/PreBind)
+    // is not ported yet, so Reserve must not let the pod bind with
+    // unallocated claims.
+    let h = Dra {
+        claims: vec![requesting_claim("c")],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
+    };
+    let p = pod(Some("c"));
+    let mut state = CycleState::new();
+    let (_, s) = DynamicResources
+        .pre_filter(&mut state, &p, &[], &[], &h)
+        .await;
+    assert!(s.is_success(), "{s:?}");
+    let pods: Vec<Pod> = vec![];
+    let n = node("n", "a");
+    let s = DynamicResources
+        .filter(&state, &p, &NodeInfo::new(&n, &pods))
+        .await;
+    assert_eq!(s.code(), Code::Success);
+    let s = DynamicResources.reserve(&state, &p, "n", &h).await;
+    assert_eq!(s.code(), Code::Error);
+    // A node Filter never allocated on is not refused.
+    assert!(DynamicResources
+        .reserve(&state, &p, "other", &h)
+        .await
+        .is_success());
 }
 
 #[tokio::test]

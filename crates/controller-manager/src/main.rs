@@ -11,7 +11,6 @@ use anyhow::Result;
 use clap::Parser;
 use controllers::{
     apiservice::APIServiceAvailabilityController,
-    certificate_signing_request::CertificateSigningRequestController,
     clusterrole_aggregation::ClusterRoleAggregationController,
     cronjob::CronJobController,
     daemonset::DaemonSetController,
@@ -748,41 +747,44 @@ impl Args {
     }
 }
 
-/// The CA the in-process CSR signer uses, ported from
-/// `newCertificateSigningRequestSigningController`
-/// (cmd/kube-controller-manager/app/certificates.go:54-63, 74-79):
-///
-/// - both `--cluster-signing-cert-file` and `--cluster-signing-key-file` set:
-///   load them; a load failure is returned and aborts startup (the signer
-///   constructors' error is returned, certificates.go:75-78);
-/// - exactly one set: `missingSingleSigningFile` with no per-signer files, so
-///   upstream skips the signer ("Skipping CSR signer controller because no
-///   csr cert/key was specified", certificates.go:57-60). It never falls back
-///   to another CA, so neither do we;
-/// - neither set: the kubernetes-rs-only `KUBERNETES_RS_CA_*` environment
-///   (upstream has no equivalent).
-///
-/// `--cluster-signing-duration` applies to whichever CA is chosen.
-fn signing_authority(
+/// The `--controllers` selection (`IsControllerEnabled`, controllermanager.go),
+/// shared by both modes.
+fn controller_selector_for(
     args: &Args,
-) -> Result<Option<Arc<controllers::cert_authority::CertificateAuthority>>> {
-    let ca = match (
-        args.cluster_signing_cert_file.as_deref(),
-        args.cluster_signing_key_file.as_deref(),
-    ) {
-        (Some(cert), Some(key)) => Some(
-            controllers::cert_authority::CertificateAuthority::from_files(cert, key).map_err(
-                |e| anyhow::anyhow!("failed to init certificate signing controller: {e:#}"),
-            )?,
+) -> kubernetes_rs_controller_manager::controller_selector::ControllerSelector {
+    kubernetes_rs_controller_manager::controller_selector::ControllerSelector::new(
+        &args.controllers,
+    )
+    // bootstrap.go:35,59 / core.go:1107: disabled by default; the kubernetes-rs
+    // flags take them out of that set, `--controllers` still wins.
+    .enable_by_flag(&[
+        (
+            "bootstrap-signer-controller",
+            args.bootstrap_signer_controller,
         ),
-        (Some(_), None) | (None, Some(_)) => {
-            tracing::info!("Skipping CSR signer controller because no csr cert/key was specified");
-            None
-        }
-        (None, None) => controllers::cert_authority::load_cluster_ca_from_env()
-            .and_then(|ca| Arc::try_unwrap(ca).ok()),
-    };
-    Ok(ca.map(|ca| Arc::new(ca.with_cert_ttl(args.cluster_signing_duration))))
+        ("token-cleaner-controller", args.token_cleaner_controller),
+        (
+            "selinux-warning-controller",
+            args.selinux_warning_controller,
+        ),
+    ])
+}
+
+/// The CSR signing/approving configuration shared by both modes
+/// (certificates.go:40-125,155-192): one struct, one construction path
+/// (`CsrSigningConfig::build_controller`).
+fn csr_signing_config(
+    args: &Args,
+    selector: &kubernetes_rs_controller_manager::controller_selector::ControllerSelector,
+) -> kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig {
+    kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig {
+        signing_enabled: selector.csr_signing_enabled(),
+        approving_enabled: selector.csr_approving_enabled(),
+        flags: args.csr_signing_flags.clone(),
+        cluster_cert_file: args.cluster_signing_cert_file.clone(),
+        cluster_key_file: args.cluster_signing_key_file.clone(),
+        duration: args.cluster_signing_duration,
+    }
 }
 
 /// Parse a Go duration (`time.ParseDuration`) for a clap flag.
@@ -1017,6 +1019,7 @@ fn api_mode_config(
 ) -> Result<kubernetes_rs_controller_manager::ControllerManagerConfig> {
     Ok(kubernetes_rs_controller_manager::ControllerManagerConfig {
         csr_sar_reviewer: None,
+        csr_signing: csr_signing_config(args, &controller_selector_for(args)),
         sync_interval: args.sync_interval,
         pv_recycler: recycler_config!(args, kubernetes_rs_controller_manager::controllers::pv_recycler)?,
         // The standalone binary spawns these itself (with leader election).
@@ -1308,23 +1311,7 @@ async fn main() -> Result<()> {
     };
 
     // --controllers selection (IsControllerEnabled, controllermanager.go).
-    let controller_selector =
-        kubernetes_rs_controller_manager::controller_selector::ControllerSelector::new(
-            &args.controllers,
-        )
-        // bootstrap.go:35,59 / core.go:1107: disabled by default; the kubernetes-rs
-        // flags take them out of that set, `--controllers` still wins.
-        .enable_by_flag(&[
-            (
-                "bootstrap-signer-controller",
-                args.bootstrap_signer_controller,
-            ),
-            ("token-cleaner-controller", args.token_cleaner_controller),
-            (
-                "selinux-warning-controller",
-                args.selinux_warning_controller,
-            ),
-        ]);
+    let controller_selector = controller_selector_for(&args);
 
     // Macro to spawn controllers with leader election support
     macro_rules! spawn_controller {
@@ -2016,14 +2003,8 @@ async fn main() -> Result<()> {
     // Start CertificateSigningRequest controller, enabling the in-process signer
     // when a cluster CA is provided via env (KUBERNETES_RS_CA_CERT_FILE/KEY_FILE).
     let csr_controller = {
-        let controller = CertificateSigningRequestController::new(storage.clone())
-            .with_approving(controller_selector.csr_approving_enabled())
-            .with_signing_configuration(
-                controller_selector.csr_signing_enabled(),
-                &args.csr_signing_flags,
-                args.cluster_signing_duration,
-                || signing_authority(&args),
-            )?;
+        let controller =
+            csr_signing_config(&args, &controller_selector).build_controller(storage.clone())?;
         Arc::new(controller)
     };
     // One struct plays the signing and the approving roles; each role follows
@@ -2538,7 +2519,10 @@ mod cluster_signing_flag_tests {
             std::time::Duration::from_secs(365 * 24 * 3600)
         );
         assert!(
-            signing_authority(&args).unwrap().is_none()
+            csr_signing_config(&args, &controller_selector_for(&args))
+                .signing_authority()
+                .unwrap()
+                .is_none()
                 || std::env::var("KUBERNETES_RS_CA_CERT_FILE").is_ok()
         );
         let args = Args::try_parse_from([
@@ -2553,14 +2537,19 @@ mod cluster_signing_flag_tests {
             std::time::Duration::from_secs(48 * 3600)
         );
         // Unreadable CA material fails startup (certificates.go:75-78).
-        assert!(signing_authority(&args).is_err());
+        assert!(csr_signing_config(&args, &controller_selector_for(&args))
+            .signing_authority()
+            .is_err());
         // Exactly one file: signer skipped, never another CA (certificates.go:57-60).
         let args = Args::try_parse_from([
             "controller-manager",
             "--cluster-signing-cert-file=/nonexistent/ca.crt",
         ])
         .unwrap();
-        assert!(signing_authority(&args).unwrap().is_none());
+        assert!(csr_signing_config(&args, &controller_selector_for(&args))
+            .signing_authority()
+            .unwrap()
+            .is_none());
         let args = Args::try_parse_from([
             "controller-manager",
             "--cluster-signing-duration=48h",
@@ -3031,5 +3020,49 @@ mod api_mode_service_account_key_tests {
         let header = jsonwebtoken::decode_header(&token).unwrap();
         assert_eq!(header.alg, jsonwebtoken::Algorithm::ES256);
         assert_eq!(header.kid.as_deref(), Some(kid.as_str()));
+    }
+}
+
+#[cfg(test)]
+mod api_mode_csr_signing_tests {
+    use super::*;
+
+    /// API mode (`--kubeconfig`) carries the CSR signing flags and the
+    /// `--controllers` role switches into `ControllerManagerConfig`
+    /// (certificates.go:40-125,188-192); #5511.
+    #[test]
+    fn api_mode_config_carries_signing_flags_and_roles() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--kubeconfig",
+            "/dev/null",
+            "--cluster-signing-cert-file=/ca.crt",
+            "--cluster-signing-key-file=/ca.key",
+            "--cluster-signing-duration=1h",
+            "--controllers=*,-certificatesigningrequest-approving-controller",
+        ])
+        .unwrap();
+        let c = api_mode_config(&args, None, None, false)
+            .unwrap()
+            .csr_signing;
+        assert_eq!(c.cluster_cert_file.as_deref(), Some("/ca.crt"));
+        assert_eq!(c.cluster_key_file.as_deref(), Some("/ca.key"));
+        assert_eq!(c.duration, std::time::Duration::from_secs(3600));
+        assert!(c.signing_enabled && !c.approving_enabled);
+
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--kubeconfig",
+            "/dev/null",
+            "--cluster-signing-kubelet-serving-cert-file=/s.crt",
+            "--cluster-signing-kubelet-serving-key-file=/s.key",
+            "--controllers=*,-certificatesigningrequest-signing-controller",
+        ])
+        .unwrap();
+        let c = api_mode_config(&args, None, None, false)
+            .unwrap()
+            .csr_signing;
+        assert_eq!(c.flags.kubelet_serving_cert_file.as_deref(), Some("/s.crt"));
+        assert!(!c.signing_enabled && c.approving_enabled);
     }
 }

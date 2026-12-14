@@ -561,6 +561,7 @@ mod sar_approval {
                 service_cluster_ip_range: String::new(),
                 service_account_private_key_file: None,
                 csr_sar_reviewer: Some(Arc::new(Counting(calls.clone()))),
+                csr_signing: Default::default(),
             },
         );
         for _ in 0..100 {

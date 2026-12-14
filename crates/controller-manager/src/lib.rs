@@ -12,7 +12,6 @@ pub use controllers::*;
 
 use controllers::{
     apiservice::APIServiceAvailabilityController,
-    certificate_signing_request::CertificateSigningRequestController,
     clusterrole_aggregation::ClusterRoleAggregationController,
     cronjob::CronJobController,
     daemonset::DaemonSetController,
@@ -202,6 +201,9 @@ pub struct ControllerManagerConfig {
     /// recognition alone).
     pub csr_sar_reviewer:
         Option<Arc<dyn crate::controllers::csr_sar_approver::SubjectAccessReviewer>>,
+    /// CSR signing/approving configuration (`--cluster-signing-*`,
+    /// `--controllers` roles); see [`flags_csr_signing::CsrSigningConfig`].
+    pub csr_signing: flags_csr_signing::CsrSigningConfig,
 }
 
 /// Run the controller-manager against a storage backend directly (all-in-one
@@ -292,7 +294,7 @@ where
     if let Some(p) = &config.service_account_private_key_file {
         controllers::serviceaccount::load_signing_key_file(p)?;
     }
-    let _handles = spawn_controllers(storage_for, config);
+    let _handles = try_spawn_controllers(storage_for, config)?;
     info!("All controllers started successfully");
 
     // Keep alive until shutdown
@@ -303,10 +305,26 @@ where
 }
 
 /// Spawn every controller, one task each, returning the task handles.
+///
+/// Panics if `config.csr_signing` is invalid (e.g. an unreadable
+/// `--cluster-signing-cert-file`); use [`try_spawn_controllers`] to get the error.
 pub fn spawn_controllers<S, F>(
     storage_for: F,
     config: ControllerManagerConfig,
 ) -> Vec<tokio::task::JoinHandle<()>>
+where
+    S: Storage + Send + Sync + 'static,
+    F: Fn(&'static str) -> Arc<S>,
+{
+    try_spawn_controllers(storage_for, config).expect("invalid controller-manager configuration")
+}
+
+/// [`spawn_controllers`], returning a startup error (certificates.go:75-78
+/// aborts startup when a signer's CA cannot be loaded).
+pub fn try_spawn_controllers<S, F>(
+    storage_for: F,
+    config: ControllerManagerConfig,
+) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>>
 where
     S: Storage + Send + Sync + 'static,
     F: Fn(&'static str) -> Arc<S>,
@@ -619,22 +637,23 @@ where
         }
     }));
 
+    // Same construction as the storage-direct binary (certificates.go:40-125).
     let s = storage_for("CertificateSigningRequest");
-    let csr_ca = controllers::cert_authority::load_cluster_ca_from_env();
     let csr_sar_reviewer = config.csr_sar_reviewer.clone();
-    handles.push(tokio::spawn(async move {
-        let mut controller = CertificateSigningRequestController::new(s);
-        if let Some(reviewer) = csr_sar_reviewer {
-            controller = controller.with_sar_reviewer(reviewer);
-        }
-        if let Some(ca) = csr_ca {
-            controller = controller.with_certificate_authority(ca);
-        }
-        let c = Arc::new(controller);
-        if let Err(e) = c.run().await {
-            error!("CertificateSigningRequest controller error: {}", e);
-        }
-    }));
+    let mut csr_controller = config.csr_signing.build_controller(s)?;
+    if let Some(reviewer) = csr_sar_reviewer {
+        csr_controller = csr_controller.with_sar_reviewer(reviewer);
+    }
+    if config.csr_signing.signing_enabled || config.csr_signing.approving_enabled {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(csr_controller);
+            if let Err(e) = c.run().await {
+                error!("CertificateSigningRequest controller error: {}", e);
+            }
+        }));
+    } else {
+        info!("CertificateSigningRequest controller is disabled by --controllers");
+    }
 
     // `newPodGarbageCollectorController`
     // (cmd/kube-controller-manager/app/core.go:564-576).
@@ -900,5 +919,5 @@ where
         }));
     }
 
-    handles
+    Ok(handles)
 }

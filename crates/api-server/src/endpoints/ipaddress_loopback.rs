@@ -13,6 +13,15 @@ use crate::registry::rest::RequestContext;
 use kubernetes_rs_common::resources::IPAddress;
 use std::sync::Arc;
 
+/// Give the ClusterIP allocators their loopback IPAddress client
+/// (storage_core.go:358, :430). Needs the finished `Arc` because the client
+/// reads the state back; it holds only a `Weak`.
+pub fn install(state: &Arc<crate::state::ApiServerState>) {
+    state
+        .cluster_ip_allocators
+        .set_loopback(Arc::new(Loopback::new(state)));
+}
+
 /// The api-server's loopback client for IPAddresses
 /// (`kubernetes.NewForConfig(c.LoopbackClientConfig)`,
 /// pkg/registry/core/rest/storage_core.go:358, :430): a request as

@@ -1002,7 +1002,7 @@ impl Admission<'_> {
         let new: CertificateSigningRequest = recast_obj(obj)?;
         let old: CertificateSigningRequest = recast_obj(old)?;
         match crate::admission::certificates::validate_update(
-            self.state,
+            self.state.authorizer.as_ref(),
             self.user,
             self.subresource,
             &new,
@@ -1032,7 +1032,7 @@ impl Admission<'_> {
         let new: ClusterTrustBundle = recast_obj(obj)?;
         let old: Option<ClusterTrustBundle> = old.map(recast_obj).transpose()?;
         match crate::admission::certificates::validate_cluster_trust_bundle_attest(
-            self.state,
+            self.state.authorizer.as_ref(),
             self.user,
             &new,
             old.as_ref(),
@@ -1060,7 +1060,10 @@ impl Admission<'_> {
         let new: PodCertificateRequest = recast_obj(obj)?;
         let old: PodCertificateRequest = recast_obj(old)?;
         match crate::admission::certificates::validate_pod_certificate_request_sign(
-            self.state, self.user, &new, &old,
+            self.state.authorizer.as_ref(),
+            self.user,
+            &new,
+            &old,
         )
         .await
         {

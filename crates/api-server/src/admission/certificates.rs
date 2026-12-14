@@ -13,13 +13,11 @@
 //! [`validate_cluster_trust_bundle_attest`].
 
 use kubernetes_rs_common::auth::UserInfo;
-use kubernetes_rs_common::authz::{Decision, RequestAttributes};
+use kubernetes_rs_common::authz::{Authorizer, Decision, RequestAttributes};
 use kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest;
 use kubernetes_rs_common::resources::{
     CertificateSigningRequest, CertificateSigningRequestStatus, ClusterTrustBundle,
 };
-
-use crate::state::ApiServerState;
 
 /// `buildAttributes` (certauthorization.go:60-72): the synthetic `signers`
 /// resource, named by the signer, in `certificates.k8s.io`.
@@ -33,25 +31,19 @@ fn signer_attributes(user: &UserInfo, verb: &str, signer_name: &str) -> RequestA
 /// named signer, or else on `<domain portion>/*`. An authorizer error counts
 /// as a refusal, as upstream only returns true on `DecisionAllow`.
 pub async fn is_authorized_for_signer_name(
-    state: &ApiServerState,
+    authorizer: &dyn Authorizer,
     user: &UserInfo,
     verb: &str,
     signer_name: &str,
 ) -> bool {
     let attrs = signer_attributes(user, verb, signer_name);
-    if matches!(
-        state.authorizer.authorize(&attrs).await,
-        Ok(Decision::Allow)
-    ) {
+    if matches!(authorizer.authorize(&attrs).await, Ok(Decision::Allow)) {
         return true;
     }
     // `buildWildcardAttributes` (:74-79): `strings.Split(signerName, "/")[0]`.
     let domain = signer_name.split('/').next().unwrap_or_default();
     let attrs = signer_attributes(user, verb, &format!("{domain}/*"));
-    matches!(
-        state.authorizer.authorize(&attrs).await,
-        Ok(Decision::Allow)
-    )
+    matches!(authorizer.authorize(&attrs).await, Ok(Decision::Allow))
 }
 
 fn certificate(s: Option<&CertificateSigningRequestStatus>) -> Option<String> {
@@ -72,7 +64,7 @@ fn conditions(s: Option<&CertificateSigningRequestStatus>) -> Option<serde_json:
 /// the *old* object's signer name, so an update cannot dodge them by changing
 /// `spec.signerName` (approval/admission.go:73-75).
 pub async fn validate_update(
-    state: &ApiServerState,
+    authorizer: &dyn Authorizer,
     user: &UserInfo,
     subresource: Option<&str>,
     new: &CertificateSigningRequest,
@@ -82,7 +74,7 @@ pub async fn validate_update(
     match subresource {
         // approval/admission.go:67-71: only `certificatesigningrequests/approval`.
         Some("approval") => {
-            if !is_authorized_for_signer_name(state, user, "approve", signer).await {
+            if !is_authorized_for_signer_name(authorizer, user, "approve", signer).await {
                 return Some(format!(
                     "user not permitted to approve requests with signerName \"{signer}\""
                 ));
@@ -97,7 +89,7 @@ pub async fn validate_update(
             {
                 return None;
             }
-            if !is_authorized_for_signer_name(state, user, "sign", signer).await {
+            if !is_authorized_for_signer_name(authorizer, user, "sign", signer).await {
                 return Some(format!(
                     "user not permitted to sign requests with signerName \"{signer}\""
                 ));
@@ -116,7 +108,7 @@ pub async fn validate_update(
 /// `old` is the stored object of an UPDATE. Returns the error text to wrap in
 /// `admission.NewForbidden`.
 pub async fn validate_cluster_trust_bundle_attest(
-    state: &ApiServerState,
+    authorizer: &dyn Authorizer,
     user: &UserInfo,
     new: &ClusterTrustBundle,
     old: Option<&ClusterTrustBundle>,
@@ -140,7 +132,7 @@ pub async fn validate_cluster_trust_bundle_attest(
     }) {
         return None;
     }
-    if !is_authorized_for_signer_name(state, user, "attest", signer).await {
+    if !is_authorized_for_signer_name(authorizer, user, "attest", signer).await {
         return Some(format!(
             "user not permitted to attest for signerName \"{signer}\""
         ));
@@ -158,7 +150,7 @@ pub async fn validate_cluster_trust_bundle_attest(
 /// synchronous and cannot call the authorizer, so the check runs here with the
 /// same message, as a Forbidden. Returns the error text.
 pub async fn validate_pod_certificate_request_sign(
-    state: &ApiServerState,
+    authorizer: &dyn Authorizer,
     user: &UserInfo,
     new: &PodCertificateRequest,
     old: &PodCertificateRequest,
@@ -168,7 +160,7 @@ pub async fn validate_pod_certificate_request_sign(
         return None;
     }
     let signer = &old.spec.signer_name;
-    if !is_authorized_for_signer_name(state, user, "sign", signer).await {
+    if !is_authorized_for_signer_name(authorizer, user, "sign", signer).await {
         return Some(format!(
             "User \"{}\" is not permitted to \"sign\" for signer \"{signer}\"",
             user.username

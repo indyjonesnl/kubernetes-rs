@@ -520,6 +520,43 @@ mod sar_approval {
         assert!(csr.status.is_none_or(|s| s.conditions.is_none()));
     }
 
+    /// sarapprove.go:107-109: recognized but not authorized is an
+    /// `IgnorableError`, so the key is requeued with backoff.
+    #[tokio::test]
+    async fn unauthorized_recognized_csr_returns_ignorable_error() {
+        use kubernetes_rs_controller_manager::controllers::certificate_signing_request::IgnorableError;
+        let storage = setup_test().await;
+        let csr = node_csr("n1");
+        let key = build_key("certificatesigningrequests", None, "n1");
+        storage.create(&key, &csr).await.unwrap();
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_sar_reviewer(Arc::new(Fixed(false)));
+        let err = c.reconcile_csr(&csr).await.unwrap_err();
+        assert!(err.downcast_ref::<IgnorableError>().is_some(), "{err}");
+        assert!(err
+            .to_string()
+            .contains("subject access review was not approved"));
+    }
+
+    /// certificate_controller.go syncFunc :194-197 / sarapprove.go:86-88: a CSR
+    /// that already has a certificate is skipped even when unapproved.
+    #[tokio::test]
+    async fn csr_with_certificate_is_not_approved() {
+        let storage = setup_test().await;
+        let mut csr = node_csr("n1");
+        csr.status = Some(CertificateSigningRequestStatus {
+            conditions: None,
+            certificate: Some("PEM".to_string()),
+        });
+        let key = build_key("certificatesigningrequests", None, "n1");
+        storage.create(&key, &csr).await.unwrap();
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_sar_reviewer(Arc::new(Fixed(true)));
+        c.reconcile_csr(&csr).await.unwrap();
+        let after: CertificateSigningRequest = storage.get(&key).await.unwrap();
+        assert!(after.status.unwrap().conditions.is_none());
+    }
+
     /// Production wiring (sarapprove.go `handle` always authorizes through a
     /// SubjectAccessReview): the reviewer in `ControllerManagerConfig` reaches the
     /// spawned CSR controller, so a node CSR is reviewed instead of auto-approved.
@@ -680,4 +717,35 @@ mod sar_approval {
         }
         assert!(signed, "configured CA never signed the approved CSR");
     }
+}
+
+/// controllermanager.go:176-181: the CSR informer resyncs every 12h x [1,2),
+/// not every 30s; a short sweep would defeat the rate-limited backoff of a
+/// failing CSR (certificate_controller.go:155 `AddRateLimited`).
+#[test]
+fn csr_resync_interval_is_informer_resync_period_not_30s() {
+    type C = CertificateSigningRequestController<MemoryStorage>;
+    for _ in 0..20 {
+        let d = C::resync_interval();
+        assert!(d >= std::time::Duration::from_secs(12 * 3600), "{d:?}");
+        assert!(d < std::time::Duration::from_secs(24 * 3600), "{d:?}");
+    }
+}
+
+/// certificate_controller.go:65-76: 200ms base, 1000s max exponential backoff.
+#[tokio::test]
+async fn csr_queue_uses_upstream_backoff_bounds() {
+    use kubernetes_rs_storage::WorkQueue;
+    type C = CertificateSigningRequestController<MemoryStorage>;
+    let cfg = C::queue_config();
+    assert_eq!(cfg.base_delay, std::time::Duration::from_millis(200));
+    assert_eq!(cfg.max_delay, std::time::Duration::from_secs(1000));
+
+    // First rate-limited retry is delayed ~200ms, not the 5ms default.
+    let q = WorkQueue::named_with_config("certificate-test", cfg);
+    q.requeue_rate_limited("k".to_string()).await;
+    let early = tokio::time::timeout(std::time::Duration::from_millis(100), q.get()).await;
+    assert!(early.is_err(), "retry must not be available before ~200ms");
+    let late = tokio::time::timeout(std::time::Duration::from_secs(2), q.get()).await;
+    assert_eq!(late.unwrap().as_deref(), Some("k"));
 }

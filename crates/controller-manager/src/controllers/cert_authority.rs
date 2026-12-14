@@ -370,7 +370,7 @@ impl CertificateAuthority {
         // `spec.usages` is authoritative for the issued certificate's usages,
         // mirroring the upstream signer — override anything embedded in the
         // request's own extensions.
-        let (key_usages, extended_key_usages) = map_usages(usages);
+        let (key_usages, extended_key_usages) = map_usages(usages)?;
         csr.params.key_usages = key_usages;
         csr.params.extended_key_usages = extended_key_usages;
 
@@ -414,14 +414,23 @@ impl CertificateAuthority {
 }
 
 /// Map the Kubernetes `spec.usages` strings to rcgen KeyUsage / ExtendedKeyUsage
-/// purposes. Mirrors upstream `keyUsagesFromStrings`. IPsec and SGC usages have
-/// no rcgen equivalent and are skipped (they are not used by the in-cluster
-/// signers).
-fn map_usages(usages: &[KeyUsage]) -> (Vec<KeyUsagePurpose>, Vec<ExtendedKeyUsagePurpose>) {
+/// purposes. Port of upstream `keyUsagesFromStrings`
+/// (`pkg/controller/certificates/authority/policies.go:133-170`) with its
+/// `keyUsageDict` / `extKeyUsageDict` (:104-131): every usage maps to a KeyUsage
+/// bit or an ExtKeyUsage (OCSP signing, IPsec and SGC included), duplicates
+/// collapse, ExtKeyUsages come out sorted by their Go `x509.ExtKeyUsage` value
+/// (`sortedExtKeyUsage`), and any other value fails with
+/// `unrecognized usage values: [...]` so signing errors and is retried.
+pub fn map_usages(
+    usages: &[KeyUsage],
+) -> Result<(Vec<KeyUsagePurpose>, Vec<ExtendedKeyUsagePurpose>)> {
     use KeyUsage as K;
     let mut ku = Vec::new();
-    let mut eku = Vec::new();
+    // (Go x509.ExtKeyUsage value, purpose)
+    let mut eku: Vec<(u8, ExtendedKeyUsagePurpose)> = Vec::new();
+    let mut unrecognized: Vec<String> = Vec::new();
     for usage in usages {
+        let e = |v: u8, p: ExtendedKeyUsagePurpose| (v, p);
         match usage {
             K::Signing | K::DigitalSignature => {
                 push_unique(&mut ku, KeyUsagePurpose::DigitalSignature)
@@ -434,20 +443,61 @@ fn map_usages(usages: &[KeyUsage]) -> (Vec<KeyUsagePurpose>, Vec<ExtendedKeyUsag
             K::CRLSign => push_unique(&mut ku, KeyUsagePurpose::CrlSign),
             K::EncipherOnly => push_unique(&mut ku, KeyUsagePurpose::EncipherOnly),
             K::DecipherOnly => push_unique(&mut ku, KeyUsagePurpose::DecipherOnly),
-            K::ServerAuth => push_unique(&mut eku, ExtendedKeyUsagePurpose::ServerAuth),
-            K::ClientAuth => push_unique(&mut eku, ExtendedKeyUsagePurpose::ClientAuth),
-            K::CodeSigning => push_unique(&mut eku, ExtendedKeyUsagePurpose::CodeSigning),
+            K::Any => push_unique(&mut eku, e(0, ExtendedKeyUsagePurpose::Any)),
+            K::ServerAuth => push_unique(&mut eku, e(1, ExtendedKeyUsagePurpose::ServerAuth)),
+            K::ClientAuth => push_unique(&mut eku, e(2, ExtendedKeyUsagePurpose::ClientAuth)),
+            K::CodeSigning => push_unique(&mut eku, e(3, ExtendedKeyUsagePurpose::CodeSigning)),
             K::EmailProtection | K::SMIME => {
-                push_unique(&mut eku, ExtendedKeyUsagePurpose::EmailProtection)
+                push_unique(&mut eku, e(4, ExtendedKeyUsagePurpose::EmailProtection))
             }
-            K::Timestamping => push_unique(&mut eku, ExtendedKeyUsagePurpose::TimeStamping),
-            K::Any => push_unique(&mut eku, ExtendedKeyUsagePurpose::Any),
-            // ipsec end system / tunnel / user, microsoft/netscape SGC: no rcgen
-            // mapping, and unused by the in-cluster signers.
-            _ => {}
+            // RFC 5280 id-kp-ipsecEndSystem / Tunnel / User (1.3.6.1.5.5.7.3.5-7).
+            K::IPSECEndSystem => push_unique(
+                &mut eku,
+                e(
+                    5,
+                    ExtendedKeyUsagePurpose::Other(vec![1, 3, 6, 1, 5, 5, 7, 3, 5]),
+                ),
+            ),
+            K::IPSECTunnel => push_unique(
+                &mut eku,
+                e(
+                    6,
+                    ExtendedKeyUsagePurpose::Other(vec![1, 3, 6, 1, 5, 5, 7, 3, 6]),
+                ),
+            ),
+            K::IPSECUser => push_unique(
+                &mut eku,
+                e(
+                    7,
+                    ExtendedKeyUsagePurpose::Other(vec![1, 3, 6, 1, 5, 5, 7, 3, 7]),
+                ),
+            ),
+            K::Timestamping => push_unique(&mut eku, e(8, ExtendedKeyUsagePurpose::TimeStamping)),
+            K::OCSPSigning => push_unique(&mut eku, e(9, ExtendedKeyUsagePurpose::OcspSigning)),
+            // Go's x509.ExtKeyUsageMicrosoftServerGatedCrypto / NetscapeServerGatedCrypto
+            // (crypto/x509 oidExtKeyUsageMicrosoftServerGatedCrypto, ...Netscape...).
+            K::MicrosoftSGC => push_unique(
+                &mut eku,
+                e(
+                    10,
+                    ExtendedKeyUsagePurpose::Other(vec![1, 3, 6, 1, 4, 1, 311, 10, 3, 3]),
+                ),
+            ),
+            K::NetscapeSGC => push_unique(
+                &mut eku,
+                e(
+                    11,
+                    ExtendedKeyUsagePurpose::Other(vec![2, 16, 840, 1, 113730, 4, 1]),
+                ),
+            ),
+            K::Unknown(s) => unrecognized.push(s.clone()),
         }
     }
-    (ku, eku)
+    if !unrecognized.is_empty() {
+        return Err(anyhow!("unrecognized usage values: {unrecognized:?}"));
+    }
+    eku.sort_by_key(|(rank, _)| *rank);
+    Ok((ku, eku.into_iter().map(|(_, p)| p).collect()))
 }
 
 fn push_unique<T: PartialEq>(v: &mut Vec<T>, item: T) {

@@ -403,4 +403,70 @@ mod tests {
             .unwrap();
         ok.abort();
     }
+
+    #[test]
+    fn selector_for_object_follows_selectors_for_object() {
+        use serde_json::json;
+        let svc = json!({"spec": {"selector": {"b": "2", "a": "1"}}});
+        assert_eq!(selector_for_object(&svc, "services").unwrap(), "a=1,b=2");
+        let dep = json!({"spec": {"selector": {
+            "matchLabels": {"app": "x"},
+            "matchExpressions": [{"key": "tier", "operator": "In", "values": ["a", "b"]}, {"key": "env", "operator": "DoesNotExist"}]
+        }}});
+        assert_eq!(
+            selector_for_object(&dep, "deployments").unwrap(),
+            "!env,app=x,tier in (a,b)"
+        );
+        assert!(selector_for_object(&json!({"spec": {}}), "services").is_err());
+    }
+
+    #[test]
+    fn pod_choice_follows_reverse_active_pods() {
+        use serde_json::json;
+        let pod = |name: &str, deleted: bool, restarts: i64, created: &str| {
+            let mut p = json!({
+                "metadata": {"name": name, "creationTimestamp": created},
+                "spec": {"nodeName": "n"},
+                "status": {
+                    "phase": "Running",
+                    "conditions": [{"type": "Ready", "status": "True", "lastTransitionTime": "2026-01-01T00:00:00Z"}],
+                    "containerStatuses": [{"name": "c", "restartCount": restarts}]
+                }
+            });
+            if deleted {
+                p["metadata"]["deletionTimestamp"] = json!("2026-01-02T00:00:00Z");
+            }
+            p
+        };
+        let mut pods = vec![
+            pod("deleting", true, 0, "2026-01-01T00:00:00Z"),
+            pod("restarted", false, 5, "2026-01-01T00:00:00Z"),
+            pod("newer", false, 0, "2026-01-03T00:00:00Z"),
+            pod("older", false, 0, "2026-01-01T00:00:00Z"),
+        ];
+        kubernetes_rs_kubectl::commands::exec::sort_active_pods_reverse(&mut pods);
+        let names: Vec<&str> = pods
+            .iter()
+            .map(|p| p["metadata"]["name"].as_str().unwrap())
+            .collect();
+        // Reverse of ActivePods: not deleting first, fewer restarts, older first.
+        assert_eq!(names, ["older", "newer", "restarted", "deleting"]);
+    }
+
+    #[test]
+    fn run_requires_running_pod() {
+        use kubernetes_rs_common::resources::Pod;
+        let pod = |phase: &str| -> Pod {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": "p"}, "spec": {"containers": []}, "status": {"phase": phase}
+            }))
+            .unwrap()
+        };
+        assert!(check_pod_running_phase(&pod("Running")).is_ok());
+        let err = check_pod_running_phase(&pod("Pending")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "unable to forward port because pod is not running. Current status=Pending"
+        );
+    }
 }

@@ -1050,7 +1050,7 @@ use kubernetes_rs_middleware::filter_latency::track_completed as filter_latency_
 pub fn build_router(state: Arc<ApiServerState>) -> Router {
     // Every Service write allocates through the router's own handlers, so
     // the allocators' loopback is installed where the finished state lands.
-    state.install_ip_address_loopback();
+    crate::endpoints::ipaddress_loopback::install(&state);
     let skip_auth = state.skip_auth;
 
     // Routes that don't require authentication

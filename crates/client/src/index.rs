@@ -144,10 +144,12 @@ impl<T> IndexedStore<T> {
         self.len() == 0
     }
 
-    /// `Replace`: swap the whole contents and rebuild every index.
-    pub fn replace(&self, items: HashMap<String, T>) {
+    /// `Replace` (thread_safe_store.go:329): swap in the given objects
+    /// directly (`c.items = items`), preserving their allocations, and
+    /// rebuild every index under the same write lock.
+    pub fn replace_arc(&self, items: HashMap<String, Arc<T>>) {
         let mut g = self.write();
-        g.items = items.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
+        g.items = items;
         g.indices.clear();
         let entries: Vec<(String, Arc<T>)> = g
             .items
@@ -157,6 +159,11 @@ impl<T> IndexedStore<T> {
         for (key, obj) in entries {
             g.update_indices(None, Some(&*obj), &key);
         }
+    }
+
+    /// `Replace` from owned values; see [`Self::replace_arc`].
+    pub fn replace(&self, items: HashMap<String, T>) {
+        self.replace_arc(items.into_iter().map(|(k, v)| (k, Arc::new(v))).collect());
     }
 
     /// `AddIndexers`: a name clash is an error (`indexer conflict`); existing

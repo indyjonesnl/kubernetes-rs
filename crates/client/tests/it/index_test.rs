@@ -233,4 +233,11 @@ fn arc_accessors_need_no_clone_and_index_arc_shares() {
     let got = s.index_arc("v", &NoClone("x")).unwrap();
     assert!(Arc::ptr_eq(&got[0], &s.get_arc("a").unwrap()));
     assert!(s.remove_arc("a").is_some());
+    let kept = Arc::new(NoClone("y"));
+    let mut m = HashMap::new();
+    m.insert("b".to_string(), kept.clone());
+    s.replace_arc(m);
+    assert!(Arc::ptr_eq(&kept, &s.get_arc("b").unwrap()));
+    assert!(s.get_arc("a").is_none());
+    assert!(Arc::ptr_eq(&kept, &s.by_index_arc("v", "y").unwrap()[0]));
 }

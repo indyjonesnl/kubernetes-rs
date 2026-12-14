@@ -866,3 +866,29 @@ fn cardinality_is_bounded_by_the_request_size() {
     );
     assert_eq!(max_cardinality(0), limits::MAX_REQUEST_SIZE_BYTES as u64);
 }
+
+/// cel-go `ext/sets.go` `estimateSetsCost`: `m*n*factor + 1` for the call,
+/// factor 1 for `contains`/`intersects` and 2 for `equivalent`. With both
+/// arguments the same list of `max` items, `equivalent` therefore costs
+/// exactly `max*max` more than `contains`, and `contains` equals `intersects`.
+#[test]
+fn sets_functions_are_charged_by_list_sizes() {
+    let rule_cost = |max: i64, rule: &str| {
+        let items = json!({"type": "integer"});
+        let a = with_max(
+            json!({"type": "array", "items": items}),
+            "maxItems",
+            Some(max),
+        );
+        max_cost(&with_rule(a, rule))
+    };
+    for max in [3, 10, 50] {
+        let contains = rule_cost(max, "sets.contains(self, self)");
+        let intersects = rule_cost(max, "sets.intersects(self, self)");
+        let equivalent = rule_cost(max, "sets.equivalent(self, self)");
+        assert_eq!(contains, intersects, "max={max}");
+        assert_eq!(equivalent - contains, (max * max) as u64, "max={max}");
+        // Quadratic in the list size, not a nominal cost.
+        assert!(contains >= (max * max) as u64, "max={max}: {contains}");
+    }
+}

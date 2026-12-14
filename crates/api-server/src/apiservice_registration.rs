@@ -1040,7 +1040,7 @@ pub fn spawn_apiservice_registration_hooks<S: Storage + 'static>(storage: Arc<S>
     // `aggregatorProxyCerts.AddListener(apiserviceRegistrationController)`
     // (apiserver.go:308): a rotated proxy client cert re-enqueues every
     // APIService.
-    if let Some(certs) = crate::handlers::aggregator::proxy_client_certs() {
+    if let Some(certs) = crate::aggregator::proxy_client_certs() {
         certs.add_listener(Arc::new(EnqueueAllAPIServices(controller.clone())));
     }
     // `context.Done()` never fires for the process lifetime.

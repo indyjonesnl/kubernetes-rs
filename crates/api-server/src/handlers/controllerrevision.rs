@@ -238,7 +238,11 @@ pub async fn list_controllerrevisions(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut crs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut crs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "ControllerRevision"),
+    )?;
 
     let mut list = List::new("ControllerRevisionList", "apps/v1", crs);
     list.metadata.resource_version = Some(
@@ -310,7 +314,11 @@ pub async fn list_all_controllerrevisions(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut crs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut crs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "ControllerRevision"),
+    )?;
 
     let mut list = List::new("ControllerRevisionList", "apps/v1", crs);
     list.metadata.resource_version = Some(

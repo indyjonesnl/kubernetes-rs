@@ -879,4 +879,27 @@ mod tests {
         };
         assert!(config.validate().is_ok());
     }
+
+    /// Go `omitempty` drops empty strings and empty slices: the new image
+    /// pull credential fields must not serialize when empty (types.go:171,176).
+    #[test]
+    fn test_image_pull_verification_fields_omit_empty() {
+        let config = KubeletConfiguration {
+            image_pull_credentials_verification_policy: Some(String::new()),
+            preloaded_images_verification_allowlist: Some(vec![]),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&config).unwrap();
+        assert!(v.get("imagePullCredentialsVerificationPolicy").is_none());
+        assert!(v.get("preloadedImagesVerificationAllowlist").is_none());
+
+        let config = KubeletConfiguration {
+            image_pull_credentials_verification_policy: Some("AlwaysVerify".to_string()),
+            preloaded_images_verification_allowlist: Some(vec!["docker.io/*".to_string()]),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&config).unwrap();
+        assert_eq!(v["imagePullCredentialsVerificationPolicy"], "AlwaysVerify");
+        assert_eq!(v["preloadedImagesVerificationAllowlist"][0], "docker.io/*");
+    }
 }

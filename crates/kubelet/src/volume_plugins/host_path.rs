@@ -31,6 +31,7 @@ impl HostPathPlugin {
 /// over with `unwrap_or_default`.
 fn host_path_type_as_str(t: &HostPathType) -> &str {
     match t {
+        HostPathType::Unset => "",
         HostPathType::DirectoryOrCreate => "DirectoryOrCreate",
         HostPathType::Directory => "Directory",
         HostPathType::FileOrCreate => "FileOrCreate",

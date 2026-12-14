@@ -288,7 +288,15 @@ pub async fn list_crds(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut crds, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut crds,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "apiextensions.k8s.io",
+            "v1",
+            "CustomResourceDefinition",
+        ),
+    )?;
 
     let mut list = List::new(
         "CustomResourceDefinitionList",

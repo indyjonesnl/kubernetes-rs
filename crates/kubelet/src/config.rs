@@ -306,6 +306,16 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authentication: Option<KubeletAuthentication>,
 
+    /// `tlsCipherSuites` (types.go:130-133): allowed TLS 1.2 cipher suites for
+    /// the kubelet server, Go names (`TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_cipher_suites: Option<Vec<String>>,
+
+    /// `tlsMinVersion` (types.go:134-136): minimum TLS version, Go names
+    /// (`VersionTLS12`, `VersionTLS13`); empty means `VersionTLS12`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_min_version: Option<String>,
+
     /// `authorization` (`KubeletAuthorization`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization: Option<KubeletAuthorization>,
@@ -492,6 +502,40 @@ pub struct KubeletConfiguration {
     /// pulled in parallel. Defaults to nil.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel_image_pulls: Option<i32>,
+
+    /// `registryPullQPS` (v1beta1/types.go): limit of registry pulls per
+    /// second. 0 means no limit. Defaults to 5 (v1beta1/defaults.go:110-112).
+    #[serde(
+        default,
+        rename = "registryPullQPS",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub registry_pull_qps: Option<i32>,
+
+    /// `registryBurst` (v1beta1/types.go): maximum size of a bursty pull,
+    /// only used when `registryPullQPS` > 0. Defaults to 10
+    /// (v1beta1/defaults.go:113-115; 0 is treated as unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_burst: Option<i32>,
+
+    /// `imagePullCredentialsVerificationPolicy` (kubelet/apis/config/types.go:170,
+    /// KubeletEnsureSecretPulledImages gate): one of `NeverVerify`,
+    /// `NeverVerifyPreloadedImages`, `NeverVerifyAllowlistedImages`,
+    /// `AlwaysVerify`. Defaults to `NeverVerifyPreloadedImages` when the gate is
+    /// on (v1beta1/defaults.go:317-321).
+    #[serde(default, skip_serializing_if = "omit_empty::str")]
+    pub image_pull_credentials_verification_policy: Option<String>,
+
+    /// `preloadedImagesVerificationAllowlist` (types.go:176): images exempted
+    /// from credential reverification under `NeverVerifyAllowlistedImages`.
+    #[serde(default, skip_serializing_if = "omit_empty::coll")]
+    pub preloaded_images_verification_allowlist: Option<Vec<String>>,
+
+    /// `runOnce` (v1beta1/types.go:497-501). Deprecated and rejected by
+    /// validation (validation.go:153-155): upstream removed `runonce.go`
+    /// ("remove runonce mode", ecf2b402be8), so the mode no longer exists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_once: bool,
 
     /// `failSwapOn` (v1beta1/types.go:645): fail to start if swap is enabled on
     /// the node. Defaults to true (v1beta1/defaults.go:254-255).
@@ -941,6 +985,8 @@ impl Default for KubeletConfiguration {
             cpu_cfs_quota_period: None,
             authentication: None,
             authorization: None,
+            tls_cipher_suites: None,
+            tls_min_version: None,
             crash_loop_backoff: None,
             metrics_bind_port: None,
             log_level: None,
@@ -974,6 +1020,11 @@ impl Default for KubeletConfiguration {
             pod_pids_limit: None,
             serialize_image_pulls: None,
             max_parallel_image_pulls: None,
+            registry_pull_qps: None,
+            registry_burst: None,
+            image_pull_credentials_verification_policy: None,
+            preloaded_images_verification_allowlist: None,
+            run_once: false,
             fail_swap_on: None,
             memory_swap: MemorySwapConfiguration::default(),
             system_reserved: None,
@@ -1007,6 +1058,21 @@ impl KubeletConfiguration {
     pub fn effective_serialize_image_pulls(&self) -> bool {
         self.serialize_image_pulls
             .unwrap_or(!matches!(self.max_parallel_image_pulls, Some(n) if n >= 2))
+    }
+
+    /// `registryPullQPS` with the upstream default applied: 5
+    /// (v1beta1/defaults.go:110-112).
+    pub fn effective_registry_pull_qps(&self) -> i32 {
+        self.registry_pull_qps.unwrap_or(5)
+    }
+
+    /// `registryBurst` with the upstream default applied: 10 when unset or 0
+    /// (v1beta1/defaults.go:113-115).
+    pub fn effective_registry_burst(&self) -> i32 {
+        match self.registry_burst {
+            None | Some(0) => 10,
+            Some(n) => n,
+        }
     }
 
     /// `failSwapOn` with the upstream default applied: true
@@ -1207,6 +1273,28 @@ impl KubeletConfiguration {
                 }
             }
             Err(_) => Self::default_max_container_restart_period(configured),
+        }
+    }
+
+    /// `imagePullCredentialsVerificationPolicy` with the gate-aware default
+    /// applied (v1beta1/defaults.go:317-321): `NeverVerifyPreloadedImages` when
+    /// `KubeletEnsureSecretPulledImages` is enabled and the field is empty;
+    /// otherwise the configured value (`None` when unset).
+    pub fn effective_image_pull_credentials_verification_policy(&self) -> Option<String> {
+        let configured = self
+            .image_pull_credentials_verification_policy
+            .clone()
+            .filter(|s| !s.is_empty());
+        let enabled = match self.local_gates() {
+            Ok(g) => g.enabled_by_name("KubeletEnsureSecretPulledImages"),
+            Err(_) => kubernetes_rs_common::feature_gates::enabled(
+                kubernetes_rs_common::feature_gates::Feature::KubeletEnsureSecretPulledImages,
+            ),
+        };
+        if enabled {
+            Some(configured.unwrap_or_else(|| "NeverVerifyPreloadedImages".to_string()))
+        } else {
+            configured
         }
     }
 
@@ -1604,6 +1692,18 @@ impl KubeletConfiguration {
             ));
         }
 
+        // validation.go:138-143.
+        if let Some(n) = self.registry_burst.filter(|n| *n < 0) {
+            errs.push(format!(
+                "invalid configuration: registryBurst (--registry-burst) {n} must not be a negative number"
+            ));
+        }
+        if let Some(n) = self.registry_pull_qps.filter(|n| *n < 0) {
+            errs.push(format!(
+                "invalid configuration: registryPullQPS (--registry-qps) {n} must not be a negative number"
+            ));
+        }
+
         // validation.go:144-148.
         if let Some(n) = self.max_parallel_image_pulls.filter(|n| *n < 1) {
             errs.push(format!(
@@ -1614,6 +1714,47 @@ impl KubeletConfiguration {
             && self.max_parallel_image_pulls.is_some_and(|n| n > 1)
         {
             errs.push("invalid configuration: maxParallelImagePulls cannot be larger than 1 unless SerializeImagePulls (--serialize-image-pulls) is set to false".to_string());
+        }
+
+        // validation.go:153-155.
+        if self.run_once {
+            errs.push(RUN_ONCE_DEPRECATED.to_string());
+        }
+
+        // validation.go:294-317 (imagePullCredentialsVerificationPolicy).
+        let policy = self
+            .effective_image_pull_credentials_verification_policy()
+            .unwrap_or_default();
+        let allowlist: &[String] = self
+            .preloaded_images_verification_allowlist
+            .as_deref()
+            .unwrap_or(&[]);
+        if local_gates.enabled_by_name("KubeletEnsureSecretPulledImages") {
+            if crate::image_manager::image_pull_policies::ImagePullCredentialsVerificationPolicy::parse(&policy)
+                .is_err()
+            {
+                errs.push(format!(
+                    "invalid configuration: option {policy:?} specified for imagePullCredentialsVerificationPolicy. Valid options are \"NeverVerify\", \"NeverVerifyPreloadedImages\", \"NeverVerifyAllowlistedImages\" or \"AlwaysVerify\""
+                ));
+            }
+            if !allowlist.is_empty() && policy != "NeverVerifyAllowlistedImages" {
+                errs.push("invalid configuration: can't set `preloadedImagesVerificationAllowlist` if `imagePullCredentialsVertificationPolicy` is not \"NeverVerifyAllowlistedImages\"".to_string());
+            } else if let Err(e) =
+                crate::image_manager::image_pull_policies::validate_allowlist_images_patterns(
+                    allowlist,
+                )
+            {
+                errs.push(format!(
+                    "invalid configuration: invalid image pattern in `preloadedImagesVerificationAllowlist`: {e}"
+                ));
+            }
+        } else {
+            if !policy.is_empty() {
+                errs.push("invalid configuration: `imagePullCredentialsVerificationPolicy` must not be set if KubeletEnsureSecretPulledImages feature gate is not enabled".to_string());
+            }
+            if !allowlist.is_empty() {
+                errs.push("invalid configuration: `preloadedImagesVerificationAllowlist` must not be set if KubeletEnsureSecretPulledImages feature gate is not enabled".to_string());
+            }
         }
 
         // validation.go:157-162 (registerWithTaints).
@@ -1635,6 +1776,9 @@ impl KubeletConfiguration {
         errs
     }
 }
+
+/// validation.go:154, `runOnce` set via the file or `--runonce` (options.go:466).
+pub const RUN_ONCE_DEPRECATED: &str = "invalid configuration: runOnce (--runOnce) true, Runonce mode has been deprecated and should not be set";
 
 /// RuntimeConfig holds the resolved runtime configuration for the kubelet
 /// after merging CLI flags, config file, environment variables, and defaults
@@ -1858,4 +2002,13 @@ impl RuntimeConfig {
             self.etcd_endpoints.join(", ")
         )
     }
+}
+
+/// Effective `failSwapOn`: an explicit `--fail-swap-on` flag overrides the
+/// config file (upstream `kubeletConfigFlagPrecedence`, cmd/kubelet/app/server.go:404,
+/// re-parses flags over the loaded KubeletConfiguration), and the default is true
+/// (v1beta1/defaults.go SetDefaults_KubeletConfiguration).
+pub fn resolve_fail_swap_on(flag: Option<bool>, file: Option<&KubeletConfiguration>) -> bool {
+    flag.or_else(|| file.and_then(|c| c.fail_swap_on))
+        .unwrap_or(true)
 }

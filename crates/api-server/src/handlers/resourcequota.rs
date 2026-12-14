@@ -282,7 +282,11 @@ pub async fn list(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut quotas, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut quotas,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ResourceQuota"),
+    )?;
 
     let mut list = List::new("ResourceQuotaList", "v1", quotas);
     list.metadata.resource_version = Some(
@@ -333,7 +337,11 @@ pub async fn list_all(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut quotas, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut quotas,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ResourceQuota"),
+    )?;
 
     let mut list = List::new("ResourceQuotaList", "v1", quotas);
     list.metadata.resource_version = Some(

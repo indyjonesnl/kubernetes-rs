@@ -28,7 +28,9 @@ use std::time::Duration;
 /// default busy timeout (which waits the stall out), let that handle close,
 /// then reopen with the short timeout; the reopen only has to attach to an
 /// initialised WAL database. The reopen is still retried a bounded number of
-/// times for the connection that is closing in the background.
+/// times, against a deadline, for the connection that is closing in the
+/// background: a loaded CI runner can keep rhino's open sequence past the 50ms
+/// timeout for several seconds (seen failing at ~1.5s of retries).
 async fn storage(path: &Path) -> RhinoStorage<rhino::SqliteBackend> {
     let dsn = path.to_string_lossy().into_owned();
     drop(
@@ -42,7 +44,8 @@ async fn storage(path: &Path) -> RhinoStorage<rhino::SqliteBackend> {
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     let mut last = None;
-    for _ in 0..10 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
         match RhinoStorage::with_config(SqliteConfig {
             dsn: dsn.clone(),
             compact_interval: Duration::ZERO,

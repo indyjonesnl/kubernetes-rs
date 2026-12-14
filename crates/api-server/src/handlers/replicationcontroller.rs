@@ -375,7 +375,11 @@ pub async fn list_replicationcontrollers(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut rcs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut rcs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ReplicationController"),
+    )?;
 
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
@@ -386,10 +390,10 @@ pub async fn list_replicationcontrollers(
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if crate::handlers::table::wants_table(accept) {
-        let table = crate::handlers::table::generic_table(
+        let table = crate::handlers::table::typed_table(
+            "ReplicationController",
             rcs,
             Some(resource_version.clone()),
-            "ReplicationController",
         );
         return Ok(crate::audit::json_response(table).into_response());
     }
@@ -446,7 +450,11 @@ pub async fn list_all_replicationcontrollers(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut rcs, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut rcs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ReplicationController"),
+    )?;
 
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
@@ -457,10 +465,10 @@ pub async fn list_all_replicationcontrollers(
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if crate::handlers::table::wants_table(accept) {
-        let table = crate::handlers::table::generic_table(
+        let table = crate::handlers::table::typed_table(
+            "ReplicationController",
             rcs,
             Some(resource_version.clone()),
-            "ReplicationController",
         );
         return Ok(crate::audit::json_response(table).into_response());
     }

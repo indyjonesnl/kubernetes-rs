@@ -247,18 +247,11 @@ async fn handle(state: Arc<State>) -> Response {
 
 async fn scrape(state: &State, cri: &mut CriClient) -> String {
     let machine = state.machine_info.as_ref();
-    let timeout = Some(cri.request_timeout());
     let collector = {
         let mut guard = state.collector.lock().await;
         if guard.is_none() {
-            let req =
-                kubernetes_rs_cri::with_deadline(v1::ListMetricDescriptorsRequest {}, timeout);
-            match cri.runtime().list_metric_descriptors(req).await {
-                Ok(r) => {
-                    *guard = Some(Arc::new(CriMetricsCollector::new(
-                        &r.into_inner().descriptors,
-                    )))
-                }
+            match cri.list_metric_descriptors().await {
+                Ok(descriptors) => *guard = Some(Arc::new(CriMetricsCollector::new(&descriptors))),
                 Err(e) => tracing::error!("Error reading MetricDescriptors: {e}"),
             }
         }
@@ -269,9 +262,8 @@ async fn scrape(state: &State, cri: &mut CriClient) -> String {
         // served (the machine collector does not depend on the CRI).
         return render_with_machine(machine, None, &[]);
     };
-    let req = kubernetes_rs_cri::with_deadline(v1::ListPodSandboxMetricsRequest {}, timeout);
-    match cri.runtime().list_pod_sandbox_metrics(req).await {
-        Ok(r) => render_with_machine(machine, Some(&collector), &r.into_inner().pod_metrics),
+    match cri.list_pod_sandbox_metrics().await {
+        Ok(pod_metrics) => render_with_machine(machine, Some(&collector), &pod_metrics),
         Err(e) => {
             tracing::error!("Failed to get pod metrics: {e}");
             render_with_machine(machine, Some(&collector), &[])

@@ -35,6 +35,7 @@ pem = "3.0"
 # pulls in `ring`, which is already in the dependency tree.
 x509-parser = { version = "0.16", features = ["verify"] }
 regex = "1.10"
+semver = "1"
 once_cell = "1.19"
 # URL parsing for webhook clientConfig.url validation (upstream ValidateWebhookURL).
 url = "2.5"

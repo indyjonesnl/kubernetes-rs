@@ -1,7 +1,7 @@
 //! Generic Store endpoints for IPAddress; list/watch retain their existing implementation.
 //! Port of pkg/registry/networking/ipaddress/storage/storage.go and apiserver endpoints/handlers.
 //! The service IP allocator (`registry::core::service::ipallocator`) writes
-//! IPAddress objects through `registry::networking::ipaddress::Loopback`,
+//! IPAddress objects through `endpoints::ipaddress_loopback::Loopback`,
 //! the Store plus admission, as upstream's loopback client does.
 use crate::endpoints::handlers::{self as endpoints, RequestScope};
 use crate::{middleware::AuthContext, state::ApiServerState};
@@ -202,7 +202,15 @@ pub async fn list_ipaddresses(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut ipaddresses, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut ipaddresses,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "networking.k8s.io",
+            "v1",
+            "IPAddress",
+        ),
+    )?;
 
     let mut list = List::new("IPAddressList", "networking.k8s.io/v1", ipaddresses);
     list.metadata.resource_version = Some(

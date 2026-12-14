@@ -9,7 +9,9 @@ use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::validation::metav1::{validate_update_options, UpdateOptions};
 use kubernetes_rs_common::{Error, Result};
 
-use super::admission::{Admission, CreateValidation, MutatingAdmission, UpdateValidation};
+use super::admission::{
+    Admission, CreateValidation, MutatingAdmission, OperationOptions, UpdateValidation,
+};
 use super::rest::{
     check_name, decode, dedup_owner_references_and_add_warning, dry_run_param, is_dry_run,
     respond_object, retry_without_managed_fields_if_too_large, RequestScope,
@@ -92,6 +94,11 @@ pub async fn update_resource<T: Object>(
         user,
         dry_run,
         forbid_create: false,
+        options: OperationOptions::write(
+            options.dry_run.clone(),
+            options.field_manager.clone(),
+            options.field_validation.clone(),
+        ),
     };
 
     // update.go:156-230: mutating admission is a transformer, so it sees the

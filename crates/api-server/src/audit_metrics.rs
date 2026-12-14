@@ -11,7 +11,7 @@
 use std::sync::LazyLock;
 
 use kubernetes_rs_common::audit::AuditLevel;
-use prometheus::{register, IntCounter, IntCounterVec, Opts};
+use prometheus::{IntCounter, IntCounterVec, Opts};
 
 fn opts(name: &str, help: &str) -> Opts {
     Opts::new(name, help)
@@ -26,7 +26,8 @@ static EVENT_COUNTER: LazyLock<IntCounter> = LazyLock::new(|| {
         "Counter of audit events generated and sent to the audit backend.",
     ))
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 
@@ -40,7 +41,8 @@ static ERROR_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
         &["plugin"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 
@@ -54,7 +56,8 @@ static LEVEL_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
         &["level"],
     )
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 
@@ -65,7 +68,8 @@ static DROPPED_COUNTER: LazyLock<IntCounter> = LazyLock::new(|| {
         "Counter of apiserver requests rejected due to an error in audit logging backend.",
     ))
     .expect("valid metric");
-    let _ = register(Box::new(c.clone()));
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &c);
     c
 });
 

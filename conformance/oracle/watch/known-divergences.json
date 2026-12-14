@@ -1,0 +1,129 @@
+{
+ "rand-8#events": {
+  "reason": "DeltaFIFO.dedupDeltas (delta_fifo.go:~690) merges the Replace's DeletedFinalStateUnknown with a following real Deleted for the same key still queued, so client-go reports one OnDelete carrying the watch event's rv; Rust removes the key at re-list and drops the later delete. Both end with the key absent; only the delete callback's payload differs. Tracked in the watch-oracle follow-up issue.",
+  "rust": [
+   {
+    "name": "a",
+    "rv": "7",
+    "t": "add"
+   },
+   {
+    "name": "a",
+    "rv": "9",
+    "t": "update"
+   },
+   {
+    "name": "a",
+    "rv": "13",
+    "t": "update"
+   },
+   {
+    "name": "a",
+    "rv": "16",
+    "t": "update"
+   },
+   {
+    "name": "b",
+    "rv": "5",
+    "t": "add"
+   },
+   {
+    "finalStateUnknown": true,
+    "name": "b",
+    "rv": "5",
+    "t": "delete"
+   },
+   {
+    "name": "c",
+    "rv": "4",
+    "t": "add"
+   },
+   {
+    "name": "c",
+    "rv": "6",
+    "t": "delete"
+   },
+   {
+    "name": "c",
+    "rv": "10",
+    "t": "add"
+   },
+   {
+    "name": "c",
+    "rv": "14",
+    "t": "update"
+   },
+   {
+    "name": "d",
+    "rv": "2",
+    "t": "add"
+   },
+   {
+    "name": "d",
+    "rv": "3",
+    "t": "update"
+   },
+   {
+    "name": "d",
+    "rv": "11",
+    "t": "update"
+   },
+   {
+    "name": "d",
+    "rv": "12",
+    "t": "update"
+   }
+  ]
+ },
+ "rand-26#events": {
+  "reason": "DeltaFIFO.dedupDeltas (delta_fifo.go:~690) merges the Replace's DeletedFinalStateUnknown with a following real Deleted for the same key still queued, so client-go reports one OnDelete carrying the watch event's rv; Rust removes the key at re-list and drops the later delete. Both end with the key absent; only the delete callback's payload differs. Tracked in the watch-oracle follow-up issue.",
+  "rust": [
+   {
+    "name": "a",
+    "rv": "2",
+    "t": "add"
+   },
+   {
+    "name": "a",
+    "rv": "5",
+    "t": "update"
+   },
+   {
+    "name": "a",
+    "rv": "9",
+    "t": "update"
+   },
+   {
+    "name": "a",
+    "rv": "12",
+    "t": "update"
+   },
+   {
+    "name": "b",
+    "rv": "6",
+    "t": "add"
+   },
+   {
+    "name": "b",
+    "rv": "10",
+    "t": "update"
+   },
+   {
+    "name": "c",
+    "rv": "3",
+    "t": "add"
+   },
+   {
+    "finalStateUnknown": true,
+    "name": "c",
+    "rv": "3",
+    "t": "delete"
+   },
+   {
+    "name": "d",
+    "rv": "7",
+    "t": "add"
+   }
+  ]
+ }
+}

@@ -148,6 +148,17 @@ struct Accept {
     params: Vec<(String, String)>,
 }
 
+/// The `(type, subtype)` of each clause of an Accept header in
+/// `goautoneg.ParseAccept` order (q descending, then specificity), for
+/// handlers that pick the first clause matching one of their formats
+/// (kube-openapi handler/handler.go:141-190, handler3/handler.go:226-285).
+pub fn accept_clauses(header: &str) -> Vec<(String, String)> {
+    parse_accept(header)
+        .into_iter()
+        .map(|a| (a.typ, a.sub_type))
+        .collect()
+}
+
 fn next_split(s: &str, sep: char) -> (&str, &str) {
     match s.find(sep) {
         Some(i) => (&s[..i], &s[i + 1..]),

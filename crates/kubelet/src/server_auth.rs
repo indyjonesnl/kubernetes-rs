@@ -243,9 +243,9 @@ impl DelegatedMetrics {
 
     fn register(&self) {
         let r = prometheus::default_registry();
-        r.register(Box::new(self.request_total.clone()))
+        kubernetes_rs_common::observability::register_vec(r, &self.request_total)
             .expect("delegated request counter registered once");
-        r.register(Box::new(self.request_latency.clone()))
+        kubernetes_rs_common::observability::register_vec(r, &self.request_latency)
             .expect("delegated request duration registered once");
     }
 }

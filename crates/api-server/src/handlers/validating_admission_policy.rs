@@ -304,7 +304,15 @@ pub async fn list_validating_admission_policies(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut policies, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut policies,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "admissionregistration.k8s.io",
+            "v1",
+            "ValidatingAdmissionPolicy",
+        ),
+    )?;
 
     let mut list = List::new(
         "ValidatingAdmissionPolicyList",
@@ -456,7 +464,15 @@ pub async fn list_validating_admission_policy_bindings(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut bindings, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut bindings,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "admissionregistration.k8s.io",
+            "v1",
+            "ValidatingAdmissionPolicyBinding",
+        ),
+    )?;
 
     let mut list = List::new(
         "ValidatingAdmissionPolicyBindingList",

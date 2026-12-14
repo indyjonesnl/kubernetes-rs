@@ -185,4 +185,18 @@ mod tests {
         assert!(exp.satisfied("ns-a/rc-2"));
         assert!(exp.satisfied("ns-b/rc-1"));
     }
+
+    /// Upstream `RaiseExpectations` (`controller_utils.go:253-259`); cf.
+    /// `TestControllerExpectations` (`controller_utils_test.go`).
+    #[test]
+    fn raise_expectations_increments_and_ignores_missing_record() {
+        let exp = ControllerExpectations::new();
+        exp.raise_expectations(KEY, 1, 1);
+        assert_eq!(exp.get_expectations(KEY), None);
+        exp.set_expectations(KEY, 2, 1);
+        exp.raise_expectations(KEY, 3, 2);
+        assert_eq!(exp.get_expectations(KEY), Some((5, 3)));
+        exp.lower_expectations(KEY, 5, 3);
+        assert!(exp.satisfied(KEY));
+    }
 }

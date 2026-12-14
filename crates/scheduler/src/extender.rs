@@ -732,7 +732,7 @@ impl HttpExtender {
         &self,
         pod: &Pod,
         node_name_to_victims: &BTreeMap<String, Victims>,
-        node_infos: &dyn Fn(&str) -> Result<crate::fwk::NodeInfo<'a>>,
+        node_infos: &(dyn Fn(&str) -> Result<crate::fwk::NodeInfo<'a>> + Sync),
     ) -> Result<BTreeMap<String, Victims>> {
         if !self.supports_preemption() {
             bail!(
@@ -765,7 +765,7 @@ impl HttpExtender {
     pub fn convert_to_victims<'a>(
         &self,
         node_name_to_meta_victims: &BTreeMap<String, MetaVictims>,
-        node_infos: &dyn Fn(&str) -> Result<crate::fwk::NodeInfo<'a>>,
+        node_infos: &(dyn Fn(&str) -> Result<crate::fwk::NodeInfo<'a>> + Sync),
     ) -> Result<BTreeMap<String, Victims>> {
         let mut out = BTreeMap::new();
         for (node_name, meta_victims) in node_name_to_meta_victims {

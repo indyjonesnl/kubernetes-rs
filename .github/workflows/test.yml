@@ -75,7 +75,11 @@ env:
 jobs:
   clippy:
     name: cargo clippy
-    runs-on: [self-hosted, kubernetes-rs]
+    # ARC scale set `arc-runner-set` (see docs/CI.md).
+    # Label list, not the bare scale-set name: a list is matched by ordinary
+    # self-hosted runners (docs/CI.md, "Local Docker runners"); a bare name is
+    # routed only to the ARC scale set.
+    runs-on: [self-hosted, arc-runner-set]
     steps:
       - name: Checkout repository
         # fetch-depth: 0 gives the change-detection diff the PR base commit.
@@ -116,6 +120,10 @@ jobs:
           prefix-key: "v1-rust"
           shared-key: "checks-clippy"
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Never touch ~/.cargo/bin: the persistent ARM64 runner keeps rustup,
+          # nextest and sccache there, and the post-step cleanup deleted them
+          # (every later job: "cargo: command not found").
+          cache-bin: "false"
 
       - name: cargo clippy (hard gate, all targets)
         # `-- -D warnings` converts every clippy lint into a build error
@@ -146,7 +154,12 @@ jobs:
 
   nextest:
     name: cargo nextest
-    runs-on: [self-hosted, kubernetes-rs]
+    # ARC scale set `arc-runner-set` (see docs/CI.md). A full-workspace
+    # nextest build is the heaviest job.
+    # Label list, not the bare scale-set name: a list is matched by ordinary
+    # self-hosted runners (docs/CI.md, "Local Docker runners"); a bare name is
+    # routed only to the ARC scale set.
+    runs-on: [self-hosted, arc-runner-set]
     steps:
       - name: Checkout repository
         # fetch-depth: 0 gives the change-detection diff the PR base commit.
@@ -184,6 +197,10 @@ jobs:
           prefix-key: "v1-rust"
           shared-key: "checks-nextest"
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Never touch ~/.cargo/bin: the persistent ARM64 runner keeps rustup,
+          # nextest and sccache there, and the post-step cleanup deleted them
+          # (every later job: "cargo: command not found").
+          cache-bin: "false"
 
       - name: cargo nextest run
         # Runs the whole workspace with the `sqlite` feature ON (a superset of

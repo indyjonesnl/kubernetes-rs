@@ -407,7 +407,9 @@ mod preconditions_tests {
     async fn delete_with_preconditions_suite() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("p.db");
-        let store = RhinoStorage::new(path.to_str().unwrap()).await.unwrap();
+        let store = kubernetes_rs_storage::RhinoStorage::new(path.to_str().unwrap())
+            .await
+            .unwrap();
         crate::stor_unit::lib::preconditions_suite::run_all(Arc::new(store)).await;
     }
 }

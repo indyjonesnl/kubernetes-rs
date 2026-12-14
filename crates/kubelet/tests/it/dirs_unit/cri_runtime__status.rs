@@ -87,7 +87,7 @@ mod tests {
             ..Default::default()
         });
 
-        let s = map_container_status(&cri, Some(&allocated), None);
+        let s = map_container_status(&cri, "containerd", Some(&allocated), None);
 
         let res = s
             .resources
@@ -115,7 +115,7 @@ mod tests {
         let allocated = allocated_container();
         let cri = cri_status(v1::ContainerState::ContainerExited);
 
-        let s = map_container_status(&cri, Some(&allocated), None);
+        let s = map_container_status(&cri, "containerd", Some(&allocated), None);
 
         let res = s
             .resources
@@ -132,7 +132,7 @@ mod tests {
         let allocated = allocated_container();
         let cri = cri_status(v1::ContainerState::ContainerRunning);
 
-        let s = map_container_status(&cri, Some(&allocated), None);
+        let s = map_container_status(&cri, "containerd", Some(&allocated), None);
 
         let res = s
             .resources
@@ -152,7 +152,7 @@ mod tests {
         };
         let cri = cri_status(v1::ContainerState::ContainerRunning);
 
-        let s = map_container_status(&cri, Some(&allocated), None);
+        let s = map_container_status(&cri, "containerd", Some(&allocated), None);
 
         assert!(s.resources.is_none());
         assert!(s.allocated_resources.is_none());
@@ -289,13 +289,17 @@ mod tests {
     fn running_maps_to_ready_running() {
         let s = map_container_status(
             &cri_status(v1::ContainerState::ContainerRunning),
+            "containerd",
             None,
             None,
         );
         assert_eq!(s.name, "app");
         assert!(s.ready);
         assert_eq!(s.restart_count, 2);
-        assert_eq!(s.container_id.as_deref(), Some("ctr-abc"));
+        // `ContainerID.String()` is `<runtime name>://<id>`, not the bare CRI id
+        // (kubelet container logs/exec parse that form; `kubectl logs` fails
+        // with "invalid container ID" on a bare id).
+        assert_eq!(s.container_id.as_deref(), Some("containerd://ctr-abc"));
         assert!(matches!(
             s.state,
             Some(ContainerState {
@@ -309,6 +313,7 @@ mod tests {
     fn created_maps_to_waiting_creating() {
         let s = map_container_status(
             &cri_status(v1::ContainerState::ContainerCreated),
+            "containerd",
             None,
             None,
         );
@@ -324,12 +329,28 @@ mod tests {
         }
     }
 
+    /// `ContainerID.String()` (pkg/kubelet/container/runtime.go:262) is
+    /// `<type>://<id>` with the runtime name from the CRI `Version` RPC; an
+    /// empty CRI id stays unset.
+    #[test]
+    fn kube_container_id_is_runtime_scheme_plus_id() {
+        assert_eq!(
+            kube_container_id("containerd", "abc123").as_deref(),
+            Some("containerd://abc123")
+        );
+        assert_eq!(
+            kube_container_id("cri-o", "abc123").as_deref(),
+            Some("cri-o://abc123")
+        );
+        assert_eq!(kube_container_id("containerd", ""), None);
+    }
+
     #[test]
     fn exited_maps_to_terminated_with_exit_code() {
         let mut cri = cri_status(v1::ContainerState::ContainerExited);
         cri.exit_code = 137;
         cri.finished_at = 1_700_000_000_000_000_000;
-        let s = map_container_status(&cri, None, None);
+        let s = map_container_status(&cri, "containerd", None, None);
         assert!(!s.ready);
         match s.state {
             Some(ContainerState {
@@ -337,12 +358,15 @@ mod tests {
                     Some(ContainerStateTerminated {
                         exit_code,
                         finished_at,
+                        container_id,
                         ..
                     }),
                 ..
             }) => {
                 assert_eq!(exit_code, 137);
                 assert!(finished_at.is_some(), "finished_at should be set");
+                // convertContainerStatus: `ContainerID: cs.ID.String()`.
+                assert_eq!(container_id.as_deref(), Some("containerd://ctr-abc"));
             }
             other => panic!("expected Terminated, got {other:?}"),
         }
@@ -376,7 +400,7 @@ mod tests {
             name: "app".to_string(),
             attempt: 0,
         });
-        let s0 = map_container_status(&cri, None, None);
+        let s0 = map_container_status(&cri, "containerd", None, None);
         assert_eq!(s0.restart_count, 0, "first run: restartCount must be 0");
 
         // After one restart: attempt=1 → restartCount 1 (never regresses to 0).
@@ -384,7 +408,7 @@ mod tests {
             name: "app".to_string(),
             attempt: 1,
         });
-        let s1 = map_container_status(&cri, None, None);
+        let s1 = map_container_status(&cri, "containerd", None, None);
         assert_eq!(
             s1.restart_count, 1,
             "after first restart: restartCount must be 1"
@@ -401,7 +425,7 @@ mod tests {
             name: "app".to_string(),
             attempt: 2,
         });
-        let s2 = map_container_status(&cri, None, None);
+        let s2 = map_container_status(&cri, "containerd", None, None);
         assert_eq!(
             s2.restart_count, 2,
             "after second restart: restartCount must be 2"

@@ -42,6 +42,7 @@ rand = "0.9"
 async-trait.workspace = true
 chrono.workspace = true
 serde_yaml.workspace = true
+cel.workspace = true
 base64.workspace = true
 # extenders (pkg/scheduler/extender.go): HTTP client with a custom TLS config
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
@@ -51,9 +52,11 @@ rustls-native-certs = "0.8"
 prometheus.workspace = true
 
 [dev-dependencies]
+tracing-subscriber = { workspace = true } # capture the Parallelizer panic log (tests/it/parallelize.rs)
 uuid.workspace = true
 rand = "0.9"
 serial_test = { workspace = true }
+tower.workspace = true
 # Cross-cutting integration tests (e.g. preemption -> ReplicaSet status
 # recovery, item #17 in docs/conformance/IGNORED_TESTS_PLAN.md) drive the
 # `ReplicaSetController` reconcile loop against the same `MemoryStorage`

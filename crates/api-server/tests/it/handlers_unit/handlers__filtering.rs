@@ -54,7 +54,12 @@ mod tests {
         ];
 
         let params = HashMap::new();
-        apply_field_selector(&mut resources, &params).unwrap();
+        apply_field_selector(
+            &mut resources,
+            &params,
+            kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
+        )
+        .unwrap();
 
         assert_eq!(resources.len(), 2);
     }
@@ -88,7 +93,12 @@ mod tests {
             "status.phase=Running".to_string(),
         );
 
-        apply_field_selector(&mut resources, &params).unwrap();
+        apply_field_selector(
+            &mut resources,
+            &params,
+            kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
+        )
+        .unwrap();
 
         assert_eq!(resources.len(), 1);
         assert_eq!(resources[0].status.phase, "Running");
@@ -168,7 +178,12 @@ mod tests {
         );
         params.insert("labelSelector".to_string(), "app=nginx".to_string());
 
-        apply_selectors(&mut resources, &params).unwrap();
+        apply_selectors(
+            &mut resources,
+            &params,
+            kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
+        )
+        .unwrap();
 
         assert_eq!(resources.len(), 1);
         assert_eq!(resources[0].metadata.name, "test1");
@@ -188,11 +203,92 @@ mod tests {
                 matches!(&err, kubernetes_rs_common::Error::BadRequest(m) if m.starts_with("unable to parse requirement: ")),
                 "{bad:?}: {err:?}"
             );
-            let err = apply_selectors(&mut resources, &params).unwrap_err();
+            let err = apply_selectors(
+                &mut resources,
+                &params,
+                kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
+            )
+            .unwrap_err();
             assert!(
                 matches!(err, kubernetes_rs_common::Error::BadRequest(_)),
                 "{bad:?}"
             );
+        }
+    }
+
+    /// `handlers/get.go:212-224`: an unsupported field label is a 400 with
+    /// `Scheme.ConvertFieldLabel`'s message, before anything is listed.
+    #[test]
+    fn unsupported_field_label_is_bad_request_with_upstream_message() {
+        use kubernetes_rs_common::field_label::ResourceType;
+        let mut resources: Vec<serde_json::Value> = Vec::new();
+        let cases = [
+            (
+                ResourceType::new("apps", "v1", "ReplicaSet"),
+                "status.replicas=1",
+                // no conversion registered for apps/v1: the default message, even
+                // though the storage set has status.replicas
+                "\"status.replicas\" is not a known field selector: only \"metadata.name\", \"metadata.namespace\"",
+            ),
+            (
+                ResourceType::new("apps", "v1", "Deployment"),
+                "spec.paused=true",
+                "\"spec.paused\" is not a known field selector: only \"metadata.name\", \"metadata.namespace\"",
+            ),
+            (
+                ResourceType::new("", "v1", "Node"),
+                "metadata.namespace=x",
+                "field label not supported: metadata.namespace",
+            ),
+            (
+                ResourceType::new("batch", "v1", "Job"),
+                "status.active=1",
+                "field label \"status.active\" not supported for Job",
+            ),
+        ];
+        for (rt, selector, want) in cases {
+            let mut params = HashMap::new();
+            params.insert("fieldSelector".to_string(), selector.to_string());
+            let err = apply_selectors(&mut resources, &params, rt).unwrap_err();
+            assert!(
+                matches!(&err, kubernetes_rs_common::Error::BadRequest(m) if m == want),
+                "{selector}: {err:?}"
+            );
+        }
+    }
+
+    /// `spec.host` resolves to `spec.nodeName` on pods; `status.podIP` is
+    /// `status.podIPs[0]` (or `status.podIP` when set); both from the kind's
+    /// `ToSelectableFields` set.
+    #[test]
+    fn pod_selectable_fields_and_alias() {
+        use kubernetes_rs_common::field_label::ResourceType;
+        let pods = || {
+            vec![
+                serde_json::json!({"metadata": {"name": "a", "namespace": "d"},
+                    "spec": {"nodeName": "n1"},
+                    "status": {"podIPs": [{"ip": "10.0.0.1"}]}}),
+                serde_json::json!({"metadata": {"name": "b", "namespace": "d"},
+                    "spec": {"nodeName": "n2"}}),
+            ]
+        };
+        let rt = ResourceType::new("", "v1", "Pod");
+        for (selector, want) in [
+            ("spec.host=n1", vec!["a"]),
+            ("status.podIP=10.0.0.1", vec!["a"]),
+            ("status.podIP=", vec!["b"]),
+            ("spec.hostNetwork=false", vec!["a", "b"]),
+            ("spec.nodeName!=n1", vec!["b"]),
+        ] {
+            let mut items = pods();
+            let mut params = HashMap::new();
+            params.insert("fieldSelector".to_string(), selector.to_string());
+            apply_selectors(&mut items, &params, rt).unwrap();
+            let names: Vec<&str> = items
+                .iter()
+                .map(|i| i["metadata"]["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, want, "{selector}");
         }
     }
 }

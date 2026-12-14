@@ -18,6 +18,21 @@ impl Handle for Listers {
     async fn node_volume_limits_snapshot(&self) -> Result<NodeVolumeLimitsSnapshot, String> {
         self.0.clone().map(|_| NodeVolumeLimitsSnapshot::default())
     }
+
+    /// The PVC lister VolumeRestrictions' PreFilter reads (it runs before
+    /// NodeVolumeLimits in the default profile): the pod's claim `c` exists.
+    async fn volume_binding_snapshot(
+        &self,
+        _ns: &str,
+    ) -> Result<kubernetes_rs_scheduler::volume_binding::VolumeSnapshot, String> {
+        Ok(kubernetes_rs_scheduler::volume_binding::VolumeSnapshot {
+            pvcs: vec![serde_json::from_value(
+                json!({"metadata": {"name": "c", "namespace": "default"}}),
+            )
+            .unwrap()],
+            ..Default::default()
+        })
+    }
 }
 
 fn pod(volumes: serde_json::Value) -> Pod {

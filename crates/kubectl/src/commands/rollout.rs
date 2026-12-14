@@ -516,6 +516,11 @@ pub async fn rollout_status_with(
                             rv = v.to_string();
                         }
                     }
+                    WatchEvent::BookmarkResourceVersion(v) => {
+                        if !v.is_empty() {
+                            rv = v;
+                        }
+                    }
                     WatchEvent::Deleted(_) => anyhow::bail!("object has been deleted"),
                 }
             }

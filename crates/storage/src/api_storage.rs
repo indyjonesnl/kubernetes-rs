@@ -1031,6 +1031,19 @@ impl Storage for ApiStorage {
             .map_err(|e| Error::Storage(format!("list resourceVersion {rv:?} is not numeric: {e}")))
     }
 
+    /// The readiness probe of a component that reaches storage through the
+    /// api-server: the default probe reads the storage key `/registry/health`,
+    /// which this backend would first have to resolve as a resource type
+    /// (`object_path`), and the api-server owns the etcd read anyway. Verify the
+    /// connection to the api-server instead, with the one-item list that
+    /// `current_revision` makes.
+    async fn readiness_check(&self) -> Result<()> {
+        self.current_revision()
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::Storage(format!("error getting data from the api-server: {e}")))
+    }
+
     /// Whether the api-server can no longer serve `revision`. A client learns
     /// this from an `Expired` / `Gone` status, never by a flag, so ask for the
     /// revision exactly and classify the error with the reflector's
@@ -1195,7 +1208,13 @@ fn event_resource_version(ev: &ClientWatchEvent<Value>) -> Option<String> {
     let (ClientWatchEvent::Added(o)
     | ClientWatchEvent::Modified(o)
     | ClientWatchEvent::Deleted(o)
-    | ClientWatchEvent::Bookmark(o)) = ev;
+    | ClientWatchEvent::Bookmark(o)) = ev
+    else {
+        return match ev {
+            ClientWatchEvent::BookmarkResourceVersion(rv) => Some(rv.clone()),
+            _ => None,
+        };
+    };
     o.get("metadata")?
         .get("resourceVersion")?
         .as_str()
@@ -1216,7 +1235,7 @@ fn map_watch_event(rt: &str, namespaced: bool, ev: ClientWatchEvent<Value>) -> O
         ClientWatchEvent::Deleted(o) => storage_key_for(rt, namespaced, &o)
             .ok()
             .map(|k| WatchEvent::Deleted(k, o.to_string())),
-        ClientWatchEvent::Bookmark(_) => None,
+        ClientWatchEvent::Bookmark(_) | ClientWatchEvent::BookmarkResourceVersion(_) => None,
     }
 }
 

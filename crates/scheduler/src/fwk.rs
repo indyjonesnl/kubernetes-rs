@@ -183,6 +183,10 @@ pub struct CycleState {
     skip_filter_plugins: HashSet<String>,
     skip_score_plugins: HashSet<String>,
     skip_pre_bind_plugins: HashSet<String>,
+    /// The framework's `Parallelizer()` (`handle.Parallelizer()` upstream,
+    /// which plugins capture at construction); PreScore plugins that fan out
+    /// over the nodes read it here because ours are built without a handle.
+    parallelizer: crate::parallelize::Parallelizer,
 }
 
 impl Clone for CycleState {
@@ -201,11 +205,21 @@ impl Clone for CycleState {
             skip_filter_plugins: self.skip_filter_plugins.clone(),
             skip_score_plugins: self.skip_score_plugins.clone(),
             skip_pre_bind_plugins: self.skip_pre_bind_plugins.clone(),
+            parallelizer: self.parallelizer,
         }
     }
 }
 
 impl CycleState {
+    /// The workers PreScore plugins fan out over.
+    pub fn parallelizer(&self) -> crate::parallelize::Parallelizer {
+        self.parallelizer
+    }
+
+    pub fn set_parallelizer(&mut self, parallelizer: crate::parallelize::Parallelizer) {
+        self.parallelizer = parallelizer;
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -531,6 +545,16 @@ pub trait Handle: Send + Sync {
 
     /// `draManager.ResourceSlices().List()`.
     async fn resource_slices(&self) -> Result<Vec<ResourceSlice>, String> {
+        Err("no cluster access".to_string())
+    }
+
+    /// DeviceTaintRules from `resource.k8s.io/v1alpha3` (alpha), read by the
+    /// DynamicResources plugin when `DRADeviceTaintRules` is on to patch
+    /// ResourceSlices (the tracker's `ListPatchedResourceSlices`).
+    async fn device_taint_rules(
+        &self,
+    ) -> Result<Vec<kubernetes_rs_common::resources::devicetaintrule::DeviceTaintRule>, String>
+    {
         Err("no cluster access".to_string())
     }
 

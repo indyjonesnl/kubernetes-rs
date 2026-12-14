@@ -793,7 +793,7 @@ async fn crd_watch_create_modify_delete() {
 /// `x-kubernetes-selectable-fields` on a CRD version, create CRs, then list
 /// with `?fieldSelector=<path>=<value>` and confirm the list is filtered by
 /// the path the CRD opted-in. Non-selectable paths must be rejected with a
-/// "field label not supported" 422. Watch is covered by the dedicated watch
+/// "field label not supported" 400. Watch is covered by the dedicated watch
 /// tests; this test verifies the list path only.
 #[tokio::test]
 async fn crd_selectable_fields_list_watch_informer() {
@@ -952,8 +952,8 @@ async fn crd_selectable_fields_list_watch_informer() {
     )
     .await;
     assert_eq!(
-        s, 422,
-        "non-selectable path must be rejected with 422, got status={s} body={body}"
+        s, 400,
+        "non-selectable path must be rejected with 400, got status={s} body={body}"
     );
 }
 

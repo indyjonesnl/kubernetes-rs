@@ -309,7 +309,11 @@ pub async fn list(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut namespaces, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut namespaces,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Namespace"),
+    )?;
 
     let mut list = List::new("NamespaceList", "v1", namespaces);
     list.metadata.resource_version = Some(

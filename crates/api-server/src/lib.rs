@@ -19,24 +19,34 @@ pub mod authorization_reload;
 pub mod authorization_webhook;
 pub mod authorization_webhook_metrics;
 pub mod authorizer;
+pub mod encryption_config;
+pub mod encryption_config_metrics;
+pub mod encryption_reload;
+pub mod lifecycle;
+pub mod list_options;
+pub mod list_revision;
 pub mod negotiated_error;
 pub mod node_graph_populator;
+pub mod node_restriction;
 pub mod request_scope;
 pub mod request_timeout;
+pub mod trace_provider;
+pub mod tracing_config;
 pub use kubernetes_rs_admission_webhook as admission_webhook;
 pub mod aggregated_discovery;
+pub mod aggregator;
 pub mod aggregator_mux;
 pub mod apiserver_identity;
 pub mod apiservice_registration;
 pub mod autoregister;
 pub mod bootstrap;
+pub mod crd_openapi;
 pub mod crdregistration;
 pub mod kube_openapi;
 pub mod legacy_token_tracking;
 pub use kubernetes_rs_admission_webhook::cel_evaluators as cel;
 pub use kubernetes_rs_middleware::cbor;
 pub mod apiserver_request_metrics;
-pub mod conversion;
 pub mod deprecation;
 pub mod dynamic_certificates;
 pub mod egress_http;
@@ -44,6 +54,7 @@ pub mod egress_selector;
 pub mod endpoints;
 pub mod flow_control;
 pub mod flow_control_conc_alloc;
+pub mod flow_control_debug;
 pub mod flow_control_filter;
 pub mod flow_control_integrator;
 pub mod flow_control_metrics;
@@ -54,9 +65,11 @@ pub mod flow_control_watch_tracker;
 pub mod flow_control_work_estimator;
 pub mod gnostic;
 pub mod handlers;
+pub mod konnectivity;
 pub mod max_in_flight_filter;
 pub use kubernetes_rs_middleware as middleware;
 pub mod bootstrap_token_authenticator;
+pub mod oidc_authenticator;
 pub mod openapi;
 pub mod openapi_aggregator;
 pub mod openapiconv;
@@ -65,9 +78,11 @@ pub mod patch;
 pub mod peer_cert_acceptor;
 pub mod post_start_hooks;
 pub mod prometheus_client;
-pub mod registry;
+pub use kubernetes_rs_apiserver_registry as registry;
+pub use registry::{conversion, fieldmanager, ssa};
 pub mod request_header_authentication;
 pub use kubernetes_rs_admission_webhook::service_resolver;
+pub mod served_rest_mapper;
 pub mod shared_informer_factory;
 pub mod storage_readiness_hook;
 pub mod upgrade_aware;
@@ -75,10 +90,10 @@ pub mod webhook_transport;
 pub use kubernetes_rs_protobuf as protobuf;
 pub mod cache_metrics;
 pub mod cache_watcher;
-pub mod fieldmanager;
+pub mod debug_socket;
 pub mod response;
 pub mod router;
-pub mod ssa;
+pub mod server_debug;
 pub mod startup;
 pub mod state;
 pub mod streaming;
@@ -514,6 +529,12 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     log_openid_metadata_status(&token_manager);
 
     install_server_options(&config)?;
+    // `matchPolicy: Equivalent` over CRD served versions (generic/webhook.go `ShouldCallHook`).
+    kubernetes_rs_admission_webhook::equivalent::set_equivalence_provider(std::sync::Arc::new(
+        conversion::CrdEquivalence {
+            storage: storage.clone(),
+        },
+    ));
 
     if config.skip_auth {
         warn!("Authentication and authorization disabled - insecure mode");

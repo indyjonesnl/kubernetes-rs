@@ -100,6 +100,50 @@ async fn post_json_with_headers(
     (status.as_u16(), value)
 }
 
+/// A server with `--service-account-issuer` / `--service-account-key-file`
+/// configured: upstream installs the OIDC endpoints only then
+/// (controlplane/apiserver/server.go:104-125).
+fn oidc_configured_state() -> TestApiServer {
+    use kubernetes_rs_common::auth::{ServiceAccountOptions, TokenManager};
+    let fixtures = format!("{}/../common/tests/fixtures/sa", env!("CARGO_MANIFEST_DIR"));
+    let tm = TokenManager::new(b"oidc-secret")
+        .with_service_account_options(&ServiceAccountOptions {
+            key_files: vec![format!("{fixtures}/rsa.pub")],
+            signing_key_file: Some(format!("{fixtures}/rsa-pkcs1.key")),
+            issuers: vec!["https://issuer.example.com".to_string()],
+            jwks_uri: Some("https://keys.example.com/jwks".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    TestApiServer::builder().token_manager(tm).build()
+}
+
+/// pkg/routes/openidmetadata.go: `Content-Type` (JSON / `application/jwk-set+json`)
+/// and `Cache-Control: public, max-age=3600` on both documents; without an
+/// issuer the endpoints are not installed (404), no fabricated fallback.
+#[tokio::test]
+async fn oidc_documents_carry_upstream_headers_and_404_when_unconfigured() {
+    let state = oidc_configured_state();
+    for (uri, ct) in [
+        ("/.well-known/openid-configuration", "application/json"),
+        ("/openid/v1/jwks", "application/jwk-set+json"),
+    ] {
+        let (status, headers, _b, _v) = state.send_with_headers("GET", uri, &[], None).await;
+        assert_eq!(status.as_u16(), 200, "{uri}");
+        assert_eq!(headers.get("content-type").unwrap(), ct, "{uri}");
+        assert_eq!(
+            headers.get("cache-control").unwrap(),
+            "public, max-age=3600",
+            "{uri}"
+        );
+    }
+    let (state, _) = spawn_state();
+    for uri in ["/.well-known/openid-configuration", "/openid/v1/jwks"] {
+        let (status, _) = get_json(state.clone(), uri).await;
+        assert_eq!(status, 404, "{uri} must not be served without an issuer");
+    }
+}
+
 async fn get_json(state: TestApiServer, uri: &str) -> (u16, Value) {
     let (status, value) = state.get(uri).await;
     (status.as_u16(), value)
@@ -176,7 +220,7 @@ async fn seed_service_account(mem: &Arc<MemoryStorage>, namespace: &str, name: &
 /// policy by `bootstrap::tests::seeds_upstream_bootstrap_policy` (#1753).
 #[tokio::test]
 async fn oidc_discovery_document_is_valid() {
-    let (state, _) = spawn_state();
+    let state = oidc_configured_state();
     let (status, body) = get_json(state, "/.well-known/openid-configuration").await;
     assert_eq!(status, 200, "OIDC discovery must return 200: {body}");
 
@@ -227,7 +271,7 @@ async fn oidc_discovery_document_is_valid() {
 /// Sonobuoy (batch-64, 2026-05-28): PASS
 #[tokio::test]
 async fn oidc_jwks_endpoint_returns_key_set() {
-    let (state, _) = spawn_state();
+    let state = oidc_configured_state();
     let (status, body) = get_json(state, "/openid/v1/jwks").await;
     assert_eq!(status, 200, "JWKS endpoint must return 200: {body}");
     assert!(

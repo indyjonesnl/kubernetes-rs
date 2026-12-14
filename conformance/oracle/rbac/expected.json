@@ -1,0 +1,4712 @@
+[
+ {
+  "decision": "allow",
+  "id": "rule/verb-get/get-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-get/get-pod-a",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-get/get-pod-c",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-get/get-pods-ns",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-get/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-star/get-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-star/list-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-star/get-pod-a",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-star/get-pod-c",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-star/get-pods-ns",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-star/create-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-star/verb-GET",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-star/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-multi/get-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-multi/list-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-multi/get-pod-a",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-multi/get-pod-c",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-multi/get-pods-ns",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-multi/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/group-star/get-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/group-star/get-pod-a",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/group-star/get-pod-c",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/group-star/get-pods-ns",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-star/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/group-apps/get-deployments",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-apps/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-missing/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/group-empty-list/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star/get-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star/get-pod-a",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star/get-pod-c",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star/get-pods-ns",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star/get-pods-log",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star/get-pods-exec",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star/get-deployments",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star/get-services",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star/get-Pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star/get-dep-scale",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-sub/get-pods-log",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-star-sub/get-pods-log",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-star-sub/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-sub-star/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-bare-only/get-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-bare-only/get-pod-a",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-bare-only/get-pod-c",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-bare-only/get-pods-ns",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-bare-only/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-missing/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-empty-list/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/names/get-pod-a",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-star/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/names-empty-list/get-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/names-empty-list/get-pod-a",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/names-empty-list/get-pod-c",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/names-empty-list/get-pods-ns",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/names-empty-list/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-exact/nr-healthz",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-exact/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-prefix-star/nr-healthz-sub",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-star/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-star/nr-healthz",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-star/nr-healthz-sub",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-star/nr-health",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-star/nr-healthzz",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-star/nr-metrics",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-star/nr-a-x-b",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-star/nr-root",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-star/nr-empty",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-star/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-slash-star/nr-healthz",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-slash-star/nr-healthz-sub",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-slash-star/nr-health",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-slash-star/nr-healthzz",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-slash-star/nr-metrics",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-slash-star/nr-a-x-b",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-slash-star/nr-root",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-slash-star/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-prefix-nostar/nr-health",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-prefix-nostar/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-mid-star/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-and-resources/get-pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-and-resources/get-pod-a",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-and-resources/get-pod-c",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-and-resources/get-pods-ns",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-and-resources/nr-healthz",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-and-resources/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/nru-verb-star/nr-metrics",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/nru-verb-star/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/verb-case/verb-GET",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/verb-case/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rule/res-case/get-Pods",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/res-case/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/get-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/list-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/get-pod-a",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/get-pod-c",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/get-pods-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/get-pods-log",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/get-pods-exec",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/get-deployments",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/get-services",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/create-pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/get-Pods",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/verb-GET",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/get-dep-scale",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/nr-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/nr-healthz-sub",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/nr-health",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/nr-healthzz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/nr-metrics",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/nr-a-x-b",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/nr-root",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/nr-empty",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/nr-post-healthz",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rule/empty-verbs/other-user",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/crb/user/user",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-role/user/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of Role \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-clusterrole/user/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/user/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/user/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/user/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/user/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/user/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/user/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/other-user/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/other-user/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/other-user/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/other-user/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/other-user/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/other-user/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/other-user/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/other-user/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/other-user/anon",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/crb/user-bad-apigroup/user",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-role/user-bad-apigroup/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of Role \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-clusterrole/user-bad-apigroup/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/user-bad-apigroup/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/user-bad-apigroup/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/user-bad-apigroup/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/user-bad-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/user-bad-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/user-bad-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/crb/user-no-apigroup/user",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-role/user-no-apigroup/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of Role \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-clusterrole/user-no-apigroup/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/user-no-apigroup/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/user-no-apigroup/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/user-no-apigroup/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/user-no-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/user-no-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/user-no-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/crb/group/user",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to Group \"g1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-role/group/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of Role \"r\" to Group \"g1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-clusterrole/group/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of ClusterRole \"r\" to Group \"g1\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/group/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/group/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/group/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/group/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/group/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/group/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/group-other/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/group-other/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/group-other/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/group-other/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/group-other/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/group-other/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/group-other/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/group-other/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/group-other/anon",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/crb/group-no-apigroup/user",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to Group \"g1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-role/group-no-apigroup/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of Role \"r\" to Group \"g1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-clusterrole/group-no-apigroup/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of ClusterRole \"r\" to Group \"g1\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/group-no-apigroup/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/group-no-apigroup/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/group-no-apigroup/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/group-no-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/group-no-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/group-no-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/sa/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/sa/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/sa/user",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/crb/sa/sa",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to ServiceAccount \"sa/ns1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-role/sa/sa",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of Role \"r\" to ServiceAccount \"sa/ns1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-clusterrole/sa/sa",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of ClusterRole \"r\" to ServiceAccount \"sa/ns1\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/sa/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/sa/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/sa/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/sa-no-ns/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/sa-no-ns/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/sa-no-ns/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/sa-no-ns/sa",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-role/sa-no-ns/sa",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of Role \"r\" to ServiceAccount \"sa/ns1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-clusterrole/sa-no-ns/sa",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of ClusterRole \"r\" to ServiceAccount \"sa/ns1\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/sa-no-ns/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/sa-no-ns/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/sa-no-ns/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/sa-wrong-ns/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/sa-wrong-ns/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/sa-wrong-ns/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/sa-wrong-ns/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/sa-wrong-ns/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/sa-wrong-ns/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/sa-wrong-ns/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/sa-wrong-ns/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/sa-wrong-ns/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/sa-apigroup/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/sa-apigroup/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/sa-apigroup/user",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/crb/sa-apigroup/sa",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to ServiceAccount \"sa/ns1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-role/sa-apigroup/sa",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of Role \"r\" to ServiceAccount \"sa/ns1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-clusterrole/sa-apigroup/sa",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of ClusterRole \"r\" to ServiceAccount \"sa/ns1\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/sa-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/sa-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/sa-apigroup/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/unknown-kind/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/unknown-kind/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/unknown-kind/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/unknown-kind/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/unknown-kind/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/unknown-kind/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/unknown-kind/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/unknown-kind/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/unknown-kind/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/empty-subjects/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/empty-subjects/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/empty-subjects/user",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/empty-subjects/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/empty-subjects/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/empty-subjects/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/empty-subjects/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/empty-subjects/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/empty-subjects/anon",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/crb/multi-first-miss/user",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-role/multi-first-miss/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of Role \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-clusterrole/multi-first-miss/user",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/multi-first-miss/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/multi-first-miss/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/multi-first-miss/sa",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/crb/multi-first-miss/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-role/multi-first-miss/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterrole/multi-first-miss/anon",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-other-ns",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-clusterwide-request",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/crb-namespaced-request",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/dangling-clusterrole",
+  "reason": "RBAC: clusterrole.rbac.authorization.k8s.io \"missing\" not found"
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/dangling-role",
+  "reason": "RBAC: role.rbac.authorization.k8s.io \"missing\" not found"
+ },
+ {
+  "decision": "allow",
+  "id": "scn/dangling-then-ok",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/two-dangling",
+  "reason": "RBAC: [clusterrole.rbac.authorization.k8s.io \"m1\" not found, clusterrole.rbac.authorization.k8s.io \"m2\" not found]"
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/bad-ref-kind",
+  "reason": "RBAC: unsupported role reference kind: \"Thing\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/role-ref-clusterrole-kind-in-crb-role",
+  "reason": "RBAC: role.rbac.authorization.k8s.io \"r\" not found"
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/rb-ref-role-wrong-ns",
+  "reason": "RBAC: role.rbac.authorization.k8s.io \"r\" not found"
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/no-bindings",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/deny-reason-empty",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/second-rule-allows",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-and-crb-both",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b1\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/crb-checked-before-rb",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b1\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/quote-escape-name",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\\\"q\" of ClusterRole \"r\\\"q\" to User \"u\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/unicode-names",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\u00fc\" of ClusterRole \"r\u00fc\" to User \"\u00fc\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/sa-subject-reason",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to ServiceAccount \"sa/ns1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/group-subject-reason",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to Group \"g1\""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/rb-reason-ns",
+  "reason": "RBAC: allowed by RoleBinding \"b/ns1\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "scn/user-with-groups-none",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "scn/sa-name-with-colons",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to ServiceAccount \"a:b/ns1\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/0",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/1",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/2",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/3",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/4",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/5",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/6",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/7",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/8",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/9",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/10",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/11",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/12",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/13",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/14",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/15",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/16",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/17",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/18",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/19",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/20",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rand/21",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/22",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/23",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/24",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/25",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rand/26",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/27",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/28",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/29",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/30",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/31",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/32",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/33",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/34",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/35",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/36",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/37",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/38",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rand/39",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/40",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/41",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/42",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/43",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/44",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/45",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/46",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/47",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/48",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/49",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/50",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/51",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/52",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/53",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/54",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/55",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/56",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/57",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/58",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/59",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/60",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rand/61",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/62",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/63",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/64",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/65",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/66",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/67",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/68",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/69",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/70",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/71",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/72",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/73",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/74",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/75",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/76",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/77",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/78",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/79",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/80",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/81",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/82",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/83",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/84",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/85",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rand/86",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/87",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/88",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/89",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/90",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/91",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/92",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/93",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/94",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/95",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/96",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/97",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/98",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/99",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/100",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/101",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rand/102",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/103",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/104",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/105",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/106",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/107",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/108",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/109",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/110",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/111",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/112",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/113",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/114",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/115",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/116",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/117",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/118",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/119",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/120",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/121",
+  "reason": ""
+ },
+ {
+  "decision": "allow",
+  "id": "rand/122",
+  "reason": "RBAC: allowed by ClusterRoleBinding \"b\" of ClusterRole \"r\" to User \"u\""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/123",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/124",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/125",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/126",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/127",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/128",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/129",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/130",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/131",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/132",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/133",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/134",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/135",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/136",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/137",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/138",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/139",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/140",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/141",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/142",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/143",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/144",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/145",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/146",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/147",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/148",
+  "reason": ""
+ },
+ {
+  "decision": "noopinion",
+  "id": "rand/149",
+  "reason": ""
+ }
+]

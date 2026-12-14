@@ -156,9 +156,8 @@ pub fn print_obj(obj: &Value, output: &str, dry_run: DryRunStrategy) -> Result<S
     print_obj_with_operation(obj, output, &operation_text(dry_run))
 }
 
-/// [`print_obj`] for a printer built with `NewPrintFlags(<operation>)`; the
-/// operation text already carries the dry-run suffix
-/// (`PrintFlagsWithDryRunStrategy`).
+/// `print_obj` with an explicit default-printer operation text
+/// (`NewPrintFlags("condition met")` in `kubectl wait`).
 pub fn print_obj_with_operation(obj: &Value, output: &str, operation: &str) -> Result<String> {
     match output.to_lowercase().as_str() {
         "json" => {

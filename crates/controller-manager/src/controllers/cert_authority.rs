@@ -96,6 +96,9 @@ pub struct CertificateAuthority {
     ca_key: KeyPair,
     /// The CA certificate's NotAfter; issued certs are truncated to it.
     ca_not_after: time::OffsetDateTime,
+    /// `--cluster-signing-duration`: the longest lifetime given to a signed
+    /// certificate (signer.go `duration`'s `max`); CSRs may ask for shorter.
+    cert_ttl_secs: i64,
 }
 
 impl CertificateAuthority {
@@ -112,7 +115,14 @@ impl CertificateAuthority {
             issuer,
             ca_key,
             ca_not_after,
+            cert_ttl_secs: DEFAULT_DURATION_SECS,
         })
+    }
+
+    /// Set `--cluster-signing-duration` (csrsigningcontroller.go:48).
+    pub fn with_cert_ttl(mut self, ttl: std::time::Duration) -> Self {
+        self.cert_ttl_secs = i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX);
+        self
     }
 
     /// Sign an approved CSR, returning the issued leaf certificate as PEM.
@@ -144,7 +154,7 @@ impl CertificateAuthority {
 
         // Validity per upstream PermissiveSigningPolicy (see
         // `signing_policy_window`); TTL per `signing_duration`.
-        let ttl = signing_duration(expiration_seconds, DEFAULT_DURATION_SECS);
+        let ttl = signing_duration(expiration_seconds, self.cert_ttl_secs);
         let (nb, na) = signing_policy_window(
             chrono::Utc::now().timestamp(),
             ttl,

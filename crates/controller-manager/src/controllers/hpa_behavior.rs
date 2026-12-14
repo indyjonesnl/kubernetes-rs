@@ -263,6 +263,21 @@ pub fn stabilize_recommendation(
     rec
 }
 
+/// Upstream `stabilizeRecommendation` (horizontal.go:977-1001), the path used
+/// when the HPA has no `spec.behavior`: the highest recommendation seen within
+/// `--horizontal-pod-autoscaler-downscale-stabilization`, including `desired`.
+pub fn stabilize_recommendation_default(
+    desired: i32,
+    window: Duration,
+    recs: &[(DateTime<Utc>, i32)],
+    now: DateTime<Utc>,
+) -> i32 {
+    let cutoff = now - window;
+    recs.iter()
+        .filter(|(t, _)| *t >= cutoff)
+        .fold(desired, |m, (_, r)| m.max(*r))
+}
+
 /// A timestamped recommendation: `(observed_at, replicas)`. Mirrors upstream
 /// `timestampedRecommendation`.
 pub type Recommendation = (DateTime<Utc>, i32);

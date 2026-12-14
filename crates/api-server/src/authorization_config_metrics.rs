@@ -102,10 +102,14 @@ impl Metrics {
 
     /// `RegisterMetrics` (metrics.go:80-91) against `registry`.
     pub fn register_with(&self, registry: &Registry) {
-        let _ = registry.register(Box::new(self.automatic_reloads_total.clone()));
-        let _ = registry.register(Box::new(
-            self.automatic_reload_last_timestamp_seconds.clone(),
-        ));
+        let _ = kubernetes_rs_common::observability::register_tracked(
+            registry,
+            &self.automatic_reloads_total,
+        );
+        let _ = kubernetes_rs_common::observability::register_tracked(
+            registry,
+            &self.automatic_reload_last_timestamp_seconds,
+        );
         let _ = registry.register(Box::new(ConfigInfoCollector {
             template: last_config_info_vec(),
             hashes: self.hashes.clone(),

@@ -71,6 +71,10 @@ async fn short_lifetime_is_pinned_to_ten_minutes() {
         d >= Duration::from_secs(299) && d <= Duration::from_secs(301),
         "{d:?}"
     );
+    // The pin only schedules the refresh; the token itself still expires
+    // after its real 5s lifetime.
+    let v = t.valid_until - before;
+    assert!(v <= Duration::from_secs(6), "{v:?}");
 }
 
 #[tokio::test(start_paused = true)]

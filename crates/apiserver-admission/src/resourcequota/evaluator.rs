@@ -30,7 +30,7 @@ use kubernetes_rs_common::resources::{
 use serde_json::Value;
 
 use super::Attributes;
-use crate::registry::rest::GroupResource;
+use kubernetes_rs_apiserver_registry::rest::GroupResource;
 
 /// `quota.Evaluator` (apiserver/pkg/quota/v1/interfaces.go), reduced to what
 /// admission calls. The evaluators without a scope function of their own use

@@ -2,8 +2,8 @@
 // (`kubernetes_rs_api_server::...`), which `self` aliases here.
 extern crate self as kubernetes_rs_api_server;
 
-pub mod admission;
 pub use kubernetes_rs_admission_webhook as admission_webhook;
+pub use kubernetes_rs_apiserver_admission as admission;
 pub use kubernetes_rs_apiserver_core::{
     abac, apiserver_identity, apiserver_request_metrics, audit, audit_metrics,
     authorization_config, authorization_config_metrics, authorization_match_conditions,

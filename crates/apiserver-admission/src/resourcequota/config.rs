@@ -82,7 +82,7 @@ pub fn from_admission_configuration(
     yaml: &str,
     config_file: &std::path::Path,
 ) -> Result<Vec<LimitedResource>, String> {
-    match crate::admission::config::plugin_configuration_for(yaml, config_file, "ResourceQuota")? {
+    match crate::config::plugin_configuration_for(yaml, config_file, "ResourceQuota")? {
         Some(cfg) => load_configuration(&cfg),
         None => Ok(Vec::new()),
     }

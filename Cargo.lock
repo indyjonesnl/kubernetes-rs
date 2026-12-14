@@ -2686,6 +2686,7 @@ dependencies = [
  "ipnet",
  "jsonwebtoken",
  "kubernetes-rs-admission-webhook",
+ "kubernetes-rs-apiserver-admission",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-plumbing",
@@ -2734,6 +2735,38 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "x509-parser",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-admission"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum 0.7.9",
+ "base64",
+ "cel",
+ "chrono",
+ "clap",
+ "futures",
+ "kubernetes-rs-admission-webhook",
+ "kubernetes-rs-apiserver-core",
+ "kubernetes-rs-apiserver-defaults",
+ "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-common",
+ "kubernetes-rs-discovery",
+ "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
+ "pem",
+ "prometheus",
+ "rand 0.9.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tracing",
  "x509-parser",
 ]
 
@@ -3006,6 +3039,7 @@ dependencies = [
  "fnv",
  "futures",
  "hmac",
+ "inotify",
  "ipnet",
  "jsonwebtoken",
  "kubernetes-rs-client",

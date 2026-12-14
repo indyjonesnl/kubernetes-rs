@@ -81,6 +81,15 @@ pub struct CertificateSigningRequestController<S: Storage> {
     signing: bool,
 }
 
+/// Aborts the wrapped task when dropped (Go's `ctx.Done()`).
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 impl<S: Storage + 'static> CertificateSigningRequestController<S> {
     pub fn new(storage: Arc<S>) -> Self {
         Self {
@@ -184,6 +193,26 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         use futures::StreamExt;
 
         info!("Starting CertificateSigningRequest controller");
+
+        // `CSRSigningController.Run` runs `dynamicCertReloader` next to the
+        // certificate controller (signer.go:104-109). One reloader per distinct
+        // CA: the shared cluster CA serves four signers here, where upstream
+        // builds four loaders over the same files.
+        let _reloaders: Vec<AbortOnDrop> = {
+            let mut seen: Vec<usize> = Vec::new();
+            self.ca
+                .values()
+                .filter(|ca| {
+                    let addr = Arc::as_ptr(ca) as usize;
+                    !seen.contains(&addr) && {
+                        seen.push(addr);
+                        true
+                    }
+                })
+                .filter_map(|ca| ca.run_reloader())
+                .map(AbortOnDrop)
+                .collect()
+        };
 
         let queue = WorkQueue::named("certificate");
 

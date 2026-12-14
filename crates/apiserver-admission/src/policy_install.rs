@@ -574,7 +574,10 @@ pub fn param_storage_type(gvr: &GroupVersionResource) -> String {
     if kubernetes_rs_discovery::restmapper::is_builtin_group(&gvr.group) {
         gvr.resource.clone()
     } else {
-        crate::registry::apiextensions::customresource::storage_prefix(&gvr.group, &gvr.resource)
+        kubernetes_rs_apiserver_registry::apiextensions::customresource::storage_prefix(
+            &gvr.group,
+            &gvr.resource,
+        )
     }
 }
 

@@ -120,13 +120,19 @@ pub fn convert_to_version(
     Ok(out)
 }
 
-/// `tryConvert` (convert.go:200-215): every candidate is tried in order, the
-/// first success wins and the last error is returned when none does. An empty
-/// list yields `Ok(None)` (Go returns `nil, nil`). With the default version
-/// the candidates are the group's prioritized versions, which include the
-/// object's own, so an object whose newer versions have no conversion function
-/// yet falls back to the identity conversion, as it would upstream once every
-/// version converts.
+/// `tryConvert` (convert.go:281-300): candidates are tried in order, the first
+/// success wins, and the last error is returned when none does. Upstream
+/// converts from the internal version (`RunConvert` uses
+/// `WithScheme(scheme.Scheme)`, convert.go:143; "this function assumes the
+/// object is in internal version", :283), so an object at an older registered
+/// version really becomes the newest candidate. Here the object is versioned
+/// JSON, so a registered candidate we have no conversion function for
+/// ([`ConvertError::Unsupported`]) is an explicit error: falling through to a
+/// later candidate (the object's own version) would report success for an
+/// unconverted object. Candidates where the kind is not registered
+/// ([`ConvertError::NotRegistered`]) are skipped, as upstream, and the
+/// object's own version succeeds as identity only when it is reached first.
+/// An empty list yields `Ok(None)` (Go returns `nil, nil`).
 fn try_convert(
     scheme: &Scheme,
     obj: &Value,
@@ -136,6 +142,7 @@ fn try_convert(
     for v in versions {
         match convert_to_version(scheme, obj, v) {
             Ok(o) => return Ok(Some(o)),
+            Err(e @ ConvertError::Unsupported(_)) => return Err(e),
             Err(e) => last = Some(e),
         }
     }
@@ -181,7 +188,7 @@ pub fn flatten(objs: Vec<Value>) -> Vec<Value> {
     out
 }
 
-/// `asVersionedObjects` (convert.go:140-198). Not-registered conversion
+/// `asVersionedObjects` (convert.go:234-280). Not-registered conversion
 /// errors are written to `err_out` and skipped; other errors abort.
 fn as_versioned_objects(
     scheme: &Scheme,

@@ -134,14 +134,34 @@ fn explicit_unimplemented_conversion_is_an_error_not_a_clone() {
     assert!(r.unwrap_err().to_string().contains("not implemented"));
 }
 
-// convert.go:200-215: earlier candidates (apps/v1, v1beta2: unsupported) fail,
-// a later one (the object's own v1beta1) succeeds.
+// convert.go:260,281-300: the default candidates are the group's prioritized
+// versions. apps/v1 comes first and we cannot convert to it: explicit error,
+// not a "successful" identity at the old version.
 #[test]
-fn default_version_falls_back_to_identity_when_newer_versions_fail() {
+fn default_version_unsupported_newer_candidate_is_an_error() {
     let d = json!({"apiVersion": "apps/v1beta1", "kind": "Deployment", "metadata": {"name": "d"}});
+    let (r, _) = run(&[d], "", false);
+    assert!(r.unwrap_err().to_string().contains("not implemented"));
+}
+
+// An object already at the first (newest) candidate is identity.
+#[test]
+fn default_version_identity_at_the_newest_candidate() {
+    let d = json!({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "d"}});
     let (r, err) = run(std::slice::from_ref(&d), "", false);
     assert_eq!(err, "");
     assert_eq!(r.unwrap(), d);
+}
+
+// Earlier candidates where the kind is not registered (admissionregistration
+// v1 has no MutatingAdmissionPolicy) are skipped; a later one succeeds.
+#[test]
+fn default_version_skips_candidates_without_the_kind() {
+    let m = json!({"apiVersion": "admissionregistration.k8s.io/v1beta1",
+        "kind": "MutatingAdmissionPolicy", "metadata": {"name": "m"}});
+    let (r, err) = run(std::slice::from_ref(&m), "", false);
+    assert_eq!(err, "");
+    assert_eq!(r.unwrap(), m);
 }
 
 // convert.go:108-138 and the singleItemImplied rule.

@@ -133,7 +133,7 @@ pub fn apply_structured_merge_diff(original: &Value, patch: &Value) -> Result<Va
 /// the original are ignored.
 fn undeclared_field(original: &Value, merged: &Value, patch: &Value) -> Option<String> {
     let unknown = |v: &Value| -> Option<Vec<String>> {
-        use crate::handlers::validation::find_unknown_fields_via_schema as f;
+        use kubernetes_rs_apiserver_defaults::validation::find_unknown_fields_via_schema as f;
         use kubernetes_rs_common::resources as r;
         let kind = patch.get("kind")?.as_str()?;
         let api = patch.get("apiVersion")?.as_str()?;

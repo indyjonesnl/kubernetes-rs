@@ -4,7 +4,7 @@ use crate::registry::rest::{
     reset_object_meta_for_status, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 use kubernetes_rs_common::resources::ServiceCIDR;
 use kubernetes_rs_common::validation::field::ErrorList;
 use kubernetes_rs_common::validation::servicecidr::{

@@ -6,7 +6,7 @@
 //! `spec.signerName` (strategy.go:153-167). A [`RestUpdateStrategy`] is
 //! synchronous and the authorizer is async, so the check lives in the
 //! validating-admission step, next to the CSR `signing` plugin
-//! ([`crate::admission::certificates::validate_pod_certificate_request_sign`]).
+//! (`admission::certificates::validate_pod_certificate_request_sign`).
 
 use std::sync::Arc;
 
@@ -95,8 +95,9 @@ impl NamespaceScopedStrategy for StatusStrategy {
 impl RestUpdateStrategy<PodCertificateRequest> for StatusStrategy {
     /// `GetResetFields` (pkg/registry/certificates/podcertificaterequest/strategy.go:120-127):
     /// `spec`. Only the status strategy defines it; `Strategy` does not.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new().with("certificates.k8s.io/v1alpha1", &[&["spec"]])
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
+            .with("certificates.k8s.io/v1alpha1", &[&["spec"]])
     }
 
     fn allow_create_on_update(&self) -> bool {

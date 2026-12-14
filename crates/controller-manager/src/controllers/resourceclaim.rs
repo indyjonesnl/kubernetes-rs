@@ -727,7 +727,7 @@ impl<S: Storage + 'static> ResourceClaimController<S> {
     /// The pod informer's `AddFunc` / `UpdateFunc` / `DeleteFunc`.
     pub async fn on_pod_event(&self, event: &StoreEvent<Pod>) {
         match event {
-            StoreEvent::Added(p) | StoreEvent::Modified(p) => {
+            StoreEvent::Added(p) | StoreEvent::Modified { new: p, .. } => {
                 self.index_pod(p);
                 self.enqueue_pod(p, false).await;
             }
@@ -742,7 +742,7 @@ impl<S: Storage + 'static> ResourceClaimController<S> {
     /// The claim informer's `AddFunc` / `UpdateFunc` / `DeleteFunc`.
     pub async fn on_claim_event(&self, event: &StoreEvent<ResourceClaim>) {
         match event {
-            StoreEvent::Added(c) | StoreEvent::Modified(c) => {
+            StoreEvent::Added(c) | StoreEvent::Modified { new: c, .. } => {
                 self.index_claim(c);
                 self.enqueue_resource_claim(c, false).await;
             }

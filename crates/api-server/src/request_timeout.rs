@@ -198,7 +198,7 @@ pub async fn request_timeout_middleware(req: Request, next: Next) -> Response {
         Some(p) => Box::pin(kubernetes_rs_common::dump::scope_payload(p, handler)),
         None => handler,
     };
-    let handler = crate::handlers::list_options::with_list_snapshot(handler);
+    let handler = crate::list_options::with_list_snapshot(handler);
     let handler = with_request_cancellation(ctx, handler).instrument(tracing::Span::current());
     let mut detached = DetachedHandler {
         handle: Some(tokio::spawn(handler)),

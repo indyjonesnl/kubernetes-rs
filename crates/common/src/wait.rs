@@ -29,6 +29,19 @@ impl Backoff {
         }
     }
 
+    /// `retry.DefaultBackoff`
+    /// (`client-go/util/retry/util.go:38-43`): Steps 4, Duration 10ms,
+    /// Factor 5.0, Jitter 0.1.
+    pub fn default_backoff() -> Self {
+        Self {
+            duration: Duration::from_millis(10),
+            factor: 5.0,
+            jitter: 0.1,
+            steps: 4,
+            cap: Duration::ZERO,
+        }
+    }
+
     /// `Backoff.Step` (`apimachinery/pkg/util/wait/backoff.go`): the next
     /// sleep, then grow, honouring `cap` and `steps` via [`delay`].
     pub fn step(&mut self) -> Duration {
@@ -665,4 +678,22 @@ where
     Fut: Future<Output = Result<bool, E>>,
 {
     poll_immediate_until_with_context(cancel, interval, condition).await
+}
+
+#[cfg(test)]
+mod default_backoff_tests {
+    use super::*;
+
+    /// `retry.DefaultBackoff`: sleeps are 10ms, 50ms, 250ms each plus up to 10% jitter.
+    #[test]
+    fn default_backoff_sleeps_grow_by_five_with_ten_percent_jitter() {
+        for _ in 0..200 {
+            let mut b = Backoff::default_backoff();
+            for base_ms in [10u64, 50, 250] {
+                let d = b.step();
+                let base = Duration::from_millis(base_ms);
+                assert!(d >= base && d <= base.mul_f64(1.1), "{d:?} vs {base:?}");
+            }
+        }
+    }
 }

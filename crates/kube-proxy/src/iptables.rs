@@ -447,6 +447,9 @@ pub struct IptablesManager {
     local_detector: crate::localdetector::DetectLocal,
     /// `masqueradeMark` (proxier.go:263-265): `1 << --iptables-masquerade-bit`.
     masquerade_mark: String,
+    /// `--masquerade-all`: SNAT all traffic sent via Service cluster IPs
+    /// (`proxier.masqueradeAll`).
+    masquerade_all: bool,
     /// Whether the xt_recent kernel module is available
     recent_available: bool,
     /// `proxier.nodeIP`: this node's IP of the manager's family (used to allow
@@ -465,6 +468,22 @@ impl Default for IptablesManager {
             DEFAULT_NODEPORT_RANGE.to_string(),
         )
     }
+}
+
+/// `EnsureSysctl` (pkg/proxy/util/utils.go:179, release-1.35): read the
+/// current value and write `new_val` only when it differs. A failed read
+/// counts as 0 (Go discards the error from `GetSysctl`).
+fn ensure_sysctl(path: &str, new_val: i64) -> Result<()> {
+    let old_val = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    if old_val != new_val {
+        std::fs::write(path, new_val.to_string())
+            .map_err(|e| anyhow::anyhow!("can't set sysctl {path} to {new_val}: {e}"))?;
+        info!("Changed sysctl {path}: before {old_val}, after {new_val}");
+    }
+    Ok(())
 }
 
 impl IptablesManager {
@@ -539,6 +558,16 @@ impl IptablesManager {
         self.masquerade_mark = format!("{:#x}", 1u32 << bit);
     }
 
+    /// `--masquerade-all` (iptables/proxier.go:163 `masqueradeAll`).
+    pub fn with_masquerade_all(mut self, masquerade_all: bool) -> Self {
+        self.masquerade_all = masquerade_all;
+        self
+    }
+
+    pub fn set_masquerade_all(&mut self, masquerade_all: bool) {
+        self.masquerade_all = masquerade_all;
+    }
+
     pub fn set_local_detector(&mut self, detector: crate::localdetector::DetectLocal) {
         self.local_detector = detector;
     }
@@ -601,6 +630,7 @@ impl IptablesManager {
             sep_chains: std::sync::Mutex::new(Vec::new()),
             local_detector: crate::localdetector::new_no_op_local_detector(),
             masquerade_mark: MASQUERADE_MARK.to_string(),
+            masquerade_all: false,
             recent_available,
             node_ip: None,
             bridge_iface: None,
@@ -677,6 +707,7 @@ impl IptablesManager {
             sep_chains: std::sync::Mutex::new(Vec::new()),
             local_detector: crate::localdetector::new_no_op_local_detector(),
             masquerade_mark: MASQUERADE_MARK.to_string(),
+            masquerade_all: false,
             recent_available,
             node_ip: None,
             bridge_iface,
@@ -684,18 +715,11 @@ impl IptablesManager {
         }
     }
 
-    /// Initialize iptables chains and jump rules
-    pub fn initialize(&self) -> Result<()> {
-        info!("Initializing iptables chains for kube-proxy");
-
-        // Best-effort flush of any KUBERNETES_RS-* chains left over from a
-        // previous instance that was force-killed (SIGKILL / OOM) and never
-        // ran its Drop. Without this the next run would stack duplicate jump
-        // rules onto the host's PREROUTING/OUTPUT and the iptables state
-        // diverges from what kube-proxy believes it controls. Errors are
-        // ignored — on a clean first run the chains simply don't exist yet.
-        let _ = self.cleanup();
-
+    /// The privileged sysctl setup `NewProxier` performs before it builds any
+    /// rules (iptables/proxier.go:236-246 `EnsureSysctl(sysctlRouteLocalnet, 1)`),
+    /// plus bridge-nf-call-iptables. `--init-only` runs just this
+    /// (proxier.go:257-260 `if initOnly { return nil, nil }`).
+    pub fn init_sysctls(&self) {
         // Enable bridge-nf-call-iptables so that iptables rules apply to
         // bridge-forwarded traffic. Without this, pod-to-NodePort traffic
         // within the container bridge bypasses PREROUTING/OUTPUT DNAT rules.
@@ -734,6 +758,35 @@ impl IptablesManager {
                 debug!("{} not available on this kernel", sysctl);
             }
         }
+    }
+
+    /// The sysctl work `NewProxier` does before its `initOnly` return
+    /// (iptables/proxier.go:236-246): only `route_localnet=1`, and only when
+    /// localhost NodePorts are enabled (`EnsureSysctl`, pkg/proxy/util/utils.go).
+    /// A write failure is returned, as upstream returns the error, so
+    /// `--init-only` exits non-zero. No bridge sysctls and no modprobe: upstream
+    /// has neither.
+    pub fn init_only_sysctls(&self) -> Result<()> {
+        if !self.localhost_nodeports() {
+            return Ok(());
+        }
+        info!("Setting route_localnet=1 to allow node-ports on localhost");
+        ensure_sysctl("/proc/sys/net/ipv4/conf/all/route_localnet", 1)
+    }
+
+    /// Initialize iptables chains and jump rules
+    pub fn initialize(&self) -> Result<()> {
+        info!("Initializing iptables chains for kube-proxy");
+
+        // Best-effort flush of any KUBERNETES_RS-* chains left over from a
+        // previous instance that was force-killed (SIGKILL / OOM) and never
+        // ran its Drop. Without this the next run would stack duplicate jump
+        // rules onto the host's PREROUTING/OUTPUT and the iptables state
+        // diverges from what kube-proxy believes it controls. Errors are
+        // ignored — on a clean first run the chains simply don't exist yet.
+        let _ = self.cleanup();
+
+        self.init_sysctls();
 
         // Create our custom chains if they don't exist
         self.ensure_chain("nat", &self.services_chain)?;
@@ -2493,6 +2546,7 @@ impl IptablesManager {
             node_ip: self.node_ip,
             topology_labels,
             local_detector: &self.local_detector,
+            masquerade_all: self.masquerade_all,
             recent_available: self.recent_available,
         };
         let svc = crate::proxier_rules::render_service_rules(&input, svc_port_map, endpoints_map);
@@ -3202,6 +3256,26 @@ fn sibling_binary_name(path: &str, from: &str, to: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ensure_sysctl_writes_only_when_value_differs() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s");
+        let ps = p.to_str().unwrap();
+        // differs: written
+        std::fs::write(&p, "0\n").unwrap();
+        super::ensure_sysctl(ps, 1).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "1");
+        // already equal: untouched (the trailing newline survives)
+        std::fs::write(&p, "1\n").unwrap();
+        super::ensure_sysctl(ps, 1).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "1\n");
+        // unreadable counts as 0, and a failed write reports upstream's text
+        let missing = dir.path().join("no/such");
+        let err = super::ensure_sysctl(missing.to_str().unwrap(), 1).unwrap_err();
+        assert!(err.to_string().starts_with("can't set sysctl "), "{err}");
+        assert!(err.to_string().contains(" to 1: "), "{err}");
+    }
+
     /// xtables `XT_EXTENSION_MAXNAMELEN - 1`: the longest chain/target name.
     const MAX_CHAIN_NAME_LEN: usize = 28;
 

@@ -232,16 +232,16 @@ pub trait RestUpdateStrategy<T>: NamespaceScopedStrategy + Send + Sync {
     /// rest.go:385-389): the fields this strategy resets, per apiVersion, which
     /// server-side apply must not let a manager own. Empty for a strategy that
     /// does not implement the interface.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
     }
     /// `ResetFieldsFilterStrategy.GetResetFieldsFilter` (apiserver/pkg/
     /// registry/rest/rest.go:391-394): a filter per apiVersion for a strategy
     /// that resets everything but specific nested fields. Empty for a strategy
     /// that does not implement the interface. It and [`Self::get_reset_fields`]
     /// are alternatives (installer.go:697-711).
-    fn get_reset_fields_filter(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields_filter(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
     }
     /// The `typeConverter` the field manager is built with
     /// (`NewDefaultFieldManager`, installer.go:697-722) for a type whose schema
@@ -850,15 +850,15 @@ pub trait RestStorage<T: Object>: Send + Sync {
     /// `Store.GetResetFields` (registry/generic/registry/store.go:1698-1703):
     /// the strategy's reset fields, which `installer.go:697-705` hands the
     /// field manager. Empty for a storage with no `ResetFieldsStrategy`.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
     }
 
     /// `ResetFieldsFilterStrategy.GetResetFieldsFilter` of the storage
     /// (rest.go:391-394). Upstream's `Store` does not implement it, so only a
     /// storage that is not a `Store` can provide one; the default is none.
-    fn get_reset_fields_filter(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields_filter(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
     }
 
     /// What `NewDefaultFieldManager` is given as `resetFields`
@@ -868,9 +868,12 @@ pub trait RestStorage<T: Object>: Send + Sync {
     /// from the install so the apiserver does not start. A storage that does
     /// is a programming error here too, so it fails loudly rather than
     /// silently picking one.
-    fn field_manager_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::combine(self.get_reset_fields(), self.get_reset_fields_filter())
-            .unwrap_or_else(|e| panic!("{}: {}", self.qualified_resource().resource, e))
+    fn field_manager_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::combine(
+            self.get_reset_fields(),
+            self.get_reset_fields_filter(),
+        )
+        .unwrap_or_else(|e| panic!("{}: {}", self.qualified_resource().resource, e))
     }
 
     /// The strategy's field-manager schema, see

@@ -31,6 +31,8 @@ use tracing::{info, warn};
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KubeProxyConfig {
+    /// `--init-only` (options.go `InitAndExit`): do the privileged init, then exit.
+    pub init_only: bool,
     pub node_name: String,
     pub sync_interval: u64,
     /// ClusterIP CIDR — must match the apiserver's
@@ -70,11 +72,14 @@ pub struct KubeProxyConfig {
     pub pod_bridge_interface: String,
     /// `--pod-interface-name-prefix` (DetectLocal.InterfaceNamePrefix).
     pub pod_interface_name_prefix: String,
+    /// `--masquerade-all` (`Linux.MasqueradeAll`).
+    pub masquerade_all: bool,
 }
 
 impl Default for KubeProxyConfig {
     fn default() -> Self {
         Self {
+            init_only: false,
             node_name: String::new(),
             sync_interval: 1,
             cluster_cidr: iptables::DEFAULT_CLUSTER_CIDR.to_string(),
@@ -89,6 +94,7 @@ impl Default for KubeProxyConfig {
             detect_local_cluster_cidrs: Vec::new(),
             pod_bridge_interface: String::new(),
             pod_interface_name_prefix: String::new(),
+            masquerade_all: false,
         }
     }
 }
@@ -183,6 +189,16 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         config.node_name
     );
 
+    // options.go:374-381 / iptables/proxier.go:257-260: with --init-only, do
+    // the privileged system setup (sysctls) and exit before any proxier runs.
+    if config.init_only {
+        iptables::IptablesManager::new(config.cluster_cidr.clone(), config.nodeport_range.clone())
+            .with_nodeport_addresses(&config.nodeport_addresses, config.localhost_nodeports)
+            .init_only_sysctls()?;
+        info!("System initialized and --init-only specified");
+        return Ok(());
+    }
+
     // iptables invocation is blocking; offload to a worker thread so the runtime
     // is not stalled even briefly during startup.
     match tokio::task::spawn_blocking(check_iptables).await {
@@ -248,7 +264,8 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
             config.localhost_nodeports,
         )?
         .with_local_detector(local_detector_v4)
-        .with_masquerade_bit(config.masquerade_bit),
+        .with_masquerade_bit(config.masquerade_bit)
+        .with_masquerade_all(config.masquerade_all),
     ));
 
     // The proxier's syncRunner equivalent: one queue the watch loop and the

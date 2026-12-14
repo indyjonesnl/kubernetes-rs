@@ -190,8 +190,8 @@ impl RestCreateStrategy<ResourceClaim> for Strategy {
 
 impl RestUpdateStrategy<ResourceClaim> for Strategy {
     /// `GetResetFields` (pkg/registry/resource/resourceclaim/strategy.go:72): status.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
             .with("resource.k8s.io/v1alpha3", &[&["status"]])
             .with("resource.k8s.io/v1beta1", &[&["status"]])
             .with("resource.k8s.io/v1beta2", &[&["status"]])
@@ -255,8 +255,8 @@ impl NamespaceScopedStrategy for StatusStrategy {
 
 impl RestUpdateStrategy<ResourceClaim> for StatusStrategy {
     /// `GetResetFields` (pkg/registry/resource/resourceclaim/strategy.go:153): metadata, spec.
-    fn get_reset_fields(&self) -> crate::ssa::ResetFields {
-        crate::ssa::ResetFields::new()
+    fn get_reset_fields(&self) -> kubernetes_rs_common::fieldmanager::ResetFields {
+        kubernetes_rs_common::fieldmanager::ResetFields::new()
             .with("resource.k8s.io/v1alpha3", &[&["metadata"], &["spec"]])
             .with("resource.k8s.io/v1beta1", &[&["metadata"], &["spec"]])
             .with("resource.k8s.io/v1beta2", &[&["metadata"], &["spec"]])

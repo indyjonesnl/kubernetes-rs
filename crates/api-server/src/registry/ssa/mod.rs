@@ -92,7 +92,7 @@ pub struct ApplyOptions {
     pub subresource: Option<String>,
     /// The kind's `typeConverter` when the serving storage supplies one (a
     /// custom resource's structural schema); a built-in's comes from
-    /// [`crate::fieldmanager::schemas::builtin`].
+    /// [`crate::registry::fieldmanager::schemas::builtin`].
     pub schema: Option<std::sync::Arc<kubernetes_rs_common::fieldmanager::schema::Type>>,
     /// The kind's version converter when it is served at several versions
     /// (#2736).
@@ -209,7 +209,7 @@ pub fn apply_secret(
 }
 
 /// Apply through the field manager's Apply path
-/// ([`crate::fieldmanager::FieldManager::apply_value`], a port of
+/// ([`crate::registry::fieldmanager::FieldManager::apply_value`], a port of
 /// structured-merge-diff's `Updater.Apply`), for resources the leaf-schema
 /// engine above cannot describe yet (nested specs such as Deployment's).
 /// Ownership is tracked per field path in real `FieldsV1`, the same
@@ -242,8 +242,8 @@ pub fn apply_legacy<T: Serialize + DeserializeOwned>(
     let schema = opts
         .schema
         .clone()
-        .or_else(|| crate::fieldmanager::schemas::builtin(version, kind));
-    let field_manager = crate::fieldmanager::FieldManager::new(
+        .or_else(|| crate::registry::fieldmanager::schemas::builtin(version, kind));
+    let field_manager = crate::registry::fieldmanager::FieldManager::new(
         version,
         opts.subresource.as_deref(),
         opts.reset_fields.clone(),

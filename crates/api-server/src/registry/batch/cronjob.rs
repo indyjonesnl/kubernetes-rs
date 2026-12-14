@@ -19,7 +19,7 @@ use crate::registry::rest::{
     GarbageCollectionPolicy, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
-use crate::ssa::ResetFields;
+use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// Where `WarningsForJobSpec` reports for a CronJob (strategy.go:126, :158).
 const JOB_TEMPLATE_SPEC_PATH: &str = "spec.jobTemplate.spec";
@@ -27,7 +27,7 @@ const JOB_TEMPLATE_SPEC_PATH: &str = "spec.jobTemplate.spec";
 /// The v1 defaulting a decoded CronJob goes through: `SetDefaults_CronJob`
 /// (pkg/apis/batch/v1/defaults.go) and the job template's pod defaults.
 pub fn convert_to_internal(cj: &mut CronJob) {
-    crate::handlers::defaults::apply_cronjob_defaults(cj);
+    kubernetes_rs_apiserver_defaults::defaults::apply_cronjob_defaults(cj);
 }
 
 /// `cronJobStrategy` (strategy.go:42-48).

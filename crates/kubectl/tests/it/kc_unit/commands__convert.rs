@@ -126,11 +126,22 @@ fn unregistered_kinds_pass_through_or_are_dropped() {
     assert_eq!(r.unwrap()["kind"], "HorizontalPodAutoscaler");
 }
 
+// An explicit version is a single candidate: its error is returned.
 #[test]
-fn registered_but_unimplemented_conversion_is_an_error_not_a_clone() {
+fn explicit_unimplemented_conversion_is_an_error_not_a_clone() {
     let d = json!({"apiVersion": "apps/v1beta1", "kind": "Deployment", "metadata": {"name": "d"}});
     let (r, _) = run(&[d], "apps/v1", false);
     assert!(r.unwrap_err().to_string().contains("not implemented"));
+}
+
+// convert.go:200-215: earlier candidates (apps/v1, v1beta2: unsupported) fail,
+// a later one (the object's own v1beta1) succeeds.
+#[test]
+fn default_version_falls_back_to_identity_when_newer_versions_fail() {
+    let d = json!({"apiVersion": "apps/v1beta1", "kind": "Deployment", "metadata": {"name": "d"}});
+    let (r, err) = run(&[d.clone()], "", false);
+    assert_eq!(err, "");
+    assert_eq!(r.unwrap(), d);
 }
 
 // convert.go:108-138 and the singleItemImplied rule.

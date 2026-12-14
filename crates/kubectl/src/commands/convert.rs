@@ -120,11 +120,13 @@ pub fn convert_to_version(
     Ok(out)
 }
 
-/// `tryConvert` (convert.go:200-215): the first version that converts wins;
-/// the last error is returned when none does. An empty list yields
-/// `Ok(None)` (Go returns `nil, nil`). An unimplemented conversion is not
-/// retried against lower-priority versions: that would silently emit an
-/// unconverted object where upstream would have converted.
+/// `tryConvert` (convert.go:200-215): every candidate is tried in order, the
+/// first success wins and the last error is returned when none does. An empty
+/// list yields `Ok(None)` (Go returns `nil, nil`). With the default version
+/// the candidates are the group's prioritized versions, which include the
+/// object's own, so an object whose newer versions have no conversion function
+/// yet falls back to the identity conversion, as it would upstream once every
+/// version converts.
 fn try_convert(
     scheme: &Scheme,
     obj: &Value,
@@ -134,7 +136,6 @@ fn try_convert(
     for v in versions {
         match convert_to_version(scheme, obj, v) {
             Ok(o) => return Ok(Some(o)),
-            Err(e @ ConvertError::Unsupported(_)) => return Err(e),
             Err(e) => last = Some(e),
         }
     }

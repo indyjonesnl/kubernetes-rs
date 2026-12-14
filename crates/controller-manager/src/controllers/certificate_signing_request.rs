@@ -240,8 +240,17 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
                 }
             };
 
-            let mut resync = tokio::time::interval(std::time::Duration::from_secs(30));
-            resync.tick().await;
+            // Informer resync, not a 30s sweep. Upstream's CSR controller is event
+            // driven (certificate_controller.go:82-95 handlers enqueue on events;
+            // :155 `AddRateLimited` on error); only the shared informer resyncs,
+            // every `MinResyncPeriod` (12h) times a random 1-2 factor
+            // (`cmd/kube-controller-manager/app/controllermanager.go:176-181`). A
+            // 30s `queue.add` sweep would make a failing key immediately available
+            // and defeat its rate-limited backoff. A watch gap re-enters the outer
+            // loop, whose `enqueue_all` replays every CSR as a relist does. Same
+            // change as replicaset / daemonset / endpointslice.
+            let mut resync = tokio::time::interval(Self::resync_interval());
+            resync.tick().await; // consume first immediate tick
 
             let mut watch_broken = false;
             while !watch_broken {
@@ -269,6 +278,11 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             }
         }
     }
+    /// Informer resync period (`controllermanager.go:176-181`).
+    pub fn resync_interval() -> std::time::Duration {
+        kubernetes_rs_controller_core::resync_period()
+    }
+
     async fn worker(&self, queue: WorkQueue) {
         while let Some(key) = queue.get().await {
             let name = key

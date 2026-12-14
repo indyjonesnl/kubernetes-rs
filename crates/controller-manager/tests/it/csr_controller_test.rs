@@ -617,3 +617,16 @@ mod sar_approval {
         assert!(csr.status.is_none_or(|s| s.conditions.is_none()));
     }
 }
+
+/// controllermanager.go:176-181: the CSR informer resyncs every 12h x [1,2),
+/// not every 30s; a short sweep would defeat the rate-limited backoff of a
+/// failing CSR (certificate_controller.go:155 `AddRateLimited`).
+#[test]
+fn csr_resync_interval_is_informer_resync_period_not_30s() {
+    type C = CertificateSigningRequestController<MemoryStorage>;
+    for _ in 0..20 {
+        let d = C::resync_interval();
+        assert!(d >= std::time::Duration::from_secs(12 * 3600), "{d:?}");
+        assert!(d < std::time::Duration::from_secs(24 * 3600), "{d:?}");
+    }
+}

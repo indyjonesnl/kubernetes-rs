@@ -26,6 +26,7 @@ pub mod csr_signer_verify;
 pub mod daemonset;
 pub mod daemonset_util;
 pub mod deployment;
+pub mod deployment_util;
 pub mod device_taint_eviction;
 pub mod device_taint_eviction_metrics;
 pub mod dynamic_provisioner;

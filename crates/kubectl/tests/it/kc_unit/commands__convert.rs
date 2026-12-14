@@ -139,7 +139,7 @@ fn explicit_unimplemented_conversion_is_an_error_not_a_clone() {
 #[test]
 fn default_version_falls_back_to_identity_when_newer_versions_fail() {
     let d = json!({"apiVersion": "apps/v1beta1", "kind": "Deployment", "metadata": {"name": "d"}});
-    let (r, err) = run(&[d.clone()], "", false);
+    let (r, err) = run(std::slice::from_ref(&d), "", false);
     assert_eq!(err, "");
     assert_eq!(r.unwrap(), d);
 }

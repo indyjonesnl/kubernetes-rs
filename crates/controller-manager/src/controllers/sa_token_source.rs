@@ -145,7 +145,7 @@ impl<A: ServiceAccountTokenApi> SaTokenSource<A> {
         Ok(SaToken {
             access_token: tr.token,
             expiry: now + lifetime - leeway,
-            valid_until: now + lifetime,
+            valid_until: now + tr.lifetime,
         })
     }
 }

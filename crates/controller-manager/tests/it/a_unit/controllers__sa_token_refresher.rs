@@ -77,3 +77,36 @@ fn stale_but_valid_token_is_still_served() {
     });
     assert_eq!(shared.token().unwrap().access_token, "a");
 }
+
+#[tokio::test]
+async fn short_lived_token_errors_after_its_real_expiry() {
+    struct Short;
+    #[async_trait]
+    impl ServiceAccountTokenApi for Short {
+        async fn get_or_create_service_account(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn create_token(
+            &self,
+            _: &str,
+            _: &str,
+            _: i64,
+        ) -> Result<TokenRequestResult, String> {
+            Ok(TokenRequestResult {
+                token: "short".into(),
+                lifetime: Duration::from_millis(300),
+                echoed_expiration: Some(1),
+            })
+        }
+    }
+    let t = SaTokenSource::new(Short, "kube-system", "x")
+        .token()
+        .await
+        .unwrap();
+    let shared = SharedSaToken::new(t);
+    // Refresh is pinned to the 10 minute minimum, but the token is only
+    // valid for 300ms (std Instants, so real time).
+    assert!(shared.token().is_ok());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(shared.token().unwrap_err().contains("expired"));
+}

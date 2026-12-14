@@ -210,41 +210,34 @@ impl CsrSigningConfig {
     /// (certificates.go:54-63, 74-79):
     ///
     /// - both `--cluster-signing-cert-file` and `--cluster-signing-key-file`
-    ///   set: load them; a load failure is returned and aborts startup
-    ///   (certificates.go:75-78);
-    /// - exactly one set: skip the signer ("Skipping CSR signer controller
-    ///   because no csr cert/key was specified", certificates.go:57-60); it
-    ///   never falls back to another CA;
-    /// - neither set: the kubernetes-rs-only `KUBERNETES_RS_CA_*` environment
-    ///   (upstream has no equivalent).
+    ///   set: load them; a load failure aborts startup (certificates.go:75-78);
+    /// - otherwise the signer is skipped ("Skipping CSR signer controller
+    ///   because no csr cert/key was specified", certificates.go:57-60). Upstream
+    ///   has no environment fallback, so none is read here.
     ///
-    /// `--cluster-signing-duration` applies to whichever CA is chosen.
+    /// An empty flag value counts as unset (certificates.go:54-55).
+    /// `--cluster-signing-duration` applies to the loaded CA.
     pub fn signing_authority(
         &self,
     ) -> anyhow::Result<
         Option<std::sync::Arc<crate::controllers::cert_authority::CertificateAuthority>>,
     > {
-        use crate::controllers::cert_authority::{load_cluster_ca_from_env, CertificateAuthority};
-        let ca = match (
-            self.cluster_cert_file.as_deref(),
-            self.cluster_key_file.as_deref(),
-        ) {
-            (Some(cert), Some(key)) => {
-                Some(CertificateAuthority::from_files(cert, key).map_err(|e| {
-                    anyhow::anyhow!("failed to init certificate signing controller: {e:#}")
-                })?)
-            }
-            (Some(_), None) | (None, Some(_)) => {
-                tracing::info!(
-                    "Skipping CSR signer controller because no csr cert/key was specified"
-                );
-                None
-            }
-            (None, None) => {
-                load_cluster_ca_from_env().and_then(|ca| std::sync::Arc::try_unwrap(ca).ok())
-            }
+        use crate::controllers::cert_authority::CertificateAuthority;
+        let set = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
+        let (Some(cert), Some(key)) = (set(&self.cluster_cert_file), set(&self.cluster_key_file))
+        else {
+            tracing::info!("Skipping CSR signer controller because no csr cert/key was specified");
+            return Ok(None);
         };
-        Ok(ca.map(|ca| std::sync::Arc::new(ca.with_cert_ttl(self.duration))))
+        // The four signers share the files; the first failing one names itself
+        // (certificates.go:74-91), kubelet-serving is built first.
+        let ca = CertificateAuthority::from_files(&cert, &key).map_err(|e| {
+            anyhow::anyhow!(
+                "failed to init {} certificate controller: {e:#}",
+                crate::controllers::csr_signer_verify::KUBELET_SERVING_SIGNER_NAME
+            )
+        })?;
+        Ok(Some(std::sync::Arc::new(ca.with_cert_ttl(self.duration))))
     }
 
     /// Build the CSR controller with the signing and approving roles, the

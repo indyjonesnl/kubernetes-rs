@@ -10,6 +10,7 @@ pub mod cluster_info;
 pub mod complete;
 pub mod completion;
 pub mod config;
+pub mod convert;
 pub mod cp;
 pub mod create;
 pub mod create_common;

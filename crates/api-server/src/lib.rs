@@ -2,41 +2,35 @@
 // (`kubernetes_rs_api_server::...`), which `self` aliases here.
 extern crate self as kubernetes_rs_api_server;
 
-pub mod abac;
 pub mod admission;
-pub mod audit;
 pub mod audit_format;
-pub mod audit_metrics;
 pub mod audit_truncate;
 pub mod audit_webhook;
 pub mod authentication_config;
-pub mod authorization_config;
-pub mod authorization_config_metrics;
 pub mod authorization_filter;
-pub mod authorization_match_conditions;
-pub mod authorization_metrics;
-pub mod authorization_reload;
-pub mod authorization_webhook;
-pub mod authorization_webhook_metrics;
-pub mod authorizer;
 pub mod encryption_config;
 pub mod encryption_config_metrics;
 pub mod encryption_reload;
 pub mod lifecycle;
-pub mod list_options;
-pub mod list_revision;
 pub mod negotiated_error;
-pub mod node_graph_populator;
-pub mod node_restriction;
-pub mod request_scope;
 pub mod request_timeout;
 pub mod trace_provider;
 pub mod tracing_config;
 pub use kubernetes_rs_admission_webhook as admission_webhook;
+pub use kubernetes_rs_apiserver_core::{
+    abac, apiserver_identity, apiserver_request_metrics, audit, audit_metrics,
+    authorization_config, authorization_config_metrics, authorization_match_conditions,
+    authorization_metrics, authorization_reload, authorization_webhook,
+    authorization_webhook_metrics, authorizer, cache_metrics, cache_watcher, deprecation,
+    dynamic_certificates, egress_http, egress_selector, flow_control, flow_control_conc_alloc,
+    flow_control_debug, flow_control_integrator, flow_control_metrics, flow_control_queueset,
+    list_options, list_revision, node_graph_populator, node_restriction, patch, post_start_hooks,
+    prometheus_client, request_scope, response, served_rest_mapper, shared_informer_factory,
+    watch_cache,
+};
 pub mod aggregated_discovery;
 pub mod aggregator;
 pub mod aggregator_mux;
-pub mod apiserver_identity;
 pub mod apiservice_registration;
 pub mod autoregister;
 pub mod bootstrap;
@@ -46,20 +40,9 @@ pub mod kube_openapi;
 pub mod legacy_token_tracking;
 pub use kubernetes_rs_admission_webhook::cel_evaluators as cel;
 pub use kubernetes_rs_middleware::cbor;
-pub mod apiserver_request_metrics;
-pub mod deprecation;
-pub mod dynamic_certificates;
-pub mod egress_http;
-pub mod egress_selector;
 pub mod endpoints;
-pub mod flow_control;
-pub mod flow_control_conc_alloc;
-pub mod flow_control_debug;
 pub mod flow_control_filter;
-pub mod flow_control_integrator;
-pub mod flow_control_metrics;
 pub mod flow_control_object_count;
-pub mod flow_control_queueset;
 pub mod flow_control_stats_poller;
 pub mod flow_control_watch_tracker;
 pub mod flow_control_work_estimator;
@@ -74,30 +57,21 @@ pub mod openapi;
 pub mod openapi_aggregator;
 pub mod openapiconv;
 pub mod openapiv3_aggregator;
-pub mod patch;
 pub mod peer_cert_acceptor;
-pub mod post_start_hooks;
-pub mod prometheus_client;
 pub use kubernetes_rs_apiserver_registry as registry;
 pub use registry::{conversion, fieldmanager, ssa};
 pub mod request_header_authentication;
 pub use kubernetes_rs_admission_webhook::service_resolver;
-pub mod served_rest_mapper;
-pub mod shared_informer_factory;
 pub mod storage_readiness_hook;
 pub mod upgrade_aware;
 pub mod webhook_transport;
 pub use kubernetes_rs_protobuf as protobuf;
-pub mod cache_metrics;
-pub mod cache_watcher;
 pub mod debug_socket;
-pub mod response;
 pub mod router;
 pub mod server_debug;
 pub mod startup;
 pub mod state;
 pub mod streaming;
-pub mod watch_cache;
 pub mod watcher_bookmark;
 pub mod zpages;
 

@@ -2,6 +2,7 @@
 //! in-cluster auth, typed watch, reflector/informer.
 
 pub mod api_status;
+pub mod cert_rotation;
 pub mod config;
 pub mod delta_fifo;
 pub mod dynamic;

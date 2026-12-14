@@ -12,7 +12,7 @@ use kubernetes_rs_common::{Error, List, Result, Status};
 
 use super::admission::{Admission, DeleteValidation, OperationOptions};
 use super::rest::{dry_run_param, is_dry_run, respond, respond_object, RequestScope};
-use crate::handlers::list_options::validate_list_options;
+use crate::list_options::validate_list_options;
 use crate::registry::generic::Deleted;
 use crate::registry::rest::{zero_delete_options, Object, RequestContext};
 use crate::state::ApiServerState;

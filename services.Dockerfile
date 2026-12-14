@@ -187,6 +187,8 @@ COPY crates/scheduler/Cargo.toml          crates/scheduler/Cargo.toml
 COPY crates/storage/Cargo.toml            crates/storage/Cargo.toml
 COPY crates/streamproxy/Cargo.toml        crates/streamproxy/Cargo.toml
 COPY crates/cel-checker/Cargo.toml        crates/cel-checker/Cargo.toml
+COPY crates/apiserver-defaults/Cargo.toml crates/apiserver-defaults/Cargo.toml
+COPY crates/apiserver-registry/Cargo.toml crates/apiserver-registry/Cargo.toml
 COPY crates/csi/Cargo.toml        crates/csi/Cargo.toml
 COPY crates/test_support/Cargo.toml       crates/test_support/Cargo.toml
 
@@ -216,7 +218,7 @@ COPY crates/kubelet/proto        crates/kubelet/proto
 #                 kube-proxy, scheduler
 # `echo "fn main(){}"` in every main.rs; empty lib.rs is fine.
 RUN set -eux; \
-    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker csi test_support; do \
+    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubernetes-rs; do \
@@ -270,6 +272,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-client \
         -p kubernetes-rs-common \
         -p kubernetes-rs-cel-checker \
+        -p kubernetes-rs-apiserver-defaults \
+        -p kubernetes-rs-apiserver-registry \
         -p kubernetes-rs-cri \
         -p kubernetes-rs-middleware \
         -p kubernetes-rs-protobuf \
@@ -304,6 +308,8 @@ COPY crates/protobuf/src             crates/protobuf/src
 COPY crates/client/src               crates/client/src
 COPY crates/common/src               crates/common/src
 COPY crates/cel-checker/src               crates/cel-checker/src
+COPY crates/apiserver-defaults/src        crates/apiserver-defaults/src
+COPY crates/apiserver-registry/src        crates/apiserver-registry/src
 COPY crates/common/tests             crates/common/tests
 COPY crates/controller-core/src      crates/controller-core/src
 COPY crates/controller-manager/src   crates/controller-manager/src

@@ -2616,6 +2616,8 @@ dependencies = [
  "ipnet",
  "jsonwebtoken",
  "kubernetes-rs-admission-webhook",
+ "kubernetes-rs-apiserver-defaults",
+ "kubernetes-rs-apiserver-registry",
  "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-controller-core",
@@ -2665,6 +2667,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "kubernetes-rs-apiserver-defaults"
+version = "0.1.0"
+dependencies = [
+ "cel",
+ "kubernetes-rs-common",
+ "kubernetes-rs-middleware",
+ "serde",
+ "serde_ignored",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-registry"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64",
+ "cel",
+ "chrono",
+ "futures",
+ "ipnet",
+ "kubernetes-rs-admission-webhook",
+ "kubernetes-rs-apiserver-defaults",
+ "kubernetes-rs-common",
+ "kubernetes-rs-discovery",
+ "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "kubernetes-rs-cel-checker"
 version = "0.1.0"
 dependencies = [
@@ -2682,13 +2724,20 @@ dependencies = [
  "axum",
  "base64",
  "chrono",
+ "der",
  "futures",
+ "kubernetes-rs-common",
+ "kubernetes-rs-protobuf",
  "kubernetes-rs-test-support",
+ "pem",
+ "pkcs1",
+ "pkcs8",
  "rand 0.9.4",
  "rcgen",
  "reqwest",
  "rustls",
  "rustls-pemfile",
+ "sec1",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -3120,6 +3169,7 @@ dependencies = [
  "serde_yaml",
  "serial_test",
  "tokio",
+ "tower 0.4.13",
  "tracing",
  "tracing-subscriber",
  "uuid",

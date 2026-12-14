@@ -375,7 +375,7 @@ impl Admission<'_> {
         self.plugin("NodeRestriction", op, ADMIT, async {
             if let Some(pod) = pod.as_ref() {
                 if create && namespace.is_some() {
-                    crate::handlers::node_restriction::admit_pod_create(
+                    crate::node_restriction::admit_pod_create(
                         &**storage,
                         &kubernetes_rs_middleware::AuthContext {
                             user: self.user.clone(),
@@ -389,7 +389,7 @@ impl Admission<'_> {
             {
                 let pcr: kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest =
                     recast_obj(&*obj)?;
-                crate::handlers::node_restriction::admit_pod_certificate_request(
+                crate::node_restriction::admit_pod_certificate_request(
                     &**storage,
                     &kubernetes_rs_middleware::AuthContext {
                         user: self.user.clone(),
@@ -593,9 +593,7 @@ impl Admission<'_> {
                 .and_then(|s| s.node_name.clone())
                 .filter(|n| !n.is_empty());
             if let Some(node_name) = node_name {
-                let labels =
-                    crate::handlers::pod::topology_labels_for_node_name(&**storage, &node_name)
-                        .await?;
+                let labels = topology_labels_for_node_name(&**storage, &node_name).await?;
                 if !labels.is_empty() {
                     pod.metadata
                         .labels
@@ -764,7 +762,7 @@ impl Admission<'_> {
                 if let (Some(pod), Some(old), Some(_)) =
                     (pod.as_ref(), old.as_ref(), self.namespace)
                 {
-                    crate::handlers::pod_subresources::check_node_declared_features_for_resize(
+                    crate::node_restriction::check_node_declared_features_for_resize(
                         self.state.storage.as_ref(),
                         old,
                         pod,
@@ -1541,7 +1539,7 @@ impl Admission<'_> {
         self.plugin("NodeRestriction", &op, ADMIT, async {
             if self.is_core("pods") {
                 let pod: Pod = recast_obj(old)?;
-                crate::handlers::node_restriction::admit_pod_delete(
+                crate::node_restriction::admit_pod_delete(
                     &kubernetes_rs_middleware::AuthContext {
                         user: self.user.clone(),
                     },
@@ -1884,4 +1882,32 @@ fn forward_webhook_side_effects(fx: kubernetes_rs_admission_webhook::side_effect
     if !fx.request_level_annotations.is_empty() {
         crate::audit::add_audit_annotations_at_request_level(&fx.request_level_annotations);
     }
+}
+
+/// `Plugin.topologyLabelsForNodeName`
+/// (plugin/pkg/admission/podtopologylabels/admission.go:150-169): the node's
+/// labels the plugin is configured to copy. A node that is not there is
+/// ignored, "to avoid risking breaking compatibility/behaviour".
+pub(crate) async fn topology_labels_for_node_name<S: Storage + ?Sized>(
+    storage: &S,
+    node_name: &str,
+) -> Result<std::collections::HashMap<String, String>> {
+    // The plugin's default `Config.Labels` (admission.go:41-43).
+    const TOPOLOGY_LABELS: [&str; 2] = [
+        "topology.kubernetes.io/zone",
+        "topology.kubernetes.io/region",
+    ];
+    let node_key = kubernetes_rs_storage::build_key("nodes", None::<&str>, node_name);
+    let node: kubernetes_rs_common::resources::Node = match storage.get(&node_key).await {
+        Ok(node) => node,
+        Err(kubernetes_rs_common::Error::NotFound(_)) => {
+            return Ok(std::collections::HashMap::new())
+        }
+        Err(e) => return Err(e),
+    };
+    let node_labels = node.metadata.labels.unwrap_or_default();
+    Ok(TOPOLOGY_LABELS
+        .into_iter()
+        .filter_map(|k| node_labels.get(k).map(|v| (k.to_string(), v.clone())))
+        .collect())
 }

@@ -293,12 +293,12 @@ impl<T: Object> Patcher<'_, T> {
         // `appliedStrictErrs`: the patch document's own errors, which precede
         // the patched object's (patch.go:338-363 `append(appliedStrictErrs,
         // strictError.Errors()...)`).
-        use crate::handlers::validation::FieldValidationMode;
+        use kubernetes_rs_apiserver_defaults::validation::FieldValidationMode;
         let directive = FieldValidationMode::from_query(self.params);
         let applied = if matches!(directive, FieldValidationMode::Ignore) {
             Vec::new()
         } else {
-            crate::handlers::validation::patch_document_strict_errors(
+            kubernetes_rs_apiserver_defaults::validation::patch_document_strict_errors(
                 matches!(patch_type, PatchType::JsonPatch),
                 self.body,
             )
@@ -308,7 +308,7 @@ impl<T: Object> Patcher<'_, T> {
             &versioned_patched,
         ) {
             (Some(strict_decode), Some(versioned)) => strict_decode(self.params, versioned),
-            _ => crate::handlers::validation::validate_strict_fields(
+            _ => kubernetes_rs_apiserver_defaults::validation::validate_strict_fields(
                 self.params,
                 patched_js.as_bytes(),
                 &obj,
@@ -548,7 +548,7 @@ pub fn decode_patch_document(
     patch_type: &PatchType,
     body: &[u8],
 ) -> Result<serde_json::Value> {
-    use crate::handlers::validation::FieldValidationMode;
+    use kubernetes_rs_apiserver_defaults::validation::FieldValidationMode;
     let strict = !matches!(
         FieldValidationMode::from_query(params),
         FieldValidationMode::Ignore

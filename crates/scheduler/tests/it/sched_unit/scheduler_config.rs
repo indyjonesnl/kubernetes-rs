@@ -219,6 +219,26 @@ profiles:
         assert_eq!(got, want);
     }
 
+    // `frameworkruntime.WithParallelism(parallelism)`: the configured value
+    // reaches every profile's framework; absent means DefaultParallelism (16).
+    #[test]
+    fn profiles_from_config_applies_parallelism_to_every_framework() {
+        let m = profiles_from_config("", false).unwrap();
+        assert_eq!(
+            m.get("default-scheduler")
+                .unwrap()
+                .framework
+                .parallelizer()
+                .parallelism(),
+            16
+        );
+        let doc = "parallelism: 3\nprofiles:\n- schedulerName: a\n- schedulerName: b\n";
+        let m = profiles_from_config(doc, false).unwrap();
+        for n in ["a", "b"] {
+            assert_eq!(m.get(n).unwrap().framework.parallelizer().parallelism(), 3);
+        }
+    }
+
     // #3346: every profile becomes a runtime profile (profile.NewMap), each
     // with its own VolumeBinding args; an empty config yields the default one.
     #[test]

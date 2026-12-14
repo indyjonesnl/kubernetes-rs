@@ -58,7 +58,7 @@ pub struct ApiServerLifecycle {
     /// `Config.ShutdownWatchTerminationGracePeriod` in ns, as Go's Duration (default 0).
     watch_termination_grace_period_ns: AtomicU64,
     /// Whether any `MuxAndDiscoveryCompleteSignals` are registered (see
-    /// [`track_mux_and_discovery`]).
+    /// [`ApiServerLifecycle::track_mux_and_discovery`]).
     mux_and_discovery_tracked: AtomicBool,
     /// `muxAndDiscoveryCompleteSignals` (genericapiserver.go:360-373).
     pub mux_signals: MuxAndDiscoveryCompleteSignals,
@@ -104,8 +104,16 @@ fn long_running_fn() -> LongRunningCheck {
     })
 }
 
+impl Default for ApiServerLifecycle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ApiServerLifecycle {
-    fn new() -> Self {
+    /// A fresh lifecycle (what [`lifecycle`] creates once for the process);
+    /// tests build their own, as upstream's tests construct fresh signals.
+    pub fn new() -> Self {
         Self {
             signals: LifecycleSignals::new(),
             non_long_running_requests: Arc::new(SafeWaitGroup::new()),
@@ -115,6 +123,11 @@ impl ApiServerLifecycle {
             mux_and_discovery_tracked: AtomicBool::new(false),
             mux_signals: MuxAndDiscoveryCompleteSignals::new(),
         }
+    }
+
+    /// Start protecting early requests (see [`watch_mux_and_discovery_complete_on`]).
+    pub fn track_mux_and_discovery(&self) {
+        self.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
     }
 
     /// `Config.ShutdownSendRetryAfter`.
@@ -198,7 +211,7 @@ pub async fn mux_and_discovery_complete_middleware(req: Request, next: Next) -> 
     mux_and_discovery_complete_with(lifecycle(), req, next).await
 }
 
-pub(crate) async fn mux_and_discovery_complete_with(
+pub async fn mux_and_discovery_complete_with(
     l: &ApiServerLifecycle,
     mut req: Request,
     next: Next,
@@ -838,49 +851,6 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(resp.headers()["content-type"], "application/json");
-    }
-
-    /// Through the real `build_router` (the process-wide lifecycle): before
-    /// `MuxAndDiscoveryComplete` an unknown path under any route set (public
-    /// health paths, protected API paths, the root) is a negotiated 503
-    /// while served paths are unaffected; after it, unknown paths are 404.
-    #[tokio::test]
-    async fn real_router_unknown_paths_are_503_until_complete() {
-        use kubernetes_rs_common::auth::TokenManager;
-        use kubernetes_rs_common::authz::AlwaysAllowAuthorizer;
-        use kubernetes_rs_common::observability::MetricsRegistry;
-        use kubernetes_rs_storage::StorageBackend;
-        let state = crate::state::ApiServerState::new(
-            Arc::new(StorageBackend::new_memory()),
-            Arc::new(TokenManager::new(b"test-secret")),
-            Arc::new(AlwaysAllowAuthorizer),
-            Arc::new(MetricsRegistry::new()),
-            true,
-        );
-        // A fresh lifecycle: the process-wide singleton is one-shot and shared.
-        let l = leaked(false, Duration::ZERO);
-        let router = crate::router::build_router_with_lifecycle(Arc::new(state), l);
-        l.mux_and_discovery_tracked.store(true, Ordering::SeqCst);
-        for path in [
-            "/some-unknown-path",
-            "/healthz/unknown-check",
-            "/apis/unknown.example.com/v1/things",
-            "/api/v1/unknownthings",
-        ] {
-            let resp = router.clone().oneshot(req(path)).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
-            assert_eq!(resp.headers()["retry-after"], "5", "{path}");
-        }
-        for path in ["/healthz", "/version", "/api/v1/namespaces"] {
-            let resp = router.clone().oneshot(req(path)).await.unwrap();
-            assert_ne!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
-            assert_ne!(resp.status(), StatusCode::NOT_FOUND, "{path}");
-        }
-        l.signals.mux_and_discovery_complete.signal();
-        for path in ["/some-unknown-path", "/apis/unknown.example.com/v1/things"] {
-            let resp = router.clone().oneshot(req(path)).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
-        }
     }
 
     /// The embedded entry point (`run()` in lib.rs) starts the completion

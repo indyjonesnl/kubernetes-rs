@@ -953,7 +953,7 @@ pub fn record_pod_security_audit(outcome: &PodSecurityOutcome) {
         .map(|(k, v)| (format!("pod-security.kubernetes.io/{k}"), v.clone()))
         .collect();
     if !kvs.is_empty() {
-        crate::audit::add_audit_annotations(&kvs);
+        kubernetes_rs_apiserver_core::audit::add_audit_annotations(&kvs);
     }
 }
 

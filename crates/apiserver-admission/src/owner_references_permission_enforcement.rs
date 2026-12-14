@@ -16,7 +16,7 @@
 //!
 //! `SetAuthorizer` / `SetRESTMapper` map to the constructor arguments: the
 //! server's authorizer and the discovery-backed
-//! [`ServedRestMapper`](crate::served_rest_mapper::ServedRestMapper).
+//! [`ServedRestMapper`](kubernetes_rs_apiserver_core::served_rest_mapper::ServedRestMapper).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,7 +27,7 @@ use kubernetes_rs_common::authz::{Authorizer, Opinion, RequestAttributes};
 use kubernetes_rs_common::types::{ObjectMeta, OwnerReference};
 use kubernetes_rs_discovery::restmapper::{Gk, MapperError, RestMapping, Scope};
 
-use crate::served_rest_mapper::ServedRestMapper;
+use kubernetes_rs_apiserver_core::served_rest_mapper::ServedRestMapper;
 
 /// The `meta.RESTMapper` surface the plugin uses: `RESTMappings`.
 #[async_trait]

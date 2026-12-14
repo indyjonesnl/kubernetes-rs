@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use kubernetes_rs_common::resources::dra::DeviceClass;
 use kubernetes_rs_common::resources::{Node, Pod, ResourceClaim, ResourceSlice};
 use kubernetes_rs_scheduler::fwk::{
-    Code, CycleState, FilterPlugin, Handle, NoHandle, NodeInfo, PreFilterPlugin, ReservePlugin,
+    Code, CycleState, FilterPlugin, Handle, NoHandle, NodeInfo, PreFilterPlugin,
 };
 use kubernetes_rs_scheduler::in_tree::DynamicResources;
 use serde_json::{json, Value};
@@ -14,6 +14,9 @@ struct Dra {
     claims: Vec<ResourceClaim>,
     slices: Vec<ResourceSlice>,
     classes: Vec<DeviceClass>,
+    pending: std::sync::Mutex<std::collections::HashMap<String, ResourceClaim>>,
+    /// Every claim written through the handle, in order.
+    written: std::sync::Mutex<Vec<ResourceClaim>>,
 }
 
 #[async_trait]
@@ -27,6 +30,35 @@ impl Handle for Dra {
     }
     async fn resource_slices(&self) -> Result<Vec<ResourceSlice>, String> {
         Ok(self.slices.clone())
+    }
+    fn claim_has_pending_allocation(&self, uid: &str) -> bool {
+        self.pending.lock().unwrap().contains_key(uid)
+    }
+    fn signal_claim_pending_allocation(&self, uid: &str, claim: &ResourceClaim) {
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(uid.into(), claim.clone());
+    }
+    fn remove_claim_pending_allocation(&self, uid: &str) -> bool {
+        self.pending.lock().unwrap().remove(uid).is_some()
+    }
+    fn claims_pending_allocation(&self) -> Vec<ResourceClaim> {
+        self.pending.lock().unwrap().values().cloned().collect()
+    }
+    async fn update_resource_claim(
+        &self,
+        claim: &ResourceClaim,
+    ) -> Result<ResourceClaim, kubernetes_rs_scheduler::fwk::ClaimWriteError> {
+        self.written.lock().unwrap().push(claim.clone());
+        Ok(claim.clone())
+    }
+    async fn update_resource_claim_status(
+        &self,
+        claim: &ResourceClaim,
+    ) -> Result<ResourceClaim, kubernetes_rs_scheduler::fwk::ClaimWriteError> {
+        self.written.lock().unwrap().push(claim.clone());
+        Ok(claim.clone())
     }
     async fn resource_claims(&self) -> Result<Vec<ResourceClaim>, String> {
         Ok(self.claims.clone())
@@ -50,7 +82,7 @@ fn gpu_class() -> DeviceClass {
 
 fn requesting_claim(name: &str) -> ResourceClaim {
     serde_json::from_value(json!({
-        "metadata": {"name": name, "namespace": "default"},
+        "metadata": {"name": name, "namespace": "default", "uid": format!("u-{name}")},
         "spec": {"devices": {"requests": [{"name": "r", "exactly": {"deviceClassName": "gpu"}}]}}
     }))
     .unwrap()
@@ -130,6 +162,7 @@ async fn unallocated_claim_is_allocated_by_the_allocator_on_a_node_with_the_devi
         claims: vec![requesting_claim("c")],
         slices: vec![slice("n")],
         classes: vec![gpu_class()],
+        ..Default::default()
     };
     let (code, _) = filter(&h, &pod(Some("c")), &node("n", "a")).await;
     assert_eq!(code, Code::Success);
@@ -137,37 +170,6 @@ async fn unallocated_claim_is_allocated_by_the_allocator_on_a_node_with_the_devi
     let (code, reasons) = filter(&h, &pod(Some("c")), &node("other", "a")).await;
     assert_eq!(code, Code::Unschedulable);
     assert_eq!(reasons, vec!["cannot allocate all claims"]);
-}
-
-#[tokio::test]
-async fn reserve_refuses_a_node_whose_claims_were_allocated_by_filter() {
-    // Filter found an allocation for node "n"; persisting it (Reserve/PreBind)
-    // is not ported yet, so Reserve must not let the pod bind with
-    // unallocated claims.
-    let h = Dra {
-        claims: vec![requesting_claim("c")],
-        slices: vec![slice("n")],
-        classes: vec![gpu_class()],
-    };
-    let p = pod(Some("c"));
-    let mut state = CycleState::new();
-    let (_, s) = DynamicResources
-        .pre_filter(&mut state, &p, &[], &[], &h)
-        .await;
-    assert!(s.is_success(), "{s:?}");
-    let pods: Vec<Pod> = vec![];
-    let n = node("n", "a");
-    let s = DynamicResources
-        .filter(&state, &p, &NodeInfo::new(&n, &pods))
-        .await;
-    assert_eq!(s.code(), Code::Success);
-    let s = DynamicResources.reserve(&state, &p, "n", &h).await;
-    assert_eq!(s.code(), Code::Error);
-    // A node Filter never allocated on is not refused.
-    assert!(DynamicResources
-        .reserve(&state, &p, "other", &h)
-        .await
-        .is_success());
 }
 
 #[tokio::test]
@@ -182,6 +184,7 @@ async fn a_device_already_allocated_to_another_claim_is_not_reused() {
         claims: vec![requesting_claim("c"), taken],
         slices: vec![slice("n")],
         classes: vec![gpu_class()],
+        ..Default::default()
     };
     let (code, reasons) = filter(&h, &pod(Some("c")), &node("n", "a")).await;
     assert_eq!(code, Code::Unschedulable);
@@ -228,4 +231,90 @@ async fn allocated_claim_needs_the_node_selector_and_device() {
         filter(&h, &p, &node("n2", "a")).await.0,
         Code::UnschedulableAndUnresolvable
     );
+}
+
+#[tokio::test]
+async fn reserve_signals_the_allocation_in_flight_and_unreserve_clears_it() {
+    use kubernetes_rs_scheduler::fwk::ReservePlugin;
+    let h = Dra {
+        claims: vec![requesting_claim("c")],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
+        ..Default::default()
+    };
+    let p = pod(Some("c"));
+    let mut state = CycleState::new();
+    let (_, s) = DynamicResources
+        .pre_filter(&mut state, &p, &[], &[], &h)
+        .await;
+    assert!(s.is_success());
+    let pods: Vec<Pod> = vec![];
+    let n = node("n", "a");
+    assert!(DynamicResources
+        .filter(&state, &p, &NodeInfo::new(&n, &pods))
+        .await
+        .is_success());
+    // Reserve on a node Filter did not pass: no allocation recorded.
+    let s = DynamicResources.reserve(&state, &p, "other", &h).await;
+    assert_eq!(s.code(), Code::Error);
+    assert!(DynamicResources
+        .reserve(&state, &p, "n", &h)
+        .await
+        .is_success());
+    assert!(h.claim_has_pending_allocation("u-c"));
+    // The devices are now in flight: another pod's PreFilter must wait.
+    let (_, s) = DynamicResources
+        .pre_filter(&mut CycleState::new(), &p, &[], &[], &h)
+        .await;
+    assert_eq!(s.code(), Code::Unschedulable);
+    assert_eq!(
+        s.reasons(),
+        vec!["resource claim default/c is in the process of being allocated"]
+    );
+    DynamicResources.unreserve(&state, &p, "n", &h).await;
+    assert!(!h.claim_has_pending_allocation("u-c"));
+}
+
+#[tokio::test]
+async fn pre_bind_writes_the_allocation_finalizer_and_reservation() {
+    use kubernetes_rs_scheduler::fwk::{PreBindPlugin, ReservePlugin};
+    let h = Dra {
+        claims: vec![requesting_claim("c")],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
+        ..Default::default()
+    };
+    let mut p = pod(Some("c"));
+    p.metadata.uid = "pod-uid".into();
+    let mut state = CycleState::new();
+    let (_, s) = DynamicResources
+        .pre_filter(&mut state, &p, &[], &[], &h)
+        .await;
+    assert!(s.is_success());
+    let pods: Vec<Pod> = vec![];
+    let n = node("n", "a");
+    assert!(DynamicResources
+        .filter(&state, &p, &NodeInfo::new(&n, &pods))
+        .await
+        .is_success());
+    assert!(DynamicResources
+        .reserve(&state, &p, "n", &h)
+        .await
+        .is_success());
+    assert!(h.claim_has_pending_allocation("u-c"));
+    let s = DynamicResources.pre_bind(&state, &p, "n", &h).await;
+    assert!(s.is_success(), "{s:?}");
+    // Finalizer first (normal update), then allocation + reservedFor (status).
+    let written = h.written.lock().unwrap();
+    assert_eq!(written.len(), 2);
+    assert_eq!(
+        written[0].metadata.finalizers.as_deref(),
+        Some(&["resource.kubernetes.io/delete-protection".to_string()][..])
+    );
+    let st = written[1].status.as_ref().unwrap();
+    let alloc = st.allocation.as_ref().unwrap();
+    assert_eq!(alloc.devices.results[0].device, "dev0");
+    assert_eq!(st.reserved_for[0].uid, "pod-uid");
+    // No longer in flight.
+    assert!(!h.claim_has_pending_allocation("u-c"));
 }

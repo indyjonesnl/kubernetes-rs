@@ -557,6 +557,25 @@ pub trait Handle: Send + Sync {
         Err("no cluster access".to_string())
     }
 
+    /// `ClaimHasPendingAllocation(uid)`: the scheduler picked an allocation
+    /// for the claim in Reserve and has not written it yet.
+    fn claim_has_pending_allocation(&self, _claim_uid: &str) -> bool {
+        false
+    }
+
+    /// `SignalClaimPendingAllocation(uid, claim)`.
+    fn signal_claim_pending_allocation(&self, _claim_uid: &str, _claim: &ResourceClaim) {}
+
+    /// `RemoveClaimPendingAllocation(uid)`: whether it was pending.
+    fn remove_claim_pending_allocation(&self, _claim_uid: &str) -> bool {
+        false
+    }
+
+    /// The claims with a pending allocation (`inFlightAllocations`).
+    fn claims_pending_allocation(&self) -> Vec<ResourceClaim> {
+        Vec::new()
+    }
+
     /// `draManager.ResourceSlices().List()`.
     async fn resource_slices(&self) -> Result<Vec<ResourceSlice>, String> {
         Err("no cluster access".to_string())
@@ -570,6 +589,15 @@ pub trait Handle: Send + Sync {
     ) -> Result<Vec<kubernetes_rs_common::resources::devicetaintrule::DeviceTaintRule>, String>
     {
         Err("no cluster access".to_string())
+    }
+
+    /// `ClientSet().ResourceV1().ResourceClaims(ns).Update(claim)` (adds the
+    /// finalizer in `bindClaim`): the updated claim.
+    async fn update_resource_claim(
+        &self,
+        _claim: &ResourceClaim,
+    ) -> Result<ResourceClaim, ClaimWriteError> {
+        Err(ClaimWriteError::Other("no cluster access".to_string()))
     }
 
     /// `ClientSet().ResourceV1().ResourceClaims(ns).UpdateStatus(claim)`

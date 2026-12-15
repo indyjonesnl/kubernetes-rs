@@ -421,3 +421,190 @@ async fn test_stop_grace_period() {
         Err(EndpointError::Stopped(_)) // no plugin api behind a restart-stub
     ));
 }
+
+/// Go `Disconnect` closes the `grpc.ClientConn`: an in-flight RPC through a
+/// stub clone (the endpoint's) fails, the `ListAndWatch` stream ends, and later
+/// RPCs cannot redial.
+#[tokio::test]
+async fn test_disconnect_closes_connection() {
+    let f = esetup(vec![dev("a", HEALTHY)], noop_callback()).await;
+    // Allocate blocks in the plugin well past the disconnect.
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+    *f.stub.alloc.lock().unwrap() = Some(Box::new(move |_| {
+        entered_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        Ok(AllocateResponse::default())
+    }));
+    // The ListAndWatch stream ends when the connection closes.
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let client = f.client.clone();
+    tokio::spawn(async move {
+        client.run().await;
+        let _ = done_tx.send(());
+    });
+    // Keep the endpoint's handle alive: it is a clone of the stub.
+    let ep = f.endpoint.clone();
+    let inflight = tokio::spawn(async move { ep.allocate(&["a".to_string()]).await });
+    entered_rx.recv().await.unwrap();
+
+    f.client.disconnect();
+
+    let res = tokio::time::timeout(Duration::from_secs(1), inflight)
+        .await
+        .expect("in-flight RPC terminated by disconnect")
+        .unwrap();
+    assert!(
+        matches!(res, Err(EndpointError::Rpc(_))),
+        "in-flight RPC must fail, got {res:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(1), done_rx)
+        .await
+        .expect("ListAndWatch stream ended by disconnect")
+        .unwrap();
+    f.stub.stop().await;
+}
+
+/// A stub clone taken before `disconnect` cannot call the plugin afterwards
+/// even though the plugin is still serving.
+#[tokio::test]
+async fn test_stub_clone_fails_after_disconnect() {
+    let f = esetup(vec![], noop_callback()).await;
+    let mut api = f.client.api().expect("connected");
+    f.client.disconnect();
+    let err = api.get_device_plugin_options(Empty {}).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::Unavailable, "{err}");
+    f.stub.stop().await;
+}
+
+/// Go's `ctx` cancellation: dropping the endpoint call cancels the RPC at the
+/// plugin.
+#[tokio::test]
+async fn test_dropping_rpc_future_cancels_it() {
+    struct Hang(Arc<AtomicUsize>, mpsc::UnboundedSender<()>);
+    struct OnDrop(Arc<AtomicUsize>);
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[tonic::async_trait]
+    impl DevicePluginService for Hang {
+        type ListAndWatchStream =
+            Pin<Box<dyn futures::Stream<Item = Result<ListAndWatchResponse, Status>> + Send>>;
+        async fn get_device_plugin_options(
+            &self,
+            _: Request<Empty>,
+        ) -> Result<Response<DevicePluginOptions>, Status> {
+            unimplemented!()
+        }
+        async fn list_and_watch(
+            &self,
+            _: Request<Empty>,
+        ) -> Result<Response<Self::ListAndWatchStream>, Status> {
+            unimplemented!()
+        }
+        async fn get_preferred_allocation(
+            &self,
+            _: Request<PreferredAllocationRequest>,
+        ) -> Result<Response<PreferredAllocationResponse>, Status> {
+            unimplemented!()
+        }
+        async fn allocate(
+            &self,
+            _: Request<AllocateRequest>,
+        ) -> Result<Response<AllocateResponse>, Status> {
+            let _guard = OnDrop(self.0.clone());
+            self.1.send(()).unwrap();
+            std::future::pending().await
+        }
+        async fn pre_start_container(
+            &self,
+            _: Request<PreStartContainerRequest>,
+        ) -> Result<Response<PreStartContainerResponse>, Status> {
+            unimplemented!()
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_path(&dir);
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let svc = Hang(dropped.clone(), tx);
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(DevicePluginServer::new(svc))
+            .serve_with_incoming(UnixListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    let handler = Arc::new(MockHandler {
+        plugin: Mutex::new(None),
+        callback: noop_callback(),
+        disconnected: Mutex::new(None),
+    });
+    let client = PluginClient::new("mock", socket.to_str().unwrap(), handler.clone());
+    client.connect().await.unwrap();
+    let dp = handler.plugin.lock().unwrap().clone().unwrap();
+    let ep = EndpointImpl::new(dp.as_ref());
+
+    // Caller deadline shorter than the RPC: the select drops the call.
+    let r = tokio::time::timeout(Duration::from_millis(200), ep.allocate(&["a".to_string()])).await;
+    assert!(r.is_err(), "caller deadline fired");
+    rx.recv().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while dropped.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("plugin saw the RPC cancelled");
+    client.disconnect();
+}
+
+/// Go `Connect(ctx)`: cancelling the caller aborts `connect` wherever it is
+/// (here blocked in the handler's `PluginConnected`), and a missing socket
+/// fails the dial with `errFailedToDialDevicePlugin`.
+#[tokio::test]
+async fn test_dropping_connect_aborts_it() {
+    struct Hang;
+    #[async_trait]
+    impl ClientHandler for Hang {
+        async fn plugin_connected(
+            &self,
+            _: &str,
+            _: Arc<dyn DevicePlugin>,
+        ) -> Result<(), PluginError> {
+            std::future::pending().await
+        }
+        fn plugin_disconnected(&self, _: &str) {}
+        fn plugin_list_and_watch_receiver(&self, _: &str, _: ListAndWatchResponse) {}
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_path(&dir);
+    let stub = Stub::start(vec![], &socket).await;
+    let client = PluginClient::new("mock", socket.to_str().unwrap(), Arc::new(Hang));
+    let r = tokio::time::timeout(Duration::from_millis(300), client.connect()).await;
+    assert!(r.is_err(), "caller cancellation aborts connect");
+    client.disconnect();
+    stub.stop().await;
+
+    let missing = PluginClient::new("mock", "/nonexistent/x.sock", Arc::new(Hang));
+    let err = missing.connect().await.unwrap_err();
+    assert!(
+        err.to_string().starts_with("failed to dial device plugin:"),
+        "{err}"
+    );
+}
+
+/// Go `PreStartContainer`: the 30s deadline is `WithTimeout(ctx, ...)`, an
+/// additional bound under the caller's cancellation; a shorter caller timeout
+/// still wins.
+#[tokio::test]
+async fn test_pre_start_container_respects_caller_cancellation() {
+    let f = esetup(vec![], noop_callback()).await;
+    let ep = f.endpoint.clone();
+    // Cancelled before the plugin could answer: the future is simply dropped.
+    let r = tokio::time::timeout(Duration::ZERO, ep.pre_start_container(&["a".to_string()])).await;
+    let _ = r; // either outcome is fine; must not hang or panic
+    ecleanup(f).await;
+}

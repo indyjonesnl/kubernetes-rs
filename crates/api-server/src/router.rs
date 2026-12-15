@@ -63,6 +63,23 @@ async fn negotiate_discovery(
         Ok((_, info, _)) if info.media_type == "application/vnd.kubernetes.protobuf" => {
             crate::endpoints::handlers::rest::encode_protobuf(resp).await
         }
+        // `WriteObjectNegotiated` (responsewriters/writers.go:333-344): when
+        // negotiation fails and the original status was not an error, the
+        // `NewNotAcceptableError` Status (negotiation/errors.go:37-48,
+        // `ErrorToAPIStatus` adds kind/apiVersion) is written with
+        // `WriteRawJSON` at 406. An error response keeps its own status.
+        Err(message) if resp.status().as_u16() < 400 => {
+            let mut status = kubernetes_rs_common::types::Status::failure(
+                message,
+                "NotAcceptable",
+                StatusCode::NOT_ACCEPTABLE.as_u16(),
+            );
+            status.metadata = Some(Default::default());
+            kubernetes_rs_middleware::negotiated_error::write_raw_json(
+                StatusCode::NOT_ACCEPTABLE,
+                &status,
+            )
+        }
         _ => resp,
     }
 }

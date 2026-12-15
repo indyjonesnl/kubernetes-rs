@@ -81,7 +81,7 @@ pub mod volumeattributesclass;
 pub mod volumesnapshot;
 pub mod volumesnapshotclass;
 pub mod volumesnapshotcontent;
-pub mod watch;
+pub use kubernetes_rs_apiserver_handlers_core::watch;
 pub mod watch_resources;
 
 pub use crate::list_revision::{

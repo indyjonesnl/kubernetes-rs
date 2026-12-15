@@ -716,7 +716,7 @@ pub async fn execute_enhanced_with(
     let watch_query_string = join_query(&query_params);
 
     // Build the REST mapper once per invocation (one discovery round-trip).
-    let mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
 
     // `get all` expands to a curated set of common kinds (mirrors the legacy
     // behavior). Each is resolved via the mapper; kinds the server doesn't
@@ -737,7 +737,7 @@ pub async fn execute_enhanced_with(
         Err(anyhow::Error),
         Watch(String, String),
     }
-    let mut fetched: Vec<(&crate::discovery::ResourceMapping, Fetched)> = Vec::new();
+    let mut fetched: Vec<(crate::discovery::ResourceMapping, Fetched)> = Vec::new();
     // A failing kind stops the fetch loop, but the kinds fetched before it are
     // still printed first (as when printing and fetching were interleaved).
     let mut stop: Option<Stop> = None;
@@ -753,7 +753,11 @@ pub async fn execute_enhanced_with(
 
         // Resolve the resource type via the discovery mapper. Under `get all`
         // an unservable kind is skipped instead of failing the whole command.
-        let mapping = match mapper.resolve(resolved_type) {
+        let mapping = match mapper
+            .resolve_or_refresh(client, resolved_type)
+            .await
+            .cloned()
+        {
             Some(m) => m,
             None if is_all => continue,
             None => {
@@ -775,7 +779,7 @@ pub async fn execute_enhanced_with(
                 format!("{}.{}", mapping.kind, mapping.group)
             };
             stop = Some(Stop::Watch(
-                crate::ops::list_path(mapping, namespace, all_namespaces),
+                crate::ops::list_path(&mapping, namespace, all_namespaces),
                 kind,
             ));
             break;
@@ -783,7 +787,7 @@ pub async fn execute_enhanced_with(
 
         match fetch_kind(
             client,
-            mapping,
+            &mapping,
             effective_name,
             namespace,
             all_namespaces,
@@ -838,7 +842,7 @@ pub async fn execute_enhanced_with(
             idx > 0
         };
         let printed = render_kind(
-            mapping,
+            &mapping,
             f,
             all_namespaces,
             output,

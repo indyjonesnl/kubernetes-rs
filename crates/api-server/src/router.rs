@@ -80,8 +80,46 @@ async fn negotiate_discovery(
                 &status,
             )
         }
+        Ok((_, info, _)) if info.media_type == "application/yaml" => encode_yaml(resp).await,
         _ => resp,
     }
+}
+
+/// The yaml serializer of the legacy codec factory (codec_factory.go
+/// `newSerializersForScheme`), selected by `NegotiateOutputMediaType` for
+/// `application/yaml`: the same object, encoded as YAML. Only successful JSON
+/// responses are re-encoded (an error Status stays JSON, as in
+/// [`crate::endpoints::handlers::rest::encode_protobuf`]).
+async fn encode_yaml(resp: Response) -> Response {
+    let json_ok = resp.status().is_success()
+        && resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("application/json"));
+    if !json_ok {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(json) = axum::body::to_bytes(body, usize::MAX).await else {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to read the response",
+        )
+            .into_response();
+    };
+    let yaml = serde_json::from_slice::<serde_json::Value>(&json)
+        .ok()
+        .and_then(|v| serde_yaml::to_string(&v).ok());
+    let Some(yaml) = yaml else {
+        return Response::from_parts(parts, axum::body::Body::from(json));
+    };
+    parts.headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/yaml"),
+    );
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(yaml))
 }
 
 /// Serve the `/apis` discovery document, then (for the aggregated
@@ -3632,6 +3670,24 @@ mod discovery_negotiation_tests {
             .await
             .unwrap();
         assert_eq!(&body[..4], b"k8s\0");
+    }
+
+    #[tokio::test]
+    async fn api_versions_negotiates_yaml() {
+        let resp = get("application/yaml").await;
+        assert_eq!(resp.headers()["content-type"], "application/yaml");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("kind: APIVersions"), "{text}");
+        // json outranks yaml by order at equal q; q decides otherwise.
+        let resp = get("application/json, application/yaml").await;
+        assert_eq!(resp.headers()["content-type"], "application/json");
+        let resp = get("application/json;q=0.5, application/yaml").await;
+        assert_eq!(resp.headers()["content-type"], "application/yaml");
+        let resp = get("*/*").await;
+        assert_eq!(resp.headers()["content-type"], "application/json");
     }
 
     #[tokio::test]

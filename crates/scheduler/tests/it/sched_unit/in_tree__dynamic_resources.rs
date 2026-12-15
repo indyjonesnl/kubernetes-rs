@@ -1,6 +1,7 @@
 //! DynamicResources PreFilter/Filter through the plugin object
 //! (`dynamicresources.go:402-`, `:631-`).
 use async_trait::async_trait;
+use kubernetes_rs_common::resources::dra::DeviceClass;
 use kubernetes_rs_common::resources::{Node, Pod, ResourceClaim, ResourceSlice};
 use kubernetes_rs_scheduler::fwk::{
     Code, CycleState, FilterPlugin, Handle, NoHandle, NodeInfo, PreFilterPlugin,
@@ -12,6 +13,10 @@ use serde_json::{json, Value};
 struct Dra {
     claims: Vec<ResourceClaim>,
     slices: Vec<ResourceSlice>,
+    classes: Vec<DeviceClass>,
+    pending: std::sync::Mutex<std::collections::HashMap<String, ResourceClaim>>,
+    /// Every claim written through the handle, in order.
+    written: std::sync::Mutex<Vec<ResourceClaim>>,
 }
 
 #[async_trait]
@@ -26,6 +31,61 @@ impl Handle for Dra {
     async fn resource_slices(&self) -> Result<Vec<ResourceSlice>, String> {
         Ok(self.slices.clone())
     }
+    fn claim_has_pending_allocation(&self, uid: &str) -> bool {
+        self.pending.lock().unwrap().contains_key(uid)
+    }
+    fn signal_claim_pending_allocation(&self, uid: &str, claim: &ResourceClaim) {
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(uid.into(), claim.clone());
+    }
+    fn remove_claim_pending_allocation(&self, uid: &str) -> bool {
+        self.pending.lock().unwrap().remove(uid).is_some()
+    }
+    fn claims_pending_allocation(&self) -> Vec<ResourceClaim> {
+        self.pending.lock().unwrap().values().cloned().collect()
+    }
+    async fn update_resource_claim(
+        &self,
+        claim: &ResourceClaim,
+    ) -> Result<ResourceClaim, kubernetes_rs_scheduler::fwk::ClaimWriteError> {
+        self.written.lock().unwrap().push(claim.clone());
+        Ok(claim.clone())
+    }
+    async fn update_resource_claim_status(
+        &self,
+        claim: &ResourceClaim,
+    ) -> Result<ResourceClaim, kubernetes_rs_scheduler::fwk::ClaimWriteError> {
+        self.written.lock().unwrap().push(claim.clone());
+        Ok(claim.clone())
+    }
+    async fn resource_claims(&self) -> Result<Vec<ResourceClaim>, String> {
+        Ok(self.claims.clone())
+    }
+    async fn device_class(&self, name: &str) -> Result<Option<DeviceClass>, String> {
+        Ok(self
+            .classes
+            .iter()
+            .find(|c| c.metadata.name == name)
+            .cloned())
+    }
+}
+
+fn gpu_class() -> DeviceClass {
+    serde_json::from_value(json!({
+        "metadata": {"name": "gpu"},
+        "spec": {"selectors": [{"cel": {"expression": "device.driver == 'd'"}}]}
+    }))
+    .unwrap()
+}
+
+fn requesting_claim(name: &str) -> ResourceClaim {
+    serde_json::from_value(json!({
+        "metadata": {"name": name, "namespace": "default", "uid": format!("u-{name}")},
+        "spec": {"devices": {"requests": [{"name": "r", "exactly": {"deviceClassName": "gpu"}}]}}
+    }))
+    .unwrap()
 }
 
 fn pod(claim: Option<&str>) -> Pod {
@@ -63,12 +123,12 @@ fn slice(node: &str) -> ResourceSlice {
 
 async fn filter(handle: &Dra, p: &Pod, n: &Node) -> (Code, Vec<String>) {
     let mut state = CycleState::new();
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(&mut state, p, &[], &[], handle)
         .await;
     assert!(s.is_success(), "{s:?}");
     let pods: Vec<Pod> = vec![];
-    let s = DynamicResources
+    let s = DynamicResources::default()
         .filter(&state, p, &NodeInfo::new(n, &pods))
         .await;
     (s.code(), s.reasons())
@@ -76,7 +136,7 @@ async fn filter(handle: &Dra, p: &Pod, n: &Node) -> (Code, Vec<String>) {
 
 #[tokio::test]
 async fn pod_without_claims_is_skipped() {
-    let (r, s) = DynamicResources
+    let (r, s) = DynamicResources::default()
         .pre_filter(&mut CycleState::new(), &pod(None), &[], &[], &NoHandle)
         .await;
     assert!(r.is_none() && s.is_skip());
@@ -84,7 +144,7 @@ async fn pod_without_claims_is_skipped() {
 
 #[tokio::test]
 async fn missing_claim_is_unresolvable() {
-    let (_, s) = DynamicResources
+    let (_, s) = DynamicResources::default()
         .pre_filter(
             &mut CycleState::new(),
             &pod(Some("c")),
@@ -97,14 +157,54 @@ async fn missing_claim_is_unresolvable() {
 }
 
 #[tokio::test]
-async fn unallocated_claim_rejects_every_node() {
+async fn unallocated_claim_is_allocated_by_the_allocator_on_a_node_with_the_device() {
     let h = Dra {
-        claims: vec![claim("c", json!({}))],
+        claims: vec![requesting_claim("c")],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
+        ..Default::default()
+    };
+    let (code, _) = filter(&h, &pod(Some("c")), &node("n", "a")).await;
+    assert_eq!(code, Code::Success);
+    // The slice is local to node "n": another node cannot satisfy the claim.
+    let (code, reasons) = filter(&h, &pod(Some("c")), &node("other", "a")).await;
+    assert_eq!(code, Code::Unschedulable);
+    assert_eq!(reasons, vec!["cannot allocate all claims"]);
+}
+
+#[tokio::test]
+async fn a_device_already_allocated_to_another_claim_is_not_reused() {
+    let taken = claim(
+        "taken",
+        json!({"allocation": {"devices": {"results": [
+            {"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}
+        ]}}}),
+    );
+    let h = Dra {
+        claims: vec![requesting_claim("c"), taken],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
         ..Default::default()
     };
     let (code, reasons) = filter(&h, &pod(Some("c")), &node("n", "a")).await;
     assert_eq!(code, Code::Unschedulable);
     assert_eq!(reasons, vec!["cannot allocate all claims"]);
+}
+
+#[tokio::test]
+async fn missing_device_class_is_unschedulable_in_prefilter() {
+    let h = Dra {
+        claims: vec![requesting_claim("c")],
+        ..Default::default()
+    };
+    let (_, s) = DynamicResources::default()
+        .pre_filter(&mut CycleState::new(), &pod(Some("c")), &[], &[], &h)
+        .await;
+    assert_eq!(s.code(), Code::Unschedulable);
+    assert_eq!(
+        s.reasons(),
+        vec!["request r: device class gpu does not exist"]
+    );
 }
 
 #[tokio::test]
@@ -117,6 +217,7 @@ async fn allocated_claim_needs_the_node_selector_and_device() {
     let h = Dra {
         claims: vec![claim("c", status)],
         slices: vec![slice("n1")],
+        ..Default::default()
     };
     let p = pod(Some("c"));
     assert_eq!(filter(&h, &p, &node("n1", "a")).await.0, Code::Success);
@@ -129,5 +230,119 @@ async fn allocated_claim_needs_the_node_selector_and_device() {
     assert_eq!(
         filter(&h, &p, &node("n2", "a")).await.0,
         Code::UnschedulableAndUnresolvable
+    );
+}
+
+#[tokio::test]
+async fn reserve_signals_the_allocation_in_flight_and_unreserve_clears_it() {
+    use kubernetes_rs_scheduler::fwk::ReservePlugin;
+    let h = Dra {
+        claims: vec![requesting_claim("c")],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
+        ..Default::default()
+    };
+    let p = pod(Some("c"));
+    let mut state = CycleState::new();
+    let (_, s) = DynamicResources::default()
+        .pre_filter(&mut state, &p, &[], &[], &h)
+        .await;
+    assert!(s.is_success());
+    let pods: Vec<Pod> = vec![];
+    let n = node("n", "a");
+    assert!(DynamicResources::default()
+        .filter(&state, &p, &NodeInfo::new(&n, &pods))
+        .await
+        .is_success());
+    // Reserve on a node Filter did not pass: no allocation recorded.
+    let s = DynamicResources::default()
+        .reserve(&state, &p, "other", &h)
+        .await;
+    assert_eq!(s.code(), Code::Error);
+    assert!(DynamicResources::default()
+        .reserve(&state, &p, "n", &h)
+        .await
+        .is_success());
+    assert!(h.claim_has_pending_allocation("u-c"));
+    // The devices are now in flight: another pod's PreFilter must wait.
+    let (_, s) = DynamicResources::default()
+        .pre_filter(&mut CycleState::new(), &p, &[], &[], &h)
+        .await;
+    assert_eq!(s.code(), Code::Unschedulable);
+    assert_eq!(
+        s.reasons(),
+        vec!["resource claim default/c is in the process of being allocated"]
+    );
+    DynamicResources::default()
+        .unreserve(&state, &p, "n", &h)
+        .await;
+    assert!(!h.claim_has_pending_allocation("u-c"));
+}
+
+#[tokio::test]
+async fn pre_bind_writes_the_allocation_finalizer_and_reservation() {
+    use kubernetes_rs_scheduler::fwk::{PreBindPlugin, ReservePlugin};
+    let h = Dra {
+        claims: vec![requesting_claim("c")],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
+        ..Default::default()
+    };
+    let mut p = pod(Some("c"));
+    p.metadata.uid = "pod-uid".into();
+    let mut state = CycleState::new();
+    let (_, s) = DynamicResources::default()
+        .pre_filter(&mut state, &p, &[], &[], &h)
+        .await;
+    assert!(s.is_success());
+    let pods: Vec<Pod> = vec![];
+    let n = node("n", "a");
+    assert!(DynamicResources::default()
+        .filter(&state, &p, &NodeInfo::new(&n, &pods))
+        .await
+        .is_success());
+    assert!(DynamicResources::default()
+        .reserve(&state, &p, "n", &h)
+        .await
+        .is_success());
+    assert!(h.claim_has_pending_allocation("u-c"));
+    let s = DynamicResources::default()
+        .pre_bind(&state, &p, "n", &h)
+        .await;
+    assert!(s.is_success(), "{s:?}");
+    // Finalizer first (normal update), then allocation + reservedFor (status).
+    let written = h.written.lock().unwrap();
+    assert_eq!(written.len(), 2);
+    assert_eq!(
+        written[0].metadata.finalizers.as_deref(),
+        Some(&["resource.kubernetes.io/delete-protection".to_string()][..])
+    );
+    let st = written[1].status.as_ref().unwrap();
+    let alloc = st.allocation.as_ref().unwrap();
+    assert_eq!(alloc.devices.results[0].device, "dev0");
+    assert_eq!(st.reserved_for[0].uid, "pod-uid");
+    // No longer in flight.
+    assert!(!h.claim_has_pending_allocation("u-c"));
+}
+
+#[test]
+fn profile_args_set_the_filter_timeout() {
+    use kubernetes_rs_scheduler::scheduler_config::DynamicResourcesArgs;
+    let a = DynamicResourcesArgs {
+        filter_timeout: Some(3_000_000_000),
+        ..Default::default()
+    };
+    let p = DynamicResources::new(Some(&a));
+    assert_eq!(p.filter_timeout, Some(std::time::Duration::from_secs(3)));
+    // Zero disables the timeout (dynamicresources.go:693 `filterTimeout > 0`).
+    let z = DynamicResourcesArgs {
+        filter_timeout: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(DynamicResources::new(Some(&z)).filter_timeout, None);
+    // No pluginConfig: scheme default (10s, gate on by default).
+    assert_eq!(
+        DynamicResources::default().filter_timeout,
+        Some(std::time::Duration::from_secs(10))
     );
 }

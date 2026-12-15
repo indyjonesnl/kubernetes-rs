@@ -229,21 +229,51 @@ impl TransformerHandle {
 
     /// `TransformToStorage` for `key`'s resource, authenticated by the key.
     pub fn to_storage(&self, key: &str, data: &[u8]) -> Result<Vec<u8>, String> {
-        let (Some(set), Some((group, resource))) = (self.get(), group_resource_of_key(key)) else {
+        self.to_storage_for(key, key, data)
+    }
+
+    /// `TransformToStorage` where the resource is chosen by `resource_key`
+    /// (a `/registry/<resource>/...` key) and the authenticated data is the
+    /// physical `aad_key`. Upstream keeps the two apart: the `etcd3` store
+    /// holds its `groupResource` and transformer independently of the key
+    /// (`store.go` `New`), and `authenticatedDataString(preparedKey)` is the
+    /// full key including `--etcd-prefix`. Deriving the resource from the
+    /// physical key would skip encryption under a custom prefix.
+    pub fn to_storage_for(
+        &self,
+        resource_key: &str,
+        aad_key: &str,
+        data: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let (Some(set), Some((group, resource))) =
+            (self.get(), group_resource_of_key(resource_key))
+        else {
             return Ok(data.to_vec());
         };
         set.transformer_for_resource(&group, &resource)
-            .transform_to_storage(data, &DefaultContext::new(key.as_bytes()))
+            .transform_to_storage(data, &DefaultContext::new(aad_key.as_bytes()))
             .map_err(|e| e.to_string())
     }
 
     /// `TransformFromStorage` for `key`'s resource; the flag is `stale`.
     pub fn from_storage(&self, key: &str, data: &[u8]) -> Result<(Vec<u8>, bool), String> {
-        let (Some(set), Some((group, resource))) = (self.get(), group_resource_of_key(key)) else {
+        self.from_storage_for(key, key, data)
+    }
+
+    /// [`Self::to_storage_for`]'s read side.
+    pub fn from_storage_for(
+        &self,
+        resource_key: &str,
+        aad_key: &str,
+        data: &[u8],
+    ) -> Result<(Vec<u8>, bool), String> {
+        let (Some(set), Some((group, resource))) =
+            (self.get(), group_resource_of_key(resource_key))
+        else {
             return Ok((data.to_vec(), false));
         };
         set.transformer_for_resource(&group, &resource)
-            .transform_from_storage(data, &DefaultContext::new(key.as_bytes()))
+            .transform_from_storage(data, &DefaultContext::new(aad_key.as_bytes()))
             .map_err(|e| e.to_string())
     }
 }
@@ -264,7 +294,7 @@ mod backend {
         handle: TransformerHandle,
     }
 
-    impl<B> TransformingBackend<B> {
+    impl<B: Backend> TransformingBackend<B> {
         pub fn new(inner: B, handle: TransformerHandle) -> Self {
             Self { inner, handle }
         }
@@ -278,6 +308,38 @@ mod backend {
                 .map_err(|e| BackendError::Internal(format!("failed to decode {}: {e}", kv.key)))?;
             kv.value = out;
             Ok(())
+        }
+
+        /// The decoded value stored at `key` together with whether it is `stale`
+        /// per `TransformFromStorage` (written by a non-primary provider/key),
+        /// both from ONE read of the same revision, as upstream `getState`
+        /// returns `objState{data, stale}`. Upstream `GuaranteedUpdate`
+        /// (`etcd3/store.go`) rewrites a stale object even when the update is
+        /// otherwise a no-op, which is how `kubectl get secrets -A -o json |
+        /// kubectl replace -f -` re-encrypts after a key rotation. A failed read
+        /// or transform is an error, never "not stale"; `None` = no such key.
+        /// The third element is the `mod_revision` the value was read at.
+        pub async fn get_with_stale(&self, key: &str) -> Result<Option<(Vec<u8>, bool, i64)>> {
+            // Same bounded SQLite busy-retry as every other rhino read.
+            let read = crate::busy::retry_busy(crate::busy::RetryPolicy::default(), || {
+                self.inner.get(key, "", 0, 0, false)
+            })
+            .await?;
+            // `getState` (etcd3/store.go:1003-1046) transforms and decodes every
+            // non-nil kv, an empty value included, and aborts on failure. Rhino's
+            // `get` never returns deleted rows (`include_deleted = false`), so an
+            // empty value here is a live, undecodable object, not a tombstone; only
+            // an absent key (`None`) means "no such key".
+            match read {
+                (_, Some(kv)) => {
+                    let (out, stale) =
+                        self.handle.from_storage(&kv.key, &kv.value).map_err(|e| {
+                            BackendError::Internal(format!("failed to decode {}: {e}", kv.key))
+                        })?;
+                    Ok(Some((out, stale, kv.mod_revision)))
+                }
+                (_, None) => Ok(None),
+            }
         }
 
         fn decode_opt(handle: &TransformerHandle, kv: &mut Option<KeyValue>) -> Result<()> {

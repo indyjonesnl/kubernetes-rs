@@ -35,7 +35,7 @@ pub fn meta_namespace_index_func<T>(
 }
 
 struct Inner<T> {
-    items: HashMap<String, T>,
+    items: HashMap<String, Arc<T>>,
     indexers: HashMap<String, IndexFunc<T>>,
     indices: HashMap<String, HashMap<String, BTreeSet<String>>>,
 }
@@ -89,7 +89,7 @@ pub struct IndexedStore<T> {
     inner: RwLock<Inner<T>>,
 }
 
-impl<T: Clone> IndexedStore<T> {
+impl<T> IndexedStore<T> {
     // A Go mutex is released by `defer` when updateSingleIndex panics; match
     // that by ignoring poison rather than wedging the store.
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, Inner<T>> {
@@ -111,22 +111,28 @@ impl<T: Clone> IndexedStore<T> {
         }
     }
 
-    /// `Add`/`Update`: insert or replace `key`, keeping every index in step.
-    pub fn insert(&self, key: &str, obj: T) {
+    /// As [`Self::insert`], sharing the object: the store keeps `Arc<T>`
+    /// (client-go stores pointers), so readers via [`Self::get_arc`] never
+    /// clone the object.
+    pub fn insert_arc(&self, key: &str, obj: Arc<T>) -> Option<Arc<T>> {
         let mut g = self.write();
         let old = g.items.insert(key.to_string(), obj.clone());
-        g.update_indices(old.as_ref(), Some(&obj), key);
+        g.update_indices(old.as_deref(), Some(&*obj), key);
+        old
     }
 
-    /// `Delete`.
-    pub fn remove(&self, key: &str) -> Option<T> {
-        let mut g = self.write();
-        let old = g.items.remove(key)?;
-        g.update_indices(Some(&old), None, key);
-        Some(old)
+    /// `List` without cloning the objects.
+    pub fn items_arc(&self) -> Vec<Arc<T>> {
+        self.read().items.values().cloned().collect()
     }
 
-    pub fn get(&self, key: &str) -> Option<T> {
+    /// `ListKeys`: every key currently held.
+    pub fn keys(&self) -> Vec<String> {
+        self.read().items.keys().cloned().collect()
+    }
+
+    /// `GetByKey` without cloning the object.
+    pub fn get_arc(&self, key: &str) -> Option<Arc<T>> {
         self.read().items.get(key).cloned()
     }
 
@@ -138,19 +144,26 @@ impl<T: Clone> IndexedStore<T> {
         self.len() == 0
     }
 
-    /// `Replace`: swap the whole contents and rebuild every index.
-    pub fn replace(&self, items: HashMap<String, T>) {
+    /// `Replace` (thread_safe_store.go:329): swap in the given objects
+    /// directly (`c.items = items`), preserving their allocations, and
+    /// rebuild every index under the same write lock.
+    pub fn replace_arc(&self, items: HashMap<String, Arc<T>>) {
         let mut g = self.write();
         g.items = items;
         g.indices.clear();
-        let entries: Vec<(String, T)> = g
+        let entries: Vec<(String, Arc<T>)> = g
             .items
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (key, obj) in entries {
-            g.update_indices(None, Some(&obj), &key);
+            g.update_indices(None, Some(&*obj), &key);
         }
+    }
+
+    /// `Replace` from owned values; see [`Self::replace_arc`].
+    pub fn replace(&self, items: HashMap<String, T>) {
+        self.replace_arc(items.into_iter().map(|(k, v)| (k, Arc::new(v))).collect());
     }
 
     /// `AddIndexers`: a name clash is an error (`indexer conflict`); existing
@@ -165,14 +178,14 @@ impl<T: Clone> IndexedStore<T> {
         }
         let names: Vec<String> = new.keys().cloned().collect();
         g.indexers.extend(new);
-        let entries: Vec<(String, T)> = g
+        let entries: Vec<(String, Arc<T>)> = g
             .items
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (key, obj) in entries {
             for name in &names {
-                g.update_single_index(name, None, Some(&obj), &key);
+                g.update_single_index(name, None, Some(&*obj), &key);
             }
         }
         Ok(())
@@ -189,9 +202,15 @@ impl<T: Clone> IndexedStore<T> {
             .unwrap_or_default())
     }
 
-    /// `Index` (thread_safe_store.go:343, `getKeysFromIndex` :88): the objects
-    /// sharing any index value with `obj`, de-duplicated.
-    pub fn index(&self, index_name: &str, obj: &T) -> Result<Vec<T>, String> {
+    /// `GetIndexers` (:396).
+    /// `GetIndexers` (:396).
+    pub fn get_indexers(&self) -> HashMap<String, IndexFunc<T>> {
+        self.read().indexers.clone()
+    }
+
+    /// `Index` (thread_safe_store.go:343, `getKeysFromIndex` :88): the stored
+    /// objects sharing any index value with `obj`, de-duplicated.
+    pub fn index_arc(&self, index_name: &str, obj: &T) -> Result<Vec<Arc<T>>, String> {
         let g = self.read();
         let func = g
             .indexers
@@ -212,13 +231,16 @@ impl<T: Clone> IndexedStore<T> {
             .collect())
     }
 
-    /// `GetIndexers` (:396).
-    pub fn get_indexers(&self) -> HashMap<String, IndexFunc<T>> {
-        self.read().indexers.clone()
+    /// `Delete`, returning the stored pointer.
+    pub fn remove_arc(&self, key: &str) -> Option<Arc<T>> {
+        let mut g = self.write();
+        let old = g.items.remove(key)?;
+        g.update_indices(Some(&*old), None, key);
+        Some(old)
     }
 
-    /// `ByIndex`: the objects whose values in `index_name` include `value`.
-    pub fn by_index(&self, index_name: &str, value: &str) -> Result<Vec<T>, String> {
+    /// `ByIndex` without cloning the objects.
+    pub fn by_index_arc(&self, index_name: &str, value: &str) -> Result<Vec<Arc<T>>, String> {
         let g = self.read();
         Ok(Self::keys_by_index(&g, index_name, value)?
             .iter()
@@ -239,6 +261,102 @@ impl<T: Clone> IndexedStore<T> {
             .get(index_name)
             .map(|i| i.keys().cloned().collect())
             .unwrap_or_default()
+    }
+}
+
+/// Value-returning compatibility wrappers over the `Arc` accessors; these
+/// are the only operations that need `T: Clone`.
+impl<T: Clone> IndexedStore<T> {
+    /// `Add`/`Update`: insert or replace `key`, keeping every index in step.
+    /// Returns the object previously held under `key`.
+    pub fn insert(&self, key: &str, obj: T) -> Option<T> {
+        self.insert_arc(key, Arc::new(obj))
+            .map(Arc::unwrap_or_clone)
+    }
+
+    /// `List`: a snapshot of all items.
+    pub fn items(&self) -> Vec<T> {
+        self.items_arc()
+            .into_iter()
+            .map(Arc::unwrap_or_clone)
+            .collect()
+    }
+
+    /// Run `f` over a snapshot of all items while the store read lock is
+    /// held, so no write can fall between the snapshot and `f`.
+    pub fn items_locked<R>(&self, f: impl FnOnce(Vec<T>) -> R) -> R {
+        let g = self.read();
+        f(g.items.values().map(|a| (**a).clone()).collect())
+    }
+
+    /// `Delete`.
+    pub fn remove(&self, key: &str) -> Option<T> {
+        self.remove_arc(key).map(Arc::unwrap_or_clone)
+    }
+
+    pub fn get(&self, key: &str) -> Option<T> {
+        self.get_arc(key).map(Arc::unwrap_or_clone)
+    }
+
+    /// `Replace` with the diff against the previous contents, computed and
+    /// applied under ONE write lock (thread_safe_store.go `Replace`: lock,
+    /// swap the whole item map, rebuild every index, unlock), so a concurrent
+    /// reader never sees a half-applied list. Returns, in input order, each
+    /// new object with the object it replaced (a repeated key replaces the
+    /// earlier occurrence), then every previously held entry absent from
+    /// `items`, sorted by key.
+    #[allow(clippy::type_complexity)]
+    pub fn replace_with_diff(
+        &self,
+        items: Vec<(String, T)>,
+    ) -> (Vec<(T, Option<T>)>, Vec<(String, T)>) {
+        let mut g = self.write();
+        let mut next: HashMap<String, Arc<T>> = HashMap::with_capacity(items.len());
+        let mut changes = Vec::with_capacity(items.len());
+        for (key, obj) in items {
+            let new = Arc::new(obj.clone());
+            let old = next
+                .insert(key.clone(), new)
+                .or_else(|| g.items.get(&key).cloned())
+                .map(|a| (*a).clone());
+            changes.push((obj, old));
+        }
+        let mut gone: Vec<(String, T)> = g
+            .items
+            .iter()
+            .filter(|(k, _)| !next.contains_key(*k))
+            .map(|(k, v)| (k.clone(), (**v).clone()))
+            .collect();
+        gone.sort_by(|a, b| a.0.cmp(&b.0));
+        g.items = next;
+        g.indices.clear();
+        let entries: Vec<(String, Arc<T>)> = g
+            .items
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (key, obj) in entries {
+            g.update_indices(None, Some(&*obj), &key);
+        }
+        (changes, gone)
+    }
+
+    /// `Index`: value-returning form of [`Self::index_arc`].
+    pub fn index(&self, index_name: &str, obj: &T) -> Result<Vec<T>, String> {
+        Ok(self
+            .index_arc(index_name, obj)?
+            .into_iter()
+            .map(Arc::unwrap_or_clone)
+            .collect())
+    }
+
+    /// `ByIndex`: the objects whose values in `index_name` include `value`.
+    pub fn by_index(&self, index_name: &str, value: &str) -> Result<Vec<T>, String> {
+        Ok(self
+            .by_index_arc(index_name, value)?
+            .into_iter()
+            .map(Arc::unwrap_or_clone)
+            .collect())
     }
 
     /// `ListAllByNamespace` over [`NAMESPACE_INDEX`] (listers.go).

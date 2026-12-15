@@ -240,7 +240,7 @@ impl<S: Storage + 'static> TTLAfterFinishedController<S> {
     /// `needsCleanup`. The informer has no `DeleteFunc`.
     pub async fn on_job_event(&self, event: &StoreEvent<Job>) {
         match event {
-            StoreEvent::Added(job) | StoreEvent::Modified(job) => {
+            StoreEvent::Added(job) | StoreEvent::Modified { new: job, .. } => {
                 debug!("Adding/updating job {}", job_ref(job));
                 if job.metadata.deletion_timestamp.is_none() && needs_cleanup(job) {
                     self.enqueue(job).await;

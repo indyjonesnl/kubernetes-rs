@@ -24,7 +24,8 @@ use tracing::{debug, error, info, warn};
 /// 3. Evict pods from failed nodes
 /// 4. Manage node taints based on conditions
 /// 5. Update node status
-pub const NODE_MONITOR_GRACE_PERIOD_SECONDS: i64 = 40;
+// defaults.go:45-49 (v1alpha1): NodeMonitorGracePeriod 50s, NodeStartupGracePeriod 60s.
+pub const NODE_MONITOR_GRACE_PERIOD_SECONDS: i64 = 50;
 const POD_EVICTION_TIMEOUT_SECONDS: i64 = 300; // 5 minutes
 pub const NODE_STARTUP_GRACE_PERIOD_SECS: u64 = 60;
 
@@ -119,6 +120,10 @@ pub struct NodeController<S: Storage> {
     /// `nodesToRetry` (:242): nodes whose Ready -> NotReady transition could
     /// not finish MarkPodsNotReady and must be retried on the next pass.
     pub nodes_to_retry: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// `nc.nodeStartupGracePeriod` (`--node-startup-grace-period`).
+    pub node_startup_grace_period: Duration,
+    /// `nc.nodeMonitorGracePeriod` (`--node-monitor-grace-period`).
+    pub node_monitor_grace_period: Duration,
 }
 
 /// `nodeHealthData` (node_lifecycle_controller.go:168-173). `status` is kept
@@ -223,7 +228,17 @@ impl<S: Storage + 'static> NodeController<S> {
             node_health: Arc::new(std::sync::Mutex::new(HashMap::new())),
             backdated: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             nodes_to_retry: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            node_startup_grace_period: Duration::seconds(NODE_STARTUP_GRACE_PERIOD_SECS as i64),
+            node_monitor_grace_period: Duration::seconds(NODE_MONITOR_GRACE_PERIOD_SECONDS),
         }
+    }
+
+    /// Applies `--node-startup-grace-period` / `--node-monitor-grace-period`
+    /// (`NodeLifecycleControllerOptions.ApplyTo`).
+    pub fn with_grace_periods(mut self, startup: Duration, monitor: Duration) -> Self {
+        self.node_startup_grace_period = startup;
+        self.node_monitor_grace_period = monitor;
+        self
     }
 
     /// `nc.now()`: the controller's clock.
@@ -1561,7 +1576,7 @@ impl<S: Storage + 'static> NodeController<S> {
                     reason: None,
                     message: None,
                 };
-                grace = Duration::seconds(NODE_STARTUP_GRACE_PERIOD_SECS as i64);
+                grace = self.node_startup_grace_period;
                 match node_health {
                     Some(h) => h.status_ready = None,
                     None => {
@@ -1576,7 +1591,7 @@ impl<S: Storage + 'static> NodeController<S> {
             }
             Some(c) => {
                 observed_ready = c.clone();
-                grace = Duration::seconds(NODE_MONITOR_GRACE_PERIOD_SECONDS);
+                grace = self.node_monitor_grace_period;
             }
         }
 

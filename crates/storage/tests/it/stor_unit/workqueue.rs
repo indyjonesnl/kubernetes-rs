@@ -278,9 +278,9 @@ mod tests {
         // Forget should clear the failure count
         q.forget(&key).await;
 
-        // Verify by checking that a new requeue uses base delay (not 2x)
-        let inner = q.inner.lock().await;
-        assert!(!inner.failures.contains_key(&key));
+        // The failure count is cleared (`Forget`), so the next requeue starts
+        // again from the base delay.
+        assert_eq!(q.num_requeues(&key).await, 0);
     }
 
     #[tokio::test]

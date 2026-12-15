@@ -106,8 +106,19 @@ pub async fn register_post_start_hooks(
     // pkg/apiserver/apiserver.go:244-252): retries a CRD left Terminating.
     spawn_crd_resync(storage.clone());
     // crd-informer-synced (apiserver.go:263): not ready until the CRDs are readable.
+    // `RegisterMuxAndDiscoveryCompleteSignal("CRDInformerHasNotSynced", ...)`
+    // (apiextensions-apiserver/pkg/apiserver/apiserver.go:133-139).
+    let crd_informer_synced =
+        kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("CRDInformerHasNotSynced");
+    if let Err(e) = crate::lifecycle::register_mux_and_discovery_complete_signal(
+        "CRDInformerHasNotSynced",
+        crd_informer_synced.clone(),
+    ) {
+        tracing::error!("{e}");
+    }
     registry::apiextensions::customresourcedefinition::spawn_crd_informer_synced_hook(
         storage.clone(),
+        crd_informer_synced,
     );
 
     // start-legacy-token-tracking-controller (server.go:319-322).

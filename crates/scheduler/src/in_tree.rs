@@ -36,6 +36,10 @@ pub struct FilterPluginArgs<'a> {
     pub fit_ignored: Option<&'a FitIgnoredResources>,
     /// `VolumeBindingArgs.Shape`.
     pub volume_shape: Option<&'a [crate::volume_binding::FunctionShapePoint]>,
+    /// `DynamicResourcesArgs` (`FilterTimeout`, `BindingTimeout`), defaulted;
+    /// `None` when the profile has no such pluginConfig, in which case the
+    /// scheme defaults apply.
+    pub dynamic_resources: Option<crate::scheduler_config::DynamicResourcesArgs>,
 }
 
 /// The factory for an in-tree Filter plugin by name, `None` for names
@@ -53,7 +57,9 @@ pub fn new_filter_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<
         names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
         names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::new(
+            args.dynamic_resources.as_ref(),
+        ))),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpreadFilter {
             args: args.pod_topology_spread.cloned().unwrap_or_default(),
         })),
@@ -79,7 +85,9 @@ pub fn new_pre_filter_plugin(
         names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
         names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::new(
+            args.dynamic_resources.as_ref(),
+        ))),
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinity)),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpreadFilter {
             args: args.pod_topology_spread.cloned().unwrap_or_default(),
@@ -138,20 +146,33 @@ pub fn new_score_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<d
     }
 }
 
-/// The factory for an in-tree Reserve plugin by name.
-pub fn new_reserve_plugin(name: &str) -> Option<Arc<dyn ReservePlugin>> {
+/// The factory for an in-tree Reserve plugin by name. Every extension point
+/// of DynamicResources is built from the same `DynamicResourcesArgs`, as
+/// upstream's single plugin instance (dynamicresources.go:150-195).
+pub fn new_reserve_plugin(
+    name: &str,
+    args: &FilterPluginArgs<'_>,
+) -> Option<Arc<dyn ReservePlugin>> {
     match name {
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::new(
+            args.dynamic_resources.as_ref(),
+        ))),
         _ => None,
     }
 }
 
-/// The factory for an in-tree PreBind plugin by name.
-pub fn new_pre_bind_plugin(name: &str) -> Option<Arc<dyn PreBindPlugin>> {
+/// The factory for an in-tree PreBind plugin by name (DynamicResources is
+/// built from the same args as at the other extension points).
+pub fn new_pre_bind_plugin(
+    name: &str,
+    args: &FilterPluginArgs<'_>,
+) -> Option<Arc<dyn PreBindPlugin>> {
     match name {
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::new(
+            args.dynamic_resources.as_ref(),
+        ))),
         _ => None,
     }
 }
@@ -206,7 +227,7 @@ pub fn new_sign_plugin(name: &str) -> Option<Arc<dyn SignPlugin>> {
         names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::NODE_VOLUME_LIMITS => Some(Arc::new(NodeVolumeLimits)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources)),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::default())),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpread)),
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinity)),
         names::IMAGE_LOCALITY => Some(Arc::new(ImageLocality)),
@@ -1328,6 +1349,21 @@ const DYNAMIC_RESOURCES_STATE_KEY: &str = "PreFilterDynamicResources";
 struct DynamicResourcesState {
     claims: Vec<kubernetes_rs_common::resources::ResourceClaim>,
     slices: Vec<kubernetes_rs_common::resources::ResourceSlice>,
+    /// `stateData.allocator`: set when the scheduler has claims to allocate.
+    allocator: Option<crate::dra_setup::AllocatorSetup>,
+    /// `stateData.nodeAllocations`: what Filter's `Allocate` found per node,
+    /// for Reserve.
+    node_allocations: std::sync::Mutex<
+        std::collections::HashMap<
+            String,
+            Vec<kubernetes_rs_common::resources::dra::AllocationResult>,
+        >,
+    >,
+    /// `informationsForClaim[index].allocation`: the allocation Reserve
+    /// picked for the claim at `index`, which PreBind writes.
+    allocations: std::sync::Mutex<
+        std::collections::HashMap<usize, kubernetes_rs_common::resources::dra::AllocationResult>,
+    >,
     /// `state.claims.set(index, claim)` (dynamicresources.go:1100-1101): the
     /// claims as PreBind updated them, for Unreserve.
     updated: std::sync::Mutex<
@@ -1352,23 +1388,213 @@ pub fn dynamic_resources_state_slices(
 /// any; Filter (:631-) rejects a node outside an allocated claim's node
 /// selector.
 ///
-/// Deviations: kubernetes-rs has no structured-parameters allocator, so an
-/// unallocated claim cannot be satisfied and rejects every node
-/// ("cannot allocate all claims"), and an allocated claim's devices must be
-/// advertised by a ResourceSlice of the node (driver, pool, device).
-/// A ResourceClaimTemplate reference is resolved through the pod's
+/// Filter runs the structured-parameters allocator (`dra_allocate`) for the
+/// claims that are not allocated yet and keeps the per-node result for Reserve.
+///
+/// Deviations: an allocated claim's devices must be
+/// advertised by a ResourceSlice of the node (driver, pool, device). A
+/// ResourceClaimTemplate reference is resolved through the pod's
 /// `status.resourceClaimStatuses` and the claim's owner is checked
 /// (`resourceclaim.Name`/`IsForPod`, see [`crate::dra_claim`]);
-/// extended-resource DRA, device binding conditions, in-flight allocations
-/// and the allocator half of Reserve and PreBind (an unallocated claim never
-/// gets this far) are not ported; PreBind only records the pod in the
-/// claims' `reservedFor` and Unreserve takes it out. Claims and slices are read once in
-/// PreFilter rather than per node.
-pub struct DynamicResources;
+/// extended-resource DRA, device binding conditions and the corresponding
+/// parts of PreBind are not ported. The in-flight map lives in a scheduler-wide
+/// [`crate::dra_allocated::ClaimTracker`]; the claim-event-fed
+/// `AllocatedDevices` and the retry on concurrent modification are tracked in
+/// #5515. Claims and slices are read once in PreFilter rather than per node.
+pub struct DynamicResources {
+    /// `pl.filterTimeout` (dynamicresources.go:141); only used with
+    /// `DRASchedulerFilterTimeout`, which the defaulting already accounts for.
+    pub filter_timeout: Option<std::time::Duration>,
+    /// `pl.bindingTimeout` (dynamicresources.go:142).
+    pub binding_timeout: Option<std::time::Duration>,
+    /// The poll interval of `PreBind`'s wait for binding conditions
+    /// (`wait.PollUntilContextTimeout(ctx, 5*time.Second, ..)`, :1109).
+    pub binding_poll: std::time::Duration,
+}
+
+impl Default for DynamicResources {
+    /// `SetDefaults_DynamicResourcesArgs` for the default feature gates.
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl DynamicResources {
+    /// `New` (dynamicresources.go:150-195): the timeouts from the plugin's
+    /// args, or the scheme defaults when the profile has none. A non-positive
+    /// timeout means none (`pl.filterTimeout > 0`, :693).
+    pub fn new(args: Option<&crate::scheduler_config::DynamicResourcesArgs>) -> Self {
+        let mut a = args.cloned().unwrap_or_default();
+        if args.is_none() {
+            a.set_defaults(crate::scheduler_config::DynamicResourcesFeatures::from_gates());
+        }
+        let duration = |n: Option<i64>| {
+            n.filter(|n| *n > 0)
+                .map(|n| std::time::Duration::from_nanos(n as u64))
+        };
+        Self {
+            filter_timeout: duration(a.filter_timeout),
+            binding_timeout: duration(a.binding_timeout),
+            binding_poll: std::time::Duration::from_secs(5),
+        }
+    }
+
+    /// Both gates of `pl.fts.EnableDRADeviceBindingConditions &&
+    /// pl.fts.EnableDRAResourceClaimDeviceStatus` (dynamicresources.go:1093).
+    fn binding_conditions_enabled() -> bool {
+        use kubernetes_rs_common::feature_gates::{enabled, Feature};
+        enabled(Feature::DRADeviceBindingConditions)
+            && enabled(Feature::DRAResourceClaimDeviceStatus)
+    }
+
+    /// `isClaimTimeout` (dynamicresources.go:1318-1337): the binding timeout
+    /// of a claim whose allocation lists binding conditions has passed.
+    fn is_claim_timeout(&self, claim: &kubernetes_rs_common::resources::ResourceClaim) -> bool {
+        if !Self::binding_conditions_enabled() {
+            return false;
+        }
+        let Some(allocation) = claim.status.as_ref().and_then(|s| s.allocation.as_ref()) else {
+            return false;
+        };
+        let Some(stamp) = allocation.allocation_timestamp else {
+            return false;
+        };
+        let timeout = self.binding_timeout.unwrap_or_default();
+        allocation
+            .devices
+            .results
+            .iter()
+            .any(|r| !r.binding_conditions.is_empty())
+            && stamp + chrono::Duration::from_std(timeout).unwrap_or_default() < chrono::Utc::now()
+    }
+
+    /// `isPodReadyForBinding` (dynamicresources.go:1342-1362): refresh every
+    /// claim and check its binding conditions.
+    async fn is_pod_ready_for_binding(
+        &self,
+        s: &DynamicResourcesState,
+        handle: &dyn Handle,
+    ) -> Result<bool, String> {
+        for (index, claim) in s.claims.iter().enumerate() {
+            let ns = claim.metadata.namespace.as_deref().unwrap_or("default");
+            let claim = handle
+                .resource_claim(ns, &claim.metadata.name)
+                .await
+                .map_err(|e| e.to_string())?;
+            s.updated
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(index, claim.clone());
+            if !is_claim_ready_for_binding(&claim)? {
+                if self.is_claim_timeout(&claim) {
+                    return Err(format!("claim {} binding timeout", claim.metadata.name));
+                }
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// `isClaimReadyForBinding` (dynamicresources.go:1284-1316): true iff all
+/// binding conditions are true and no binding failure condition is, which
+/// includes the case of no binding conditions. A set failure condition is an
+/// error.
+fn is_claim_ready_for_binding(
+    claim: &kubernetes_rs_common::resources::ResourceClaim,
+) -> Result<bool, String> {
+    let Some(status) = claim.status.as_ref() else {
+        return Ok(false);
+    };
+    let Some(allocation) = status.allocation.as_ref() else {
+        return Ok(false);
+    };
+    for result in &allocation.devices.results {
+        if result.binding_conditions.is_empty() {
+            continue;
+        }
+        // getAllocatedDeviceStatus (:1406-1413)
+        let Some(device) = status.devices.iter().find(|d| {
+            d.device == result.device && d.driver == result.driver && d.pool == result.pool
+        }) else {
+            return Ok(false);
+        };
+        let find = |t: &str| device.conditions.iter().find(|c| c.condition_type == t);
+        for cond in &result.binding_failure_conditions {
+            if let Some(c) = find(cond).filter(|c| c.status == "True") {
+                return Err(format!(
+                    "claim {} binding failed: reason={}, message={:?}",
+                    claim.metadata.name,
+                    c.reason.as_deref().unwrap_or(""),
+                    c.message.as_deref().unwrap_or("")
+                ));
+            }
+        }
+        for cond in &result.binding_conditions {
+            if !find(cond).is_some_and(|c| c.status == "True") {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// `hasBindingConditions` (dynamicresources.go:1367-1381).
+fn has_binding_conditions(claims: &[kubernetes_rs_common::resources::ResourceClaim]) -> bool {
+    claims.iter().any(|c| {
+        c.status
+            .as_ref()
+            .and_then(|s| s.allocation.as_ref())
+            .is_some_and(|a| {
+                a.devices
+                    .results
+                    .iter()
+                    .any(|r| !r.binding_conditions.is_empty())
+            })
+    })
+}
 
 impl Plugin for DynamicResources {
     fn name(&self) -> &'static str {
         names::DYNAMIC_RESOURCES
+    }
+}
+
+/// `claim.Status.Allocation`.
+fn claim_allocation(
+    c: &kubernetes_rs_common::resources::ResourceClaim,
+) -> Option<&kubernetes_rs_common::resources::dra::AllocationResult> {
+    c.status.as_ref().and_then(|s| s.allocation.as_ref())
+}
+
+/// `statusUnschedulable` for PreFilter.
+fn unresolvable_unschedulable(m: String) -> (Option<PreFilterResult>, Status) {
+    (None, Status::new(Code::Unschedulable, vec![m]))
+}
+
+/// `validateDeviceClass` (dynamicresources.go:588-603). A lookup error other
+/// than NotFound is ignored, as upstream does ("If the class cannot be
+/// retrieved, allocation cannot proceed" but only NotFound is reported).
+async fn validate_device_class(
+    handle: &dyn Handle,
+    device_class_name: &str,
+    request_name: &str,
+) -> Option<Status> {
+    if device_class_name.is_empty() {
+        return Some(Status::from_error(format!(
+            "request {request_name}: unsupported request type"
+        )));
+    }
+    match handle.device_class(device_class_name).await {
+        // Here the pod is "unschedulable": it sleeps in the unschedulable
+        // queue until a DeviceClass event occurs.
+        Ok(None) => Some(Status::new(
+            Code::Unschedulable,
+            vec![format!(
+                "request {request_name}: device class {device_class_name} does not exist"
+            )],
+        )),
+        _ => None,
     }
 }
 
@@ -1423,12 +1649,60 @@ impl PreFilterPlugin for DynamicResources {
                 Err(e) => return unresolvable(e),
             }
         }
-        let needs_slices = claims.iter().any(|c| {
-            c.status
-                .as_ref()
-                .and_then(|s| s.allocation.as_ref())
-                .is_some_and(|a| !a.devices.results.is_empty())
-        });
+        let mut num_claims_to_allocate = 0;
+        for claim in &claims {
+            if claim_allocation(claim).is_some() {
+                continue;
+            }
+            num_claims_to_allocate += 1;
+            // Allocation in flight? Better wait for that to finish, see
+            // inFlightAllocations (dynamicresources.go:453-458).
+            if handle.claim_has_pending_allocation(&claim.metadata.uid) {
+                return unresolvable_unschedulable(format!(
+                    "resource claim {} is in the process of being allocated",
+                    crate::dra_allocator::kobj(claim)
+                ));
+            }
+            // Check all requests and device classes. If a class does not
+            // exist, scheduling cannot proceed, no matter how the claim is
+            // being allocated (dynamicresources.go:467-496).
+            for request in &claim.spec.devices.requests {
+                if let Some(exactly) = &request.exactly {
+                    if let Some(st) =
+                        validate_device_class(handle, &exactly.device_class_name, &request.name)
+                            .await
+                    {
+                        return (None, st);
+                    }
+                } else if !request.first_available.is_empty() {
+                    if !crate::dra_setup::allocator_features().prioritized_list {
+                        return unresolvable_unschedulable(format!(
+                            "resource claim {}, request {}: has subrequests, but the DRAPrioritizedList feature is disabled",
+                            crate::dra_allocator::kobj(claim),
+                            request.name
+                        ));
+                    }
+                    for sub in &request.first_available {
+                        let qualified = format!("{}/{}", request.name, sub.name);
+                        if let Some(st) =
+                            validate_device_class(handle, &sub.device_class_name, &qualified).await
+                        {
+                            return (None, st);
+                        }
+                    }
+                } else {
+                    return unresolvable_unschedulable(format!(
+                        "resource claim {}, request {}: unknown request type",
+                        crate::dra_allocator::kobj(claim),
+                        request.name
+                    ));
+                }
+            }
+        }
+        let needs_slices = num_claims_to_allocate > 0
+            || claims
+                .iter()
+                .any(|c| claim_allocation(c).is_some_and(|a| !a.devices.results.is_empty()));
         let mut slices = if needs_slices {
             match handle.resource_slices().await {
                 Ok(s) => s,
@@ -1440,8 +1714,7 @@ impl PreFilterPlugin for DynamicResources {
         // The tracker applies DeviceTaintRules to ResourceSlices when
         // DRADeviceTaintRules is on (scheduler.go tracker setup; the
         // dynamicresources PreFilter consumes the patched slices via
-        // `ListPatchedResourceSlices`). kubernetes-rs has no allocator, so
-        // the patched slices only reach the filter's device-on-node check.
+        // `ListPatchedResourceSlices`).
         if needs_slices
             && kubernetes_rs_common::feature_gates::enabled(
                 kubernetes_rs_common::feature_gates::Feature::DRADeviceTaintRules,
@@ -1456,11 +1729,67 @@ impl PreFilterPlugin for DynamicResources {
                 Err(e) => return (None, Status::from_error(e)),
             }
         }
+        let allocator = if num_claims_to_allocate > 0 {
+            // Claims (and thus their devices) are treated as "allocated" when
+            // they carry an allocation; this does not change during
+            // filtering, so it is determined once.
+            let all_claims = match handle.resource_claims().await {
+                Ok(c) => c,
+                Err(e) => {
+                    return (
+                        None,
+                        Status::from_error(format!("gather allocation state: {e}")),
+                    )
+                }
+            };
+            let allocated_devices = crate::dra_allocated::list_all_allocated_devices(
+                &all_claims,
+                &handle.claims_pending_allocation(),
+            );
+            let mut classes = crate::dra_setup::ClassMap::default();
+            for claim in claims.iter().filter(|c| claim_allocation(c).is_none()) {
+                for request in &claim.spec.devices.requests {
+                    let names = request
+                        .exactly
+                        .iter()
+                        .map(|e| e.device_class_name.as_str())
+                        .chain(
+                            request
+                                .first_available
+                                .iter()
+                                .map(|s| s.device_class_name.as_str()),
+                        );
+                    for name in names {
+                        if name.is_empty() || classes.0.contains_key(name) {
+                            continue;
+                        }
+                        if let Ok(Some(class)) = handle.device_class(name).await {
+                            classes
+                                .0
+                                .insert(name.to_string(), std::sync::Arc::new(class));
+                        }
+                    }
+                }
+            }
+            let mut setup = crate::dra_setup::AllocatorSetup::new(
+                crate::dra_setup::allocator_features(),
+                allocated_devices,
+                classes,
+                slices.clone(),
+            );
+            setup.filter_timeout = self.filter_timeout;
+            Some(setup)
+        } else {
+            None
+        };
         state.write(
             DYNAMIC_RESOURCES_STATE_KEY,
             DynamicResourcesState {
                 claims,
                 slices,
+                allocator,
+                node_allocations: Default::default(),
+                allocations: Default::default(),
                 updated: Default::default(),
             },
         );
@@ -1470,18 +1799,70 @@ impl PreFilterPlugin for DynamicResources {
 
 #[async_trait]
 impl ReservePlugin for DynamicResources {
-    /// dynamicresources.go:919-1016. Claims that are allocated are only
+    /// dynamicresources.go:919-1014. Claims that are allocated are only
     /// assumed to be reservable ("we assume that reserving will work and only
-    /// do it for real during binding"); claims the scheduler would have to
-    /// allocate need the allocator, which cannot reach this point since
-    /// Filter rejects them.
+    /// do it for real during binding"). For the claims the scheduler
+    /// allocates, the per-node result of Filter is recorded for PreBind and
+    /// signalled as in flight so that other pods do not take the devices.
     async fn reserve(
         &self,
-        _state: &CycleState,
+        state: &CycleState,
         _pod: &Pod,
-        _node_name: &str,
-        _handle: &dyn Handle,
+        node_name: &str,
+        handle: &dyn Handle,
     ) -> Status {
+        let Some(s) = state.read::<DynamicResourcesState>(DYNAMIC_RESOURCES_STATE_KEY) else {
+            return Status::success();
+        };
+        let to_allocate: Vec<(usize, &kubernetes_rs_common::resources::ResourceClaim)> = s
+            .claims
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| claim_allocation(c).is_none())
+            .collect();
+        if to_allocate.is_empty() {
+            // Nothing left to do.
+            return Status::success();
+        }
+        // Prepare allocation of claims handled by the scheduler.
+        if s.allocator.is_some() {
+            let allocations = s
+                .node_allocations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(node_name)
+                .cloned()
+                .unwrap_or_default();
+            if allocations.is_empty() {
+                // We checked before that the node is suitable. This shouldn't
+                // have failed, so treat this as an error.
+                return Status::from_error("claim allocation not found for node".to_string());
+            }
+            // Sanity check: do we have results for all pending claims?
+            if allocations.len() != to_allocate.len() {
+                return Status::from_error(format!(
+                    "internal error, have {} allocations, {} claims to allocate, want {} claims",
+                    allocations.len(),
+                    to_allocate.len(),
+                    to_allocate.len()
+                ));
+            }
+            for ((index, claim), allocation) in to_allocate.into_iter().zip(allocations) {
+                s.allocations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(index, allocation.clone());
+                // Strictly speaking, only the allocation is needed; the full
+                // object is kept realistic for debugging and the allocator.
+                let mut claim = claim.clone();
+                let finalizers = claim.metadata.finalizers.get_or_insert_with(Vec::new);
+                if !finalizers.iter().any(|f| f == CLAIM_FINALIZER) {
+                    finalizers.push(CLAIM_FINALIZER.to_string());
+                }
+                claim.status.get_or_insert_with(Default::default).allocation = Some(allocation);
+                handle.signal_claim_pending_allocation(&claim.metadata.uid.clone(), &claim);
+            }
+        }
         Status::success()
     }
 
@@ -1503,6 +1884,10 @@ impl ReservePlugin for DynamicResources {
         let updated = s.updated.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for (index, original) in s.claims.iter().enumerate() {
             let claim = updated.get(&index).unwrap_or(original);
+            // If allocation was in-flight, then it's not anymore
+            // (dynamicresources.go:1034-1038; there is no assume cache whose
+            // claim would need restoring).
+            handle.remove_claim_pending_allocation(&claim.metadata.uid);
             let allocated = claim
                 .status
                 .as_ref()
@@ -1538,6 +1923,9 @@ impl ReservePlugin for DynamicResources {
     }
 }
 
+/// `resourceapi.Finalizer`.
+const CLAIM_FINALIZER: &str = "resource.kubernetes.io/delete-protection";
+
 /// `retry.DefaultRetry` (`Steps: 5`).
 const CLAIM_UPDATE_ATTEMPTS: usize = 5;
 
@@ -1551,9 +1939,11 @@ impl PreBindPlugin for DynamicResources {
         }
     }
 
-    /// dynamicresources.go:1068-1128 and `bindClaim` (:1146-1244), without
-    /// allocation or device binding conditions: every claim that does not
-    /// list the pod gets the pod appended to `status.reservedFor`.
+    /// dynamicresources.go:1068-1128 and `bindClaim` (:1146-1244): every claim
+    /// that does not list the pod gets the pod appended to
+    /// `status.reservedFor`, and the allocation Reserve recorded for it is
+    /// written together with the finalizer; then, with device binding
+    /// conditions, wait until the claims are ready for binding.
     async fn pre_bind(
         &self,
         state: &CycleState,
@@ -1568,7 +1958,20 @@ impl PreBindPlugin for DynamicResources {
             if crate::dra_claim::is_reserved_for_pod(pod, claim) {
                 continue;
             }
-            match bind_claim(claim, pod, handle).await {
+            let allocation = s
+                .allocations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&index)
+                .cloned();
+            let result = bind_claim(claim, allocation.as_ref(), pod, handle).await;
+            // The scheduler was handling allocation. Now that has completed,
+            // either successfully or with a failure (the deferred
+            // RemoveClaimPendingAllocation of bindClaim, :1175-1179).
+            if allocation.is_some() {
+                handle.remove_claim_pending_allocation(&claim.metadata.uid);
+            }
+            match result {
                 Ok(updated) => {
                     tracing::debug!(pod = %pod.metadata.name, node = node_name, claim = %updated.metadata.name, "reserved");
                     s.updated
@@ -1579,7 +1982,49 @@ impl PreBindPlugin for DynamicResources {
                 Err(e) => return Status::from_error(e),
             }
         }
-        Status::success()
+        if !Self::binding_conditions_enabled() {
+            // No binding conditions: the claim is reserved for the pod and
+            // the scheduler can proceed with binding.
+            return Status::success();
+        }
+        // We need to check if the device is attached to the node.
+        let current: Vec<_> = {
+            let updated = s.updated.lock().unwrap_or_else(|e| e.into_inner());
+            s.claims
+                .iter()
+                .enumerate()
+                .map(|(i, c)| updated.get(&i).unwrap_or(c).clone())
+                .collect()
+        };
+        if !has_binding_conditions(&current) {
+            return Status::success();
+        }
+        // We need to wait for the device to be attached to the node.
+        handle
+            .record_normal_event(
+                pod,
+                "BindingConditionsPending",
+                &format!("waiting for binding conditions for device on node {node_name}"),
+            )
+            .await;
+        // wait.PollUntilContextTimeout(ctx, interval, bindingTimeout, true, ..)
+        let poll = async {
+            loop {
+                match self.is_pod_ready_for_binding(s, handle).await {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => tokio::time::sleep(self.binding_poll).await,
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        match tokio::time::timeout(self.binding_timeout.unwrap_or_default(), poll).await {
+            Ok(Ok(())) => Status::success(),
+            Ok(Err(e)) => Status::from_error(e),
+            // Returning an error here causes another scheduling attempt. In
+            // that next attempt, PreFilter will detect the timeout or error
+            // and try to recover.
+            Err(_) => Status::from_error("device binding timeout".to_string()),
+        }
     }
 }
 
@@ -1589,6 +2034,7 @@ impl PreBindPlugin for DynamicResources {
 /// the latest claim is fetched and the update retried.
 async fn bind_claim(
     claim: &kubernetes_rs_common::resources::ResourceClaim,
+    allocation: Option<&kubernetes_rs_common::resources::dra::AllocationResult>,
     pod: &Pod,
     handle: &dyn Handle,
 ) -> Result<kubernetes_rs_common::resources::ResourceClaim, String> {
@@ -1616,6 +2062,44 @@ async fn bind_claim(
                 ns, claim.metadata.name
             ));
         }
+        // Do we need to store an allocation result from Reserve?
+        if let Some(allocation) = allocation {
+            if claim
+                .status
+                .as_ref()
+                .is_some_and(|s| s.allocation.is_some())
+            {
+                return Err(format!(
+                    "claim {}/{} got allocated elsewhere in the meantime",
+                    ns, claim.metadata.name
+                ));
+            }
+            // The finalizer needs to be added in a normal update. If we were
+            // interrupted in the past, it might already be set and we simply
+            // continue.
+            let finalizers = claim.metadata.finalizers.get_or_insert_with(Vec::new);
+            if !finalizers.iter().any(|f| f == CLAIM_FINALIZER) {
+                finalizers.push(CLAIM_FINALIZER.to_string());
+                match handle.update_resource_claim(&claim).await {
+                    Ok(updated) => claim = updated,
+                    Err(ClaimWriteError::Conflict(m)) => {
+                        last = m;
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "add finalizer to claim {}/{}: {e}",
+                            ns, claim.metadata.name
+                        ))
+                    }
+                }
+            }
+            claim.status.get_or_insert_with(Default::default).allocation = Some(allocation.clone());
+        }
+
+        // We can simply try to add the pod here without checking
+        // preconditions. The apiserver will tell us with a non-conflict error
+        // if this isn't possible.
         claim
             .status
             .get_or_insert_with(Default::default)
@@ -1626,14 +2110,28 @@ async fn bind_claim(
                 name: pod.metadata.name.clone(),
                 uid: pod.metadata.uid.clone(),
             });
+        if DynamicResources::binding_conditions_enabled() {
+            if let Some(a) = claim.status.as_mut().and_then(|s| s.allocation.as_mut()) {
+                if a.allocation_timestamp.is_none() {
+                    a.allocation_timestamp = Some(chrono::Utc::now());
+                }
+            }
+        }
         match handle.update_resource_claim_status(&claim).await {
             Ok(updated) => return Ok(updated),
             Err(ClaimWriteError::Conflict(m)) => last = m,
             Err(e) => {
-                return Err(format!(
-                    "add reservation to claim {}/{}: {e}",
-                    ns, claim.metadata.name
-                ))
+                return Err(if allocation.is_some() {
+                    format!(
+                        "add allocation and reservation to claim {}/{}: {e}",
+                        ns, claim.metadata.name
+                    )
+                } else {
+                    format!(
+                        "add reservation to claim {}/{}: {e}",
+                        ns, claim.metadata.name
+                    )
+                })
             }
         }
     }
@@ -1653,10 +2151,8 @@ impl FilterPlugin for DynamicResources {
         for claim in &s.claims {
             let Some(allocation) = claim.status.as_ref().and_then(|st| st.allocation.as_ref())
             else {
-                return Status::new(
-                    Code::Unschedulable,
-                    vec!["cannot allocate all claims".to_string()],
-                );
+                // Not allocated yet: the allocator below decides.
+                continue;
             };
             // This node selector only gets set if the claim is allocated.
             if let Some(selector) = &allocation.node_selector {
@@ -1680,6 +2176,53 @@ impl FilterPlugin for DynamicResources {
                         vec!["resourceclaim not available on the node".to_string()],
                     );
                 }
+            }
+        }
+        // Use the allocator to check the node and cache the result in case
+        // the node is picked (dynamicresources.go:684-740, 762-768).
+        if let Some(setup) = &s.allocator {
+            let to_allocate: Vec<_> = s
+                .claims
+                .iter()
+                .filter(|c| {
+                    c.status
+                        .as_ref()
+                        .and_then(|st| st.allocation.as_ref())
+                        .is_none()
+                })
+                .cloned()
+                .collect();
+            match setup.allocate(node, &to_allocate) {
+                Err(e) if e.deadline_exceeded => {
+                    return Status::new(
+                        Code::Unschedulable,
+                        vec!["timed out trying to allocate devices".to_string()],
+                    );
+                }
+                Err(e) if e.failed_allocation_on_node => {
+                    // Not a fatal error, allocation on other nodes may proceed.
+                    return Status::new(Code::Unschedulable, vec![e.message]);
+                }
+                // This should only fail if there is something wrong with the
+                // claim or class: abort scheduling of the pod.
+                Err(e) => return Status::from_error(e.message),
+                // Check for exact length just to be sure. In practice this is
+                // all-or-nothing.
+                Ok(a) => match a {
+                    Some(a) if a.len() == to_allocate.len() => {
+                        // Reserve uses this information.
+                        s.node_allocations
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(node.metadata.name.clone(), a);
+                    }
+                    _ => {
+                        return Status::new(
+                            Code::Unschedulable,
+                            vec!["cannot allocate all claims".to_string()],
+                        )
+                    }
+                },
             }
         }
         Status::success()
@@ -2693,6 +3236,7 @@ impl PreScorePlugin for InterPodAffinityScore {
             all_pods,
             &namespaces,
             &self.args,
+            state.parallelizer(),
         ) {
             Ok(Some(s)) => {
                 state.write(INTER_POD_AFFINITY_SCORE_STATE_KEY, s);
@@ -2778,6 +3322,7 @@ impl PreScorePlugin for PodTopologySpreadScore {
             &by_node,
             &self.args,
             default_selector.as_ref(),
+            state.parallelizer(),
         ) {
             Ok(Some(s)) => {
                 state.write(POD_TOPOLOGY_SPREAD_SCORE_STATE_KEY, s);

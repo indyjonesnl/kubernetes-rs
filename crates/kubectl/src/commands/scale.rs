@@ -182,7 +182,7 @@ async fn scale_one(
 async fn build_targets(
     client: &ApiClient,
     a: &ScaleArgs,
-    mapper: &RestMapper,
+    mapper: &mut RestMapper,
 ) -> Result<(Vec<Target>, Vec<anyhow::Error>)> {
     let mut targets: Vec<Target> = Vec::new();
     // `ContinueOnError`: per-object failures are kept apart so the valid
@@ -299,7 +299,8 @@ async fn build_targets(
     }
     for (t, name) in pairs {
         let m = mapper
-            .resolve(&t)
+            .resolve_or_refresh(client, &t)
+            .await
             .ok_or_else(|| anyhow!("the server doesn't have a resource type \"{t}\""))?;
         match name {
             Some(n) => targets.push(Target {
@@ -379,8 +380,8 @@ pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
             Some(f)
         }
     };
-    let mapper = RestMapper::from_server(client).await?;
-    let (resolved, mut info_errs) = build_targets(client, a, &mapper).await?;
+    let mut mapper = RestMapper::from_server(client).await?;
+    let (resolved, mut info_errs) = build_targets(client, a, &mut mapper).await?;
     // `Infos()` runs `RetrieveLazy` (builder.go:1191, requireObject): every
     // target not read from a file or a list is fetched, and a failure is an
     // accumulated `infoErr`, not an abort (`ContinueOnError`).

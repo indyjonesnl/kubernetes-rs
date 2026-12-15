@@ -53,16 +53,34 @@ fn client(values: &FlagValues) -> Option<(ApiClient, String)> {
 }
 
 /// Resolve `pods`, `deployments.apps`, `po`, ... like `RESTMapper.RESTMapping`.
-fn resolve_mapping<'a>(mapper: &'a RestMapper, resource: &str) -> Option<&'a ResourceMapping> {
-    if let Some(m) = mapper.resolve(resource) {
-        return Some(m);
-    }
-    // `<resource>.<group>`
-    let (name, group) = resource.split_once('.')?;
-    mapper.all().iter().find(|m| {
-        m.group == group
-            && (m.plural == name || m.singular == name || m.short_names.iter().any(|s| s == name))
-    })
+///
+/// Name completion goes through the resource builder, i.e. the factory's
+/// `DeferredDiscoveryRESTMapper` (completion.go:496 `f.NewBuilder()`), so a miss
+/// on a stale cache-backed mapper resets it and retries.
+async fn resolve_mapping(
+    client: &ApiClient,
+    mapper: &mut RestMapper,
+    resource: &str,
+) -> Option<ResourceMapping> {
+    mapper
+        .retry_on_miss(client, |mapper| {
+            if let Some(m) = mapper.resolve(resource) {
+                return Some(m.clone());
+            }
+            // `<resource>.<group>`
+            let (name, group) = resource.split_once('.')?;
+            mapper
+                .all()
+                .iter()
+                .find(|m| {
+                    m.group == group
+                        && (m.plural == name
+                            || m.singular == name
+                            || m.short_names.iter().any(|s| s == name))
+                })
+                .cloned()
+        })
+        .await
 }
 
 fn names_of(list: &Value) -> Vec<String> {
@@ -95,14 +113,14 @@ fn strings_at(v: &Value, pointer: &str, key: &str) -> Vec<String> {
 
 async fn get_object(
     client: &ApiClient,
-    mapper: &RestMapper,
+    mapper: &mut RestMapper,
     namespace: &str,
     resource: &str,
     name: &str,
 ) -> Option<Value> {
-    let m = resolve_mapping(mapper, resource)?;
+    let m = resolve_mapping(client, mapper, resource).await?;
     client
-        .get::<Value>(&build_path(m, Some(namespace), Some(name)))
+        .get::<Value>(&build_path(&m, Some(namespace), Some(name)))
         .await
         .ok()
 }
@@ -148,14 +166,14 @@ impl CompletionEnv for ClusterEnv {
         };
         let namespace = namespace.unwrap_or(&default_ns).to_string();
         block_on(async {
-            let Ok(mapper) = RestMapper::from_server(&client).await else {
+            let Ok(mut mapper) = RestMapper::from_server(&client).await else {
                 return Vec::new();
             };
-            let Some(m) = resolve_mapping(&mapper, resource) else {
+            let Some(m) = resolve_mapping(&client, &mut mapper, resource).await else {
                 return Vec::new();
             };
             match client
-                .get::<Value>(&list_path(m, Some(&namespace), false))
+                .get::<Value>(&list_path(&m, Some(&namespace), false))
                 .await
             {
                 Ok(list) => names_of(&list),
@@ -169,10 +187,10 @@ impl CompletionEnv for ClusterEnv {
             return Vec::new();
         };
         block_on(async {
-            let Ok(mapper) = RestMapper::from_server(&client).await else {
+            let Ok(mut mapper) = RestMapper::from_server(&client).await else {
                 return Vec::new();
             };
-            let Some(p) = get_object(&client, &mapper, &ns, "pod", pod).await else {
+            let Some(p) = get_object(&client, &mut mapper, &ns, "pod", pod).await else {
                 return Vec::new();
             };
             let mut out = strings_at(&p, "/spec/initContainers", "name");
@@ -186,10 +204,10 @@ impl CompletionEnv for ClusterEnv {
             return Vec::new();
         };
         block_on(async {
-            let Ok(mapper) = RestMapper::from_server(&client).await else {
+            let Ok(mut mapper) = RestMapper::from_server(&client).await else {
                 return Vec::new();
             };
-            let Some(p) = get_object(&client, &mapper, &ns, "pod", pod).await else {
+            let Some(p) = get_object(&client, &mut mapper, &ns, "pod", pod).await else {
                 return Vec::new();
             };
             let mut out = Vec::new();
@@ -210,10 +228,10 @@ impl CompletionEnv for ClusterEnv {
             return Vec::new();
         };
         block_on(async {
-            let Ok(mapper) = RestMapper::from_server(&client).await else {
+            let Ok(mut mapper) = RestMapper::from_server(&client).await else {
                 return Vec::new();
             };
-            match get_object(&client, &mapper, &ns, "service", service).await {
+            match get_object(&client, &mut mapper, &ns, "service", service).await {
                 Some(s) => strings_at(&s, "/spec/ports", "port"),
                 None => Vec::new(),
             }
@@ -227,9 +245,9 @@ impl CompletionEnv for ClusterEnv {
         let (client, ns) = client(flags)?;
         let (rtype, name) = resource.split_once('/')?;
         block_on(async {
-            let mapper = RestMapper::from_server(&client).await.ok()?;
-            let m = resolve_mapping(&mapper, rtype)?;
-            let object = get_object(&client, &mapper, &ns, rtype, name).await?;
+            let mut mapper = RestMapper::from_server(&client).await.ok()?;
+            let m = resolve_mapping(&client, &mut mapper, rtype).await?;
+            let object = get_object(&client, &mut mapper, &ns, rtype, name).await?;
             if m.kind == "Pod" {
                 return Some(name.to_string());
             }
@@ -248,10 +266,10 @@ impl CompletionEnv for ClusterEnv {
                     object.pointer("/spec/selector/matchExpressions"),
                 )
             }?;
-            let pods_mapping = resolve_mapping(&mapper, "pods")?;
+            let pods_mapping = resolve_mapping(&client, &mut mapper, "pods").await?;
             let path = format!(
                 "{}?labelSelector={}",
-                list_path(pods_mapping, Some(&ns), false),
+                list_path(&pods_mapping, Some(&ns), false),
                 urlencode(&selector)
             );
             let list: Value = client.get(&path).await.ok()?;

@@ -78,6 +78,8 @@ async-trait = { workspace = true }
 # wrapped in hyper_util's TokioIo.
 hyper-util = { version = "0.1", features = ["client", "tokio"] }
 tower = { workspace = true }
+tokio-util = "0.7"
+hyper.workspace = true
 inotify = "0.11"
 # PodCertificateManager key generation + proof-of-possession
 # (pkg/kubelet/podcertificate/podcertificatemanager.go generateKeyAndProof):

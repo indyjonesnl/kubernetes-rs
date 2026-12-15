@@ -294,13 +294,7 @@ async fn a_lease_is_still_created_on_update() {
 /// allowlist this guard exists to avoid.
 #[tokio::test]
 async fn every_update_handler_consults_the_create_on_update_table() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers");
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .expect("read handlers dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-        .collect();
-    files.sort();
+    let files = crate::handler_sources::handler_source_files();
 
     let mut offenders = Vec::new();
     let mut checked = 0usize;

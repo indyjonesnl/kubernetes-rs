@@ -121,10 +121,13 @@ async fn resolve_resource(
     name: &str,
     namespace: &str,
 ) -> Result<(String, ResourceMapping)> {
-    let mapper = crate::discovery::RestMapper::from_server(client).await?;
-    let mapping = mapper.resolve(resource_type).ok_or_else(|| {
-        anyhow::anyhow!("error: the server doesn't have a resource type \"{resource_type}\"")
-    })?;
+    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mapping = mapper
+        .resolve_or_refresh(client, resource_type)
+        .await
+        .ok_or_else(|| {
+            anyhow::anyhow!("error: the server doesn't have a resource type \"{resource_type}\"")
+        })?;
     let ns = if mapping.namespaced {
         Some(namespace)
     } else {

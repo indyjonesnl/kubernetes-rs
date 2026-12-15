@@ -41,12 +41,15 @@ pub trait DeviceClassLister {
 /// `Allocator` (:57-74): can be used for multiple `Allocate` calls.
 pub struct Allocator<'a> {
     pub features: Features,
+    /// The implementation `NewAllocator` (allocator.go:157-170) picks for
+    /// `features`.
+    pub tier: crate::dra_pools::Tier,
     pub allocated_devices: HashSet<DeviceId>,
     pub class_lister: &'a dyn DeviceClassLister,
     pub slices: &'a [ResourceSlice],
     pub cel_cache: &'a CelCache,
     /// `availableCounters`, filled lazily per ResourceSlice.
-    pub available_counters: AvailableCounters,
+    pub available_counters: Arc<AvailableCounters>,
 }
 
 impl<'a> Allocator<'a> {
@@ -60,11 +63,12 @@ impl<'a> Allocator<'a> {
     ) -> Self {
         Self {
             features,
+            tier: crate::dra_pools::Tier::select(features),
             allocated_devices,
             class_lister,
             slices,
             cel_cache,
-            available_counters: AvailableCounters::default(),
+            available_counters: Arc::new(AvailableCounters::default()),
         }
     }
 }
@@ -223,7 +227,7 @@ pub struct Run<'r> {
     pub alloc: &'r Allocator<'r>,
     pub node: Option<&'r Node>,
     pub claims_to_allocate: &'r [ResourceClaim],
-    pub pools: Vec<Pool<'r>>,
+    pub pools: Arc<Vec<Pool<'r>>>,
     pub device_matches_request: DeviceMatchesRequest,
     /// One list of constraints per claim.
     pub constraints: Vec<Vec<Box<dyn Constraint>>>,
@@ -240,6 +244,10 @@ pub struct Run<'r> {
     /// so admin access never blocks ordinary allocation by another claim.
     pub allocating_admin_devices: HashMap<DeviceId, HashSet<usize>>,
     pub result: Vec<Vec<InternalDeviceResult<'r>>>,
+    /// The `ctx` deadline of `Allocate` (`DRASchedulerFilterTimeout`).
+    pub deadline: Option<std::time::Instant>,
+    /// Set by `allocateOne` when it saw the deadline pass.
+    pub timed_out: bool,
 }
 
 impl<'r> Run<'r> {
@@ -257,7 +265,7 @@ impl<'r> Run<'r> {
             alloc,
             node,
             claims_to_allocate: claims,
-            pools,
+            pools: Arc::new(pools),
             device_matches_request: HashMap::new(),
             constraints: Vec::new(),
             consumed_counters: HashMap::new(),
@@ -265,6 +273,8 @@ impl<'r> Run<'r> {
             allocating_devices: HashMap::new(),
             allocating_admin_devices: HashMap::new(),
             result: vec![Vec::new(); claims.len()],
+            deadline: None,
+            timed_out: false,
         })
     }
 
@@ -278,7 +288,7 @@ impl<'r> Run<'r> {
         Ok(())
     }
 
-    fn selectable(
+    pub fn selectable(
         &mut self,
         key: RequestIndices,
         data: &RequestData<'r>,

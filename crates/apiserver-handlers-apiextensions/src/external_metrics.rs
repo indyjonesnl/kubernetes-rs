@@ -1,14 +1,15 @@
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     extract::{Path, Query, State},
     Extension, Json,
 };
 use chrono::Utc;
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     resources::{ExternalMetricValue, ExternalMetricValueList},
     Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ pub async fn list_external_metrics(
     // external.metrics.k8s.io group, scoped to the requesting namespace.
     let attrs = RequestAttributes::new(
         auth_ctx.user,
-        crate::request_scope::list_or_watch_verb(),
+        kubernetes_rs_apiserver_core::request_scope::list_or_watch_verb(),
         &metric_name,
     )
     .with_api_group("external.metrics.k8s.io")
@@ -51,11 +52,11 @@ pub async fn list_external_metrics(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    crate::handlers::validate_synthesized_list_options(&params)?;
+    kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(&params)?;
 
     // external_metrics/reststorage.go:73-77: `options.LabelSelector` (decoded
     // by ListResource; a parse failure is a 400) is the metric selector.
-    let metric_selector = crate::handlers::metric_selectors::decode_label_selector(&params)?;
+    let metric_selector = crate::metric_selectors::decode_label_selector(&params)?;
 
     // `GetExternalMetric` (provider.go:312-327): one value per series whose
     // labels satisfy the selector, each carrying that series' labels. The
@@ -65,8 +66,9 @@ pub async fn list_external_metrics(
     // returned with its own labels.
     let series: Vec<(Option<BTreeMap<String, String>>, String)> =
         if let Some(ref prometheus_client) = state.prometheus_client {
-            let matchers = crate::prometheus_client::promql_matchers(&metric_selector)
-                .map_err(|e| crate::handlers::metric_selectors::unknown_error(e.to_string()))?;
+            let matchers =
+                kubernetes_rs_apiserver_core::prometheus_client::promql_matchers(&metric_selector)
+                    .map_err(|e| crate::metric_selectors::unknown_error(e.to_string()))?;
             match prometheus_client
                 .query_external_series(&metric_name, &namespace, &matchers)
                 .await
@@ -110,5 +112,5 @@ pub async fn list_external_metrics(
         items,
     };
 
-    Ok(crate::audit::json_response(list))
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list))
 }

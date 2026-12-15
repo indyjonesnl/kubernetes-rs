@@ -1410,6 +1410,16 @@ fn noop_candidate(data: &[u8], mod_revision: i64) -> Result<serde_json::Value> {
         ))
     })?;
     let mut v: serde_json::Value = serde_json::from_slice(&json).map_err(Error::Serialization)?;
+    // A decoded Kubernetes object is always a map. The codec's universal
+    // (YAML) fallback accepts bare scalars and empty input (`not json` is a
+    // YAML string, an empty value is null), which upstream's typed decode
+    // rejects, so they must abort the update rather than look like an object.
+    if !v.is_object() {
+        return Err(Error::Storage(format!(
+            "{}: stored value is not an object",
+            codec::DECODE_ERROR_PREFIX
+        )));
+    }
     if let Some(metadata) = v.get_mut("metadata") {
         metadata["resourceVersion"] =
             serde_json::Value::String(concurrency::mod_revision_to_resource_version(mod_revision));

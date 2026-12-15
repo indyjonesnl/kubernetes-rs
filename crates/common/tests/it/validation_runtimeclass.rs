@@ -102,3 +102,20 @@ fn invalid_node_selector_label_rejected() {
     });
     assert!(has(&validate_runtime_class(&r), "scheduling.nodeSelector"));
 }
+
+#[test]
+fn indivisible_hugepage_overhead_rejected() {
+    // node validateOverhead passes PodValidationOptions{} (validation.go:55-58),
+    // so validateResourceQuantityHugePageValue applies.
+    let mut r = rc("runc");
+    let mut pf = HashMap::new();
+    pf.insert("hugepages-2Mi".to_string(), "3Mi".to_string());
+    pf.insert("memory".to_string(), "10Mi".to_string());
+    r.overhead = Some(Overhead {
+        pod_fixed: Some(pf),
+    });
+    assert!(has(
+        &validate_runtime_class(&r),
+        "overhead.podFixed[hugepages-2Mi]"
+    ));
+}

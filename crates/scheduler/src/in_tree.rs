@@ -57,7 +57,9 @@ pub fn new_filter_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<
         names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
         names::VOLUME_ZONE => Some(Arc::new(VolumeZone)),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::default())),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::new(
+            args.dynamic_resources.as_ref(),
+        ))),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpreadFilter {
             args: args.pod_topology_spread.cloned().unwrap_or_default(),
         })),
@@ -144,20 +146,33 @@ pub fn new_score_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<d
     }
 }
 
-/// The factory for an in-tree Reserve plugin by name.
-pub fn new_reserve_plugin(name: &str) -> Option<Arc<dyn ReservePlugin>> {
+/// The factory for an in-tree Reserve plugin by name. Every extension point
+/// of DynamicResources is built from the same `DynamicResourcesArgs`, as
+/// upstream's single plugin instance (dynamicresources.go:150-195).
+pub fn new_reserve_plugin(
+    name: &str,
+    args: &FilterPluginArgs<'_>,
+) -> Option<Arc<dyn ReservePlugin>> {
     match name {
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::default())),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::new(
+            args.dynamic_resources.as_ref(),
+        ))),
         _ => None,
     }
 }
 
-/// The factory for an in-tree PreBind plugin by name.
-pub fn new_pre_bind_plugin(name: &str) -> Option<Arc<dyn PreBindPlugin>> {
+/// The factory for an in-tree PreBind plugin by name (DynamicResources is
+/// built from the same args as at the other extension points).
+pub fn new_pre_bind_plugin(
+    name: &str,
+    args: &FilterPluginArgs<'_>,
+) -> Option<Arc<dyn PreBindPlugin>> {
     match name {
         names::VOLUME_BINDING => Some(Arc::new(VolumeBinding)),
-        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::default())),
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::new(
+            args.dynamic_resources.as_ref(),
+        ))),
         _ => None,
     }
 }
@@ -1385,10 +1400,11 @@ pub fn dynamic_resources_state_slices(
 /// ResourceClaimTemplate reference is resolved through the pod's
 /// `status.resourceClaimStatuses` and the claim's owner is checked
 /// (`resourceclaim.Name`/`IsForPod`, see [`crate::dra_claim`]);
-/// extended-resource DRA, device binding conditions, in-flight allocations
-/// and the extended-resource and binding-condition parts of PreBind are not
-/// ported. Claims and slices are read once in
-/// PreFilter rather than per node.
+/// extended-resource DRA, device binding conditions and the corresponding
+/// parts of PreBind are not ported. The in-flight map lives in a scheduler-wide
+/// [`crate::dra_allocated::ClaimTracker`]; the claim-event-fed
+/// `AllocatedDevices` and the retry on concurrent modification are tracked in
+/// #5515. Claims and slices are read once in PreFilter rather than per node.
 pub struct DynamicResources {
     /// `pl.filterTimeout` (dynamicresources.go:141); only used with
     /// `DRASchedulerFilterTimeout`, which the defaulting already accounts for.
@@ -1928,8 +1944,11 @@ impl PreBindPlugin for DynamicResources {
         }
     }
 
-    /// dynamicresources.go:1068-1128 and `bindClaim` (:1146-1244): every claim that does not
-    /// list the pod gets the pod appended to `status.reservedFor`.
+    /// dynamicresources.go:1068-1128 and `bindClaim` (:1146-1244): every claim
+    /// that does not list the pod gets the pod appended to
+    /// `status.reservedFor`, and the allocation Reserve recorded for it is
+    /// written together with the finalizer; then, with device binding
+    /// conditions, wait until the claims are ready for binding.
     async fn pre_bind(
         &self,
         state: &CycleState,
@@ -2149,19 +2168,24 @@ impl FilterPlugin for DynamicResources {
                     continue;
                 }
             }
-            for result in &allocation.devices.results {
-                let on_node = s.slices.iter().any(|slice| {
+            // A device the allocation names that this node does not advertise
+            // makes the claim unavailable here, exactly like a node selector
+            // mismatch above. This check has no upstream counterpart (upstream
+            // relies on the allocation's node selector alone); it is recorded
+            // as unavailable rather than returning early so that the common
+            // tail (:743-760) remembers the claim and PostFilter can
+            // deallocate it.
+            let all_on_node = allocation.devices.results.iter().all(|result| {
+                s.slices.iter().any(|slice| {
                     slice.spec.driver == result.driver
                         && slice.spec.pool.name == result.pool
                         && slice.spec.node_name.as_deref() == Some(node.metadata.name.as_str())
                         && slice.spec.devices.iter().any(|d| d.name == result.device)
-                });
-                if !on_node {
-                    return Status::new(
-                        Code::UnschedulableAndUnresolvable,
-                        vec!["resourceclaim not available on the node".to_string()],
-                    );
-                }
+                })
+            });
+            if !all_on_node {
+                unavailable.push(index);
+                continue;
             }
             // The claim is allocated, check whether it is ready for binding
             // (:672-681). If the claim is not ready yet (ready false, no
@@ -3311,6 +3335,7 @@ impl PreScorePlugin for InterPodAffinityScore {
             all_pods,
             &namespaces,
             &self.args,
+            state.parallelizer(),
         ) {
             Ok(Some(s)) => {
                 state.write(INTER_POD_AFFINITY_SCORE_STATE_KEY, s);
@@ -3396,6 +3421,7 @@ impl PreScorePlugin for PodTopologySpreadScore {
             &by_node,
             &self.args,
             default_selector.as_ref(),
+            state.parallelizer(),
         ) {
             Ok(Some(s)) => {
                 state.write(POD_TOPOLOGY_SPREAD_SCORE_STATE_KEY, s);

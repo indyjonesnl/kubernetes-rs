@@ -393,7 +393,9 @@ mod tests {
         let (c, mgr, dm, merged) = controller_over(lister.clone());
         let reg = PostStartHooks::new();
         let (_stop_tx, stop_rx) = watch::channel(false);
-        register_apiservice_hooks_with(&reg, c, dm, stop_rx);
+        let initiated = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Initiated");
+        register_apiservice_hooks_with(&reg, c, dm, stop_rx, initiated.clone());
+        assert!(!initiated.is_signaled());
         assert_eq!(
             reg.checks()
                 .iter()
@@ -417,6 +419,7 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert_eq!(reg.check(APISERVICE_REGISTRATION_HOOK), Some(Ok(())));
         assert_eq!(reg.check(APISERVICE_DISCOVERY_HOOK), Some(Ok(())));
+        assert!(initiated.is_signaled(), "mux-and-discovery signal fired");
         assert_eq!(mgr.registered().len(), 1);
         // The discovery hook returns only once every APIService is in the
         // merged document.

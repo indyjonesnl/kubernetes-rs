@@ -43,7 +43,6 @@ multi-node cluster.
   - [Bare metal](#bare-metal)
   - [High availability](#high-availability)
   - [Bootstrapping and certificates](#bootstrapping-and-certificates)
-- [Web console](#web-console)
 - [Conformance](#conformance)
 - [Roadmap](#roadmap)
 - [Development](#development)
@@ -59,7 +58,7 @@ native Rust binaries:
 
 | Component | Crate | Role |
 |---|---|---|
-| **API server** | `api-server` | Axum HTTPS server: the full REST + Watch API, RBAC, admission webhooks, CRDs, Server-Side Apply, and the embedded web console |
+| **API server** | `api-server` | Axum HTTPS server: the full REST + Watch API, RBAC, admission webhooks, CRDs, Server-Side Apply |
 | **Scheduler** | `scheduler` | Filter/score plugin scheduling: affinity, taints/tolerations, priority/preemption, topology spread |
 | **Controller manager** | `controller-manager` | 31 reconciliation control loops (Deployment, ReplicaSet, Job, Endpoints, PV binding, HPA, GC, …) |
 | **Kubelet** | `kubelet` | Pod lifecycle via CRI (CRI v1 gRPC → containerd → crun): probes, volumes, init/sidecar containers, exec/attach |
@@ -109,7 +108,7 @@ the proving ground; the small-board cluster is the destination.
 │  │  Axum + TLS      │  │  Affinity    │  │  Manager       │   │
 │  │  REST + Watch    │  │  Taints      │  │  31 control    │   │
 │  │  RBAC + Webhooks │  │  Preemption  │  │  loops         │   │
-│  │  Web Console     │  │              │  │                │   │
+│  │                  │  │              │  │                │   │
 │  └────────┬─────────┘  └──────────────┘  └────────────────┘   │
 │           │                                                   │
 │  ┌────────▼───────────────────┐                              │
@@ -177,7 +176,6 @@ kubernetes-rs-api-server [OPTIONS]
 | `--skip-auth` | `false` | **INSECURE** — skip authn/authz (development only) |
 | `--authorization-mode` | `AlwaysAllow` | Ordered authorizers (AlwaysAllow,AlwaysDeny,ABAC,Webhook,RBAC,Node); pass `Node,RBAC` to enforce RBAC |
 | `--prometheus-url` | — | Prometheus URL for custom-metrics HPA |
-| `--console-dir` | — | Path to the console SPA build; enables the web console at `/console/` |
 
 ### scheduler
 
@@ -347,7 +345,6 @@ Selected flags (run `kubernetes-rs --help` for the complete list):
 | `--tls` / `--tls-cert-file` / `--tls-key-file` / `--tls-san` | `false` / — / — / `localhost,127.0.0.1` | TLS controls |
 | `--client-ca-file` | — | Client CA for mTLS |
 | `--skip-auth` | `true` | Skip authn/authz (development default for this binary) |
-| `--console-dir` | — | Enable the web console at `/console/` |
 | `--kubernetes-service-host` | *(env `KUBERNETES_SERVICE_HOST_OVERRIDE`)* | API host injected into pod env |
 | `--disable-proxy` | `false` | Disable the in-process kube-proxy (when iptables is unavailable) |
 | `--disable-dns` | `false` | Disable the in-process DNS server |
@@ -366,8 +363,8 @@ binary).
 
 | Dockerfile | Build targets | Produces |
 |---|---|---|
-| **`services.Dockerfile`** | `api-server`, `kubelet`, `scheduler`, `controller-manager`, `kube-proxy`, `dns` | One image per component. A shared `cargo-builder` stage compiles all binaries once; a `console-builder` stage bundles the web console into the `api-server` image. |
-| **`all-in-one.Dockerfile`** | *(single stage)* | The `kubernetes-rs` all-in-one image, built with `CARGO_FEATURES=sqlite` or `redis`, console bundled in. |
+| **`services.Dockerfile`** | `api-server`, `kubelet`, `scheduler`, `controller-manager`, `kube-proxy`, `dns` | One image per component. A shared `cargo-builder` stage compiles all binaries once. |
+| **`all-in-one.Dockerfile`** | *(single stage)* | The `kubernetes-rs` all-in-one image, built with `CARGO_FEATURES=sqlite` or `redis`. |
 | **`rhino.Dockerfile`** | *(single stage)* | The `rhino-server` image — etcd-compatible gRPC over SQLite/Redis. |
 | *(`dns`, `kubectl` targets)* | `dns`, `kubectl` | Standalone `kubernetes-rs-dns` / `kubectl` runtime images: stages of `services.Dockerfile`, packaged from its `binaries` stage (the former `dns.Dockerfile` / `kubectl.Dockerfile` compiled them a second time). |
 | **`local-binary.services.Dockerfile`** | `api-server`, `kubelet`, `scheduler`, `controller-manager`, `kube-proxy` | Thin images that **bind a host-built `target/release/<bin>`** instead of compiling — fast local iteration. |
@@ -459,13 +456,12 @@ container runtime, and root (for kube-proxy's iptables):
 ```bash
 sudo apt-get install -y docker.io iptables iproute2     # or the distro equivalent
 cargo build --release -p kubernetes-rs
-npm --prefix console install && npm --prefix console run build   # optional: web console → console/dist
 
 sudo ./target/release/kubernetes-rs \
   --data-dir /var/lib/kubernetes-rs/cluster.db \
   --volume-dir /var/lib/kubernetes-rs/volumes \
-  --tls --console-dir ./console/dist
-# API + console on https://<host>:6443/console/
+  --tls
+# API on https://<host>:6443
 ```
 
 If the host has no iptables (or you don't want NodePort/LoadBalancer routing),
@@ -531,13 +527,6 @@ bash scripts/generate-certs.sh          # first run only
 bash scripts/bootstrap-cluster.sh       # after `compose up`
 ```
 
-## Web console
-
-The API server embeds a web console (cluster topology, live metrics, pod log
-streaming, full resource management) served at `/console/` when started with
-`--console-dir`. The component images bundle it automatically. See
-[docs/CONSOLE_USER_GUIDE.md](docs/CONSOLE_USER_GUIDE.md).
-
 ## Conformance
 
 kubernetes-rs is continuously tested against the **official Kubernetes v1.35
@@ -584,7 +573,7 @@ Unit tests use the in-memory storage backend; `#[tokio::test]` for async. See
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — internal design
 - [docs/QUICKSTART.md](docs/QUICKSTART.md) — first-cluster walkthrough and deployment
 - [docs/storage/STORAGE_BACKENDS.md](docs/storage/STORAGE_BACKENDS.md) — storage modes
-- [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md), [docs/HIGH_AVAILABILITY.md](docs/HIGH_AVAILABILITY.md), [docs/CONSOLE_USER_GUIDE.md](docs/CONSOLE_USER_GUIDE.md)
+- [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md), [docs/HIGH_AVAILABILITY.md](docs/HIGH_AVAILABILITY.md)
 
 ## License
 

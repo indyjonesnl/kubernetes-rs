@@ -33,14 +33,19 @@ pub type EquivFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// `EquivalentResourcesFor` + `KindFor` + `ConvertToGVK`.
 pub trait EquivalenceProvider: Send + Sync {
-    /// Other served versions of the same group/resource (never `resource`
-    /// itself), each with its kind. `resource` carries no subresource.
+    /// `EquivalentResourcesFor(resource, subresource)` with `KindFor(equivalent,
+    /// subresource)`: other served versions of the same group/resource (never
+    /// `resource` itself) that register `subresource`, each with the kind of
+    /// that subresource (a CRD's `scale` is `autoscaling/v1 Scale`, not the
+    /// CRD's kind). `resource` carries no subresource; `subresource` is ""
+    /// for the main resource.
     /// Upstream's mapper is in memory and cannot fail; ours reads
     /// CustomResourceDefinitions from storage, and a storage error is not
     /// "no equivalents" (the caller turns it into an internal error).
     fn equivalents<'a>(
         &'a self,
         resource: &'a GroupVersionResource,
+        subresource: &'a str,
     ) -> EquivFuture<'a, Result<Vec<(GroupVersionResource, GroupVersionKind)>, String>>;
 
     /// Convert `object` to `to`'s version.
@@ -214,7 +219,9 @@ pub async fn matches_named_rules(
         return Ok(RuleMatch::No);
     };
     let subresource = gvr.resource.split_once('/').map_or("", |(_, s)| s);
-    let equivalents = provider.equivalents(&base_resource(gvr)).await?;
+    let equivalents = provider
+        .equivalents(&base_resource(gvr), subresource)
+        .await?;
     for (rule, names) in &parsed {
         for (egvr, egvk) in &equivalents {
             let mut eattr = attr.clone();
@@ -288,6 +295,7 @@ mod tests {
         fn equivalents<'a>(
             &'a self,
             r: &'a GroupVersionResource,
+            _: &'a str,
         ) -> EquivFuture<'a, Result<Vec<(GroupVersionResource, GroupVersionKind)>, String>>
         {
             let out = ["v1", "v2"]
@@ -346,7 +354,13 @@ mod tests {
         g: &GroupVersionResource,
         ns: Option<&str>,
     ) -> Option<EquivalentMatch> {
-        let eqs = Fake.equivalents(&base_resource(g)).await.unwrap();
+        let eqs = Fake
+            .equivalents(
+                &base_resource(g),
+                g.resource.split_once('/').map_or("", |(_, s)| s),
+            )
+            .await
+            .unwrap();
         match_equivalent(&eqs, rules, policy, op, g, ns)
     }
 

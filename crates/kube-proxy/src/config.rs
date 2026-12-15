@@ -582,6 +582,47 @@ fn validate_proxy_mode(mode: &str, fld_path: &Path, windows: bool) -> ErrorList 
     vec![Error::invalid(&fld_path.child("ProxyMode"), mode, msg)]
 }
 
+/// Resolve the proxier mode the way `platformApplyDefaults`
+/// (cmd/kube-proxy/app/server_linux.go:52-55, server_windows.go:42-44) and
+/// `validateProxyMode` (pkg/proxy/apis/config/validation/validation.go:163-197)
+/// do: a blank mode defaults to `iptables` on Linux and `kernelspace` on
+/// Windows, then the platform's validator decides whether the value is valid.
+pub fn select_proxy_mode(mode: &str) -> Result<&'static str, String> {
+    select_proxy_mode_for(mode, cfg!(windows))
+}
+
+/// [`select_proxy_mode`] with the platform made explicit.
+///
+/// Only the iptables proxier is ported (ipvs/nftables/kernelspace backends are
+/// tracked in #4455). A mode that passes upstream validation but has no
+/// backend here is reported as a startup error after validation, never
+/// silently mapped to another backend.
+pub fn select_proxy_mode_for(mode: &str, windows: bool) -> Result<&'static str, String> {
+    let mode = if mode.is_empty() {
+        if windows {
+            PROXY_MODE_KERNELSPACE
+        } else {
+            PROXY_MODE_IPTABLES
+        }
+    } else {
+        mode
+    };
+    let errs = validate_proxy_mode(mode, &Path::new("ProxyMode"), windows);
+    if !errs.is_empty() {
+        return Err(errs
+            .iter()
+            .map(|e| format!("{}: {}", e.field, e.detail))
+            .collect::<Vec<_>>()
+            .join("; "));
+    }
+    match mode {
+        PROXY_MODE_IPTABLES => Ok(PROXY_MODE_IPTABLES),
+        other => Err(format!(
+            "proxy mode {other:?} is valid but its proxier is not implemented yet; only {PROXY_MODE_IPTABLES:?} is supported (tracked in #4455)"
+        )),
+    }
+}
+
 /// `validateDetectLocalMode` (:208-222).
 fn validate_detect_local_mode(mode: &str, fld_path: &Path) -> ErrorList {
     const VALID: [&str; 5] = [
@@ -866,5 +907,46 @@ impl ConfigFileWatcher {
             }
         }
         "content of the proxy server's configuration file was updated".to_string()
+    }
+}
+
+#[cfg(test)]
+mod proxy_mode_tests {
+    use super::*;
+
+    #[test]
+    fn blank_defaults_to_iptables() {
+        assert_eq!(select_proxy_mode(""), Ok("iptables"));
+        assert_eq!(select_proxy_mode("iptables"), Ok("iptables"));
+    }
+
+    #[test]
+    fn unimplemented_and_unknown_modes_error() {
+        assert!(select_proxy_mode("ipvs")
+            .unwrap_err()
+            .contains("not implemented"));
+        assert!(select_proxy_mode("nftables")
+            .unwrap_err()
+            .contains("not implemented"));
+        assert!(select_proxy_mode("bogus").unwrap_err().contains("must be"));
+    }
+
+    #[test]
+    fn windows_defaults_to_kernelspace_and_rejects_linux_modes() {
+        let e = select_proxy_mode_for("", true).unwrap_err();
+        assert!(e.contains("not implemented"), "{e}");
+        let e = select_proxy_mode_for("kernelspace", true).unwrap_err();
+        assert!(e.contains("not implemented"), "{e}");
+        let e = select_proxy_mode_for("iptables", true).unwrap_err();
+        assert!(e.contains("must be kernelspace or blank"), "{e}");
+    }
+
+    #[test]
+    fn linux_rejects_kernelspace_as_invalid() {
+        let e = select_proxy_mode_for("kernelspace", false).unwrap_err();
+        assert!(
+            e.contains("must be iptables, ipvs, nftables or blank"),
+            "{e}"
+        );
     }
 }

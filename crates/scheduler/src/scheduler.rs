@@ -224,7 +224,7 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// `pvcCache`), refreshed from the volume listers every cycle.
     pub volume_binder: Arc<std::sync::Mutex<crate::volume_assume::VolumeBinder>>,
     /// DynamicResources' `inFlightAllocations`.
-    pub claim_tracker: Arc<crate::dra_claim_tracker::ClaimTracker>,
+    pub claim_tracker: Arc<crate::dra_allocated::ClaimTracker>,
     /// Poll interval of `BindPodVolumes` (1s upstream).
     pub volume_bind_poll: Duration,
     /// `Scheduler.nextStartNodeIndex` (scheduler.go): where the next cycle
@@ -278,6 +278,10 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     pub(crate) storage_listers: std::sync::OnceLock<Arc<crate::data_plane::StorageListers>>,
     /// `Scheduler.Extenders` (scheduler.go): the configured HTTP extenders.
     pub extenders: Vec<Arc<crate::extender::HttpExtender>>,
+    /// `Scheduler.APIDispatcher` (scheduler.go:353-355): set only in API mode
+    /// when the `SchedulerAsyncAPICalls` gate is on (Beta, off by default in
+    /// 1.35). Started and closed by [`Scheduler::run`].
+    pub api_dispatcher: Option<Arc<crate::api_dispatcher::ApiDispatcher>>,
 }
 
 /// See [`Scheduler::before_preempt_pod`].
@@ -293,6 +297,7 @@ impl Scheduler<StorageBackend> {
         interval_secs: u64,
         profiles: crate::profile::Map,
     ) -> Self {
+        let client = Arc::clone(&api.client);
         Self {
             data: DataPlane::Api(api),
             recorder: None,
@@ -315,6 +320,16 @@ impl Scheduler<StorageBackend> {
             api_subs: std::sync::Mutex::new(None),
             storage_listers: std::sync::OnceLock::new(),
             extenders: Vec::new(),
+            // scheduler.go:353-355: `if feature.DefaultFeatureGate.Enabled(
+            // features.SchedulerAsyncAPICalls) { apiDispatcher =
+            // apidispatcher.New(client, options.parallelism,
+            // apicalls.Relevances) }`.
+            api_dispatcher: gate_enabled("SchedulerAsyncAPICalls").then(|| {
+                Arc::new(crate::api_dispatcher::ApiDispatcher::new(
+                    Arc::clone(&client),
+                    crate::api_calls::relevances(),
+                ))
+            }),
         }
     }
 }
@@ -358,6 +373,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             api_subs: std::sync::Mutex::new(None),
             storage_listers: std::sync::OnceLock::new(),
             extenders: Vec::new(),
+            api_dispatcher: None,
         }
     }
 
@@ -976,6 +992,21 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 }
             }))
         };
+        // scheduler.go:542-556 `Run`: `if sched.APIDispatcher != nil {
+        // sched.APIDispatcher.Run(logger) }` and `defer
+        // sched.APIDispatcher.Close()` on return.
+        struct CloseDispatcher(Option<Arc<crate::api_dispatcher::ApiDispatcher>>);
+        impl Drop for CloseDispatcher {
+            fn drop(&mut self) {
+                if let Some(d) = &self.0 {
+                    d.close();
+                }
+            }
+        }
+        if let Some(d) = &self.api_dispatcher {
+            d.run();
+        }
+        let _close_dispatcher = CloseDispatcher(self.api_dispatcher.clone());
 
         let worker_queue = Arc::clone(&queue);
         let worker_self = Arc::clone(&self);
@@ -1004,7 +1035,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 tokio::select! {
                     ev = pod_sub.recv() => {
                         match ev {
-                            Ok(StoreEvent::Added(p) | StoreEvent::Modified(p)) => {
+                            Ok(StoreEvent::Added(p) | StoreEvent::Modified { new: p, .. }) => {
                                 self.on_pod_event(&queue, &mut seen, p);
                             }
                             Ok(StoreEvent::Deleted(p) | StoreEvent::DeletedFinalStateUnknown { obj: Some(p), .. }) => {
@@ -1017,7 +1048,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     }
                     ev = node_sub.recv() => {
                         match ev {
-                            Ok(StoreEvent::Added(n) | StoreEvent::Modified(n)) => {
+                            Ok(StoreEvent::Added(n) | StoreEvent::Modified { new: n, .. }) => {
                                 self.on_node_event(&queue, &mut seen, n);
                             }
                             Ok(StoreEvent::Deleted(n) | StoreEvent::DeletedFinalStateUnknown { obj: Some(n), .. }) => {
@@ -2762,7 +2793,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 // checkNode, metrics.Filter)`, :694); the nominated/hinted
                 // node is a search over one node.
                 if full_search {
-                    crate::parallelize::Parallelizer::default()
+                    fw.parallelizer()
                 } else {
                     crate::parallelize::Parallelizer::new(1)
                 },
@@ -2903,7 +2934,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         return None;
                     }
                 };
-                match crate::score::total_scores(&ran, n) {
+                match crate::score::total_scores(&ran, n, fw.parallelizer()) {
                     Ok(t) => t,
                     Err(e) => {
                         warn!("applying score defaultWeights on Score plugins: {}", e);
@@ -4162,7 +4193,7 @@ pub(crate) async fn bind_pod<S: Storage + Send + Sync + 'static>(
 struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     data: &'a DataPlane<S>,
     binder: &'a std::sync::Mutex<crate::volume_assume::VolumeBinder>,
-    claims: &'a crate::dra_claim_tracker::ClaimTracker,
+    claims: &'a crate::dra_allocated::ClaimTracker,
     /// `VolumeBindingArgs.BindTimeoutSeconds` and the poll interval of
     /// `BindPodVolumes`.
     bind_timeout: Duration,

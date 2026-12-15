@@ -257,9 +257,11 @@ impl<'r> Run<'r> {
                     let device_id = DeviceId::new(&pool.id.driver, &pool.id.pool, &dev.name);
 
                     // Checking for "in use" is cheap and thus gets done first.
-                    if request.admin_access()
-                        && self.allocating_device_for_claim(&device_id, r.claim_index)
-                    {
+                    // The same-claim check is unconditional, as in upstream
+                    // allocator_stable.go:840-843, so a device already taken by
+                    // another request of this claim (with or without admin
+                    // access) is skipped before any selector runs.
+                    if self.allocating_device_for_claim(&device_id, r.claim_index) {
                         continue;
                     }
                     if !request.admin_access() && self.device_in_use(&device_id) {
@@ -394,8 +396,12 @@ impl<'a> Allocator<'a> {
     where
         'a: 'r,
     {
+        // The context with the timeout is created before `Allocate` is called
+        // (dynamicresources.go:693-700), so gathering the pools is part of the
+        // budget too.
+        let deadline = timeout.map(|t| std::time::Instant::now() + t);
         let mut run = Run::new(self, node, claims)?;
-        run.deadline = timeout.map(|t| std::time::Instant::now() + t);
+        run.deadline = deadline;
 
         // This is where we sanity check that we can actually handle the claims
         // and their requests. For each claim we determine how many devices
@@ -872,6 +878,31 @@ mod tests {
         assert!(e
             .message
             .contains("invalid resource pools were encountered"));
+    }
+
+    #[test]
+    fn same_claim_device_is_skipped_before_selectors_run() {
+        // allocateOne checks allocatingDeviceForClaim unconditionally, ahead of
+        // the selectors (allocator_stable.go:840-843). Request "admin" takes
+        // device "a" (no attributes); request "r" must skip "a" without ever
+        // evaluating its selector there (a missing attribute is a CEL runtime
+        // error) and land on "b".
+        let slices = vec![slice(
+            json!([{"name": "a"}, {"name": "b", "attributes": {"size": {"int": 2}}}]),
+            None,
+        )];
+        let claims = vec![claim(json!({"requests": [
+            {"name": "admin", "exactly": {"deviceClassName": "gpu", "adminAccess": true}},
+            {"name": "r", "exactly": {"deviceClassName": "gpu",
+                "selectors": [{"cel": {"expression": "device.attributes['d'].size == 2"}}]}}
+        ]}))];
+        let r = run_allocate(&slices, HashSet::new(), &claims, features())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            devices(&r[0]),
+            vec![("admin".into(), "a".into()), ("r".into(), "b".into())]
+        );
     }
 
     #[test]

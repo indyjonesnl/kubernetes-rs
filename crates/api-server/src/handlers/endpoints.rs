@@ -187,7 +187,7 @@ pub async fn list_endpoints(
 
     // Check if this is a watch request
     if params.watch.unwrap_or(false) {
-        return crate::handlers::watch::watch_endpoints(
+        return crate::handlers::watch_resources::watch_endpoints(
             State(state),
             Extension(auth_ctx),
             Path(namespace),

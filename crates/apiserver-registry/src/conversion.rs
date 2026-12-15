@@ -603,6 +603,140 @@ mod equivalence_tests {
         .unwrap()
     }
 
+    /// The real `CrdEquivalence` through a mutating webhook on a `/scale`
+    /// request. As upstream (update.go admission runs on the object the
+    /// `/scale` REST storage serves; etcd.go `scaleUpdatedObjectInfo`
+    /// converts to the CR only afterwards), the request scope's kind is
+    /// autoscaling/v1 Scale and the admission object is the Scale, so the
+    /// equivalent match to another version's `widgets/scale` hands the
+    /// webhook a real Scale, and a patch of `spec.replicas` comes back as a
+    /// Scale (the request GVK).
+    #[tokio::test]
+    async fn real_provider_scale_request_reaches_mutating_webhook_as_scale() {
+        use base64::Engine;
+        use kubernetes_rs_admission_webhook::AdmissionWebhookManager;
+        use kubernetes_rs_common::admission::{
+            GroupVersionKind, GroupVersionResource, Operation, UserInfo,
+        };
+        use kubernetes_rs_storage::MemoryStorage;
+        use std::sync::Mutex;
+
+        let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let patch = serde_json::json!([{"op": "replace", "path": "/spec/replicas", "value": 7}]);
+        let patch_b64 = base64::engine::general_purpose::STANDARD.encode(patch.to_string());
+        let app = axum::Router::new()
+            .route(
+                "/mutate",
+                axum::routing::post(
+                    move |axum::extract::State(seen): axum::extract::State<
+                        Arc<Mutex<Vec<serde_json::Value>>>,
+                    >,
+                          axum::Json(review): axum::Json<serde_json::Value>| {
+                        let patch_b64 = patch_b64.clone();
+                        async move {
+                            let req = review["request"].clone();
+                            let uid = req["uid"].clone();
+                            seen.lock().unwrap().push(req);
+                            axum::Json(serde_json::json!({
+                                "apiVersion": "admission.k8s.io/v1",
+                                "kind": "AdmissionReview",
+                                "response": {"uid": uid, "allowed": true,
+                                    "patchType": "JSONPatch", "patch": patch_b64}
+                            }))
+                        }
+                    },
+                ),
+            )
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app.into_make_service()).await;
+        });
+
+        let storage = Arc::new(MemoryStorage::new());
+        storage
+            .create(
+                "/registry/customresourcedefinitions/widgets.example.com",
+                &crd_two_versions(),
+            )
+            .await
+            .unwrap();
+        let cfg: kubernetes_rs_common::resources::MutatingWebhookConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "admissionregistration.k8s.io/v1",
+                "kind": "MutatingWebhookConfiguration",
+                "metadata": {"name": "eq"},
+                "webhooks": [{
+                    "name": "eq.example.com",
+                    "clientConfig": {"url": format!("http://{addr}/mutate")},
+                    "rules": [{"operations": ["*"], "apiGroups": ["example.com"],
+                               "apiVersions": ["v2"], "resources": ["widgets/scale"]}],
+                    "failurePolicy": "Fail",
+                    "sideEffects": "None",
+                    "timeoutSeconds": 5,
+                    "admissionReviewVersions": ["v1"]
+                }]
+            }))
+            .unwrap();
+        storage
+            .create("/registry/mutatingwebhookconfigurations/eq", &cfg)
+            .await
+            .unwrap();
+
+        let manager = AdmissionWebhookManager::new(storage.clone())
+            .with_equivalence_provider(Arc::new(CrdEquivalence { storage }));
+        let scale = serde_json::json!({
+            "apiVersion": "autoscaling/v1", "kind": "Scale",
+            "metadata": {"name": "w", "namespace": "default"},
+            "spec": {"replicas": 3}
+        });
+        let (resp, mutated) = manager
+            .run_mutating_webhooks(
+                &Operation::Update,
+                &GroupVersionKind {
+                    group: "autoscaling".into(),
+                    version: "v1".into(),
+                    kind: "Scale".into(),
+                },
+                &GroupVersionResource {
+                    group: "example.com".into(),
+                    version: "v1".into(),
+                    resource: "widgets/scale".into(),
+                },
+                Some("default"),
+                "w",
+                Some(scale.clone()),
+                Some(scale),
+                &UserInfo {
+                    username: "u".into(),
+                    uid: "1".into(),
+                    groups: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        server.abort();
+        assert!(resp.is_allowed());
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.len(),
+            1,
+            "webhook must be called through the equivalent"
+        );
+        assert_eq!(seen[0]["kind"]["group"], "autoscaling");
+        assert_eq!(seen[0]["kind"]["kind"], "Scale");
+        assert_eq!(seen[0]["resource"]["version"], "v2");
+        assert_eq!(seen[0]["subResource"], "scale");
+        assert_eq!(seen[0]["object"]["apiVersion"], "autoscaling/v1");
+        assert_eq!(seen[0]["object"]["kind"], "Scale");
+        assert_eq!(seen[0]["oldObject"]["kind"], "Scale");
+        let m = mutated.expect("mutated");
+        assert_eq!(m["kind"], "Scale");
+        assert_eq!(m["apiVersion"], "autoscaling/v1");
+        assert_eq!(m["spec"]["replicas"], 7);
+    }
+
     /// customresource_handler.go:762-769 RegisterKindFor + generic/webhook.go
     /// `KindFor(equivalent, attr.GetSubresource())`: scale is autoscaling/v1
     /// Scale, status the CRD kind, and only versions that enable the

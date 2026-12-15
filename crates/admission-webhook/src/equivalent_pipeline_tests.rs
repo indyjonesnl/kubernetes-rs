@@ -94,7 +94,9 @@ impl EquivalenceProvider for Fake {
                 return Err("conversion webhook failed".into());
             }
             if to.kind == "Scale" {
+                // The /scale request object already is the Scale.
                 o["apiVersion"] = json!("autoscaling/v1");
+                o["kind"] = json!("Scale");
                 return Ok(o);
             }
             o["apiVersion"] = json!(format!("example.com/{version}"));
@@ -273,7 +275,17 @@ async fn run_with(
         .with_equivalence_provider(fake)
         .run_validating_webhooks(
             &operation,
-            &gvk_v1(),
+            &if sel.subresource == Some("scale") {
+                // The /scale RequestScope's kind (custom_resource.rs
+                // scale_scope), as upstream's scale REST storage.
+                GroupVersionKind {
+                    group: "autoscaling".into(),
+                    version: "v1".into(),
+                    kind: "Scale".into(),
+                }
+            } else {
+                gvk_v1()
+            },
             &{
                 let mut g = gvr_v1();
                 if let Some(sub) = sel.subresource {
@@ -283,7 +295,12 @@ async fn run_with(
             },
             Some("default"),
             "w",
-            Some(widget("v1")),
+            if sel.subresource == Some("scale") {
+                Some(json!({"apiVersion": "autoscaling/v1", "kind": "Scale",
+                    "metadata": {"name": "w"}, "spec": {"replicas": 3}}))
+            } else {
+                Some(widget("v1"))
+            },
             old_object,
             &UserInfo {
                 username: "u".into(),
@@ -346,8 +363,9 @@ async fn equivalent_scale_subresource_uses_the_scale_kind() {
     assert_eq!(seen[0]["kind"]["kind"], "Scale");
     assert_eq!(seen[0]["resource"]["version"], "v2");
     assert_eq!(seen[0]["subResource"], "scale");
-    assert_eq!(seen[0]["requestKind"]["kind"], "Widget");
+    assert_eq!(seen[0]["requestKind"]["kind"], "Scale");
     assert_eq!(seen[0]["object"]["apiVersion"], "autoscaling/v1");
+    assert_eq!(seen[0]["object"]["kind"], "Scale");
 }
 
 #[tokio::test]

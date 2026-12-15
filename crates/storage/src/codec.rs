@@ -128,25 +128,34 @@ fn encode_protobuf(json: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// True when every meaningful (non-null, non-empty, non-zero) value in
-/// `original` is present, equal, in `decoded`. Zero values may be dropped by
-/// protobuf's proto3 semantics without losing information.
+/// True when everything `original` carried is present, equal, in `decoded`.
+///
+/// A key missing from `decoded` is only acceptable when its original value is
+/// `null` (an absent key and `null` are the same JSON). Any other value, zero
+/// values included (`false`, `0`, `""`, `[]`, `{}`), may belong to a field the
+/// hand-written schema lacks, and omitting it would silently lose it, so the
+/// caller falls back to JSON. Schema-known zero values survive because the
+/// encoder writes every present key to the wire.
 fn carried(original: &serde_json::Value, decoded: &serde_json::Value) -> bool {
     use serde_json::Value::*;
     match (original, decoded) {
-        (Null, _) | (Bool(false), _) => true,
-        (String(s), _) if s.is_empty() => true,
-        (Array(a), _) if a.is_empty() => true,
-        (Object(o), _) if o.is_empty() => true,
-        (Number(n), _) if n.as_f64() == Some(0.0) => true,
-        (Object(o), Object(d)) => o.iter().all(|(k, v)| {
-            d.get(k)
-                .map_or_else(|| carried(v, &Null), |dv| carried(v, dv))
-        }),
+        (Null, _) => true,
+        (Object(o), Object(d)) => o
+            .iter()
+            .all(|(k, v)| d.get(k).map_or(v.is_null(), |dv| carried(v, dv))),
         (Array(a), Array(d)) => a.len() == d.len() && a.iter().zip(d).all(|(x, y)| carried(x, y)),
-        (Number(a), Number(b)) => a.as_f64() == b.as_f64(),
+        (Number(a), Number(b)) => numbers_equal(a, b),
         (a, b) => a == b,
     }
+}
+
+/// Exact JSON number equality: integers compare as integers (an `f64`
+/// comparison conflates integers above 2^53), anything else as `f64`.
+fn numbers_equal(a: &serde_json::Number, b: &serde_json::Number) -> bool {
+    if a.is_f64() || b.is_f64() {
+        return a.as_f64() == b.as_f64();
+    }
+    a.as_i64() == b.as_i64() && a.as_u64() == b.as_u64()
 }
 
 /// Decode a stored value to JSON bytes, whatever its encoding: a `k8s\0`

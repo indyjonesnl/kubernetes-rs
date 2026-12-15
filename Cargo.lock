@@ -2649,8 +2649,10 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-discovery",
  "kubernetes-rs-storage",
+ "pem",
  "prometheus",
  "rand 0.9.4",
+ "rcgen",
  "reqwest",
  "serde",
  "serde_json",
@@ -2658,6 +2660,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]

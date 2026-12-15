@@ -219,14 +219,11 @@ fn in_cluster_credentials_from(token_file: &str, root_ca_file: &str) -> Option<C
     let token = read_token_file(token_file)?;
     // `certutil.NewPool(rootCAFile)`: unreadable or certificate-free is only
     // logged (`klog.Errorf`) and the config continues without a CA.
-    let tls_ca_pem = match std::fs::read(root_ca_file) {
-        Ok(pem) if pem_has_certificate(&pem) => Some(pem),
-        Ok(_) => {
-            tracing::error!(
-                "Expected to load root CA config from {root_ca_file}, but got err: data does not contain any valid RSA or ECDSA certificates"
-            );
-            None
-        }
+    let tls_ca_pem = match std::fs::read(root_ca_file)
+        .map_err(|e| e.to_string())
+        .and_then(|pem| parse_certs_pem(&pem).map(|_| pem))
+    {
+        Ok(pem) => Some(pem),
         Err(e) => {
             tracing::error!(
                 "Expected to load root CA config from {root_ca_file}, but got err: {e}"
@@ -242,8 +239,23 @@ fn in_cluster_credentials_from(token_file: &str, root_ca_file: &str) -> Option<C
     })
 }
 
-fn pem_has_certificate(pem: &[u8]) -> bool {
-    String::from_utf8_lossy(pem).contains("-----BEGIN CERTIFICATE-----")
+/// `certutil.ParseCertsPEM` (client-go/util/cert/pem.go:35-62): only PEM
+/// `CERTIFICATE` blocks without headers count; each must parse as X.509, and
+/// at least one is required. Returns the number of certificates.
+fn parse_certs_pem(data: &[u8]) -> Result<usize, String> {
+    let blocks = pem::parse_many(data).map_err(|e| e.to_string())?;
+    let mut n = 0;
+    for b in blocks {
+        if b.tag() != "CERTIFICATE" || !b.headers().iter().next().is_none() {
+            continue;
+        }
+        x509_parser::parse_x509_certificate(b.contents()).map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    if n == 0 {
+        return Err("data does not contain any valid RSA or ECDSA certificates".into());
+    }
+    Ok(n)
 }
 
 /// `defaultAuthenticationInfoResolver`.
@@ -711,11 +723,24 @@ mod in_cluster_tests {
         std::env::set_var("KUBERNETES_SERVICE_HOST", "10.0.0.1");
         std::env::set_var("KUBERNETES_SERVICE_PORT", "443");
 
-        let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
-        std::fs::write(&ca, pem).unwrap();
+        let pem = rcgen::generate_simple_self_signed(vec!["ca.test".to_string()])
+            .unwrap()
+            .cert
+            .pem();
+        std::fs::write(&ca, &pem).unwrap();
         let got = in_cluster_credentials_from(t, c).unwrap();
         assert_eq!(got.bearer_token.as_deref(), Some("sa-token"));
         assert_eq!(got.tls_ca_pem.as_deref(), Some(pem.as_bytes()));
+
+        // header present but the DER is garbage: rejected like `ParseCertsPEM`
+        std::fs::write(
+            &ca,
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let got = in_cluster_credentials_from(t, c).unwrap();
+        assert_eq!(got.bearer_token.as_deref(), Some("sa-token"));
+        assert!(got.tls_ca_pem.is_none());
 
         // invalid CA: logged, credentials still returned without a CA
         std::fs::write(&ca, "not a cert").unwrap();

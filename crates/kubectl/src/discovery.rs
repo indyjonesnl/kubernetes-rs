@@ -6,6 +6,20 @@ use std::sync::Arc;
 
 pub use crate::discovery_cache::*;
 
+/// `WithDiscoveryQPS(50.0)` (kubectl/pkg/cmd/cmd.go:92).
+pub const DISCOVERY_QPS: f64 = 50.0;
+/// `WithDiscoveryBurst(300)` (cmd.go:92; also the `NewConfigFlags` default,
+/// config_flags.go:500).
+pub const DISCOVERY_BURST: f64 = 300.0;
+
+/// The discovery client's own rest config copy (`config.Burst =
+/// f.discoveryBurst; config.QPS = f.discoveryQPS`, config_flags.go:299-300):
+/// a separate token bucket, so discovery is not throttled by (nor throttles)
+/// the command's client.
+pub fn discovery_client(client: &ApiClient) -> ApiClient {
+    client.with_independent_rate_limit(DISCOVERY_QPS, DISCOVERY_BURST)
+}
+
 /// A resolved mapping from a resource (by any of its names) to the
 /// information every kubectl verb needs to build an API path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,6 +294,8 @@ impl RestMapper {
         client: &ApiClient,
         cache: Option<Arc<DiskDiscoveryCache>>,
     ) -> anyhow::Result<Self> {
+        let discovery = discovery_client(client);
+        let client = &discovery;
         let doc = |name: &'static str, path: &'static str, what: &'static str| {
             let cache = cache.clone();
             async move {

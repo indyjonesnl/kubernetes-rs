@@ -330,7 +330,7 @@ mod tests {
     }
 
     use kubernetes_rs_kubectl::discovery_cache::{
-        cache_dirs, cached_get, DiskDiscoveryCache, SumDiskCache,
+        cache_dirs, http_cache_round_trip, DiskDiscoveryCache, SumDiskCache,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -524,13 +524,25 @@ mod tests {
         let api = fake_api(group_doc("foos", "Foo"), group_doc("foos", "Foo")).await;
         let client = ApiClient::new(&api.url, false, None).unwrap();
         let cache = SumDiskCache::new(dir.path().to_path_buf());
-        let first = cached_get(&cache, &client, "/api", "application/json")
-            .await
-            .unwrap();
+        let first = http_cache_round_trip(
+            &cache,
+            &client,
+            "/api",
+            &[("accept".to_string(), "application/json".to_string())],
+        )
+        .await
+        .unwrap()
+        .body;
         assert_eq!(api.not_modified.load(Ordering::SeqCst), 0);
-        let second = cached_get(&cache, &client, "/api", "application/json")
-            .await
-            .unwrap();
+        let second = http_cache_round_trip(
+            &cache,
+            &client,
+            "/api",
+            &[("accept".to_string(), "application/json".to_string())],
+        )
+        .await
+        .unwrap()
+        .body;
         assert_eq!(first, second);
         assert_eq!(api.requests.load(Ordering::SeqCst), 2);
         assert_eq!(
@@ -597,5 +609,303 @@ mod tests {
         assert!(m2.resolve_or_refresh(&client, "quxs").await.is_some());
         assert_eq!(cache2.invalidations(), 1);
         assert!(api.requests.load(Ordering::SeqCst) > before);
+    }
+
+    use kubernetes_rs_kubectl::discovery_cache::OpenApiV3Client;
+
+    /// One route of [`route_server`].
+    #[derive(Clone, Default)]
+    struct Route {
+        /// `Accept` -> body; the `""` entry is the default.
+        bodies: HashMap<String, String>,
+        headers: Vec<(String, String)>,
+        etag: bool,
+    }
+
+    type Seen = (String, Option<String>);
+
+    struct RouteServer {
+        url: String,
+        /// request target -> count
+        counts: Arc<Mutex<HashMap<String, usize>>>,
+        /// request target -> `If-None-Match` values seen
+        validators: Arc<Mutex<Vec<Seen>>>,
+    }
+
+    impl RouteServer {
+        fn count(&self, target: &str) -> usize {
+            *self.counts.lock().unwrap().get(target).unwrap_or(&0)
+        }
+    }
+
+    async fn route_server(routes: Vec<(&'static str, Route)>) -> RouteServer {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let counts = Arc::new(Mutex::new(HashMap::new()));
+        let validators = Arc::new(Mutex::new(Vec::new()));
+        let routes: Arc<HashMap<String, Route>> = Arc::new(
+            routes
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        );
+        let (c, v) = (counts.clone(), validators.clone());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let (routes, c, v) = (routes.clone(), c.clone(), v.clone());
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let mut len = 0;
+                    loop {
+                        let k = sock.read(&mut buf[len..]).await.unwrap_or(0);
+                        if k == 0 {
+                            return;
+                        }
+                        len += k;
+                        if buf[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf[..len]).to_string();
+                    let target = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let hdr = |n: &str| {
+                        req.lines().find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case(n).then(|| v.trim().to_string())
+                        })
+                    };
+                    *c.lock().unwrap().entry(target.clone()).or_insert(0) += 1;
+                    v.lock()
+                        .unwrap()
+                        .push((target.clone(), hdr("if-none-match")));
+                    let resp = match routes.get(&target) {
+                        None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                        Some(r) => {
+                            let accept = hdr("accept").unwrap_or_default();
+                            let body = r
+                                .bodies
+                                .get(&accept)
+                                .or_else(|| r.bodies.get(""))
+                                .cloned()
+                                .unwrap_or_default();
+                            let etag = format!("\"{:x}\"", body.bytes().map(u64::from).sum::<u64>());
+                            let mut head = format!("Date: {}\r\n", chrono::Utc::now().to_rfc2822());
+                            for (k, val) in &r.headers {
+                                head.push_str(&format!("{k}: {val}\r\n"));
+                            }
+                            if r.etag {
+                                head.push_str(&format!("ETag: {etag}\r\n"));
+                            }
+                            if r.etag && hdr("if-none-match").as_deref() == Some(etag.as_str()) {
+                                format!("HTTP/1.1 304 Not Modified\r\n{head}Connection: close\r\n\r\n")
+                            } else {
+                                format!(
+                                    "HTTP/1.1 200 OK\r\n{head}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                    body.len()
+                                )
+                            }
+                        }
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        RouteServer {
+            url,
+            counts,
+            validators,
+        }
+    }
+
+    fn route(body: &str, headers: &[(&str, &str)], etag: bool) -> Route {
+        Route {
+            bodies: HashMap::from([(String::new(), body.to_string())]),
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            etag,
+        }
+    }
+
+    fn accept(a: &str) -> Vec<(String, String)> {
+        vec![("accept".to_string(), a.to_string())]
+    }
+
+    fn http_files(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
+    }
+
+    /// httpcache `canStore`: `Cache-Control: no-store` is never written to disk
+    /// and never revalidated.
+    #[tokio::test]
+    async fn http_cache_honours_no_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let srv = route_server(vec![(
+            "/x",
+            route("{}", &[("Cache-Control", "no-store")], true),
+        )])
+        .await;
+        let client = ApiClient::new(&srv.url, false, None).unwrap();
+        let cache = SumDiskCache::new(dir.path().join("http"));
+        for _ in 0..2 {
+            let r = http_cache_round_trip(&cache, &client, "/x", &accept("application/json"))
+                .await
+                .unwrap();
+            assert_eq!(r.status, 200);
+        }
+        assert_eq!(srv.count("/x"), 2);
+        assert_eq!(
+            http_files(&dir.path().join("http")),
+            0,
+            "no-store must not be cached"
+        );
+        assert!(srv
+            .validators
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, v)| v.is_none()));
+    }
+
+    /// httpcache `varyMatches`: a response cached for one `Accept` is not used
+    /// (nor revalidated) for another.
+    #[tokio::test]
+    async fn http_cache_honours_vary_accept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = route("", &[("Vary", "Accept")], true);
+        r.bodies
+            .insert("application/json".into(), "{\"j\":1}".into());
+        r.bodies.insert("application/pb".into(), "{\"p\":1}".into());
+        let srv = route_server(vec![("/x", r)]).await;
+        let client = ApiClient::new(&srv.url, false, None).unwrap();
+        let cache = SumDiskCache::new(dir.path().join("http"));
+        let get = |a: &'static str| {
+            let (cache, client) = (&cache, &client);
+            async move {
+                String::from_utf8(
+                    http_cache_round_trip(cache, client, "/x", &accept(a))
+                        .await
+                        .unwrap()
+                        .body,
+                )
+                .unwrap()
+            }
+        };
+        assert_eq!(get("application/json").await, "{\"j\":1}");
+        // Different Accept: the cached JSON must not be served for it.
+        assert_eq!(get("application/pb").await, "{\"p\":1}");
+        let seen = srv.validators.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].1.is_none(), "no validators across a Vary mismatch");
+        // Same Accept again: validated against its own entry, 304 -> cached body.
+        assert_eq!(get("application/pb").await, "{\"p\":1}");
+        assert!(srv.validators.lock().unwrap()[2].1.is_some());
+    }
+
+    /// httpcache `getFreshness`: a response with `max-age` is served from disk
+    /// without a request until it expires.
+    #[tokio::test]
+    async fn http_cache_serves_fresh_entries_without_a_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let srv = route_server(vec![(
+            "/x",
+            route("{}", &[("Cache-Control", "public, max-age=3600")], true),
+        )])
+        .await;
+        let client = ApiClient::new(&srv.url, false, None).unwrap();
+        let cache = SumDiskCache::new(dir.path().join("http"));
+        for _ in 0..3 {
+            http_cache_round_trip(&cache, &client, "/x", &accept("application/json"))
+                .await
+                .unwrap();
+        }
+        assert_eq!(srv.count("/x"), 1);
+    }
+
+    /// TestOpenAPIDiskCache (cached_discovery_test.go:137): `Paths()` and
+    /// `Schema()` are memoized, the schema survives `Invalidate()` from disk,
+    /// and invalidation drops the memoized client.
+    #[tokio::test]
+    async fn openapi_v3_is_cached_and_invalidated() {
+        let dir = tempfile::tempdir().unwrap();
+        let gv = "/openapi/v3/apis/a/v1?hash=H";
+        let index = format!("{{\"paths\":{{\"apis/a/v1\":{{\"serverRelativeURL\":\"{gv}\"}}}}}}");
+        let srv = route_server(vec![
+            ("/openapi/v3", route(&index, &[], true)),
+            (
+                gv,
+                route(
+                    "{\"openapi\":\"3.0.0\"}",
+                    &[
+                        ("Cache-Control", "public, immutable, max-age=31536000"),
+                        ("Vary", "Accept"),
+                    ],
+                    true,
+                ),
+            ),
+        ])
+        .await;
+        let client = ApiClient::new(&srv.url, false, None).unwrap();
+        let cache = cache_at(dir.path(), Duration::from_nanos(1));
+
+        let oa = cache.openapi_v3();
+        oa.paths(&client).await.unwrap();
+        assert_eq!(srv.count("/openapi/v3"), 1);
+        let paths = oa.paths(&client).await.unwrap();
+        assert_eq!(srv.count("/openapi/v3"), 1, "Paths() memoized in memory");
+        let g = paths.get("apis/a/v1").unwrap();
+        for ct in [
+            "application/json",
+            "application/com.github.proto-openapi.spec.v3@v1.0+protobuf",
+        ] {
+            g.schema(&client, ct).await.unwrap();
+            g.schema(&client, ct).await.unwrap();
+        }
+        // one request per content type (the server answers both), memoized after
+        assert_eq!(srv.count(gv), 2);
+
+        cache.invalidate();
+        let oa2 = cache.openapi_v3();
+        assert!(
+            !Arc::ptr_eq(&oa, &oa2),
+            "Invalidate drops the openapi client"
+        );
+        let paths2 = oa2.paths(&client).await.unwrap();
+        assert_eq!(
+            srv.count("/openapi/v3"),
+            2,
+            "index revalidated by the new client"
+        );
+        paths2
+            .get("apis/a/v1")
+            .unwrap()
+            .schema(
+                &client,
+                "application/com.github.proto-openapi.spec.v3@v1.0+protobuf",
+            )
+            .await
+            .unwrap();
+        // (one cache entry per URL: the last Accept written is the one on disk)
+        assert_eq!(srv.count(gv), 2, "schema still served from disk");
+        let _ = OpenApiV3Client::new(None);
+    }
+
+    /// `toDiscoveryClient` (config_flags.go:299-300) + `WithDiscoveryQPS(50)` /
+    /// `WithDiscoveryBurst(300)` (kubectl/pkg/cmd/cmd.go:92).
+    #[test]
+    fn discovery_client_has_its_own_qps_and_burst() {
+        let client = ApiClient::new("http://127.0.0.1:1", false, None)
+            .unwrap()
+            .with_rate_limit(5.0, 10.0);
+        let d = discovery_client(&client);
+        assert_eq!(d.qps(), 50.0);
+        assert_eq!(d.burst(), 300.0);
+        assert!(!d.shares_limiter_with(&client));
+        assert_eq!(client.qps(), 5.0, "the command's client is untouched");
     }
 }

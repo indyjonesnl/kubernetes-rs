@@ -2,7 +2,8 @@
 //! (cached_discovery.go, round_tripper.go) plus the cache-directory layout of
 //! `ConfigFlags.toDiscoveryClient` (cli-runtime config_flags.go:302-327,
 //! 507-514).
-use kubernetes_rs_client::http::ApiClient;
+use anyhow::Context;
+use kubernetes_rs_client::http::{ApiClient, RawResponse};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -121,6 +122,7 @@ pub struct DiskDiscoveryCache {
     http_dir: Option<PathBuf>,
     ttl: Duration,
     state: Mutex<State>,
+    openapi: Mutex<Option<Arc<OpenApiV3Client>>>,
     invalidations: AtomicUsize,
 }
 
@@ -135,6 +137,7 @@ impl DiskDiscoveryCache {
                 fresh: true,
                 ..State::default()
             }),
+            openapi: Mutex::new(None),
             invalidations: AtomicUsize::new(0),
         }
     }
@@ -150,6 +153,8 @@ impl DiskDiscoveryCache {
         s.our_files.clear();
         s.fresh = true;
         s.invalidated = true;
+        // `d.openapiClient = nil`
+        *self.openapi.lock().unwrap() = None;
         self.invalidations.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -194,10 +199,25 @@ impl DiskDiscoveryCache {
         path: &str,
         accept: &str,
     ) -> anyhow::Result<Value> {
-        match &self.http_dir {
-            Some(d) => cached_get(&SumDiskCache::new(d.clone()), client, path, accept).await,
-            None => client.get_raw_with_accept(path, accept).await,
-        }
+        let bytes = fetch_bytes(self.http_cache().as_deref(), client, path, accept).await?;
+        serde_json::from_slice(&bytes)
+            .with_context(|| format!("failed to parse discovery response from {path} as JSON"))
+    }
+
+    /// The `<cache>/http` store, when configured.
+    pub fn http_cache(&self) -> Option<Arc<SumDiskCache>> {
+        self.http_dir
+            .as_ref()
+            .map(|d| Arc::new(SumDiskCache::new(d.clone())))
+    }
+
+    /// `OpenAPIV3()` (cached_discovery.go:230-243): one memoizing client per
+    /// cache, whose requests go through the http cache. Dropped by
+    /// [`Self::invalidate`].
+    pub fn openapi_v3(&self) -> Arc<OpenApiV3Client> {
+        let mut g = self.openapi.lock().unwrap();
+        g.get_or_insert_with(|| Arc::new(OpenApiV3Client::new(self.http_cache())))
+            .clone()
     }
 }
 
@@ -263,57 +283,458 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// `httputil.DumpResponse` of a 200 with the headers the cache needs.
-fn dump_response(etag: &str, content_type: Option<&str>, body: &str) -> Vec<u8> {
-    let mut out = format!("HTTP/1.1 200 OK\r\nEtag: {etag}\r\n");
-    if let Some(ct) = content_type {
-        out.push_str(&format!("Content-Type: {ct}\r\n"));
+// ---------------------------------------------------------------------------
+// httpcache.Transport (github.com/gregjones/httpcache/httpcache.go) as used
+// by cacheRoundTripper (round_tripper.go:36-57).
+// ---------------------------------------------------------------------------
+
+type Headers = Vec<(String, String)>;
+
+fn hget<'a>(h: &'a Headers, name: &str) -> Option<&'a str> {
+    h.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn hset(h: &mut Headers, name: &str, value: String) {
+    h.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+    h.push((name.to_ascii_lowercase(), value));
+}
+
+/// `headerAllCommaSepValues`.
+fn comma_sep_values(h: &Headers, name: &str) -> Vec<String> {
+    h.iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+        .flat_map(|(_, v)| v.split(',').map(|f| f.trim().to_string()))
+        .collect()
+}
+
+/// `parseCacheControl`.
+fn parse_cache_control(h: &Headers) -> std::collections::HashMap<String, String> {
+    let mut cc = std::collections::HashMap::new();
+    for part in hget(h, "cache-control").unwrap_or("").split(',') {
+        let part = part.trim_matches(' ');
+        if part.is_empty() {
+            continue;
+        }
+        if part.contains('=') {
+            let mut kv = part.split('=');
+            let k = kv.next().unwrap_or("").trim_matches(' ');
+            let v = kv.next().unwrap_or("").trim_matches(',');
+            cc.insert(k.to_string(), v.to_string());
+        } else {
+            cc.insert(part.to_string(), String::new());
+        }
     }
-    out.push_str("\r\n");
-    out.push_str(body);
-    out.into_bytes()
+    cc
 }
 
-/// Parse a [`dump_response`] back into `(etag, body)`.
-fn parse_dump(b: &[u8]) -> Option<(String, String)> {
-    let s = std::str::from_utf8(b).ok()?;
-    let (head, body) = s.split_once("\r\n\r\n")?;
-    let etag = head.lines().find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        k.eq_ignore_ascii_case("etag").then(|| v.trim().to_string())
-    })?;
-    Some((etag, body.to_string()))
+/// `Date`: an RFC 1123 header.
+fn http_date(h: &Headers, name: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let v = hget(h, name)?;
+    chrono::DateTime::parse_from_rfc2822(v)
+        .ok()
+        .map(|d| d.with_timezone(&chrono::Utc))
 }
 
-/// `cacheRoundTripper.RoundTrip` (round_tripper.go:55-57, via
-/// `httpcache.Transport`) for a discovery GET: send `If-None-Match` with the
-/// cached ETag, serve the cached body on 304, store a 200 that carries an ETag.
-pub async fn cached_get(
+fn parse_seconds(v: &str) -> Option<chrono::Duration> {
+    v.parse::<i64>().ok().map(chrono::Duration::seconds)
+}
+
+#[derive(PartialEq, Eq, Debug)]
+enum Freshness {
+    Stale,
+    Fresh,
+    Transparent,
+}
+
+/// `getFreshness` (httpcache.go:268-345).
+fn get_freshness(resp: &Headers, req: &Headers) -> Freshness {
+    let resp_cc = parse_cache_control(resp);
+    let req_cc = parse_cache_control(req);
+    if req_cc.contains_key("no-cache") {
+        return Freshness::Transparent;
+    }
+    if resp_cc.contains_key("no-cache") {
+        return Freshness::Stale;
+    }
+    if req_cc.contains_key("only-if-cached") {
+        return Freshness::Fresh;
+    }
+    let Some(date) = http_date(resp, "date") else {
+        return Freshness::Stale;
+    };
+    let mut current_age = chrono::Utc::now() - date;
+    let zero = chrono::Duration::zero();
+    let mut lifetime = zero;
+    // max-age overrides Expires, even if Expires is more restrictive.
+    if let Some(max_age) = resp_cc.get("max-age") {
+        lifetime = parse_seconds(max_age).unwrap_or(zero);
+    } else if let Some(exp) = hget(resp, "expires").filter(|e| !e.is_empty()) {
+        lifetime = chrono::DateTime::parse_from_rfc2822(exp)
+            .map(|e| e.with_timezone(&chrono::Utc) - date)
+            .unwrap_or(zero);
+    }
+    if let Some(max_age) = req_cc.get("max-age") {
+        lifetime = parse_seconds(max_age).unwrap_or(zero);
+    }
+    if let Some(minfresh) = req_cc.get("min-fresh") {
+        if let Some(d) = parse_seconds(minfresh) {
+            current_age += d;
+        }
+    }
+    if let Some(maxstale) = req_cc.get("max-stale") {
+        if maxstale.is_empty() {
+            return Freshness::Fresh;
+        }
+        if let Some(d) = parse_seconds(maxstale) {
+            current_age -= d;
+        }
+    }
+    if lifetime > current_age {
+        Freshness::Fresh
+    } else {
+        Freshness::Stale
+    }
+}
+
+/// `canStaleOnError` (RFC 5861 stale-if-error).
+fn can_stale_on_error(resp: &Headers, req: &Headers) -> bool {
+    let mut lifetime = chrono::Duration::seconds(-1);
+    for cc in [parse_cache_control(resp), parse_cache_control(req)] {
+        if let Some(v) = cc.get("stale-if-error") {
+            if v.is_empty() {
+                return true;
+            }
+            match parse_seconds(v) {
+                Some(d) => lifetime = d,
+                None => return false,
+            }
+        }
+    }
+    if lifetime >= chrono::Duration::zero() {
+        let Some(date) = http_date(resp, "date") else {
+            return false;
+        };
+        return lifetime > chrono::Utc::now() - date;
+    }
+    false
+}
+
+/// `canStore`: neither side said `no-store`.
+fn can_store(req: &Headers, resp: &Headers) -> bool {
+    !parse_cache_control(resp).contains_key("no-store")
+        && !parse_cache_control(req).contains_key("no-store")
+}
+
+/// `varyMatches`: every header named by `Vary` must equal the value the
+/// response was cached with (`X-Varied-<Header>`).
+fn vary_matches(cached: &Headers, req: &Headers) -> bool {
+    comma_sep_values(cached, "vary").iter().all(|h| {
+        h.is_empty()
+            || hget(req, h).unwrap_or("") == hget(cached, &format!("x-varied-{h}")).unwrap_or("")
+    })
+}
+
+/// `getEndToEndHeaders`: every header that is not hop-by-hop.
+fn end_to_end_names(resp: &Headers) -> Vec<String> {
+    let mut hop: Vec<String> = [
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for extra in hget(resp, "connection").unwrap_or("").split(',') {
+        if !extra.trim().is_empty() {
+            hop.push(extra.trim().to_ascii_lowercase());
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (k, _) in resp {
+        let k = k.to_ascii_lowercase();
+        if !hop.contains(&k) && !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+fn canonical_key(k: &str) -> String {
+    k.split('-')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_ascii_uppercase().to_string() + &c.as_str().to_ascii_lowercase())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// `httputil.DumpResponse`.
+fn dump_response(r: &RawResponse) -> Vec<u8> {
+    let reason = reqwest::StatusCode::from_u16(r.status)
+        .ok()
+        .and_then(|s| s.canonical_reason())
+        .unwrap_or("");
+    let mut out = format!("HTTP/1.1 {} {}\r\n", r.status, reason).into_bytes();
+    for (k, v) in &r.headers {
+        // The body is stored decoded; its framing headers no longer apply.
+        if matches!(
+            k.as_str(),
+            "content-length" | "content-encoding" | "transfer-encoding"
+        ) {
+            continue;
+        }
+        out.extend_from_slice(format!("{}: {}\r\n", canonical_key(k), v).as_bytes());
+    }
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(&r.body);
+    out
+}
+
+/// `http.ReadResponse` of a [`dump_response`].
+fn parse_dump(b: &[u8]) -> Option<RawResponse> {
+    let split = b.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&b[..split]).ok()?;
+    let mut lines = head.split("\r\n");
+    let status = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
+    let headers = lines
+        .filter_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            Some((k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        })
+        .collect();
+    Some(RawResponse {
+        status,
+        headers,
+        body: b[split + 4..].to_vec(),
+    })
+}
+
+/// `httpcache.Transport.RoundTrip` (httpcache.go:136-247) for a GET: serve a
+/// fresh cached response without a request, add validators to a stale one and
+/// answer 304 from the cache, honour `Vary`, `no-store`, `no-cache`,
+/// `only-if-cached` and `stale-if-error`.
+pub async fn http_cache_round_trip(
     cache: &SumDiskCache,
     client: &ApiClient,
     path: &str,
-    accept: &str,
-) -> anyhow::Result<Value> {
-    use anyhow::Context;
+    req_headers: &[(String, String)],
+) -> anyhow::Result<RawResponse> {
     let key = format!("{}{}", client.base_url(), path);
     let cached = cache.get(&key).and_then(|b| parse_dump(&b));
-    let resp = client
-        .get_raw_conditional(path, accept, cached.as_ref().map(|(e, _)| e.as_str()))
-        .await?;
-    let body = match (resp.status, cached) {
-        (304, Some((_, body))) => body,
-        (s, _) if (200..300).contains(&s) => {
-            match &resp.etag {
-                Some(etag) => cache.set(
-                    &key,
-                    &dump_response(etag, resp.content_type.as_deref(), &resp.body),
-                ),
-                None => cache.delete(&key),
+    let mut req = req_headers.to_vec();
+    let mut resp: RawResponse;
+    if let Some(mut cached) = cached {
+        if vary_matches(&cached.headers, &req) {
+            match get_freshness(&cached.headers, &req) {
+                Freshness::Fresh => return Ok(cached),
+                Freshness::Stale => {
+                    // Add validators if the caller has not already done so.
+                    if let Some(etag) = hget(&cached.headers, "etag").filter(|e| !e.is_empty()) {
+                        if hget(&req, "etag").unwrap_or("").is_empty() {
+                            hset(&mut req, "if-none-match", etag.to_string());
+                        }
+                    }
+                    if let Some(lm) =
+                        hget(&cached.headers, "last-modified").filter(|e| !e.is_empty())
+                    {
+                        if hget(&req, "last-modified").unwrap_or("").is_empty() {
+                            hset(&mut req, "if-modified-since", lm.to_string());
+                        }
+                    }
+                }
+                Freshness::Transparent => {}
             }
-            resp.body
         }
-        (s, _) => anyhow::bail!("discovery request to {key} failed: {s}: {}", resp.body),
+        match client.get_raw_with_headers(path, &req).await {
+            Ok(r) if r.status == 304 => {
+                // Replace the 304 with the cached response, updated with the
+                // new end-to-end headers.
+                for name in end_to_end_names(&r.headers) {
+                    cached.headers.retain(|(k, _)| k != &name);
+                    for (k, v) in &r.headers {
+                        if k.eq_ignore_ascii_case(&name) {
+                            cached.headers.push((k.clone(), v.clone()));
+                        }
+                    }
+                }
+                resp = cached;
+            }
+            Ok(RawResponse { status, .. })
+                if status >= 500 && can_stale_on_error(&cached.headers, &req) =>
+            {
+                return Ok(cached);
+            }
+            Err(_) if can_stale_on_error(&cached.headers, &req) => return Ok(cached),
+            Ok(r) => {
+                if r.status != 200 {
+                    cache.delete(&key);
+                }
+                resp = r;
+            }
+            Err(e) => {
+                cache.delete(&key);
+                return Err(e);
+            }
+        }
+    } else if parse_cache_control(&req).contains_key("only-if-cached") {
+        resp = RawResponse {
+            status: 504,
+            ..RawResponse::default()
+        };
+    } else {
+        resp = client.get_raw_with_headers(path, &req).await?;
+    }
+    if can_store(&req, &resp.headers) {
+        for vary_key in comma_sep_values(&resp.headers, "vary") {
+            let req_value = hget(&req, &vary_key).unwrap_or("").to_string();
+            if !req_value.is_empty() {
+                hset(
+                    &mut resp.headers,
+                    &format!("x-varied-{}", vary_key.to_ascii_lowercase()),
+                    req_value,
+                );
+            }
+        }
+        cache.set(&key, &dump_response(&resp));
+    } else {
+        cache.delete(&key);
+    }
+    Ok(resp)
+}
+
+/// GET `path` with `Accept`, through the http cache when one is given; a
+/// non-2xx answer is an error.
+pub async fn fetch_bytes(
+    cache: Option<&SumDiskCache>,
+    client: &ApiClient,
+    path: &str,
+    accept: &str,
+) -> anyhow::Result<Vec<u8>> {
+    let headers = vec![("accept".to_string(), accept.to_string())];
+    let resp = match cache {
+        Some(c) => http_cache_round_trip(c, client, path, &headers).await?,
+        None => client.get_raw_with_headers(path, &headers).await?,
     };
-    serde_json::from_str(&body)
-        .with_context(|| format!("failed to parse discovery response from {key} as JSON"))
+    if !(200..300).contains(&resp.status) {
+        anyhow::bail!(
+            "request to {path} failed: {}: {}",
+            resp.status,
+            String::from_utf8_lossy(&resp.body)
+        );
+    }
+    Ok(resp.body)
+}
+
+// ---------------------------------------------------------------------------
+// OpenAPI v3 (client-go/openapi/client.go, groupversion.go and
+// openapi/cached/client.go, groupversion.go): `Paths()` and each
+// `Schema(contentType)` are memoized in memory; the HTTP requests go through
+// the http cache (the discovery config's wrapped transport).
+// ---------------------------------------------------------------------------
+
+/// `cached.groupversion`: one document per content type, memoized.
+pub struct OpenApiGroupVersion {
+    url: String,
+    http: Option<Arc<SumDiskCache>>,
+    docs: tokio::sync::Mutex<std::collections::HashMap<String, Result<Vec<u8>, String>>>,
+}
+
+impl OpenApiGroupVersion {
+    /// `ServerRelativeURL()`.
+    pub fn server_relative_url(&self) -> &str {
+        &self.url
+    }
+
+    /// `Schema(contentType)`: `Accept: contentType` on `ServerRelativeURL()`.
+    pub async fn schema(&self, client: &ApiClient, content_type: &str) -> Result<Vec<u8>, String> {
+        let mut docs = self.docs.lock().await;
+        if let Some(d) = docs.get(content_type) {
+            return d.clone();
+        }
+        let r = fetch_bytes(self.http.as_deref(), client, &self.url, content_type)
+            .await
+            .map_err(|e| format!("{e:#}"));
+        docs.insert(content_type.to_string(), r.clone());
+        r
+    }
+}
+
+/// `cached.client`: `Paths()` runs once.
+pub struct OpenApiV3Client {
+    http: Option<Arc<SumDiskCache>>,
+    paths: tokio::sync::OnceCell<
+        Result<std::collections::HashMap<String, Arc<OpenApiGroupVersion>>, String>,
+    >,
+}
+
+impl OpenApiV3Client {
+    pub fn new(http: Option<Arc<SumDiskCache>>) -> Self {
+        Self {
+            http,
+            paths: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    /// `Paths()`: `GET /openapi/v3`, group-version path -> `serverRelativeURL`.
+    pub async fn paths(
+        &self,
+        client: &ApiClient,
+    ) -> Result<&std::collections::HashMap<String, Arc<OpenApiGroupVersion>>, String> {
+        self.paths
+            .get_or_init(|| async {
+                let body = fetch_bytes(
+                    self.http.as_deref(),
+                    client,
+                    "/openapi/v3",
+                    "application/json",
+                )
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+                let v: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+                let mut out = std::collections::HashMap::new();
+                for (k, gv) in v
+                    .get("paths")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                {
+                    let url = gv
+                        .get("serverRelativeURL")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    out.insert(
+                        k.clone(),
+                        Arc::new(OpenApiGroupVersion {
+                            url,
+                            http: self.http.clone(),
+                            docs: Default::default(),
+                        }),
+                    );
+                }
+                Ok(out)
+            })
+            .await
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+/// The OpenAPI client of the process-wide cache; without a cache an
+/// uncached memoizing client.
+pub fn global_openapi_v3() -> Arc<OpenApiV3Client> {
+    match global_cache() {
+        Some(c) => c.openapi_v3(),
+        None => Arc::new(OpenApiV3Client::new(None)),
+    }
 }

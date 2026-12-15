@@ -656,8 +656,12 @@ pub async fn print_model_description(
     gvr: &Gvr,
     recursive: bool,
 ) -> Result<String, String> {
-    let index: Value = client
-        .get("/openapi/v3")
+    // `client.OpenAPIV3()` of the factory's cached discovery client
+    // (cached_discovery.go:230-243): memoized, behind the http cache.
+    let discovery = crate::discovery::discovery_client(client);
+    let openapi = crate::discovery_cache::global_openapi_v3();
+    let paths = openapi
+        .paths(&discovery)
         .await
         .map_err(|e| format!("failed to fetch list of groupVersions: {e}"))?;
     let resource_path = if gvr.group.is_empty() {
@@ -665,13 +669,14 @@ pub async fn print_model_description(
     } else {
         format!("apis/{}/{}", gvr.group, gvr.version)
     };
-    let url = get(&index, "paths")
-        .and_then(|p| get(p, &resource_path))
-        .map(|gv| str_of(gv, "serverRelativeURL").to_string())
+    let gv = paths
+        .get(&resource_path)
         .ok_or_else(|| format!("couldn't find resource for \"{}\"", gvr.go_string()))?;
-    let document: Value = client
-        .get(&url)
+    let bytes = gv
+        .schema(&discovery, "application/json")
         .await
+        .map_err(|e| format!("failed to fetch openapi schema for {resource_path}: {e}"))?;
+    let document: Value = serde_json::from_slice(&bytes)
         .map_err(|e| format!("failed to fetch openapi schema for {resource_path}: {e}"))?;
     render_plaintext(&document, gvr, field_path, recursive)
 }

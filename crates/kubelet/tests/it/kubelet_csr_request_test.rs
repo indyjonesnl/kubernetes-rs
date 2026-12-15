@@ -6,6 +6,7 @@ mod kubelet_csr_request {
     use async_trait::async_trait;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use futures::StreamExt;
+    use kubernetes_rs_client::api_status::ApiStatusError;
     use kubernetes_rs_client::watch::WatchEvent;
     use kubernetes_rs_client::watch_until::Context;
     use kubernetes_rs_common::resources::{CertificateSigningRequest, KeyUsage};
@@ -38,6 +39,10 @@ mod kubelet_csr_request {
         v1beta1_available: bool,
         get_calls: AtomicUsize,
         list_versions: Mutex<Vec<CsrVersion>>,
+        /// The first WATCH fails with an in-stream 410 Expired; the first LIST
+        /// returns the CSR pending and later LISTs return it issued.
+        expire_first_watch: bool,
+        watch_calls: AtomicUsize,
     }
 
     impl Fake {
@@ -53,6 +58,8 @@ mod kubelet_csr_request {
                 v1beta1_available: false,
                 get_calls: AtomicUsize::new(0),
                 list_versions: Mutex::new(vec![]),
+                expire_first_watch: false,
+                watch_calls: AtomicUsize::new(0),
             }
         }
 
@@ -137,8 +144,14 @@ mod kubelet_csr_request {
             if !self.available(version) {
                 return Err(CsrApiError::NotFound);
             }
+            let first_list = self.list_versions.lock().unwrap().len() <= 2;
+            let item = if self.expire_first_watch && first_list {
+                self.object(name, &[], None)
+            } else {
+                self.served(name)
+            };
             Ok(CsrList {
-                items: vec![self.served(name)],
+                items: vec![item],
                 resource_version: "4".into(),
             })
         }
@@ -154,6 +167,17 @@ mod kubelet_csr_request {
                 resource_version, "4",
                 "watch starts from the list's version"
             );
+            if self.expire_first_watch && self.watch_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                let expired = ApiStatusError {
+                    code: 410,
+                    reason: "Expired".into(),
+                    message: "too old resource version: 4 (10)".into(),
+                    retry_after_seconds: None,
+                    causes: vec![],
+                    cause_messages: vec![],
+                };
+                return Ok(futures::stream::iter([Err(anyhow::Error::new(expired))]).boxed());
+            }
             let mut events: Vec<_> = self.watch_events.lock().unwrap().drain(..).collect();
             if self.deleted {
                 events.push(WatchEvent::Deleted(CsrObject(self.object(name, &[], None))));
@@ -299,6 +323,24 @@ mod kubelet_csr_request {
             *f.list_versions.lock().unwrap(),
             vec![CsrVersion::V1, CsrVersion::V1]
         );
+    }
+
+    /// reflector.go ListAndWatch: a WATCH that fails with 410 Expired is not
+    /// retried from the same resourceVersion; the informer LISTs again, and
+    /// the certificate issued in the meantime arrives with that LIST.
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_certificate_relists_after_expired_watch() {
+        let mut f = Fake::new(Failure::None);
+        f.expire_first_watch = true;
+        let cert = wait_for_certificate(&f, "x", "fake-uid", ctx(60))
+            .await
+            .unwrap();
+        assert_eq!(cert, b"issued certificate");
+        // The probe, the first LIST, and the second LIST after the expiry.
+        assert_eq!(f.list_versions.lock().unwrap().len(), 3);
+        // The expired WATCH was the first; the relist, not a re-watch from the
+        // same resourceVersion, is what delivered the certificate.
+        assert!(f.watch_calls.load(Ordering::SeqCst) >= 1);
     }
 
     /// The context's cancellation interrupts the wait.

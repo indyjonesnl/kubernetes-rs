@@ -24,7 +24,7 @@ use anyhow::{anyhow, bail, Result};
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures::{Stream, StreamExt};
-use kubernetes_rs_client::api_status::ApiStatusError;
+use kubernetes_rs_client::api_status::{is_gone, is_resource_expired};
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use kubernetes_rs_client::retry_watcher::ResourceVersioned;
 use kubernetes_rs_client::watch::{watch_stream, WatchEvent};
@@ -494,6 +494,10 @@ async fn informer(
                     break;
                 }
             };
+            // reflector.go ListAndWatch: an expired or too-old resourceVersion
+            // (`IsGone` / `IsResourceExpired`) cannot be watched from again and
+            // needs a fresh LIST.
+            let mut relist = false;
             while let Some(ev) = stream.next().await {
                 let item: WatchItem<CertificateSigningRequest> = match ev {
                     Ok(WatchEvent::Added(o)) | Ok(WatchEvent::Modified(o)) => {
@@ -520,7 +524,7 @@ async fn informer(
                     }
                     Err(e) => {
                         tracing::debug!("certificate signing request watch ended: {e}");
-                        let _: Option<ApiStatusError> = e.downcast().ok();
+                        relist = is_gone(&e) || is_resource_expired(&e);
                         break;
                     }
                 };
@@ -528,9 +532,13 @@ async fn informer(
                     return;
                 }
             }
-            // The watch ended (server timeout): watch again from the last seen
-            // resourceVersion. A failure to watch (e.g. 410 Gone) breaks out to
-            // a relist above.
+            if relist {
+                break;
+            }
+            // The watch ended (server timeout, or an error that does not
+            // invalidate the resourceVersion): watch again from the last seen
+            // resourceVersion. A failure to start the watch breaks out to a
+            // relist above.
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

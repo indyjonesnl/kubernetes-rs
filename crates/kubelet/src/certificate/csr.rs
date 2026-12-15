@@ -26,6 +26,8 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures::{Stream, StreamExt};
 use kubernetes_rs_client::api_status::is_too_many_requests;
 use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_client::backoff::ExponentialBackoffManager;
+use kubernetes_rs_client::reflector::is_watch_error_retriable;
 use kubernetes_rs_client::retry_watcher::ResourceVersioned;
 use kubernetes_rs_client::watch::{watch_stream, WatchEvent};
 use kubernetes_rs_client::watch_until::{
@@ -116,12 +118,15 @@ pub trait CsrClient: Send + Sync {
     /// `List` with `FieldSelector: metadata.name=<name>`.
     async fn list(&self, version: CsrVersion, name: &str) -> Result<CsrList, CsrApiError>;
     /// `Watch` with `FieldSelector: metadata.name=<name>` from `resource_version`.
+    ///
+    /// The error keeps its chain (`ApiStatusError`, `io::Error`) because the
+    /// informer classifies it with `isWatchErrorRetriable` (reflector.go:1093).
     async fn watch(
         &self,
         version: CsrVersion,
         name: &str,
         resource_version: &str,
-    ) -> Result<CsrWatchStream, CsrApiError>;
+    ) -> Result<CsrWatchStream>;
 }
 
 fn field_selector_query(name: &str) -> String {
@@ -235,17 +240,13 @@ impl CsrClient for ApiClient {
         version: CsrVersion,
         name: &str,
         resource_version: &str,
-    ) -> Result<CsrWatchStream, CsrApiError> {
+    ) -> Result<CsrWatchStream> {
         let path = format!("{}?{}", version.path(), field_selector_query(name));
         let rv = (!resource_version.is_empty()).then_some(resource_version);
         let stream = match version {
-            CsrVersion::V1 => watch_stream::<CsrObject>(self, &path, rv)
-                .await
-                .map_err(|e| CsrApiError::Other(e.to_string()))?
-                .boxed(),
+            CsrVersion::V1 => watch_stream::<CsrObject>(self, &path, rv).await?.boxed(),
             CsrVersion::V1beta1 => watch_stream::<serde_json::Value>(self, &path, rv)
-                .await
-                .map_err(|e| CsrApiError::Other(e.to_string()))?
+                .await?
                 .map(|ev| {
                     let convert = |v| from_v1beta1(v).map(CsrObject).map_err(|e| anyhow!("{e}"));
                     Ok(match ev? {
@@ -425,6 +426,21 @@ pub async fn wait_for_certificate(
     }
 }
 
+/// `r.backoffManager` (reflector.go:282): the reflector's jittered exponential
+/// manager, `<-backoffManager.Backoff().C()` as a sleep.
+struct InformerBackoff(Mutex<ExponentialBackoffManager>);
+
+impl InformerBackoff {
+    fn new() -> Self {
+        Self(Mutex::new(ExponentialBackoffManager::for_reflector()))
+    }
+
+    async fn backoff(&self) {
+        let delay = self.0.lock().unwrap().next_backoff();
+        tokio::time::sleep(delay).await;
+    }
+}
+
 /// The list-watcher selection and informer of `WaitForCertificate`
 /// (csr.go:181-234, `cache.NewIndexerInformer` in `UntilWithSync`).
 ///
@@ -452,6 +468,8 @@ async fn informer(
         tokio::time::sleep(Duration::from_secs(1)).await;
     };
 
+    // `r.backoffManager` (reflector.go:282): 800ms..30s, factor 2.
+    let backoff = InformerBackoff::new();
     // The informer's store: the object, once known.
     let mut known: Option<CertificateSigningRequest> = None;
     let send = |item: WatchItem<CertificateSigningRequest>| {
@@ -489,6 +507,16 @@ async fn informer(
         loop {
             let mut stream = match client.watch(version, name, &rv).await {
                 Ok(s) => s,
+                // `Reflector.watch` (reflector.go:537-549): a failure to START the
+                // watch that `isWatchErrorRetriable` accepts (429, connection
+                // refused) backs off and watches again from the same
+                // resourceVersion, without a LIST; any other error returns to
+                // the LIST cycle.
+                Err(e) if is_watch_error_retriable(&e) => {
+                    tracing::debug!("Watch failed - backing off: {e}");
+                    backoff.backoff().await;
+                    continue;
+                }
                 Err(e) => {
                     tracing::debug!("Failed to watch certificate signing request: {e}");
                     break;

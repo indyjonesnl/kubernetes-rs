@@ -42,6 +42,8 @@ mod kubelet_csr_request {
         /// The first WATCH fails with this in-stream status; the first LIST
         /// returns the CSR pending and later LISTs return it issued.
         first_watch_error: Option<ApiStatusError>,
+        /// The first WATCH fails to START with this error.
+        first_watch_start_error: Mutex<Option<anyhow::Error>>,
         watch_calls: AtomicUsize,
     }
 
@@ -59,6 +61,7 @@ mod kubelet_csr_request {
                 get_calls: AtomicUsize::new(0),
                 list_versions: Mutex::new(vec![]),
                 first_watch_error: None,
+                first_watch_start_error: Mutex::new(None),
                 watch_calls: AtomicUsize::new(0),
             }
         }
@@ -145,7 +148,9 @@ mod kubelet_csr_request {
                 return Err(CsrApiError::NotFound);
             }
             let first_list = self.list_versions.lock().unwrap().len() <= 2;
-            let item = if self.first_watch_error.is_some() && first_list {
+            let armed = self.first_watch_error.is_some()
+                || self.first_watch_start_error.lock().unwrap().is_some();
+            let item = if armed && first_list {
                 self.object(name, &[], None)
             } else {
                 self.served(name)
@@ -161,13 +166,16 @@ mod kubelet_csr_request {
             version: CsrVersion,
             name: &str,
             resource_version: &str,
-        ) -> Result<CsrWatchStream, CsrApiError> {
+        ) -> anyhow::Result<CsrWatchStream> {
             assert!(self.available(version));
             assert_eq!(
                 resource_version, "4",
                 "watch starts from the list's version"
             );
             if self.watch_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                if let Some(e) = self.first_watch_start_error.lock().unwrap().take() {
+                    return Err(e);
+                }
                 if let Some(status) = self.first_watch_error.clone() {
                     return Ok(futures::stream::iter([Err(anyhow::Error::new(status))]).boxed());
                 }
@@ -387,6 +395,58 @@ mod kubelet_csr_request {
         // Only the probe and the first LIST; the second WATCH delivered it.
         assert_eq!(f.list_versions.lock().unwrap().len(), 2);
         assert_eq!(f.watch_calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// `Reflector.watch` (reflector.go:537-549): a WATCH that fails to START
+    /// with 429 or connection refused backs off and watches again from the same
+    /// resourceVersion, with no new LIST even though LIST succeeds.
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_certificate_rewatches_after_watch_start_retriable_error() {
+        let errors = [
+            (
+                "429",
+                anyhow::Error::new(status(429, "TooManyRequests", "slow down", &[])),
+            ),
+            (
+                "connection refused",
+                anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
+            ),
+        ];
+        for (description, error) in errors {
+            let f = Fake::new(Failure::None);
+            *f.first_watch_start_error.lock().unwrap() = Some(error);
+            f.watch_events
+                .lock()
+                .unwrap()
+                .push(WatchEvent::Modified(CsrObject(f.object(
+                    "x",
+                    &["Approved"],
+                    Some("watched certificate"),
+                ))));
+            let cert = wait_for_certificate(&f, "x", "fake-uid", ctx(60))
+                .await
+                .unwrap();
+            assert_eq!(cert, b"watched certificate", "{description}");
+            assert_eq!(f.list_versions.lock().unwrap().len(), 2, "{description}");
+            assert_eq!(f.watch_calls.load(Ordering::SeqCst), 2, "{description}");
+        }
+    }
+
+    /// Any other WATCH start error returns to the LIST cycle.
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_certificate_relists_after_watch_start_error() {
+        let f = Fake::new(Failure::None);
+        *f.first_watch_start_error.lock().unwrap() = Some(anyhow::Error::new(status(
+            500,
+            "InternalError",
+            "boom",
+            &[],
+        )));
+        let cert = wait_for_certificate(&f, "x", "fake-uid", ctx(60))
+            .await
+            .unwrap();
+        assert_eq!(cert, b"issued certificate");
+        assert_eq!(f.list_versions.lock().unwrap().len(), 3);
     }
 
     /// The context's cancellation interrupts the wait.

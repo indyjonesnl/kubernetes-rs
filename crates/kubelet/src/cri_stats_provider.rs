@@ -368,6 +368,36 @@ fn interface_to_summary(iface: &v1::NetworkInterfaceUsage) -> InterfaceStats {
     }
 }
 
+/// `addCRIPodMemoryStats` (`cri_stats_provider_linux.go:75-90`).
+pub fn add_cri_pod_memory_stats(ps: &mut PodStats, sandbox_stats: &v1::PodSandboxStats) {
+    let Some(mem) = sandbox_stats.linux.as_ref().and_then(|l| l.memory.as_ref()) else {
+        return;
+    };
+    ps.memory = Some(MemoryStats {
+        time: unix_nanos(mem.timestamp),
+        available_bytes: value_of(&mem.available_bytes),
+        usage_bytes: value_of(&mem.usage_bytes),
+        working_set_bytes: value_of(&mem.working_set_bytes),
+        rss_bytes: value_of(&mem.rss_bytes),
+        page_faults: value_of(&mem.page_faults),
+        major_page_faults: value_of(&mem.major_page_faults),
+        psi: make_psi_stats(&mem.psi),
+    });
+}
+
+/// `addCRIPodCPUStats` (`cri_stats_provider_linux.go:92-105`).
+pub fn add_cri_pod_cpu_stats(ps: &mut PodStats, sandbox_stats: &v1::PodSandboxStats) {
+    let Some(cpu) = sandbox_stats.linux.as_ref().and_then(|l| l.cpu.as_ref()) else {
+        return;
+    };
+    ps.cpu = Some(CpuStats {
+        time: unix_nanos(cpu.timestamp),
+        usage_nano_cores: value_of(&cpu.usage_nano_cores),
+        usage_core_nano_seconds: value_of(&cpu.usage_core_nano_seconds),
+        psi: make_psi_stats(&cpu.psi),
+    });
+}
+
 /// `addCRIPodNetworkStats` + `addCRIPodMemoryStats` + `addCRIPodCPUStats` +
 /// `addCRIPodProcessStats` (`cri_stats_provider_linux.go:60-130`); each is a
 /// no-op when the corresponding CRI field is absent.
@@ -386,26 +416,8 @@ pub fn add_cri_pod_stats(ps: &mut PodStats, sandbox_stats: &v1::PodSandboxStats)
             interfaces: net.interfaces.iter().map(interface_to_summary).collect(),
         });
     }
-    if let Some(mem) = &linux.memory {
-        ps.memory = Some(MemoryStats {
-            time: unix_nanos(mem.timestamp),
-            available_bytes: value_of(&mem.available_bytes),
-            usage_bytes: value_of(&mem.usage_bytes),
-            working_set_bytes: value_of(&mem.working_set_bytes),
-            rss_bytes: value_of(&mem.rss_bytes),
-            page_faults: value_of(&mem.page_faults),
-            major_page_faults: value_of(&mem.major_page_faults),
-            psi: make_psi_stats(&mem.psi),
-        });
-    }
-    if let Some(cpu) = &linux.cpu {
-        ps.cpu = Some(CpuStats {
-            time: unix_nanos(cpu.timestamp),
-            usage_nano_cores: value_of(&cpu.usage_nano_cores),
-            usage_core_nano_seconds: value_of(&cpu.usage_core_nano_seconds),
-            psi: make_psi_stats(&cpu.psi),
-        });
-    }
+    add_cri_pod_memory_stats(ps, sandbox_stats);
+    add_cri_pod_cpu_stats(ps, sandbox_stats);
     if let Some(process) = &linux.process {
         ps.process_stats = Some(ProcessStats {
             process_count: value_of(&process.process_count),
@@ -519,6 +531,39 @@ pub fn pod_stats_strictly_from_cri(
         out.push(ps);
     }
     out
+}
+
+/// `criStatsProvider.ListPodCPUAndMemoryStats` (`cri_stats_provider.go:382-474`)
+/// for the `PodAndContainerStatsFromCRI` path: one `PodStats` per sandbox in
+/// `ListPodSandboxStats` with only pod CPU and memory (`addCRIPodCPUStats`,
+/// `addCRIPodMemoryStats`); it does not reuse `listPodStatsStrictlyFromCRI`.
+/// `Ok(None)` for gate off or `Unimplemented`, where upstream falls back to
+/// the cAdvisor-merging path (not ported, #5539). Other CRI errors are returned.
+pub async fn list_pod_cpu_and_memory_stats(
+    cri: &mut CriClient,
+    from_cri: bool,
+) -> Result<Option<Vec<PodStats>>, CriError> {
+    if !from_cri {
+        return Ok(None);
+    }
+    let (_containers, sandboxes) = get_pod_and_container_maps(cri).await?;
+    match list_cri_stats(cri, true).await? {
+        CriStats::PodSandbox(stats) => {
+            let mut out = Vec::with_capacity(sandboxes.len());
+            for stat in &stats {
+                let Some(sandbox) = stat.attributes.as_ref().and_then(|a| sandboxes.get(&a.id))
+                else {
+                    continue;
+                };
+                let mut ps = build_pod_stats(sandbox);
+                add_cri_pod_cpu_stats(&mut ps, stat);
+                add_cri_pod_memory_stats(&mut ps, stat);
+                out.push(ps);
+            }
+            Ok(Some(out))
+        }
+        CriStats::Container(_) => Ok(None),
+    }
 }
 
 /// `criStatsProvider.listPodStats` for the strictly-from-CRI path. Returns

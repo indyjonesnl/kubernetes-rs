@@ -447,3 +447,50 @@ fn psi_and_io_stats_follow_kubelet_psi_gate() {
     let io = missing_io.io.unwrap();
     assert!(io.time.is_some() && io.psi.is_none());
 }
+
+/// `ListPodCPUAndMemoryStats` (`cri_stats_provider.go:382-406`): only pod CPU
+/// and memory; no containers, network, process, IO or rootfs stats.
+#[tokio::test]
+async fn pod_cpu_and_memory_stats_only() {
+    let (mut cri, _d) = serve_two_pods("cpumem").await;
+    assert!(list_pod_cpu_and_memory_stats(&mut cri, false)
+        .await
+        .unwrap()
+        .is_none());
+    let mut stats = list_pod_cpu_and_memory_stats(&mut cri, true)
+        .await
+        .unwrap()
+        .unwrap();
+    stats.sort_by(|a, b| a.pod_ref.name.cmp(&b.pod_ref.name));
+    assert_eq!(stats.len(), 2);
+    let p0 = &stats[0];
+    assert_eq!(p0.pod_ref.uid, "sandbox0-uid");
+    assert_eq!(p0.start_time.unwrap().timestamp_nanos_opt(), Some(100));
+    assert_eq!(p0.cpu.as_ref().unwrap().usage_core_nano_seconds, Some(30));
+    assert_eq!(p0.memory.as_ref().unwrap().working_set_bytes, Some(42));
+    assert_eq!(p0.memory.as_ref().unwrap().page_faults, Some(44));
+    let json = serde_json::to_value(p0).unwrap();
+    let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["containers", "cpu", "memory", "podRef", "startTime"]);
+    assert_eq!(json["containers"], serde_json::json!([]));
+}
+
+/// A non-`Unimplemented` `ListPodSandboxStats` failure is returned by both
+/// listings (`cri_stats_provider.go:175-181`, `:410-413`), which the
+/// `/stats/summary` handler turns into HTTP 500.
+#[tokio::test]
+async fn legitimate_cri_error_is_returned() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("err.sock");
+    let fake = FakeCri::new();
+    fake.fail_list_pod_sandbox_stats("runtime broke");
+    std::mem::drop(fake.serve(&sock));
+    let mut cri = CriClient::connect(&sock).await.unwrap();
+    let err = list_pod_stats(&mut cri, true).await.unwrap_err();
+    assert!(!is_unimplemented(&err) && err.to_string().contains("runtime broke"));
+    let err = list_pod_cpu_and_memory_stats(&mut cri, true)
+        .await
+        .unwrap_err();
+    assert!(!is_unimplemented(&err));
+}

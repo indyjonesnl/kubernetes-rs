@@ -1398,7 +1398,18 @@ pub enum StorageBackend {
 fn noop_candidate(data: &[u8], mod_revision: i64) -> Result<serde_json::Value> {
     // Upstream `getState` (etcd3/store.go) fails the operation when the stored
     // object cannot be decoded; it never treats that as permission to overwrite.
-    let mut v: serde_json::Value = serde_json::from_slice(data).map_err(Error::Serialization)?;
+    //
+    // `data` is the stored bytes, which are `k8s\0` protobuf when the object
+    // was written with `--storage-media-type=application/vnd.kubernetes.protobuf`
+    // (the default): decode through the codec like `getState`'s
+    // `decode(s.codec, ...)`, not as JSON.
+    let json = codec::decode_from_storage(data).ok_or_else(|| {
+        Error::Storage(format!(
+            "{}: failed to decode stored value",
+            codec::DECODE_ERROR_PREFIX
+        ))
+    })?;
+    let mut v: serde_json::Value = serde_json::from_slice(&json).map_err(Error::Serialization)?;
     if let Some(metadata) = v.get_mut("metadata") {
         metadata["resourceVersion"] =
             serde_json::Value::String(concurrency::mod_revision_to_resource_version(mod_revision));
@@ -2421,5 +2432,24 @@ pub fn build_prefix(resource_type: &str, namespace: Option<&str>) -> String {
     match namespace {
         Some(ns) => format!("/registry/{}/{}/", resource_type, ns),
         None => format!("/registry/{}/", resource_type),
+    }
+}
+
+#[cfg(test)]
+mod noop_candidate_tests {
+    use super::*;
+
+    /// A `k8s\0` protobuf value (the default `--storage-media-type`) must
+    /// decode for the no-op comparison; parsing the raw bytes as JSON made
+    /// every update of a protobuf-stored object fail on the SQLite/Redis
+    /// backends (ServiceCIDR status never set, `/healthz` stayed 500).
+    #[test]
+    fn decodes_protobuf_stored_value() {
+        let json = r#"{"apiVersion":"networking.k8s.io/v1","kind":"ServiceCIDR","metadata":{"name":"kubernetes"},"spec":{"cidrs":["10.96.0.0/12"]}}"#;
+        let stored = codec::encode_for_storage(codec::StorageMediaType::Protobuf, json.as_bytes());
+        assert!(stored.starts_with(b"k8s\0"));
+        let v = noop_candidate(&stored, 7).unwrap();
+        assert_eq!(v["spec"]["cidrs"][0], "10.96.0.0/12");
+        assert_eq!(v["metadata"]["resourceVersion"], "7");
     }
 }

@@ -481,3 +481,144 @@ async fn empty_stored_value_fails_the_update_instead_of_overwriting() {
         "empty object was overwritten"
     );
 }
+
+/// Backend whose first guarded `update` loses a race: just before it, another
+/// writer replaces the stored value with `racer_value`, so the guarded write
+/// reports `succeeded = false` and the unversioned-update retry re-reads.
+struct RacingBackend {
+    inner: rhino::SqliteBackend,
+    racer_value: Vec<u8>,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl rhino::backend::Backend for RacingBackend {
+    async fn start(&self) -> rhino::backend::Result<()> {
+        self.inner.start().await
+    }
+    async fn get(
+        &self,
+        key: &str,
+        range_end: &str,
+        limit: i64,
+        revision: i64,
+        keys_only: bool,
+    ) -> rhino::backend::Result<(i64, Option<rhino::backend::KeyValue>)> {
+        self.inner
+            .get(key, range_end, limit, revision, keys_only)
+            .await
+    }
+    async fn create(&self, key: &str, value: &[u8], lease: i64) -> rhino::backend::Result<i64> {
+        self.inner.create(key, value, lease).await
+    }
+    async fn delete(
+        &self,
+        key: &str,
+        revision: i64,
+    ) -> rhino::backend::Result<(i64, Option<rhino::backend::KeyValue>, bool)> {
+        self.inner.delete(key, revision).await
+    }
+    async fn delete_prefix(
+        &self,
+        prefix: &str,
+    ) -> rhino::backend::Result<(i64, i64, Vec<rhino::backend::KeyValue>)> {
+        self.inner.delete_prefix(prefix).await
+    }
+    async fn list(
+        &self,
+        prefix: &str,
+        start_key: &str,
+        limit: i64,
+        revision: i64,
+        keys_only: bool,
+    ) -> rhino::backend::Result<(i64, Vec<rhino::backend::KeyValue>)> {
+        self.inner
+            .list(prefix, start_key, limit, revision, keys_only)
+            .await
+    }
+    async fn count(
+        &self,
+        prefix: &str,
+        start_key: &str,
+        revision: i64,
+    ) -> rhino::backend::Result<(i64, i64)> {
+        self.inner.count(prefix, start_key, revision).await
+    }
+    async fn update(
+        &self,
+        key: &str,
+        value: &[u8],
+        revision: i64,
+        lease: i64,
+    ) -> rhino::backend::Result<(i64, Option<rhino::backend::KeyValue>, bool)> {
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let (_, _, ok) = self
+                .inner
+                .update(key, &self.racer_value, revision, 0)
+                .await?;
+            assert!(ok, "racing write must win");
+        }
+        self.inner.update(key, value, revision, lease).await
+    }
+    async fn watch(
+        &self,
+        key: &str,
+        revision: i64,
+    ) -> rhino::backend::Result<rhino::backend::WatchResult> {
+        self.inner.watch(key, revision).await
+    }
+    async fn db_size(&self) -> rhino::backend::Result<i64> {
+        self.inner.db_size().await
+    }
+    async fn current_revision(&self) -> rhino::backend::Result<i64> {
+        self.inner.current_revision().await
+    }
+    async fn compact_revision(&self) -> rhino::backend::Result<i64> {
+        self.inner.compact_revision().await
+    }
+    async fn wait_for_sync_to(&self, revision: i64) {
+        self.inner.wait_for_sync_to(revision).await
+    }
+    async fn compact(&self, revision: i64) -> rhino::backend::Result<i64> {
+        self.inner.compact(revision).await
+    }
+}
+
+/// GuaranteedUpdate re-runs `getState` (transform + decode) on every retry
+/// (etcd3/store.go): an unversioned update that loses its revision-guarded
+/// write must re-validate the value it re-reads, which here became
+/// undecodable between the first read and the retry.
+#[tokio::test]
+async fn unversioned_update_retry_revalidates_the_reread_object() {
+    use rhino::backend::Backend;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let inner = rhino::SqliteBackend::new(rhino::SqliteConfig {
+        dsn: db.clone(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    inner.start().await.unwrap();
+    let rs = RhinoStorage {
+        backend: Arc::new(RacingBackend {
+            inner,
+            racer_value: b"not json".to_vec(),
+            armed: std::sync::atomic::AtomicBool::new(false),
+        }),
+        bus: None,
+        sizes: Default::default(),
+    };
+    rs.create::<Value>(skey, &secret()).await.unwrap();
+    rs.backend
+        .armed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // `secret()` carries no resourceVersion: the unversioned path.
+    assert!(rs.update::<Value>(skey, &secret()).await.is_err());
+    assert_eq!(
+        raw_value(&db, skey).await,
+        b"not json",
+        "the undecodable object was overwritten on retry"
+    );
+}

@@ -1,45 +1,21 @@
-//! Wire-compatible subset of `k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1`
-//! (`staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/api.proto`):
-//! just `ContainerAllocateResponse` and its nested messages, which the pod
-//! devices table caches and checkpoints as protobuf bytes. Field numbers
-//! match `api.proto`; the full generated API arrives with the gRPC slice.
+//! `k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1`: the device-plugin gRPC API,
+//! generated from `proto/deviceplugin/v1beta1/api.proto` (verbatim copy of
+//! `staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/api.proto`), plus
+//! the constants from `constants.go` in the same package.
 
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct Mount {
-    #[prost(string, tag = "1")]
-    pub container_path: String,
-    #[prost(string, tag = "2")]
-    pub host_path: String,
-    #[prost(bool, tag = "3")]
-    pub read_only: bool,
-}
+#![allow(
+    clippy::result_large_err,
+    clippy::large_enum_variant,
+    clippy::doc_overindented_list_items
+)]
 
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct DeviceSpec {
-    #[prost(string, tag = "1")]
-    pub container_path: String,
-    #[prost(string, tag = "2")]
-    pub host_path: String,
-    #[prost(string, tag = "3")]
-    pub permissions: String,
-}
+tonic::include_proto!("v1beta1");
 
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct CdiDevice {
-    #[prost(string, tag = "1")]
-    pub name: String,
-}
-
-#[derive(Clone, PartialEq, ::prost::Message)]
-pub struct ContainerAllocateResponse {
-    #[prost(btree_map = "string, string", tag = "1")]
-    pub envs: ::std::collections::BTreeMap<String, String>,
-    #[prost(message, repeated, tag = "2")]
-    pub mounts: Vec<Mount>,
-    #[prost(message, repeated, tag = "3")]
-    pub devices: Vec<DeviceSpec>,
-    #[prost(btree_map = "string, string", tag = "4")]
-    pub annotations: ::std::collections::BTreeMap<String, String>,
-    #[prost(message, repeated, tag = "5")]
-    pub cdi_devices: Vec<CdiDevice>,
-}
+/// `Healthy`: the device is healthy.
+pub const HEALTHY: &str = "Healthy";
+/// `Unhealthy`: the device is unhealthy.
+pub const UNHEALTHY: &str = "Unhealthy";
+/// `Version`: the API version supported by the kubelet.
+pub const VERSION: &str = "v1beta1";
+/// `KubeletPreStartContainerRPCTimeoutInSecs`: timeout for the PreStartContainer RPC.
+pub const KUBELET_PRE_START_CONTAINER_RPC_TIMEOUT_SECS: u64 = 30;

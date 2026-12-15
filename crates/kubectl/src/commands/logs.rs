@@ -349,9 +349,10 @@ async fn resolve_requests(
             Some(n) => (rtype, n),
             None => ("pods", arg.as_str()),
         };
-        let mapper = crate::discovery::RestMapper::from_server(client).await?;
+        let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
         let m = mapper
-            .resolve(rtype)
+            .resolve_or_refresh(client, rtype)
+            .await
             .ok_or_else(|| anyhow!("the server doesn't have a resource type \"{rtype}\""))?;
         let obj = crate::ops::get_value(client, m, Some(&a.namespace), name)
             .await

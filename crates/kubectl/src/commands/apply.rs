@@ -95,13 +95,13 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
     // Build the REST mapper once, up front — discovery is a pair of HTTP
     // round-trips, so re-fetching it per document would be wasteful for
     // multi-document manifests.
-    let mapper = RestMapper::from_server(client).await?;
+    let mut mapper = RestMapper::from_server(client).await?;
 
     for path in &file_paths {
         // Read + split the single source into its YAML documents. Empty
         // documents (e.g. a trailing `---`) are skipped by the shared helper.
         for value in crate::manifest::read_documents(path)? {
-            let result = apply_resource(client, &mapper, &value, &query, options).await?;
+            let result = apply_resource(client, &mut mapper, &value, &query, options).await?;
 
             // Format output based on --output flag
             format_output(&result, options);
@@ -546,7 +546,7 @@ async fn run_set_last_applied(
         DryRunStrategy::None => "configured",
     };
     // Validate
-    let mapper = RestMapper::from_server(client).await?;
+    let mut mapper = RestMapper::from_server(client).await?;
     let docs = flatten_lists(read_filename_documents(filenames, recursive).await?);
     let mut pending: Vec<PendingSetLastApplied> = Vec::new();
     for mut file_obj in docs {
@@ -567,7 +567,7 @@ async fn run_set_last_applied(
             .to_string();
         // mapper.go:66-73: RESTMapping(gk, version); NoKindMatchError is
         // wrapped with a CRD hint.
-        let mapping = mapper.resolve_gvk(&api_version, &kind).ok_or_else(|| {
+        let mapping = mapper.resolve_gvk_or_refresh(client, &api_version, &kind).await.ok_or_else(|| {
             anyhow::anyhow!(
                 "resource mapping not found for name: {name:?} namespace: {:?}: no matches for kind {kind:?} in version {api_version:?}\nensure CRDs are installed first",
                 file_obj.pointer("/metadata/namespace").and_then(|n| n.as_str()).unwrap_or("")
@@ -644,7 +644,7 @@ async fn run_set_last_applied(
 
 async fn apply_resource(
     client: &ApiClient,
-    mapper: &RestMapper,
+    mapper: &mut RestMapper,
     value: &serde_yaml::Value,
     query: &str,
     options: &ApplyOptions,
@@ -657,9 +657,12 @@ async fn apply_resource(
         .context("Missing 'kind' field")?
         .to_string();
 
-    let mapping = mapper.resolve(&kind).ok_or_else(|| {
-        anyhow::anyhow!("error: the server doesn't have a resource type \"{kind}\"")
-    })?;
+    let mapping = mapper
+        .resolve_or_refresh(client, &kind)
+        .await
+        .ok_or_else(|| {
+            anyhow::anyhow!("error: the server doesn't have a resource type \"{kind}\"")
+        })?;
 
     // last-applied-configuration annotation (helper already takes &mut Value).
     set_last_applied_annotation(&mut json);

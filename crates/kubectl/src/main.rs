@@ -1515,6 +1515,18 @@ async fn main() -> Result<()> {
     let resolved =
         resolve(&config, &cli.config_flags.to_overrides()).map_err(anyhow::Error::msg)?;
     let default_namespace = resolved.namespace.clone();
+    // `ToDiscoveryClient` (config_flags.go:302-315): always cached; `--cache-dir`
+    // beats `$KUBECACHEDIR`, which beats `~/.kube/cache`.
+    if let Some(dir) = cli
+        .config_flags
+        .cache_dir
+        .clone()
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(kubernetes_rs_kubectl::discovery::default_cache_dir)
+    {
+        kubernetes_rs_kubectl::discovery::enable_disk_cache(&dir, &resolved.cluster.server);
+    }
     // `Namespace()`'s second return: true when `--namespace` was passed.
     let enforce_namespace = cli
         .config_flags
@@ -2180,7 +2192,8 @@ async fn main() -> Result<()> {
             api_version,
             recursive,
         } => {
-            commands::explain::execute(&resource, api_version.as_deref(), recursive).await?;
+            commands::explain::run_explain(&client, &resource, api_version.as_deref(), recursive)
+                .await?;
         }
         Commands::Wait {
             resource,

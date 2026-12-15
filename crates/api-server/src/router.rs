@@ -46,7 +46,10 @@ async fn negotiate_discovery(
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.contains("APIGroupDiscoveryList"));
-    if aggregated {
+    // A 304 is written by the aggregated-discovery etag handler directly
+    // (`ServeHTTPWithETag`, discovery/aggregated/etag.go), never through
+    // `WriteObjectNegotiated`, and it carries no Content-Type to recognise.
+    if aggregated || resp.status() == StatusCode::NOT_MODIFIED {
         return resp;
     }
     // `WriteObjectNegotiated` -> `NegotiateOutputMediaType` with
@@ -62,6 +65,30 @@ async fn negotiate_discovery(
     ) {
         Ok((_, info, _)) if info.media_type == "application/vnd.kubernetes.protobuf" => {
             crate::endpoints::handlers::rest::encode_protobuf(resp).await
+        }
+        // `WriteObjectNegotiated` (responsewriters/writers.go:333-344): when
+        // negotiation fails and the original status was not an error, the
+        // `NewNotAcceptableError` Status (negotiation/errors.go:37-48,
+        // `ErrorToAPIStatus` adds kind/apiVersion) is written with
+        // `WriteRawJSON` at 406. Only 200..400 is negotiated; any other original
+        // status keeps its response (writers.go:338).
+        Err(message) if (200..400).contains(&resp.status().as_u16()) => {
+            let mut status = kubernetes_rs_common::types::Status::failure(
+                message,
+                "NotAcceptable",
+                StatusCode::NOT_ACCEPTABLE.as_u16(),
+            );
+            // Go's empty `ListMeta` serialises as `"metadata": {}`; our
+            // `ListMeta::default()` would add `resourceVersion: "0"`.
+            status.metadata = Some(kubernetes_rs_common::types::ListMeta {
+                resource_version: None,
+                continue_token: None,
+                remaining_item_count: None,
+            });
+            kubernetes_rs_middleware::negotiated_error::write_raw_json(
+                StatusCode::NOT_ACCEPTABLE,
+                &status,
+            )
         }
         Ok((_, info, _)) if info.media_type == "application/yaml" => encode_yaml(resp).await,
         _ => resp,

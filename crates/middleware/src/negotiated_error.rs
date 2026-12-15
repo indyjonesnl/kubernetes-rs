@@ -245,7 +245,7 @@ fn response(status: StatusCode, media_type: &'static str, body: Vec<u8>) -> Resp
 }
 
 /// `WriteRawJSON` (writers.go:400-409).
-fn write_raw_json(status: StatusCode, object: &Status) -> Response {
+pub fn write_raw_json(status: StatusCode, object: &Status) -> Response {
     match serde_json::to_string_pretty(object) {
         Ok(s) => response(status, JSON, go_html_escape(s).into_bytes()),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

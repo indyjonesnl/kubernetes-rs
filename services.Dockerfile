@@ -215,7 +215,7 @@ COPY crates/kubelet/proto        crates/kubelet/proto
 #                 kube-proxy, scheduler
 # `echo "fn main(){}"` in every main.rs; empty lib.rs is fine.
 RUN set -eux; \
-    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-admissionregistration apiserver-handlers-workloads csi test_support; do \
+    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-admissionregistration apiserver-handlers-workloads csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubernetes-rs; do \

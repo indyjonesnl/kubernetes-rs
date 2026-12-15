@@ -62,6 +62,24 @@ for df in "${DOCKERFILES[@]}"; do
 done
 
 
+# ---- Every crate built with `-p` needs a dummy source in the same Dockerfile ----
+# Pass 1 compiles the dependency graph against dummy sources. A workspace crate named
+# in a `-p kubernetes-rs-<c>` line but absent from every `for c in ...; do` dummy loop
+# has no lib.rs/main.rs, and the image build fails with "couldn't find file
+# crates/<c>/src/lib.rs" (hit by apiserver-handlers-core-pod, #5543).
+for df in "${DOCKERFILES[@]}"; do
+    [ -f "$df" ] || continue
+    stubbed="$(grep -E '^\s*for c in [a-z0-9_ -]+; do' "$df" \
+        | sed -E 's/^\s*for c in //; s/; do.*//' | tr ' ' '\n' | grep -v '^$' | sort -u)"
+    built="$(grep -oE '\-p kubernetes-rs[a-z0-9_-]*' "$df" | sed -E 's/^-p //; s/^kubernetes-rs-//' | sort -u)"
+    nostub="$(comm -23 <(printf '%s\n' "$built") <(printf '%s\n' "$stubbed"))"
+    if [ -n "$nostub" ]; then
+        echo "FAIL: $df builds crates with -p but creates no dummy source for them:" >&2
+        echo "$nostub" | sed 's/^/    crates\//' >&2
+        fail=1
+    fi
+done
+
 # ---- Dummy-source targets must match each crate's real [lib]/[[bin]] ----
 # services.Dockerfile's Pass 1 creates dummy lib.rs / main.rs per crate. A crate
 # built with `--bin X` that declares BOTH a [lib] and a [[bin]] needs both dummy

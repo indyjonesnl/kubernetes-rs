@@ -78,6 +78,21 @@ struct RawKubeconfig {
     current_context: String,
 }
 
+/// The effective cluster of a webhook client: what `ConfigToExecCluster`
+/// (client-go/rest/exec.go:31-61) reads from the final `rest.Config` for an
+/// exec plugin with `provideClusterInfo`. The webhook config carries no proxy,
+/// no insecure flag, no compression opt-out and no cluster extension
+/// (`ExecProvider.Config` is only filled by clientcmd from a cluster entry).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecCluster {
+    /// `rest.Config.Host`.
+    pub server: String,
+    /// `rest.Config.ServerName`.
+    pub tls_server_name: String,
+    /// `rest.Config.CAData`: the resolved config's CA followed by `caBundle`.
+    pub certificate_authority_data: Vec<u8>,
+}
+
 /// The resolved credentials of one webhook (the relevant part of the
 /// `rest.Config` `restConfigFromKubeconfig` builds).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,6 +106,14 @@ pub struct ClientCredentials {
     /// PEM of the client certificate and key (certificate first).
     pub client_identity_pem: Option<Vec<u8>>,
     pub impersonate: Option<Impersonation>,
+    /// `rest.Config.TLSClientConfig.CAData` of the resolved config: trusted
+    /// before the webhook's `caBundle` (client.go:152-155 appends the bundle
+    /// to the existing `CAData`). The loopback client's CA.
+    pub tls_ca_pem: Option<Vec<u8>>,
+    /// `rest.Config.TLSClientConfig.ServerName`: SNI and the name the server
+    /// certificate is verified against; client.go:193-196 only sets the
+    /// service name when this is empty.
+    pub tls_server_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -239,23 +262,33 @@ impl AuthInfoResolver {
 
     /// `defaultAuthenticationInfoResolver.clientConfig` (authentication.go:150-226).
     pub fn client_config(&self, target: &str) -> Result<ClientCredentials, String> {
+        self.client_config_for_cluster(target, &ExecCluster::default())
+    }
+
+    /// [`Self::client_config`] with the effective cluster an exec plugin
+    /// receives when it asks for cluster info.
+    pub fn client_config_for_cluster(
+        &self,
+        target: &str,
+        cluster: &ExecCluster,
+    ) -> Result<ClientCredentials, String> {
         // exact match
         if let Some(a) = self.auth_infos.get(target) {
-            return credentials_from(a, target);
+            return credentials_from(a, cluster);
         }
         // star prefixed match
         if let Some(a) = self.star_match(target) {
-            return credentials_from(a, target);
+            return credentials_from(a, cluster);
         }
         // If target included the default https port (443), search again
         // without the port.
         if let Some((host, port)) = target.rsplit_once(':') {
             if port == "443" {
                 if let Some(a) = self.auth_infos.get(host) {
-                    return credentials_from(a, target);
+                    return credentials_from(a, cluster);
                 }
                 if let Some(a) = self.star_match(host) {
-                    return credentials_from(a, target);
+                    return credentials_from(a, cluster);
                 }
             }
         }
@@ -268,13 +301,13 @@ impl AuthInfoResolver {
         }
         // star (default) match
         if let Some(a) = self.auth_infos.get("*") {
-            return credentials_from(a, target);
+            return credentials_from(a, cluster);
         }
         // the current context's user
         if !self.current_context.is_empty() {
             if let Some(user) = self.contexts.get(&self.current_context) {
                 if let Some(a) = self.auth_infos.get(user).filter(|_| !user.is_empty()) {
-                    return credentials_from(a, target);
+                    return credentials_from(a, cluster);
                 }
             }
         }
@@ -289,7 +322,7 @@ impl AuthInfoResolver {
 }
 
 /// `restConfigFromKubeconfig` (authentication.go:228-269).
-fn credentials_from(a: &AuthInfo, target: &str) -> Result<ClientCredentials, String> {
+fn credentials_from(a: &AuthInfo, cluster: &ExecCluster) -> Result<ClientCredentials, String> {
     let mut c = ClientCredentials::default();
     if !a.token.is_empty() {
         c.bearer_token = Some(a.token.clone());
@@ -332,9 +365,8 @@ fn credentials_from(a: &AuthInfo, target: &str) -> Result<ClientCredentials, Str
         if a.auth_provider.is_some() {
             return Err("execProvider and authProvider cannot be used in combination".into());
         }
-        let cfg: crate::exec_credential::ExecConfig =
-            serde_json::from_value(exec.clone()).map_err(|e| format!("exec plugin: {e}"))?;
-        let creds = crate::exec_credential::get_creds(&cfg, target)?;
+        let cfg = crate::exec_credential::ExecConfig::from_value(exec)?;
+        let creds = crate::exec_credential::get_creds(&cfg, cluster)?;
         if !creds.token.is_empty() && c.bearer_token.is_none() {
             c.bearer_token = Some(creds.token);
         }
@@ -399,6 +431,16 @@ pub fn set_auth_info_resolver(plugin: Plugin, r: AuthInfoResolver) {
 /// error is `ErrCallingWebhook` "could not get REST client"
 /// (validating/dispatcher.go:263-266): the call fails and failurePolicy applies.
 pub fn credentials_for(plugin: Plugin, host_port: &str) -> Result<ClientCredentials, String> {
+    credentials_for_cluster(plugin, host_port, &ExecCluster::default())
+}
+
+/// [`credentials_for`] with the effective cluster of the webhook client (what
+/// an exec plugin with `provideClusterInfo` is handed).
+pub fn credentials_for_cluster(
+    plugin: Plugin,
+    host_port: &str,
+    cluster: &ExecCluster,
+) -> Result<ClientCredentials, String> {
     // `NewDefaultAuthenticationInfoResolverWrapper` (authentication.go:55-57, :80-82):
     // `kubernetes.default.svc:443` gets the apiserver's loopback client
     // config before the delegate (kubeconfig, in-cluster) is consulted.
@@ -413,8 +455,8 @@ pub fn credentials_for(plugin: Plugin, host_port: &str) -> Result<ClientCredenti
         Plugin::None => None,
     };
     match resolver {
-        Some(r) => r.client_config(host_port),
-        None => AuthInfoResolver::default().client_config(host_port),
+        Some(r) => r.client_config_for_cluster(host_port, cluster),
+        None => AuthInfoResolver::default().client_config_for_cluster(host_port, cluster),
     }
 }
 

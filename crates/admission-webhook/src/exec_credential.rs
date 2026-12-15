@@ -15,6 +15,8 @@
 //! `AllowAll`. The apiserver has no terminal, so `IfAvailable` runs
 //! non-interactively and `Always` fails as `isInteractive` does.
 
+use crate::auth_info::ExecCluster;
+use base64::Engine;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
@@ -34,6 +36,26 @@ pub struct ExecConfig {
     pub install_hint: String,
     pub provide_cluster_info: bool,
     pub interactive_mode: String,
+}
+
+impl ExecConfig {
+    /// Decodes a kubeconfig `exec` stanza and applies `SetDefaults_ExecConfig`
+    /// (clientcmd/api/v1/defaults.go:27-37): an empty `interactiveMode`
+    /// defaults to `IfAvailable` for the v1beta1 and v1alpha1 APIs only; v1
+    /// must declare it.
+    pub fn from_value(v: &serde_json::Value) -> Result<Self, String> {
+        let mut c: ExecConfig =
+            serde_json::from_value(v.clone()).map_err(|e| format!("exec plugin: {e}"))?;
+        if c.interactive_mode.is_empty()
+            && matches!(
+                c.api_version.as_str(),
+                "client.authentication.k8s.io/v1beta1" | "client.authentication.k8s.io/v1alpha1"
+            )
+        {
+            c.interactive_mode = "IfAvailable".to_string();
+        }
+        Ok(c)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -81,7 +103,7 @@ fn is_interactive(cfg: &ExecConfig) -> Result<bool, String> {
 /// `getCreds`: the cached credentials, or a fresh plugin run when none are
 /// cached or they have expired. The `isInteractive` check runs on every
 /// refresh (`refreshCredsLocked`), so an invalid mode fails resolution.
-pub fn get_creds(cfg: &ExecConfig, target: &str) -> Result<ExecCreds, String> {
+pub fn get_creds(cfg: &ExecConfig, cluster: &ExecCluster) -> Result<ExecCreds, String> {
     // `apiVersions` lookup in `newAuthenticator`.
     if cfg.api_version != API_V1 && cfg.api_version != API_V1BETA1 {
         return Err(format!(
@@ -89,10 +111,9 @@ pub fn get_creds(cfg: &ExecConfig, target: &str) -> Result<ExecCreds, String> {
             cfg.api_version
         ));
     }
-    let key = format!(
-        "{cfg:?}|{}",
-        if cfg.provide_cluster_info { target } else { "" }
-    );
+    // `cacheKey(config, cluster)`: the cluster only participates when it is
+    // handed to the plugin (GetAuthenticator gets a nil cluster otherwise).
+    let key = format!("{cfg:?}|{:?}", cfg.provide_cluster_info.then_some(cluster));
     let cache = CACHE.get_or_init(Default::default);
     if let Some(c) = cache.lock().unwrap().get(&key) {
         // credsExpired: a zero expiry never expires.
@@ -100,29 +121,40 @@ pub fn get_creds(cfg: &ExecConfig, target: &str) -> Result<ExecCreds, String> {
             return Ok(c.clone());
         }
     }
-    let creds = run_blocking(cfg, target)?;
+    let creds = run_blocking(cfg, cluster)?;
     cache.lock().unwrap().insert(key, creds.clone());
     Ok(creds)
 }
 
 /// The plugin is a blocking child process; on a multi-threaded runtime tell the
 /// scheduler so other tasks keep running while it does.
-fn run_blocking(cfg: &ExecConfig, target: &str) -> Result<ExecCreds, String> {
+fn run_blocking(cfg: &ExecConfig, cluster: &ExecCluster) -> Result<ExecCreds, String> {
     match tokio::runtime::Handle::try_current() {
         Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(|| refresh(cfg, target))
+            tokio::task::block_in_place(|| refresh(cfg, cluster))
         }
-        _ => refresh(cfg, target),
+        _ => refresh(cfg, cluster),
     }
 }
 
 /// `refreshCredsLocked`.
-fn refresh(cfg: &ExecConfig, target: &str) -> Result<ExecCreds, String> {
+fn refresh(cfg: &ExecConfig, cluster: &ExecCluster) -> Result<ExecCreds, String> {
     let interactive = is_interactive(cfg)
         .map_err(|e| format!("exec plugin cannot support interactive mode: {e}"))?;
     let mut spec = serde_json::json!({ "interactive": interactive });
     if cfg.provide_cluster_info {
-        spec["cluster"] = serde_json::json!({ "server": format!("https://{target}") });
+        // `cred.Spec.Cluster = a.cluster` (ConfigToExecCluster, rest/exec.go:52-60);
+        // `omitempty` fields are left out like the Go encoder does.
+        let mut c = serde_json::json!({ "server": cluster.server });
+        if !cluster.tls_server_name.is_empty() {
+            c["tls-server-name"] = cluster.tls_server_name.clone().into();
+        }
+        if !cluster.certificate_authority_data.is_empty() {
+            c["certificate-authority-data"] = base64::engine::general_purpose::STANDARD
+                .encode(&cluster.certificate_authority_data)
+                .into();
+        }
+        spec["cluster"] = c;
     }
     let info = serde_json::json!({
         "kind": "ExecCredential",
@@ -252,8 +284,8 @@ mod tests {
             ),
         );
         let c = cfg(s);
-        assert_eq!(get_creds(&c, "h:443").unwrap().token, "abc");
-        assert_eq!(get_creds(&c, "h:443").unwrap().token, "abc");
+        assert_eq!(get_creds(&c, &ExecCluster::default()).unwrap().token, "abc");
+        assert_eq!(get_creds(&c, &ExecCluster::default()).unwrap().token, "abc");
         assert_eq!(std::fs::read_to_string(counter).unwrap().lines().count(), 1);
     }
 
@@ -270,8 +302,8 @@ mod tests {
             ),
         );
         let c = cfg(s);
-        get_creds(&c, "h:443").unwrap();
-        get_creds(&c, "h:443").unwrap();
+        get_creds(&c, &ExecCluster::default()).unwrap();
+        get_creds(&c, &ExecCluster::default()).unwrap();
         assert_eq!(std::fs::read_to_string(counter).unwrap().lines().count(), 2);
     }
 
@@ -290,7 +322,10 @@ mod tests {
             name: "MYVAR".into(),
             value: "from-env".into(),
         }];
-        assert_eq!(get_creds(&c, "h:443").unwrap().token, "from-env");
+        assert_eq!(
+            get_creds(&c, &ExecCluster::default()).unwrap().token,
+            "from-env"
+        );
     }
 
     #[test]
@@ -298,14 +333,14 @@ mod tests {
         let d = tempfile_dir("fail");
         let mut c = cfg(d.join("missing").to_string_lossy().into_owned());
         c.install_hint = "brew install x".into();
-        let e = get_creds(&c, "h:443").unwrap_err();
+        let e = get_creds(&c, &ExecCluster::default()).unwrap_err();
         assert!(
             e.contains("not found") && e.contains("brew install x"),
             "{e}"
         );
 
         let s = script(&d, "bad.sh", "exit 7");
-        let e = get_creds(&cfg(s), "h:443").unwrap_err();
+        let e = get_creds(&cfg(s), &ExecCluster::default()).unwrap_err();
         assert!(e.contains("failed with exit code 7"), "{e}");
 
         let s = script(
@@ -314,7 +349,7 @@ mod tests {
             &format!("echo '{{\"apiVersion\":\"{API_V1}\"}}'"),
         );
         assert_eq!(
-            get_creds(&cfg(s), "h:443").unwrap_err(),
+            get_creds(&cfg(s), &ExecCluster::default()).unwrap_err(),
             "exec plugin didn't return a status field"
         );
 
@@ -323,19 +358,78 @@ mod tests {
             "ver.sh",
             "echo '{\"apiVersion\":\"client.authentication.k8s.io/v1beta1\",\"status\":{\"token\":\"t\"}}'",
         );
-        let e = get_creds(&cfg(s), "h:443").unwrap_err();
+        let e = get_creds(&cfg(s), &ExecCluster::default()).unwrap_err();
         assert!(e.contains("is configured to use API version"), "{e}");
 
         let mut bad = cfg("x".into());
         bad.api_version = "v2".into();
-        assert!(get_creds(&bad, "h:443")
+        assert!(get_creds(&bad, &ExecCluster::default())
             .unwrap_err()
             .contains("invalid apiVersion"));
         let mut always = cfg("x".into());
         always.interactive_mode = "Always".into();
-        assert!(get_creds(&always, "h:443")
+        assert!(get_creds(&always, &ExecCluster::default())
             .unwrap_err()
             .contains("interactive mode"));
+    }
+
+    #[test]
+    fn interactive_mode_defaults_follow_set_defaults_exec_config() {
+        let v = |api: &str, mode: Option<&str>| {
+            let mut o = serde_json::json!({"command": "c", "apiVersion": api});
+            if let Some(m) = mode {
+                o["interactiveMode"] = m.into();
+            }
+            ExecConfig::from_value(&o).unwrap().interactive_mode
+        };
+        assert_eq!(
+            v("client.authentication.k8s.io/v1beta1", None),
+            "IfAvailable"
+        );
+        assert_eq!(
+            v("client.authentication.k8s.io/v1alpha1", None),
+            "IfAvailable"
+        );
+        assert_eq!(v("client.authentication.k8s.io/v1", None), "");
+        assert_eq!(
+            v("client.authentication.k8s.io/v1beta1", Some("Never")),
+            "Never"
+        );
+        // a v1 plugin that does not declare it still fails, as upstream validation does
+        let mut c = cfg("x".into());
+        c.interactive_mode = String::new();
+        assert!(get_creds(&c, &ExecCluster::default())
+            .unwrap_err()
+            .contains("interactiveMode"));
+    }
+
+    #[test]
+    fn provide_cluster_info_carries_the_effective_cluster() {
+        let d = tempfile_dir("cluster");
+        let out = d.join("info");
+        let s = script(
+            &d,
+            "p.sh",
+            &format!(
+                "echo \"$KUBERNETES_EXEC_INFO\" > {o}\necho '{{\"apiVersion\":\"{API_V1}\",\"status\":{{\"token\":\"t\"}}}}'",
+                o = out.display()
+            ),
+        );
+        let mut c = cfg(s);
+        c.provide_cluster_info = true;
+        let cluster = ExecCluster {
+            server: "https://hook.ns.svc:443".into(),
+            tls_server_name: "hook.ns.svc".into(),
+            certificate_authority_data: b"PEMDATA".to_vec(),
+        };
+        get_creds(&c, &cluster).unwrap();
+        let info: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+        let cl = &info["spec"]["cluster"];
+        assert_eq!(cl["server"], "https://hook.ns.svc:443");
+        assert_eq!(cl["tls-server-name"], "hook.ns.svc");
+        assert_eq!(cl["certificate-authority-data"], "UEVNREFUQQ==");
+        assert!(cl.get("proxy-url").is_none());
     }
 
     fn tempfile_dir(tag: &str) -> std::path::PathBuf {

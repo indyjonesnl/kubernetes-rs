@@ -103,6 +103,26 @@ impl WebhookTarget {
         }
     }
 
+    /// The effective cluster `hookClientConfig` builds (client.go:187-196,
+    /// :225-229): the service's `https://<name>.<ns>.svc:<port>` with that
+    /// service name as the TLS server name, or the URL's scheme and host, plus
+    /// the `caBundle` as the CA.
+    pub fn exec_cluster(&self, ca_bundle: Option<&[u8]>) -> crate::auth_info::ExecCluster {
+        let (server, tls_server_name) = match &self.service {
+            Some(s) => (format!("https://{}", s.host_port()), s.server_name()),
+            None => {
+                let (scheme, rest) = self.url.split_once("://").unwrap_or(("https", &self.url));
+                let authority = rest.split(['/', '?']).next().unwrap_or("");
+                (format!("{scheme}://{authority}"), String::new())
+            }
+        };
+        crate::auth_info::ExecCluster {
+            server,
+            tls_server_name,
+            certificate_authority_data: ca_bundle.map(<[u8]>::to_vec).unwrap_or_default(),
+        }
+    }
+
     pub fn from_url(url: String) -> Self {
         Self {
             url,
@@ -130,6 +150,22 @@ pub struct WebhookHttpRequest<'a> {
     /// The kubeconfig user's credentials for this webhook
     /// (`AuthenticationInfoResolver`), anonymous by default.
     pub credentials: &'a crate::auth_info::ClientCredentials,
+}
+
+impl WebhookHttpRequest<'_> {
+    /// The trust roots of the `rest.Config`: the resolved config's `CAData`
+    /// followed by the `caBundle` (client.go:152-155). `None` means the
+    /// system roots.
+    pub fn root_ca_pem(&self) -> Option<Vec<u8>> {
+        let mut pem = self.credentials.tls_ca_pem.clone().unwrap_or_default();
+        if let Some(b) = self.ca_bundle {
+            if !pem.is_empty() {
+                pem.push(b'\n');
+            }
+            pem.extend_from_slice(b);
+        }
+        (!pem.is_empty()).then_some(pem)
+    }
 }
 
 #[derive(Debug)]
@@ -180,11 +216,27 @@ impl WebhookTransport for ReqwestTransport {
             let mut builder = reqwest::Client::builder()
                 .timeout(req.timeout)
                 .connect_timeout(Duration::from_secs(2));
-            if let Some(ca_data) = req.ca_bundle {
-                if let Ok(cert) = reqwest::Certificate::from_pem(ca_data) {
+            // A CA bundle is the whole trust pool (Go's `rootCertPool(caData)`)
+            // and verification stays on: the bundle adds trust, it never turns
+            // verification off.
+            if let Some(ca_data) = req.root_ca_pem() {
+                let certs = reqwest::Certificate::from_pem_bundle(&ca_data).map_err(|e| {
+                    WebhookHttpError {
+                        message: format!("unable to load root certificates: {e}"),
+                        ..Default::default()
+                    }
+                })?;
+                if certs.is_empty() {
+                    return Err(WebhookHttpError {
+                        message: "unable to load root certificates: no valid certificates found"
+                            .into(),
+                        ..Default::default()
+                    });
+                }
+                builder = builder.tls_built_in_root_certs(false);
+                for cert in certs {
                     builder = builder.add_root_certificate(cert);
                 }
-                builder = builder.danger_accept_invalid_certs(true);
             }
             match &req.target.dial {
                 Dial::Resolved(addr) => {
@@ -218,13 +270,50 @@ impl WebhookTransport for ReqwestTransport {
                     }
                 }
             }
+            // `TLSClientConfig.ServerName`: reqwest takes SNI and the verified
+            // name from the URL host, so dial the real address under the
+            // override name and keep the original `Host` header.
+            let mut url = req.target.url.clone();
+            let mut host_header = None;
+            if let Some(name) = &req.credentials.tls_server_name {
+                let mut u = reqwest::Url::parse(&url).map_err(|e| WebhookHttpError {
+                    message: format!("invalid webhook URL: {e}"),
+                    ..Default::default()
+                })?;
+                let host = u.host_str().unwrap_or_default().to_string();
+                let port = u.port_or_known_default().unwrap_or(443);
+                let sock = match &req.target.dial {
+                    Dial::Resolved(addr) => addr.parse::<std::net::SocketAddr>().ok(),
+                    _ => None,
+                };
+                let sock = match sock {
+                    Some(s) => Some(s),
+                    None => tokio::net::lookup_host((host.as_str(), port))
+                        .await
+                        .ok()
+                        .and_then(|mut a| a.next()),
+                };
+                if let Some(sock) = sock {
+                    builder = builder.resolve(name, sock);
+                }
+                host_header = Some(match u.port() {
+                    Some(p) => format!("{host}:{p}"),
+                    None => host,
+                });
+                u.set_host(Some(name)).map_err(|e| WebhookHttpError {
+                    message: format!("invalid TLS server name {name:?}: {e}"),
+                    ..Default::default()
+                })?;
+                url = u.to_string();
+            }
             let client = builder.build().map_err(|e| WebhookHttpError {
                 message: format!("Failed to create HTTP client: {e}"),
                 ..Default::default()
             })?;
-            let mut post = client
-                .post(&req.target.url)
-                .header("content-type", "application/json");
+            let mut post = client.post(&url).header("content-type", "application/json");
+            if let Some(h) = host_header {
+                post = post.header("host", h);
+            }
             for (k, v) in req.credentials.request_headers() {
                 post = post.header(k, v);
             }

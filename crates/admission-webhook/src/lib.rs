@@ -812,14 +812,16 @@ impl AdmissionWebhookClient {
         // (util/webhook/client.go `HookClient` -> `hookClientConfig`).
         // A resolver error is `ErrCallingWebhook` "could not get REST client"
         // (a 500), so failurePolicy applies; it never degrades to anonymous.
-        let credentials = auth_info::credentials_for(target.plugin, &target.credentials_key())
-            .map_err(|e| CallFailure {
-                error: kubernetes_rs_common::Error::Internal(format!(
-                    "could not get REST client: {e}"
-                )),
-                code: 500,
-                canceled: false,
-            })?;
+        let credentials = auth_info::credentials_for_cluster(
+            target.plugin,
+            &target.credentials_key(),
+            &target.exec_cluster(ca_bundle),
+        )
+        .map_err(|e| CallFailure {
+            error: kubernetes_rs_common::Error::Internal(format!("could not get REST client: {e}")),
+            code: 500,
+            canceled: false,
+        })?;
         let response = transport::transport()
             .post_json(transport::WebhookHttpRequest {
                 target: &request_target,

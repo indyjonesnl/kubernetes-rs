@@ -293,6 +293,20 @@ impl EgressHttpClient {
         Self::from_connector(connector, timeout)
     }
 
+    /// [`Self::with_dial_override`] verifying (and sending SNI for)
+    /// `server_name` instead of the URL host.
+    pub fn with_dial_override_and_server_name(
+        dialer: Dialer,
+        tls: rustls::ClientConfig,
+        timeout: Duration,
+        dial_override: Option<(String, String)>,
+        server_name: Option<String>,
+    ) -> Self {
+        let connector =
+            EgressConnector::new(dialer, tls, server_name).with_dial_override(dial_override);
+        Self::from_connector(connector, timeout)
+    }
+
     fn from_connector(connector: EgressConnector, timeout: Duration) -> Self {
         Self {
             client: hyper_util::client::legacy::Client::builder(TokioExecutor::new())

@@ -1,14 +1,11 @@
 //! RBAC endpoints: Role, RoleBinding, ClusterRole, ClusterRoleBinding.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the RBAC strategies
-//! ([`crate::registry::rbac`]) — upstream's `pkg/registry/rbac/<kind>/storage`
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the RBAC strategies
+//! ([`kubernetes_rs_apiserver_registry::rbac`]) — upstream's `pkg/registry/rbac/<kind>/storage`
 //! and `policybased` wrappers wired into `endpoints/handlers/{create,update,
 //! patch,delete}.go`. Lists and watches are still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::rbac::{clusterrole, clusterrolebinding, role, rolebinding};
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -16,12 +13,16 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::rbac::{clusterrole, clusterrolebinding, role, rolebinding};
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::{ClusterRole, ClusterRoleBinding, Role, RoleBinding},
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -64,7 +65,7 @@ fn role_scope(state: &ApiServerState) -> RequestScope<Role> {
             state.storage.clone(),
             state.unfiltered_authorizer.clone(),
         )),
-        apply: Some(crate::ssa::apply_legacy::<Role>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Role>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -189,9 +190,10 @@ pub async fn list_roles(
     Path(namespace): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_namespaced::<Role>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Role>(
             state,
             auth_ctx,
             namespace,
@@ -218,14 +220,17 @@ pub async fn list_roles(
 
     let prefix = build_prefix("roles", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut roles =
-        crate::handlers::list_options::list_items::<Role, _>(&*state.storage, &prefix, &params)
-            .await?;
+    let mut roles = kubernetes_rs_apiserver_core::list_options::list_items::<Role, _>(
+        &*state.storage,
+        &prefix,
+        &params,
+    )
+    .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut roles,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -237,10 +242,14 @@ pub async fn list_roles(
 
     let mut list = List::new("RoleList", "rbac.authorization.k8s.io/v1", roles);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// List all roles across all namespaces
@@ -249,9 +258,10 @@ pub async fn list_all_roles(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<Role>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Role>(
             state,
             auth_ctx,
             "roles",
@@ -276,14 +286,17 @@ pub async fn list_all_roles(
 
     let prefix = build_prefix("roles", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut roles =
-        crate::handlers::list_options::list_items::<Role, _>(&*state.storage, &prefix, &params)
-            .await?;
+    let mut roles = kubernetes_rs_apiserver_core::list_options::list_items::<Role, _>(
+        &*state.storage,
+        &prefix,
+        &params,
+    )
+    .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut roles,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -295,10 +308,14 @@ pub async fn list_all_roles(
 
     let mut list = List::new("RoleList", "rbac.authorization.k8s.io/v1", roles);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// The RoleBinding `RequestScope`: `rbac.authorization.k8s.io/v1` `RoleBinding` served
@@ -312,7 +329,7 @@ fn rolebinding_scope(state: &ApiServerState) -> RequestScope<RoleBinding> {
             state.storage.clone(),
             state.unfiltered_authorizer.clone(),
         )),
-        apply: Some(crate::ssa::apply_legacy::<RoleBinding>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<RoleBinding>),
         convert_to_internal: Some(rolebinding::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -437,9 +454,10 @@ pub async fn list_rolebindings(
     Path(namespace): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_namespaced::<RoleBinding>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<RoleBinding>(
             state,
             auth_ctx,
             namespace,
@@ -466,17 +484,18 @@ pub async fn list_rolebindings(
 
     let prefix = build_prefix("rolebindings", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut rolebindings = crate::handlers::list_options::list_items::<RoleBinding, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
-    .await?;
+    let mut rolebindings =
+        kubernetes_rs_apiserver_core::list_options::list_items::<RoleBinding, _>(
+            &*state.storage,
+            &prefix,
+            &params,
+        )
+        .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut rolebindings,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -492,10 +511,14 @@ pub async fn list_rolebindings(
         rolebindings,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// List all rolebindings across all namespaces
@@ -507,13 +530,13 @@ pub async fn list_all_rolebindings(
     // Honor `?watch=true` on the all-namespaces collection (informer/Lens path).
     // Mirrors list_all_roles: the all-NS watch is just the no-namespace prefix,
     // so it routes through watch_cluster_scoped.
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped::<RoleBinding>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<RoleBinding>(
             state,
             auth_ctx,
             "rolebindings",
             "rbac.authorization.k8s.io",
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
         )
         .await;
     }
@@ -533,17 +556,18 @@ pub async fn list_all_rolebindings(
 
     let prefix = build_prefix("rolebindings", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut rolebindings = crate::handlers::list_options::list_items::<RoleBinding, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
-    .await?;
+    let mut rolebindings =
+        kubernetes_rs_apiserver_core::list_options::list_items::<RoleBinding, _>(
+            &*state.storage,
+            &prefix,
+            &params,
+        )
+        .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut rolebindings,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -559,10 +583,14 @@ pub async fn list_all_rolebindings(
         rolebindings,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// The ClusterRole `RequestScope`: `rbac.authorization.k8s.io/v1` `ClusterRole` served
@@ -576,7 +604,7 @@ fn clusterrole_scope(state: &ApiServerState) -> RequestScope<ClusterRole> {
             state.storage.clone(),
             state.unfiltered_authorizer.clone(),
         )),
-        apply: Some(crate::ssa::apply_legacy::<ClusterRole>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ClusterRole>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -703,13 +731,13 @@ pub async fn list_clusterroles(
     // Honor `?watch=true` on the collection endpoint (what Lens / client-go
     // informers use). Without this the legacy `/watch/clusterroles` subpath is
     // the only way to stream, so list-then-watch clients never see updates.
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped::<ClusterRole>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<ClusterRole>(
             state,
             auth_ctx,
             "clusterroles",
             "rbac.authorization.k8s.io",
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
         )
         .await;
     }
@@ -727,17 +755,18 @@ pub async fn list_clusterroles(
 
     let prefix = build_prefix("clusterroles", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut clusterroles = crate::handlers::list_options::list_items::<ClusterRole, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
-    .await?;
+    let mut clusterroles =
+        kubernetes_rs_apiserver_core::list_options::list_items::<ClusterRole, _>(
+            &*state.storage,
+            &prefix,
+            &params,
+        )
+        .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut clusterroles,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -753,10 +782,14 @@ pub async fn list_clusterroles(
         clusterroles,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// The ClusterRoleBinding `RequestScope`: `rbac.authorization.k8s.io/v1` `ClusterRoleBinding` served
@@ -770,7 +803,7 @@ fn clusterrolebinding_scope(state: &ApiServerState) -> RequestScope<ClusterRoleB
             state.storage.clone(),
             state.unfiltered_authorizer.clone(),
         )),
-        apply: Some(crate::ssa::apply_legacy::<ClusterRoleBinding>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ClusterRoleBinding>),
         convert_to_internal: Some(clusterrolebinding::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -894,13 +927,15 @@ pub async fn list_clusterrolebindings(
 ) -> Result<axum::response::Response> {
     debug!("Listing clusterrolebindings");
 
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped::<ClusterRoleBinding>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            ClusterRoleBinding,
+        >(
             state,
             auth_ctx,
             "clusterrolebindings",
             "rbac.authorization.k8s.io",
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
         )
         .await;
     }
@@ -918,18 +953,16 @@ pub async fn list_clusterrolebindings(
 
     let prefix = build_prefix("clusterrolebindings", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut clusterrolebindings =
-        crate::handlers::list_options::list_items::<ClusterRoleBinding, _>(
-            &*state.storage,
-            &prefix,
-            &params,
-        )
-        .await?;
+    let mut clusterrolebindings = kubernetes_rs_apiserver_core::list_options::list_items::<
+        ClusterRoleBinding,
+        _,
+    >(&*state.storage, &prefix, &params)
+    .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut clusterrolebindings,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -945,8 +978,12 @@ pub async fn list_clusterrolebindings(
         clusterrolebindings,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

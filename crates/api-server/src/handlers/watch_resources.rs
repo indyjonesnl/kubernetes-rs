@@ -31,6 +31,12 @@ pub use kubernetes_rs_apiserver_handlers_storage::watches::{
     watch_storageclasses, watch_storageversionmigrations,
 };
 
+pub use kubernetes_rs_apiserver_handlers_auth::watches::{
+    watch_all_podcertificaterequests, watch_certificatesigningrequests, watch_clusterrolebindings,
+    watch_clusterroles, watch_clustertrustbundles, watch_podcertificaterequests,
+    watch_rolebindings, watch_roles,
+};
+
 /// Watch runtimeclasses (cluster-scoped)
 pub async fn watch_runtimeclasses(
     State(state): State<Arc<ApiServerState>>,
@@ -175,74 +181,6 @@ pub async fn watch_priorityclasses(
     .await
 }
 
-/// Watch clusterroles (cluster-scoped)
-pub async fn watch_clusterroles(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ClusterRole>(
-        state,
-        auth_ctx,
-        "clusterroles",
-        "rbac.authorization.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch clusterrolebindings (cluster-scoped)
-pub async fn watch_clusterrolebindings(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ClusterRoleBinding>(
-        state,
-        auth_ctx,
-        "clusterrolebindings",
-        "rbac.authorization.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch roles in a namespace
-pub async fn watch_roles(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::Role>(
-        state,
-        auth_ctx,
-        namespace,
-        "roles",
-        "rbac.authorization.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch rolebindings in a namespace
-pub async fn watch_rolebindings(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::RoleBinding>(
-        state,
-        auth_ctx,
-        namespace,
-        "rolebindings",
-        "rbac.authorization.k8s.io",
-        params,
-    )
-    .await
-}
-
 /// Watch leases in a namespace
 pub async fn watch_leases(
     State(state): State<Arc<ApiServerState>>,
@@ -297,22 +235,6 @@ pub async fn watch_networkpolicies(
     .await
 }
 
-/// Watch certificatesigningrequests (cluster-scoped)
-pub async fn watch_certificatesigningrequests(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::CertificateSigningRequest>(
-        state,
-        auth_ctx,
-        "certificatesigningrequests",
-        "certificates.k8s.io",
-        params,
-    )
-    .await
-}
-
 /// Watch mutatingadmissionpolicies (cluster-scoped,
 /// admissionregistration.k8s.io/v1beta1, 404 unless the gate is on)
 pub async fn watch_mutatingadmissionpolicies(
@@ -344,64 +266,6 @@ pub async fn watch_mutatingadmissionpolicybindings(
         auth_ctx,
         "mutatingadmissionpolicybindings",
         "admissionregistration.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch clustertrustbundles (cluster-scoped, certificates.k8s.io/v1beta1)
-pub async fn watch_clustertrustbundles(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    crate::handlers::clustertrustbundle::gate()?;
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ClusterTrustBundle>(
-        state,
-        auth_ctx,
-        "clustertrustbundles",
-        "certificates.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch podcertificaterequests in a namespace (certificates.k8s.io/v1beta1,
-/// 404 unless the PodCertificateRequest gate is on). The deprecated `/watch/`
-/// route installer.go registers for the namespaced scope.
-pub async fn watch_podcertificaterequests(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    crate::handlers::podcertificaterequest::gate()?;
-    watch_namespaced::<kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest>(
-        state,
-        auth_ctx,
-        namespace,
-        "podcertificaterequests",
-        "certificates.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch podcertificaterequests across all namespaces via the `/watch/`
-/// prefix (installer.go registers it for the all-namespaces scope too).
-pub async fn watch_all_podcertificaterequests(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    crate::handlers::podcertificaterequest::gate()?;
-    watch_cluster_scoped::<
-        kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest,
-    >(
-        state,
-        auth_ctx,
-        "podcertificaterequests",
-        "certificates.k8s.io",
         params,
     )
     .await

@@ -432,6 +432,22 @@ pub fn install_server_options(config: &ApiServerConfig) -> anyhow::Result<()> {
             .ok()
             .map(|a| ("127.0.0.1".to_string(), a.port())),
     ));
+    // `LoopbackClientConfig`: a per-process random bearer token the
+    // authentication chain accepts as `system:apiserver` (`system:masters`),
+    // handed to the webhook client's resolver wrapper for
+    // `kubernetes.default.svc:443` (authentication.go:55-57, :80-82).
+    let loopback_token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    kubernetes_rs_middleware::set_loopback_token(loopback_token.clone());
+    kubernetes_rs_admission_webhook::auth_info::set_loopback_credentials(
+        kubernetes_rs_admission_webhook::auth_info::ClientCredentials {
+            bearer_token: Some(loopback_token),
+            ..Default::default()
+        },
+    );
     // The webhook client's dial: `NewDefaultAuthenticationInfoResolverWrapper`
     // (util/webhook/authentication.go:46), built from the same egress selector.
     kubernetes_rs_admission_webhook::transport::set_transport(std::sync::Arc::new(

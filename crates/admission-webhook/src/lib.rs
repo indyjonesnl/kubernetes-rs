@@ -8,6 +8,7 @@ pub mod auth_info;
 pub use kubernetes_rs_common::cancellation;
 pub mod cel_evaluators;
 pub mod equivalent;
+pub mod exec_credential;
 pub mod operation_options;
 pub mod rules_matcher;
 pub mod service_resolver;

@@ -9,12 +9,12 @@
 //! (or a `*.` wildcard of it); the matching user's credentials are sent with
 //! every call to that webhook.
 //!
-//! Not ported: exec credential plugins (upstream copies `ExecProvider` into the
-//! `rest.Config` and client-go runs it; there is no exec runner here, so an
-//! `exec` user is an error at resolution time, which fails the call under
-//! the webhook's failurePolicy rather than silently sending no credentials) and
-//! the apiserver wrapper's loopback client config for `kubernetes.default.svc:443`
-//! (`NewDefaultAuthenticationInfoResolverWrapper`).
+//! Exec credential plugins run through [`crate::exec_credential`]. The apiserver
+//! wrapper's loopback client config (`NewDefaultAuthenticationInfoResolverWrapper`)
+//! is [`set_loopback_credentials`]: its bearer token is accepted by the
+//! authentication chain as `system:apiserver` (`system:masters`). The loopback
+//! config's own TLS settings (CA, `apiserver-loopback-client` server name) are
+//! not ported: the webhook's `caBundle` still verifies the server.
 
 use crate::transport::Plugin;
 use base64::Engine;
@@ -241,21 +241,21 @@ impl AuthInfoResolver {
     pub fn client_config(&self, target: &str) -> Result<ClientCredentials, String> {
         // exact match
         if let Some(a) = self.auth_infos.get(target) {
-            return credentials_from(a);
+            return credentials_from(a, target);
         }
         // star prefixed match
         if let Some(a) = self.star_match(target) {
-            return credentials_from(a);
+            return credentials_from(a, target);
         }
         // If target included the default https port (443), search again
         // without the port.
         if let Some((host, port)) = target.rsplit_once(':') {
             if port == "443" {
                 if let Some(a) = self.auth_infos.get(host) {
-                    return credentials_from(a);
+                    return credentials_from(a, target);
                 }
                 if let Some(a) = self.star_match(host) {
-                    return credentials_from(a);
+                    return credentials_from(a, target);
                 }
             }
         }
@@ -268,13 +268,13 @@ impl AuthInfoResolver {
         }
         // star (default) match
         if let Some(a) = self.auth_infos.get("*") {
-            return credentials_from(a);
+            return credentials_from(a, target);
         }
         // the current context's user
         if !self.current_context.is_empty() {
             if let Some(user) = self.contexts.get(&self.current_context) {
                 if let Some(a) = self.auth_infos.get(user).filter(|_| !user.is_empty()) {
-                    return credentials_from(a);
+                    return credentials_from(a, target);
                 }
             }
         }
@@ -289,7 +289,7 @@ impl AuthInfoResolver {
 }
 
 /// `restConfigFromKubeconfig` (authentication.go:228-269).
-fn credentials_from(a: &AuthInfo) -> Result<ClientCredentials, String> {
+fn credentials_from(a: &AuthInfo, target: &str) -> Result<ClientCredentials, String> {
     let mut c = ClientCredentials::default();
     if !a.token.is_empty() {
         c.bearer_token = Some(a.token.clone());
@@ -326,8 +326,21 @@ fn credentials_from(a: &AuthInfo) -> Result<ClientCredentials, String> {
         c.username = Some(a.username.clone());
         c.password = Some(a.password.clone());
     }
-    if a.exec.is_some() {
-        return Err("exec credential plugins are not supported for webhook clients".into());
+    // `rest.Config.ExecProvider` (authentication.go:267): client-go runs the
+    // plugin and sends its token / client certificate.
+    if let Some(exec) = &a.exec {
+        if a.auth_provider.is_some() {
+            return Err("execProvider and authProvider cannot be used in combination".into());
+        }
+        let cfg: crate::exec_credential::ExecConfig =
+            serde_json::from_value(exec.clone()).map_err(|e| format!("exec plugin: {e}"))?;
+        let creds = crate::exec_credential::get_creds(&cfg, target)?;
+        if !creds.token.is_empty() && c.bearer_token.is_none() {
+            c.bearer_token = Some(creds.token);
+        }
+        if creds.identity_pem.is_some() && c.client_identity_pem.is_none() {
+            c.client_identity_pem = creds.identity_pem;
+        }
     }
     if a.auth_provider.is_some() {
         return Err("auth provider not supported".into());
@@ -351,6 +364,15 @@ pub fn load_kubeconfig_path(config_yaml: &str) -> Result<String, String> {
         ));
     }
     Ok(cfg.kube_config_file)
+}
+
+const LOOPBACK_HOST_PORT: &str = "kubernetes.default.svc:443";
+static LOOPBACK: OnceLock<ClientCredentials> = OnceLock::new();
+
+/// Installs the apiserver's `LoopbackClientConfig` credentials (the
+/// `kubeapiserverClientConfig` argument of the wrapper). Set once at startup.
+pub fn set_loopback_credentials(c: ClientCredentials) {
+    let _ = LOOPBACK.set(c);
 }
 
 static VALIDATING: OnceLock<AuthInfoResolver> = OnceLock::new();
@@ -377,6 +399,14 @@ pub fn set_auth_info_resolver(plugin: Plugin, r: AuthInfoResolver) {
 /// error is `ErrCallingWebhook` "could not get REST client"
 /// (validating/dispatcher.go:263-266): the call fails and failurePolicy applies.
 pub fn credentials_for(plugin: Plugin, host_port: &str) -> Result<ClientCredentials, String> {
+    // `NewDefaultAuthenticationInfoResolverWrapper` (authentication.go:55-57, :80-82):
+    // `kubernetes.default.svc:443` gets the apiserver's loopback client
+    // config before the delegate (kubeconfig, in-cluster) is consulted.
+    if host_port == LOOPBACK_HOST_PORT {
+        if let Some(c) = LOOPBACK.get() {
+            return Ok(c.clone());
+        }
+    }
     let resolver = match plugin {
         Plugin::Validating => VALIDATING.get(),
         Plugin::Mutating => MUTATING.get(),
@@ -537,5 +567,44 @@ mod tests {
         )
         .unwrap();
         assert!(r.client_config("a.b:443").is_err());
+    }
+
+    /// `restConfigFromKubeconfig` copies `ExecProvider`; the plugin's token is
+    /// the bearer token.
+    #[test]
+    fn exec_provider_supplies_the_token() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("authinfo-exec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = dir.join("p.sh");
+        std::fs::write(
+            &sh,
+            "#!/bin/sh\necho '{\"apiVersion\":\"client.authentication.k8s.io/v1\",\"kind\":\"ExecCredential\",\"status\":{\"token\":\"from-exec\"}}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let y = format!(
+            "users:\n- name: \"*\"\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: {}\n      interactiveMode: Never\n",
+            sh.display()
+        );
+        let r = AuthInfoResolver::from_kubeconfig(&y).unwrap();
+        assert_eq!(token(&r, "a.b:443").as_deref(), Some("from-exec"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The wrapper answers `kubernetes.default.svc:443` with the loopback
+    /// config before any kubeconfig user (authentication.go:55-57).
+    #[test]
+    fn loopback_wins_for_kubernetes_default_svc() {
+        set_loopback_credentials(ClientCredentials {
+            bearer_token: Some("loop".into()),
+            ..Default::default()
+        });
+        let r = resolver(&[("kubernetes.default.svc:443", "kc")], None);
+        set_auth_info_resolver(Plugin::Validating, r);
+        let c = credentials_for(Plugin::Validating, "kubernetes.default.svc:443").unwrap();
+        assert_eq!(c.bearer_token.as_deref(), Some("loop"));
+        let other = credentials_for(Plugin::Validating, "x.ns.svc:443").unwrap();
+        assert_eq!(other.bearer_token, None);
     }
 }

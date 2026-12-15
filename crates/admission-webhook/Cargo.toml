@@ -26,8 +26,8 @@ futures.workspace = true
 anyhow.workspace = true
 prometheus.workspace = true
 rand = "0.9"
+chrono.workspace = true
 
 [dev-dependencies]
 kubernetes-rs-storage = { path = "../storage" }
 axum.workspace = true
-chrono.workspace = true

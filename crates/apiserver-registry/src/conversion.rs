@@ -180,6 +180,17 @@ impl ConversionWebhookClient {
                 "failed to encode conversion request: {e}"
             ))
         })?;
+        // converter/webhook.go: an empty `AuthenticationInfoResolver` (no kubeConfigFile).
+        let credentials = kubernetes_rs_admission_webhook::auth_info::credentials_for_cluster(
+            kubernetes_rs_admission_webhook::transport::Plugin::None,
+            &target.credentials_key(),
+            &target.exec_cluster(ca_data.as_deref()),
+        )
+        .map_err(|e| {
+            kubernetes_rs_common::Error::Network(format!(
+                "Conversion webhook {url}: could not get REST client: {e}"
+            ))
+        })?;
         let response = kubernetes_rs_admission_webhook::transport::transport()
             .post_json(
                 kubernetes_rs_admission_webhook::transport::WebhookHttpRequest {
@@ -187,18 +198,7 @@ impl ConversionWebhookClient {
                     body,
                     timeout: Duration::from_secs(30),
                     ca_bundle: ca_data.as_deref(),
-                    // converter/webhook.go: an empty `AuthenticationInfoResolver` (no kubeConfigFile).
-                    credentials:
-                        &kubernetes_rs_admission_webhook::auth_info::credentials_for_cluster(
-                            kubernetes_rs_admission_webhook::transport::Plugin::None,
-                            &target.credentials_key(),
-                            &target.exec_cluster(ca_data.as_deref()),
-                        )
-                        .map_err(|e| {
-                            kubernetes_rs_common::Error::Network(format!(
-                                "Conversion webhook {url}: could not get REST client: {e}"
-                            ))
-                        })?,
+                    credentials: &credentials,
                 },
             )
             .await
@@ -208,6 +208,7 @@ impl ConversionWebhookClient {
                     e.message
                 ))
             })?;
+        credentials.on_unauthorized(response.status);
 
         if !(200..300).contains(&response.status) {
             return Err(kubernetes_rs_common::Error::Network(format!(

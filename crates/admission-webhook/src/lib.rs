@@ -883,6 +883,7 @@ impl AdmissionWebhookClient {
                 kubernetes_rs_common::Error::Internal(full_error)
             })?;
 
+        credentials.on_unauthorized(response.status);
         if !(200..300).contains(&response.status) {
             // client-go turns a non-2xx response into a `StatusError` with the
             // HTTP code, which `ErrCallingWebhook.Status` keeps

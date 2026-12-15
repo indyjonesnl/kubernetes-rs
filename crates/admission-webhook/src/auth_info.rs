@@ -114,6 +114,9 @@ pub struct ClientCredentials {
     /// certificate is verified against; client.go:193-196 only sets the
     /// service name when this is empty.
     pub tls_server_name: Option<String>,
+    /// Set when `bearer_token` / `client_identity_pem` came from an exec
+    /// plugin: lets a 401 force a rotation ([`Self::on_unauthorized`]).
+    pub exec_refresh: Option<crate::exec_credential::ExecRefresh>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,6 +128,21 @@ pub struct Impersonation {
 }
 
 impl ClientCredentials {
+    /// `roundTripper.RoundTrip` (exec.go:378-382): on an HTTP 401 the exec
+    /// plugin is run again to rotate the credentials, unless another request
+    /// already did. A failure is only logged (`klog.Errorf`); the response
+    /// still goes to the caller.
+    pub fn on_unauthorized(&self, status: u16) {
+        if status != 401 {
+            return;
+        }
+        if let Some(h) = &self.exec_refresh {
+            if let Err(e) = crate::exec_credential::maybe_refresh_creds(h) {
+                tracing::error!("refreshing credentials: {e}");
+            }
+        }
+    }
+
     /// The request headers the credentials add: the bearer token, else HTTP
     /// basic auth (`transport.HTTPWrappersForConfig`: bearer wins), and the
     /// `Impersonate-*` headers (`NewImpersonatingRoundTripper`).
@@ -366,13 +384,14 @@ fn credentials_from(a: &AuthInfo, cluster: &ExecCluster) -> Result<ClientCredent
             return Err("execProvider and authProvider cannot be used in combination".into());
         }
         let cfg = crate::exec_credential::ExecConfig::from_value(exec)?;
-        let creds = crate::exec_credential::get_creds(&cfg, cluster)?;
+        let (creds, refresh) = crate::exec_credential::get_creds_with_refresh(&cfg, cluster)?;
         if !creds.token.is_empty() && c.bearer_token.is_none() {
-            c.bearer_token = Some(creds.token);
+            c.bearer_token = Some(creds.token.clone());
         }
         if creds.identity_pem.is_some() && c.client_identity_pem.is_none() {
-            c.client_identity_pem = creds.identity_pem;
+            c.client_identity_pem = creds.identity_pem.clone();
         }
+        c.exec_refresh = Some(refresh);
     }
     if a.auth_provider.is_some() {
         return Err("auth provider not supported".into());

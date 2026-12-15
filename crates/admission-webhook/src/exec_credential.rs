@@ -9,8 +9,16 @@
 //! (`credsExpired`), after which the next resolution runs it again. Authenticators
 //! are cached per exec config, as `cacheKey` does.
 //!
-//! Not ported: the 401-triggered forced refresh of `roundTripper.RoundTrip`, and
-//! `spec.cluster` beyond the server (`provideClusterInfo`). `pluginPolicy` is
+//! A 401 from the webhook forces a rotation through [`maybe_refresh_creds`]
+//! (`roundTripper.RoundTrip` -> `maybeRefreshCreds`, exec.go:379,418-432), unless
+//! another request already rotated the credentials it used.
+//!
+//! Not ported: `ExecProvider.Config` (`spec.cluster.config`). A webhook's exec
+//! stanza comes from `restConfigFromKubeconfig` (`util/webhook/authentication.go:267`,
+//! over `clientcmd` `RawConfig()`), which never reads a cluster entry; only
+//! `DirectClientConfig.ClientConfig` (clientcmd/client_config.go:313) copies the
+//! `client.authentication.k8s.io/exec` cluster extension into `ExecProvider.Config`,
+//! so for a webhook it is always nil (and omitted from `spec.cluster`). `pluginPolicy` is
 //! `json:"-"` in the kubeconfig API, so a kubeconfig always gets the default
 //! `AllowAll`. The apiserver has no terminal, so `IfAvailable` runs
 //! non-interactively and `Always` fails as `isInteractive` does.
@@ -20,7 +28,7 @@ use base64::Engine;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const EXEC_INFO_ENV: &str = "KUBERNETES_EXEC_INFO";
 const API_V1: &str = "client.authentication.k8s.io/v1";
@@ -89,7 +97,26 @@ pub struct ExecCreds {
     exp: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-static CACHE: OnceLock<Mutex<HashMap<String, ExecCreds>>> = OnceLock::new();
+/// `Authenticator.cachedCreds` per `cacheKey`. The credentials are shared by
+/// pointer (never copied on a cache hit) so that [`maybe_refresh_creds`] can
+/// tell with `Arc::ptr_eq` whether they were rotated meanwhile, as exec.go:423-425
+/// compares `creds != a.cachedCreds`.
+static CACHE: OnceLock<Mutex<HashMap<String, Arc<ExecCreds>>>> = OnceLock::new();
+
+/// What a request needs to ask for a forced refresh after a 401: the
+/// authenticator (exec config + cluster) and the credentials it sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecRefresh {
+    cfg: ExecConfig,
+    cluster: ExecCluster,
+    creds: Arc<ExecCreds>,
+}
+
+fn cache_key(cfg: &ExecConfig, cluster: &ExecCluster) -> String {
+    // `cacheKey(config, cluster)`: the cluster only participates when it is
+    // handed to the plugin (GetAuthenticator gets a nil cluster otherwise).
+    format!("{cfg:?}|{:?}", cfg.provide_cluster_info.then_some(cluster))
+}
 
 /// `isInteractive` for a process that has no terminal.
 fn is_interactive(cfg: &ExecConfig) -> Result<bool, String> {
@@ -103,27 +130,64 @@ fn is_interactive(cfg: &ExecConfig) -> Result<bool, String> {
 /// `getCreds`: the cached credentials, or a fresh plugin run when none are
 /// cached or they have expired. The `isInteractive` check runs on every
 /// refresh (`refreshCredsLocked`), so an invalid mode fails resolution.
-pub fn get_creds(cfg: &ExecConfig, cluster: &ExecCluster) -> Result<ExecCreds, String> {
-    // `apiVersions` lookup in `newAuthenticator`.
+pub fn get_creds(cfg: &ExecConfig, cluster: &ExecCluster) -> Result<Arc<ExecCreds>, String> {
+    check_api_version(cfg)?;
+    let key = cache_key(cfg, cluster);
+    let cache = CACHE.get_or_init(Default::default);
+    // Held across the plugin run like `a.mu` in `getCreds`, so concurrent
+    // callers share one refresh.
+    let mut guard = cache.lock().unwrap();
+    if let Some(c) = guard.get(&key) {
+        // credsExpired: a zero expiry never expires.
+        if c.exp.is_none_or(|e| chrono::Utc::now() <= e) {
+            return Ok(c.clone());
+        }
+    }
+    let creds = Arc::new(run_blocking(cfg, cluster)?);
+    guard.insert(key, creds.clone());
+    Ok(creds)
+}
+
+/// `apiVersions` lookup in `newAuthenticator`.
+fn check_api_version(cfg: &ExecConfig) -> Result<(), String> {
     if cfg.api_version != API_V1 && cfg.api_version != API_V1BETA1 {
         return Err(format!(
             "exec plugin: invalid apiVersion {:?}",
             cfg.api_version
         ));
     }
-    // `cacheKey(config, cluster)`: the cluster only participates when it is
-    // handed to the plugin (GetAuthenticator gets a nil cluster otherwise).
-    let key = format!("{cfg:?}|{:?}", cfg.provide_cluster_info.then_some(cluster));
+    Ok(())
+}
+
+/// [`get_creds`] plus the handle a 401 needs.
+pub fn get_creds_with_refresh(
+    cfg: &ExecConfig,
+    cluster: &ExecCluster,
+) -> Result<(Arc<ExecCreds>, ExecRefresh), String> {
+    let creds = get_creds(cfg, cluster)?;
+    let handle = ExecRefresh {
+        cfg: cfg.clone(),
+        cluster: cluster.clone(),
+        creds: creds.clone(),
+    };
+    Ok((creds, handle))
+}
+
+/// `maybeRefreshCreds` (exec.go:416-432): runs the plugin to force a rotation
+/// of the credentials, unless they were rotated already (the cached pointer is
+/// no longer the one the failed request used).
+pub fn maybe_refresh_creds(h: &ExecRefresh) -> Result<(), String> {
+    let key = cache_key(&h.cfg, &h.cluster);
     let cache = CACHE.get_or_init(Default::default);
-    if let Some(c) = cache.lock().unwrap().get(&key) {
-        // credsExpired: a zero expiry never expires.
-        if c.exp.is_none_or(|e| chrono::Utc::now() <= e) {
-            return Ok(c.clone());
-        }
+    let mut guard = cache.lock().unwrap();
+    match guard.get(&key) {
+        Some(cur) if Arc::ptr_eq(cur, &h.creds) => {}
+        // Credentials already rotated.
+        _ => return Ok(()),
     }
-    let creds = run_blocking(cfg, cluster)?;
-    cache.lock().unwrap().insert(key, creds.clone());
-    Ok(creds)
+    let creds = Arc::new(run_blocking(&h.cfg, &h.cluster)?);
+    guard.insert(key, creds);
+    Ok(())
 }
 
 /// The plugin is a blocking child process; on a multi-threaded runtime tell the
@@ -430,6 +494,71 @@ mod tests {
         assert_eq!(cl["tls-server-name"], "hook.ns.svc");
         assert_eq!(cl["certificate-authority-data"], "UEVNREFUQQ==");
         assert!(cl.get("proxy-url").is_none());
+        // `ExecProvider.Config` is nil for a webhook kubeconfig (see module docs).
+        assert!(cl.get("config").is_none());
+    }
+
+    /// A plugin that counts its runs and returns `token-<n>`.
+    fn counting_plugin(tag: &str) -> (ExecConfig, std::path::PathBuf) {
+        let d = tempfile_dir(tag);
+        let counter = d.join("n");
+        let s = script(
+            &d,
+            "p.sh",
+            &format!(
+                "echo x >> {c}\nn=$(wc -l < {c} | tr -d ' ')\necho \"{{\\\"apiVersion\\\":\\\"{API_V1}\\\",\\\"status\\\":{{\\\"token\\\":\\\"token-$n\\\"}}}}\"",
+                c = counter.display()
+            ),
+        );
+        (cfg(s), counter)
+    }
+
+    fn runs(counter: &std::path::Path) -> usize {
+        std::fs::read_to_string(counter).unwrap().lines().count()
+    }
+
+    #[test]
+    fn a_401_forces_exactly_one_rotation() {
+        let (c, counter) = counting_plugin("r401");
+        let cl = ExecCluster::default();
+        let (creds, h) = get_creds_with_refresh(&c, &cl).unwrap();
+        assert_eq!(creds.token, "token-1");
+        maybe_refresh_creds(&h).unwrap();
+        assert_eq!(runs(&counter), 2);
+        // The next request picks up the rotated credentials without a run.
+        assert_eq!(get_creds(&c, &cl).unwrap().token, "token-2");
+        assert_eq!(runs(&counter), 2);
+    }
+
+    #[test]
+    fn already_rotated_credentials_are_not_refreshed_again() {
+        let (c, counter) = counting_plugin("rrot");
+        let cl = ExecCluster::default();
+        // Two concurrent requests used the same credentials and both got a 401.
+        let (_, first) = get_creds_with_refresh(&c, &cl).unwrap();
+        let (_, second) = get_creds_with_refresh(&c, &cl).unwrap();
+        maybe_refresh_creds(&first).unwrap();
+        maybe_refresh_creds(&second).unwrap();
+        assert_eq!(runs(&counter), 2, "the second 401 saw rotated credentials");
+        // A request holding the rotated credentials may refresh once more.
+        let (_, third) = get_creds_with_refresh(&c, &cl).unwrap();
+        maybe_refresh_creds(&third).unwrap();
+        assert_eq!(runs(&counter), 3);
+    }
+
+    #[test]
+    fn only_a_401_triggers_the_refresh() {
+        let (c, counter) = counting_plugin("r403");
+        let (_, h) = get_creds_with_refresh(&c, &ExecCluster::default()).unwrap();
+        let creds = crate::auth_info::ClientCredentials {
+            exec_refresh: Some(h),
+            ..Default::default()
+        };
+        creds.on_unauthorized(403);
+        creds.on_unauthorized(200);
+        assert_eq!(runs(&counter), 1);
+        creds.on_unauthorized(401);
+        assert_eq!(runs(&counter), 2);
     }
 
     fn tempfile_dir(tag: &str) -> std::path::PathBuf {

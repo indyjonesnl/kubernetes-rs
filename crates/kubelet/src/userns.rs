@@ -17,7 +17,8 @@
 //!   random-scan strategy) is a small local bitmap; it lives in the api-server crate.
 //! * `utilstore.FileStore` is `read_mappings_file`/`write_mappings_file`: temp file
 //!   in the pod dir, fsync, rename, fsync of the parent dir.
-//! * Not ported here: the `getsubids` exec half of `getKubeletMappings` (wiring).
+//! * [`KubeletUsernsHost`] is the `userNsPodsManager` the Kubelet implements
+//!   (`kubelet_getters.go`, `kubelet_pods.go`), including `getKubeletMappings`.
 
 use kubernetes_rs_cri::v1;
 use rand::Rng;
@@ -47,6 +48,174 @@ pub trait UserNsPodsManager: Send + Sync {
     fn list_pods_from_disk(&self) -> std::io::Result<Vec<String>>;
     fn get_kubelet_mappings(&self, ids_per_pod: u32) -> Result<(u32, u32), String>;
     fn get_max_pods(&self) -> usize;
+}
+
+/// `kubeletUser` (`kubelet_pods.go:89`).
+const KUBELET_USER: &str = "kubelet";
+
+/// The kubelet side of [`UserNsPodsManager`]: `HandlerSupportsUserNamespaces`
+/// (`kubelet_getters.go:119-133`), `getPodDir`, `listPodsFromDisk`
+/// (`kubelet_pods.go:182-196`), `GetKubeletMappings` and `GetMaxPods`.
+pub struct KubeletUsernsHost {
+    pub root_dir: String,
+    pub runtime_state: Arc<crate::runtime_state::RuntimeState>,
+    pub max_pods: usize,
+}
+
+impl UserNsPodsManager for KubeletUsernsHost {
+    fn handler_supports_user_namespaces(&self, runtime_handler: &str) -> Result<bool, String> {
+        let handlers = self.runtime_state.runtime_handlers();
+        if handlers.is_empty() {
+            // The slice is empty if the runtime is old and doesn't support this message.
+            return Ok(false);
+        }
+        match handlers.iter().find(|h| h.name == runtime_handler) {
+            Some(h) => Ok(h.supports_user_namespaces),
+            None => Err(format!("the handler {runtime_handler:?} is not known")),
+        }
+    }
+
+    fn get_pod_dir(&self, pod_uid: &str) -> PathBuf {
+        crate::pod_dirs::get_pod_dir(&self.root_dir, pod_uid)
+    }
+
+    fn list_pods_from_disk(&self) -> std::io::Result<Vec<String>> {
+        crate::pod_dirs::list_pods_from_disk(&self.root_dir)
+    }
+
+    fn get_kubelet_mappings(&self, ids_per_pod: u32) -> Result<(u32, u32), String> {
+        get_kubelet_mappings(ids_per_pod, user_namespaces_support_enabled())
+    }
+
+    fn get_max_pods(&self) -> usize {
+        self.max_pods
+    }
+}
+
+/// `getKubeletMappings` (`kubelet_pods.go:127-182`): the default range unless
+/// the `kubelet` user exists and `getsubids` reports its subordinate IDs.
+pub fn get_kubelet_mappings(ids_per_pod: u32, feature_enabled: bool) -> Result<(u32, u32), String> {
+    let default = default_kubelet_mappings(ids_per_pod);
+    if !feature_enabled {
+        return Ok(default);
+    }
+    // Check for the user first: getsubids may be backed by a remote lookup, so
+    // "no entry" is only an error if the user exists.
+    // `user.Lookup(kubeletUser)`: an unknown user selects the defaults, any
+    // other lookup error fails.
+    match lookup_user(KUBELET_USER) {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::debug!("user namespaces: user not found, using default mappings");
+            return Ok(default);
+        }
+        Err(e) => return Err(e),
+    }
+    let Some(cmd) = which_getsubids() else {
+        tracing::debug!("user namespaces: getsubids not found, using default mappings");
+        return Ok(default);
+    };
+    let run = |args: &[&str]| -> Result<String, String> {
+        let out = std::process::Command::new(&cmd)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(format!("exit status {}", out.status));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let uids = run(&[KUBELET_USER])
+        .map_err(|e| format!("error retrieving additional uids for user {KUBELET_USER:?}: {e}"))?;
+    let gids = run(&["-g", KUBELET_USER])
+        .map_err(|_| format!("error retrieving additional gids for user {KUBELET_USER:?}"))?;
+    if uids != gids {
+        return Err(format!(
+            "mismatched subuids and subgids for user {KUBELET_USER:?}"
+        ));
+    }
+    parse_get_sub_ids_output(&uids)
+}
+
+/// Outcome of one `getpwnam_r` call.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LookupOutcome {
+    Found,
+    Unknown,
+    Retry,
+    Failed(i32),
+}
+
+/// Go's `lookupUser` (`os/user/cgo_lookup_unix.go:34-39`): only `ENOENT`, or
+/// success with no entry, is `UnknownUserError`; every other errno is an error.
+/// `ERANGE` grows the buffer and retries (`retryWithBuffer`).
+pub fn classify_getpwnam_result(rv: i32, found: bool) -> LookupOutcome {
+    match rv {
+        0 if found => LookupOutcome::Found,
+        0 => LookupOutcome::Unknown,
+        libc::ENOENT => LookupOutcome::Unknown,
+        libc::ERANGE => LookupOutcome::Retry,
+        e => LookupOutcome::Failed(e),
+    }
+}
+
+/// Go's `os/user.Lookup`: `getpwnam_r`, which goes through NSS (files, LDAP,
+/// sssd, ...). `Ok(false)` is `UnknownUserError`; any other failure is an error.
+pub fn lookup_user(name: &str) -> Result<bool, String> {
+    let cname = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
+    let mut buf_len = 1024usize;
+    loop {
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut buf = vec![0u8; buf_len];
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: all pointers refer to live locals; `buf` is `buf_len` bytes.
+        let rv = unsafe {
+            libc::getpwnam_r(
+                cname.as_ptr(),
+                &mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf_len,
+                &mut result,
+            )
+        };
+        match classify_getpwnam_result(rv, !result.is_null()) {
+            LookupOutcome::Found => return Ok(true),
+            LookupOutcome::Unknown => return Ok(false),
+            LookupOutcome::Retry if buf_len < (1 << 20) => buf_len *= 2,
+            LookupOutcome::Retry => {
+                return Err(format!("user: lookup username {name}: buffer too small"))
+            }
+            LookupOutcome::Failed(e) => {
+                return Err(format!(
+                    "user: lookup username {name}: {}",
+                    std::io::Error::from_raw_os_error(e)
+                ))
+            }
+        }
+    }
+}
+
+/// `GetOrCreateUserNamespaceMappings` on a nil manager (gate off,
+/// `userns_manager.go:406-425`): `spec.hostUsers` set is an error, else unset.
+pub fn disabled_user_namespace_mappings(
+    host_users: Option<bool>,
+) -> Result<Option<v1::UserNamespace>, String> {
+    if host_users.is_some() {
+        return Err(
+            "the feature gate \"UserNamespacesSupport\" is disabled: can't set spec.HostUsers"
+                .into(),
+        );
+    }
+    Ok(None)
+}
+
+/// `exec.LookPath("getsubids")`.
+fn which_getsubids() -> Option<PathBuf> {
+    std::env::var_os("PATH")?
+        .to_string_lossy()
+        .split(':')
+        .map(|d| PathBuf::from(d).join("getsubids"))
+        .find(|p| p.is_file())
 }
 
 /// `idMapping`.
@@ -90,7 +259,10 @@ pub fn parse_get_sub_ids_output(input: &str) -> Result<(u32, u32), String> {
 /// whole ID range except the IDs below `ids_per_pod`. Returned when the gate is
 /// off, the kubelet user is unknown, or `getsubids` is absent.
 pub fn default_kubelet_mappings(ids_per_pod: u32) -> (u32, u32) {
-    (ids_per_pod, ((1u64 << 32) - ids_per_pod as u64) as u32)
+    (
+        ids_per_pod,
+        ((1u64 << 32) - ids_per_pod as u64 - ids_per_pod as u64) as u32,
+    )
 }
 
 /// `allocator.AllocationBitmap` with the random-scan strategy
@@ -191,6 +363,14 @@ impl UsernsManager {
             // We don't allow to map 0, as security is circumvented.
             return Err(format!(
                 "kubelet user assigned ID {id} must be greater or equal to {user_ns_length}"
+            ));
+        }
+        if id as u64 + mapping_len as u64 > u32::MAX as u64 {
+            // 2^32-1 is INVALID_UID in the kernel and can't be mapped
+            // (`userns_manager.go:160-167`).
+            return Err(format!(
+                "kubelet user assigned ID {id} with assigned IDs length {mapping_len} ends past the last mappable ID {}",
+                u32::MAX as u64 - 1
             ));
         }
         if !mapping_len.is_multiple_of(user_ns_length) {

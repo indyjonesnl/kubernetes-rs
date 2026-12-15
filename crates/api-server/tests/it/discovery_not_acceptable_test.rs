@@ -60,6 +60,7 @@ async fn unsatisfiable_accept_is_406_not_acceptable() {
         assert_eq!(v["status"], "Failure", "{path}");
         assert_eq!(v["reason"], "NotAcceptable", "{path}");
         assert_eq!(v["code"], 406, "{path}");
+        assert_eq!(v["metadata"], serde_json::json!({}), "{path}");
         assert_eq!(
             v["message"],
             "only the following media types are accepted: application/json, application/yaml, application/vnd.kubernetes.protobuf",

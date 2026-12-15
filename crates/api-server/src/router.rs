@@ -67,14 +67,21 @@ async fn negotiate_discovery(
         // negotiation fails and the original status was not an error, the
         // `NewNotAcceptableError` Status (negotiation/errors.go:37-48,
         // `ErrorToAPIStatus` adds kind/apiVersion) is written with
-        // `WriteRawJSON` at 406. An error response keeps its own status.
-        Err(message) if resp.status().as_u16() < 400 => {
+        // `WriteRawJSON` at 406. Only 200..400 is negotiated; any other original
+        // status keeps its response (writers.go:338).
+        Err(message) if (200..400).contains(&resp.status().as_u16()) => {
             let mut status = kubernetes_rs_common::types::Status::failure(
                 message,
                 "NotAcceptable",
                 StatusCode::NOT_ACCEPTABLE.as_u16(),
             );
-            status.metadata = Some(Default::default());
+            // Go's empty `ListMeta` serialises as `"metadata": {}`; our
+            // `ListMeta::default()` would add `resourceVersion: "0"`.
+            status.metadata = Some(kubernetes_rs_common::types::ListMeta {
+                resource_version: None,
+                continue_token: None,
+                remaining_item_count: None,
+            });
             kubernetes_rs_middleware::negotiated_error::write_raw_json(
                 StatusCode::NOT_ACCEPTABLE,
                 &status,

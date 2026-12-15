@@ -535,3 +535,76 @@ async fn register_plugin_client_timeout() {
     );
     assert_eq!(DEFAULT_CLIENT_CALL_TIMEOUT, Duration::from_secs(45));
 }
+
+/// Poll `cond` until it holds (the connection monitor reconnects every second).
+async fn eventually(what: &str, cond: impl Fn() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !cond() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `DRAPluginManager.get` (dra_plugin_manager.go:284-311) prefers the newest
+/// plugin whose connection is up, and falls back to the newest registered one
+/// only when none is connected: a newer plugin that has not connected yet (a
+/// rolling upgrade) must not shadow the older, healthy instance.
+#[tokio::test]
+async fn get_prefers_connected_plugin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket_a = tmp.path().join("a.sock");
+    let socket_b = tmp.path().join("b.sock");
+    let endpoint_a = socket_a.to_str().unwrap().to_string();
+    let endpoint_b = socket_b.to_str().unwrap().to_string();
+    let services = svc(&[DRA_PLUGIN_SERVICE_V1]);
+
+    let mgr = DraPluginManager::new();
+    let _server_a = serve_v1(FakeV1::default(), &socket_a);
+    mgr.register_plugin("d", &endpoint_a, &services, None)
+        .await
+        .unwrap();
+    // B registers but nothing listens on its socket yet.
+    mgr.register_plugin("d", &endpoint_b, &services, None)
+        .await
+        .unwrap();
+
+    // The connection is established without any call being made
+    // (`conn.Connect()`), and A is preferred over the newer, unconnected B.
+    eventually("plugin A connects", || {
+        mgr.get("d").is_some_and(|p| p.connected())
+    })
+    .await;
+    assert_eq!(mgr.get("d").unwrap().endpoint(), endpoint_a);
+
+    // B comes up: it is connected and the newest, so it takes over.
+    let _server_b = serve_v1(FakeV1::default(), &socket_b);
+    eventually("plugin B takes over", || {
+        mgr.get("d").is_some_and(|p| p.endpoint() == endpoint_b)
+    })
+    .await;
+    assert!(mgr.get("d").unwrap().connected());
+
+    // With B deregistered, A is again the only (and connected) plugin.
+    mgr.deregister_plugin("d", &endpoint_b).await;
+    assert_eq!(mgr.get("d").unwrap().endpoint(), endpoint_a);
+}
+
+/// `get` falls back to the newest plugin when none is connected
+/// ("No plugin connected, using latest one").
+#[tokio::test]
+async fn get_falls_back_to_latest_when_none_connected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let endpoint_a = tmp.path().join("a.sock").to_str().unwrap().to_string();
+    let endpoint_b = tmp.path().join("b.sock").to_str().unwrap().to_string();
+    let services = svc(&[DRA_PLUGIN_SERVICE_V1]);
+    let mgr = DraPluginManager::new();
+    mgr.register_plugin("d", &endpoint_a, &services, None)
+        .await
+        .unwrap();
+    mgr.register_plugin("d", &endpoint_b, &services, None)
+        .await
+        .unwrap();
+    let plugin = mgr.get("d").unwrap();
+    assert!(!plugin.connected());
+    assert_eq!(plugin.endpoint(), endpoint_b);
+}

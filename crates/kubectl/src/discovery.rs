@@ -209,6 +209,37 @@ impl RestMapper {
         Some(m)
     }
 
+    /// `ResourcesFor(GroupVersionResource{Resource: name})` (meta.RESTMapper): every
+    /// mapping the partial resource names, in mapper priority order (core
+    /// group first), across ALL groups. `name` matches a plural, a singular
+    /// or a Kind; failing that a short name expands (ShortcutExpander) to its
+    /// plural, taking every group's resource of that name.
+    pub fn resources_for(&self, name: &str) -> Vec<&ResourceMapping> {
+        let n = name.to_lowercase();
+        let direct: Vec<&ResourceMapping> = self
+            .mappings
+            .iter()
+            .filter(|m| {
+                m.plural.to_lowercase() == n
+                    || m.singular.to_lowercase() == n
+                    || m.kind.to_lowercase() == n
+            })
+            .collect();
+        if !direct.is_empty() {
+            return direct;
+        }
+        let plurals: Vec<&str> = self
+            .mappings
+            .iter()
+            .filter(|m| m.short_names.iter().any(|s| s.to_lowercase() == n))
+            .map(|m| m.plural.as_str())
+            .collect();
+        self.mappings
+            .iter()
+            .filter(|m| plurals.contains(&m.plural.as_str()))
+            .collect()
+    }
+
     /// `Fresh()` of the backing cache; true without one.
     pub fn fresh(&self) -> bool {
         self.cache.as_ref().is_none_or(|c| c.fresh())

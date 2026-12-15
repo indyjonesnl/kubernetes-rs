@@ -88,4 +88,162 @@ mod tests {
             }
         }
     }
+
+    use kubernetes_rs_kubectl::discovery::{ResourceMapping, RestMapper};
+
+    fn rm(group: &str, plural: &str, kind: &str, shorts: &[&str]) -> ResourceMapping {
+        ResourceMapping {
+            group: group.into(),
+            version: "v1".into(),
+            kind: kind.into(),
+            plural: plural.into(),
+            singular: kind.to_lowercase(),
+            namespaced: true,
+            verbs: vec!["get".into()],
+            short_names: shorts.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn mapper() -> RestMapper {
+        RestMapper::new(vec![
+            rm("", "pods", "Pod", &["po"]),
+            rm("", "services", "Service", &["svc"]),
+            rm("", "nodes", "Node", &["no"]),
+            rm("batch", "jobs", "Job", &[]),
+            rm("apps", "deployments", "Deployment", &["deploy"]),
+            // a plural shared by two groups
+            rm("a.io", "foos", "Foo", &[]),
+            rm("b.io", "foos", "Foo", &[]),
+        ])
+    }
+
+    fn mp(input: &str) -> (String, String, Vec<String>) {
+        let (g, f) = split_and_parse_resource_request_with_matching_prefix(input, &mapper())
+            .unwrap_or_else(|e| panic!("{input}: {e}"));
+        (g.group, g.resource, f)
+    }
+
+    fn f(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// TestSplitAndParseResourceRequestWithMatchingPrefix (explain_test.go:94-158).
+    #[test]
+    fn matching_prefix_upstream_cases() {
+        assert_eq!(
+            mp("pods.field2.field3"),
+            ("".into(), "pods".into(), f(&["field2", "field3"]))
+        );
+        assert_eq!(
+            mp("service.field2.field3."),
+            ("".into(), "services".into(), f(&["field2", "field3"]))
+        );
+        assert_eq!(
+            mp(r"service.field2['field\.with\.dots']"),
+            (
+                "".into(),
+                "services".into(),
+                f(&["field2", "field.with.dots"])
+            )
+        );
+        assert_eq!(
+            mp(r"service.field2.field\.with\.dots"),
+            (
+                "".into(),
+                "services".into(),
+                f(&["field2", "field.with.dots"])
+            )
+        );
+        // `node.field2.field3.`: no `nodes` prefix, so the fallback path parses it
+        assert_eq!(
+            mp("node.field2.field3."),
+            ("".into(), "nodes".into(), f(&["field2", "field3"]))
+        );
+    }
+
+    /// Group-qualified requests: the suffix after `<plural>.<group>` carries a
+    /// leading dot that jsonpath's `{..spec}` recursive form absorbs.
+    #[test]
+    fn matching_prefix_group_qualified_names_and_fields() {
+        assert_eq!(mp("jobs.batch"), ("batch".into(), "jobs".into(), f(&[])));
+        assert_eq!(mp("jobs.batch."), ("batch".into(), "jobs".into(), f(&[])));
+        assert_eq!(
+            mp("jobs.batch.spec"),
+            ("batch".into(), "jobs".into(), f(&["spec"]))
+        );
+        assert_eq!(
+            mp("deployments.apps.spec.template"),
+            (
+                "apps".into(),
+                "deployments".into(),
+                f(&["spec", "template"])
+            )
+        );
+        // no group prefix: the first nodes after the resource are the fields
+        assert_eq!(
+            mp("jobs.spec"),
+            ("batch".into(), "jobs".into(), f(&["spec"]))
+        );
+        // a short name and a singular name resolve like their plural
+        assert_eq!(
+            mp("deploy.spec"),
+            ("apps".into(), "deployments".into(), f(&["spec"]))
+        );
+        // `deployment.apps` is not prefixed by `deployments.apps`: upstream falls
+        // back to "every node after the first is a field".
+        assert_eq!(
+            mp("deployment.apps.spec"),
+            ("apps".into(), "deployments".into(), f(&["apps", "spec"]))
+        );
+    }
+
+    /// A plural shared by several groups: every mapping is examined, so the
+    /// group in the request picks the right one.
+    #[test]
+    fn matching_prefix_selects_group_among_shared_plurals() {
+        assert_eq!(
+            mp("foos.b.io.spec"),
+            ("b.io".into(), "foos".into(), f(&["spec"]))
+        );
+        assert_eq!(
+            mp("foos.a.io.spec.x"),
+            ("a.io".into(), "foos".into(), f(&["spec", "x"]))
+        );
+        assert_eq!(mp("foos.b.io"), ("b.io".into(), "foos".into(), f(&[])));
+        // no group prefix: the highest-priority mapping
+        assert_eq!(
+            mp("foos.spec"),
+            ("a.io".into(), "foos".into(), f(&["spec"]))
+        );
+    }
+
+    /// TestSplitAndParseResourceRequest (explain_test.go:28): `--api-version`
+    /// form, ResourceFor then every later node is a field.
+    #[test]
+    fn plain_request_splits_resource_and_fields() {
+        let m = mapper();
+        let (g, fields) = split_and_parse_resource_request("jobs.spec.template", &m).unwrap();
+        assert_eq!((g.group.as_str(), g.resource.as_str()), ("batch", "jobs"));
+        assert_eq!(fields, f(&["spec", "template"]));
+        let (_, fields) = split_and_parse_resource_request(r"pods.a['b\.c']", &m).unwrap();
+        assert_eq!(fields, f(&["a", "b.c"]));
+        let (g, _) = split_and_parse_resource_request("foos.spec", &m).unwrap();
+        assert_eq!(g.group, "a.io");
+    }
+
+    #[test]
+    fn invalid_requests_are_errors() {
+        let m = mapper();
+        assert!(
+            split_and_parse_resource_request_with_matching_prefix("nope", &m)
+                .unwrap_err()
+                .to_string()
+                .contains("the server doesn't have a resource type")
+        );
+        assert!(split_and_parse_resource_request("pods..spec", &m)
+            .unwrap_err()
+            .to_string()
+            .contains("all nodes must be field nodes"));
+        assert!(split_and_parse_resource_request("pods[0]", &m).is_err());
+    }
 }

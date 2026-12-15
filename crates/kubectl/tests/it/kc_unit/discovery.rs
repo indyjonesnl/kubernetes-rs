@@ -965,6 +965,12 @@ mod tests {
             spec.contains("FIELD: spec") || spec.contains("spec"),
             "{spec}"
         );
+        // group-qualified, with a field path
+        let q = explain_with(&client, &oa, "jobs.batch.spec", None, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(q.contains("FIELD: spec <"), "{q}");
         // `--api-version batch/v1` (SplitAndParseResourceRequest)
         explain_with(&client, &oa, "jobs", Some("batch/v1"), false)
             .await

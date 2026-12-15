@@ -23,6 +23,7 @@ use rcgen::{CertificateParams, CertificateSigningRequestParams, DnType, KeyPair}
 use sha2::{Digest, Sha512_256};
 
 use super::csr::{request_certificate, wait_for_certificate, CsrClient};
+use kubernetes_rs_client::watch_until::Context as WaitContext;
 
 /// `tmpPrivateKeyFile` (bootstrap.go:51).
 pub const TMP_PRIVATE_KEY_FILE: &str = "kubelet-client.key.tmp";
@@ -439,8 +440,22 @@ fn certs_unexpired(pem_data: &[u8]) -> Result<bool> {
 
 // ---- CSR (bootstrap.go requestNodeCertificate / digestedName) ----
 
-fn usages_for_ecdsa() -> Vec<KeyUsage> {
-    vec![KeyUsage::DigitalSignature, KeyUsage::ClientAuth]
+/// The usages of `requestNodeCertificate` (bootstrap.go:332-338): digital
+/// signature and client auth, plus key encipherment for an RSA private key
+/// (`privateKey.(*rsa.PrivateKey)`).
+fn node_usages(key: &KeyPair) -> Vec<KeyUsage> {
+    let mut usages = vec![KeyUsage::DigitalSignature, KeyUsage::ClientAuth];
+    let is_rsa = [
+        &rcgen::PKCS_RSA_SHA256,
+        &rcgen::PKCS_RSA_SHA384,
+        &rcgen::PKCS_RSA_SHA512,
+    ]
+    .into_iter()
+    .any(|alg| key.is_compatible(alg));
+    if is_rsa {
+        usages.push(KeyUsage::KeyEncipherment);
+    }
+    usages
 }
 
 fn usage_str(u: &KeyUsage) -> String {
@@ -601,7 +616,7 @@ pub async fn request_node_certificate(
         .map_err(|e| anyhow!("invalid private key for certificate request: {e}"))?;
     let csr_pem = node_csr_pem(&key, node_name)
         .map_err(|e| anyhow!("unable to generate certificate request: {e}"))?;
-    let usages = usages_for_ecdsa();
+    let usages = node_usages(&key);
     let name = digested_name(
         &key.public_key_der(),
         &format!("system:node:{node_name}"),
@@ -618,7 +633,9 @@ pub async fn request_node_certificate(
         &key,
     )
     .await?;
-    wait_for_certificate(client, &req_name, &req_uid, Duration::from_secs(3600)).await
+    // `context.WithTimeout(ctx, 3600*time.Second)` (bootstrap.go requestNodeCertificate).
+    let ctx = WaitContext::background().with_timeout(Duration::from_secs(3600));
+    wait_for_certificate(client, &req_name, &req_uid, ctx).await
 }
 
 /// `waitForServer` (bootstrap.go): poll `/healthz` for up to `deadline`.

@@ -128,10 +128,18 @@ pub async fn execute(
     validate_options(opts)?;
     let differ = Differ::new("LIVE", "MERGED")?;
     let files = crate::commands::apply::collect_files(&opts.files, opts.recursive)?;
-    let mapper = RestMapper::from_server(client).await?;
+    let mut mapper = RestMapper::from_server(client).await?;
     for file in &files {
         for value in crate::manifest::read_documents(file)? {
-            diff_object(client, &mapper, &differ, &value, default_namespace, opts).await?;
+            diff_object(
+                client,
+                &mut mapper,
+                &differ,
+                &value,
+                default_namespace,
+                opts,
+            )
+            .await?;
         }
     }
     differ.run(program)
@@ -139,7 +147,7 @@ pub async fn execute(
 
 async fn diff_object(
     client: &ApiClient,
-    mapper: &RestMapper,
+    mapper: &mut RestMapper,
     differ: &Differ,
     value: &serde_yaml::Value,
     default_namespace: &str,
@@ -152,9 +160,12 @@ async fn diff_object(
         .context("Missing 'kind' field")?
         .to_string();
     let name = crate::ops::value_name(&local).context("Missing 'name' in metadata")?;
-    let mapping = mapper.resolve(&kind).ok_or_else(|| {
-        anyhow::anyhow!("error: the server doesn't have a resource type \"{kind}\"")
-    })?;
+    let mapping = mapper
+        .resolve_or_refresh(client, &kind)
+        .await
+        .ok_or_else(|| {
+            anyhow::anyhow!("error: the server doesn't have a resource type \"{kind}\"")
+        })?;
     let ns: Option<String> = mapping.namespaced.then(|| {
         crate::ops::value_namespace(&local).unwrap_or_else(|| default_namespace.to_string())
     });

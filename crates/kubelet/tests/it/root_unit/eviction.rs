@@ -393,6 +393,140 @@ mod tests {
         );
     }
 
+    // Ports pkg/kubelet/eviction/eviction_manager_test.go TestSoftEviction /
+    // TestMemoryPressure grace-period assertions (synchronize,
+    // eviction_manager.go:422-428): soft thresholds kill with
+    // MaxPodGracePeriodSeconds (capped by the pod's terminationGracePeriodSeconds),
+    // hard thresholds with immediateEvictionGracePeriodSeconds (1).
+    fn pod_with_tgps(tgps: Option<i64>) -> Pod {
+        Pod::new(
+            "p",
+            kubernetes_rs_common::resources::PodSpec {
+                termination_grace_period_seconds: tgps,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn soft_eviction_uses_max_pod_grace_period() {
+        let mut mgr = EvictionManager::with_config(
+            vec![EvictionThreshold {
+                signal: EvictionSignal::MemoryAvailable,
+                hard: None,
+                soft: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                grace_period: Some(Duration::from_secs(2)),
+            }],
+            Duration::from_secs(5),
+        )
+        .with_max_pod_grace_period(5);
+        let t0 = Instant::now();
+        assert!(mgr
+            .check_eviction_needed_at(&pressure_stats(), t0)
+            .is_empty());
+        let signals = mgr.check_eviction_needed_at(&pressure_stats(), t0 + Duration::from_secs(3));
+        assert_eq!(signals, vec![EvictionSignal::MemoryAvailable]);
+        let sig = EvictionSignal::MemoryAvailable;
+        // No pod grace period: the configured max.
+        assert_eq!(mgr.grace_period_override(&pod_with_tgps(None), &sig), 5);
+        // Pod value above the max is capped; below it wins.
+        assert_eq!(mgr.grace_period_override(&pod_with_tgps(Some(30)), &sig), 5);
+        assert_eq!(mgr.grace_period_override(&pod_with_tgps(Some(3)), &sig), 3);
+    }
+
+    #[test]
+    fn hard_eviction_uses_immediate_grace_period() {
+        let mut mgr = EvictionManager::with_config(
+            vec![EvictionThreshold {
+                signal: EvictionSignal::MemoryAvailable,
+                hard: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                soft: None,
+                grace_period: None,
+            }],
+            Duration::from_secs(5),
+        )
+        .with_max_pod_grace_period(5);
+        let t0 = Instant::now();
+        mgr.check_eviction_needed_at(&pressure_stats(), t0);
+        let signals = mgr.check_eviction_needed_at(&pressure_stats(), t0 + Duration::from_secs(11));
+        assert_eq!(signals, vec![EvictionSignal::MemoryAvailable]);
+        assert_eq!(
+            mgr.grace_period_override(&pod_with_tgps(Some(30)), &EvictionSignal::MemoryAvailable),
+            1
+        );
+    }
+
+    #[test]
+    fn hard_breach_inside_observation_window_is_not_soft_graced() {
+        // Hard and soft thresholds on the same signal: the soft grace period
+        // has elapsed but the hard observation window (10s) has not. Upstream
+        // classifies via isHardEvictionThreshold(thresholdToReclaim), so the
+        // kill uses immediateEvictionGracePeriodSeconds, not the soft max.
+        let mut mgr = EvictionManager::with_config(
+            vec![EvictionThreshold {
+                signal: EvictionSignal::MemoryAvailable,
+                hard: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                soft: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                grace_period: Some(Duration::from_secs(2)),
+            }],
+            Duration::from_secs(5),
+        )
+        .with_max_pod_grace_period(5);
+        let t0 = Instant::now();
+        mgr.check_eviction_needed_at(&pressure_stats(), t0);
+        let signals = mgr.check_eviction_needed_at(&pressure_stats(), t0 + Duration::from_secs(3));
+        assert_eq!(signals, vec![EvictionSignal::MemoryAvailable]);
+        assert_eq!(
+            mgr.grace_period_override(&pod_with_tgps(Some(30)), &EvictionSignal::MemoryAvailable),
+            1
+        );
+    }
+
+    #[test]
+    fn recovered_hard_threshold_in_transition_period_is_soft_graced() {
+        // Hard recovers while the soft threshold (same signal) is still
+        // exceeded past its grace period and the transition period has not
+        // elapsed. Upstream's transition period only affects node conditions,
+        // so the kill grace is the soft max, not immediateEviction (1).
+        let mut mgr = EvictionManager::with_config(
+            vec![EvictionThreshold {
+                signal: EvictionSignal::MemoryAvailable,
+                hard: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                soft: Some(EvictionValue::Absolute(1000 * 1024 * 1024)),
+                grace_period: Some(Duration::from_secs(2)),
+            }],
+            Duration::from_secs(60),
+        )
+        .with_max_pod_grace_period(5);
+        let t0 = Instant::now();
+        let hard_stats = pressure_stats();
+        mgr.check_eviction_needed_at(&hard_stats, t0);
+        mgr.check_eviction_needed_at(&hard_stats, t0 + Duration::from_secs(11));
+        assert_eq!(
+            mgr.grace_period_override(&pod_with_tgps(Some(30)), &EvictionSignal::MemoryAvailable),
+            1
+        );
+        let mut soft_stats = pressure_stats();
+        soft_stats.memory_available_bytes = 500 * 1024 * 1024;
+        mgr.check_eviction_needed_at(&soft_stats, t0 + Duration::from_secs(12));
+        let signals = mgr.check_eviction_needed_at(&soft_stats, t0 + Duration::from_secs(20));
+        assert_eq!(signals, vec![EvictionSignal::MemoryAvailable]);
+        assert_eq!(
+            mgr.grace_period_override(&pod_with_tgps(Some(30)), &EvictionSignal::MemoryAvailable),
+            5
+        );
+    }
+
+    #[test]
+    fn eviction_max_pod_grace_period_config_default_and_parse() {
+        let c: kubernetes_rs_kubelet::config::KubeletConfiguration =
+            serde_json::from_str(r#"{"evictionMaxPodGracePeriod": 7}"#).unwrap();
+        assert_eq!(c.effective_eviction_max_pod_grace_period(), 7);
+        let c: kubernetes_rs_kubelet::config::KubeletConfiguration =
+            serde_json::from_str("{}").unwrap();
+        assert_eq!(c.effective_eviction_max_pod_grace_period(), 0);
+    }
+
     #[test]
     fn test_qos_class_best_effort() {
         let pod = Pod {

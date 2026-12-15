@@ -9,11 +9,9 @@ use axum::{
 };
 use kubernetes_rs_common::resources::CustomResourceDefinition;
 use kubernetes_rs_storage::{build_key, Storage};
-use std::path::Path;
 use std::sync::Arc;
-use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// `/api` and `/apis` answer through `WriteObjectNegotiated`
 /// (staging/src/k8s.io/apiserver/pkg/endpoints/discovery/legacy.go
@@ -48,7 +46,10 @@ async fn negotiate_discovery(
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.contains("APIGroupDiscoveryList"));
-    if aggregated {
+    // A 304 is written by the aggregated-discovery etag handler directly
+    // (`ServeHTTPWithETag`, discovery/aggregated/etag.go), never through
+    // `WriteObjectNegotiated`, and it carries no Content-Type to recognise.
+    if aggregated || resp.status() == StatusCode::NOT_MODIFIED {
         return resp;
     }
     // `WriteObjectNegotiated` -> `NegotiateOutputMediaType` with
@@ -65,8 +66,70 @@ async fn negotiate_discovery(
         Ok((_, info, _)) if info.media_type == "application/vnd.kubernetes.protobuf" => {
             crate::endpoints::handlers::rest::encode_protobuf(resp).await
         }
+        // `WriteObjectNegotiated` (responsewriters/writers.go:333-344): when
+        // negotiation fails and the original status was not an error, the
+        // `NewNotAcceptableError` Status (negotiation/errors.go:37-48,
+        // `ErrorToAPIStatus` adds kind/apiVersion) is written with
+        // `WriteRawJSON` at 406. Only 200..400 is negotiated; any other original
+        // status keeps its response (writers.go:338).
+        Err(message) if (200..400).contains(&resp.status().as_u16()) => {
+            let mut status = kubernetes_rs_common::types::Status::failure(
+                message,
+                "NotAcceptable",
+                StatusCode::NOT_ACCEPTABLE.as_u16(),
+            );
+            // Go's empty `ListMeta` serialises as `"metadata": {}`; our
+            // `ListMeta::default()` would add `resourceVersion: "0"`.
+            status.metadata = Some(kubernetes_rs_common::types::ListMeta {
+                resource_version: None,
+                continue_token: None,
+                remaining_item_count: None,
+            });
+            kubernetes_rs_middleware::negotiated_error::write_raw_json(
+                StatusCode::NOT_ACCEPTABLE,
+                &status,
+            )
+        }
+        Ok((_, info, _)) if info.media_type == "application/yaml" => encode_yaml(resp).await,
         _ => resp,
     }
+}
+
+/// The yaml serializer of the legacy codec factory (codec_factory.go
+/// `newSerializersForScheme`), selected by `NegotiateOutputMediaType` for
+/// `application/yaml`: the same object, encoded as YAML. Only successful JSON
+/// responses are re-encoded (an error Status stays JSON, as in
+/// [`crate::endpoints::handlers::rest::encode_protobuf`]).
+async fn encode_yaml(resp: Response) -> Response {
+    let json_ok = resp.status().is_success()
+        && resp
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("application/json"));
+    if !json_ok {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(json) = axum::body::to_bytes(body, usize::MAX).await else {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to read the response",
+        )
+            .into_response();
+    };
+    let yaml = serde_json::from_slice::<serde_json::Value>(&json)
+        .ok()
+        .and_then(|v| serde_yaml::to_string(&v).ok());
+    let Some(yaml) = yaml else {
+        return Response::from_parts(parts, axum::body::Body::from(json));
+    };
+    parts.headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/yaml"),
+    );
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(yaml))
 }
 
 /// Serve the `/apis` discovery document, then (for the aggregated
@@ -245,7 +308,36 @@ async fn apis_handler_group_list(resp: Response) -> Response {
 /// Fallback handler for custom resources defined by CRDs
 /// This handler is called for any route not matched by the static routes
 /// It checks if the request matches a CRD and routes to the appropriate handler
+///
+/// `notfoundhandler.New` at the end of the delegation chain
+/// (util/notfoundhandler/not_found_handler.go:47-69): a request nothing
+/// served (`Err(NOT_FOUND)`) that was made before all known HTTP paths were
+/// installed gets a 503, not a 404.
 async fn custom_resource_fallback(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<crate::middleware::AuthContext>,
+    uri: Uri,
+    method: Method,
+    req: Request,
+) -> Result<Response, StatusCode> {
+    // The request is consumed by the inner handler; keep what the not-found
+    // handler needs (the request-time marker, `Accept`, the query).
+    let incomplete = !crate::lifecycle::no_mux_and_discovery_incomplete_key(&req);
+    let headers = req.headers().clone();
+    let query = req.uri().query().map(str::to_owned);
+    match custom_resource_fallback_inner(State(state), Extension(auth_ctx), uri, method, req).await
+    {
+        Err(StatusCode::NOT_FOUND) => crate::lifecycle::not_found_handler_unavailable_for(
+            incomplete,
+            &headers,
+            query.as_deref(),
+        )
+        .ok_or(StatusCode::NOT_FOUND),
+        other => other,
+    }
+}
+
+async fn custom_resource_fallback_inner(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<crate::middleware::AuthContext>,
     uri: Uri,
@@ -1049,10 +1141,21 @@ macro_rules! filter_latency_started {
 /// inside the filter, observing `apiserver_request_filter_duration_seconds`.
 use kubernetes_rs_middleware::filter_latency::track_completed as filter_latency_completed;
 
-pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> Router {
+pub fn build_router(state: Arc<ApiServerState>) -> Router {
+    build_router_with_lifecycle(state, crate::lifecycle::lifecycle())
+}
+
+/// [`build_router`] with the `WithMuxAndDiscoveryComplete` filter reading `l`
+/// instead of the process-wide singleton (production passes the singleton).
+/// Tests pass a fresh instance, as upstream's tests construct fresh lifecycle
+/// signals per test (mux_discovery_complete_test.go).
+pub fn build_router_with_lifecycle(
+    state: Arc<ApiServerState>,
+    mux_lifecycle: &'static crate::lifecycle::ApiServerLifecycle,
+) -> Router {
     // Every Service write allocates through the router's own handlers, so
     // the allocators' loopback is installed where the finished state lands.
-    state.install_ip_address_loopback();
+    crate::endpoints::ipaddress_loopback::install(&state);
     let skip_auth = state.skip_auth;
 
     // Routes that don't require authentication
@@ -1319,7 +1422,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch namespaces (cluster-scoped)
         .route(
             "/api/v1/watch/namespaces",
-            get(handlers::watch::watch_namespaces),
+            get(handlers::watch_resources::watch_namespaces),
         )
         // ComponentStatus (cluster-scoped, deprecated but still used)
         .route(
@@ -1402,7 +1505,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch pods in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/pods",
-            get(handlers::watch::watch_pods),
+            get(handlers::watch_resources::watch_pods),
         )
         // Pods (all namespaces)
         .route(
@@ -1442,12 +1545,12 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch services in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/services",
-            get(handlers::watch::watch_services),
+            get(handlers::watch_resources::watch_services),
         )
         // Watch services (all namespaces, legacy /watch/ prefix)
         .route(
             "/api/v1/watch/services",
-            get(handlers::watch::watch_all_services),
+            get(handlers::watch_resources::watch_all_services),
         )
         // Services (all namespaces)
         .route(
@@ -1473,7 +1576,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch endpoints in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/endpoints",
-            get(handlers::watch::watch_endpoints),
+            get(handlers::watch_resources::watch_endpoints),
         )
         // ConfigMaps
         .route(
@@ -1495,7 +1598,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch configmaps in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/configmaps",
-            get(handlers::watch::watch_configmaps),
+            get(handlers::watch_resources::watch_configmaps),
         )
         // Secrets
         .route(
@@ -1517,7 +1620,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch secrets in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/secrets",
-            get(handlers::watch::watch_secrets),
+            get(handlers::watch_resources::watch_secrets),
         )
         // Nodes
         .route(
@@ -1544,7 +1647,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch nodes (cluster-scoped)
         .route(
             "/api/v1/watch/nodes",
-            get(handlers::watch::watch_nodes),
+            get(handlers::watch_resources::watch_nodes),
         )
         // Apps v1 API - Deployments
         .route(
@@ -1578,7 +1681,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch deployments in a namespace
         .route(
             "/apis/apps/v1/watch/namespaces/:namespace/deployments",
-            get(handlers::watch::watch_deployments),
+            get(handlers::watch_resources::watch_deployments),
         )
         // Apps v1 API - ReplicaSets
         .route(
@@ -1612,7 +1715,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch replicasets in a namespace
         .route(
             "/apis/apps/v1/watch/namespaces/:namespace/replicasets",
-            get(handlers::watch::watch_replicasets),
+            get(handlers::watch_resources::watch_replicasets),
         )
         // Apps v1 API - StatefulSets
         .route(
@@ -1646,7 +1749,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch statefulsets in a namespace
         .route(
             "/apis/apps/v1/watch/namespaces/:namespace/statefulsets",
-            get(handlers::watch::watch_statefulsets),
+            get(handlers::watch_resources::watch_statefulsets),
         )
         // Apps v1 API - DaemonSets
         .route(
@@ -1674,7 +1777,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch daemonsets in a namespace
         .route(
             "/apis/apps/v1/watch/namespaces/:namespace/daemonsets",
-            get(handlers::watch::watch_daemonsets),
+            get(handlers::watch_resources::watch_daemonsets),
         )
         // Batch v1 API - Jobs
         .route(
@@ -1702,7 +1805,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch jobs in a namespace
         .route(
             "/apis/batch/v1/watch/namespaces/:namespace/jobs",
-            get(handlers::watch::watch_jobs),
+            get(handlers::watch_resources::watch_jobs),
         )
         // Batch v1 API - CronJobs
         .route(
@@ -1730,7 +1833,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch cronjobs in a namespace
         .route(
             "/apis/batch/v1/watch/namespaces/:namespace/cronjobs",
-            get(handlers::watch::watch_cronjobs),
+            get(handlers::watch_resources::watch_cronjobs),
         )
         // ServiceAccounts
         .route(
@@ -1752,7 +1855,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch serviceaccounts in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/serviceaccounts",
-            get(handlers::watch::watch_serviceaccounts),
+            get(handlers::watch_resources::watch_serviceaccounts),
         )
         // RBAC - Roles
         .route(
@@ -1834,7 +1937,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch persistentvolumes (cluster-scoped)
         .route(
             "/api/v1/watch/persistentvolumes",
-            get(handlers::watch::watch_persistentvolumes),
+            get(handlers::watch_resources::watch_persistentvolumes),
         )
         // PersistentVolumeClaims (namespace-scoped)
         .route(
@@ -1864,7 +1967,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch persistentvolumeclaims in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/persistentvolumeclaims",
-            get(handlers::watch::watch_persistentvolumeclaims),
+            get(handlers::watch_resources::watch_persistentvolumeclaims),
         )
         // StorageClasses (cluster-scoped)
         .route(
@@ -1999,7 +2102,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch events in a namespace
         .route(
             "/api/v1/watch/namespaces/:namespace/events",
-            get(handlers::watch::watch_events),
+            get(handlers::watch_resources::watch_events),
         )
         // Events via events.k8s.io/v1 API group (separate handlers for correct apiVersion)
         .route(
@@ -2037,7 +2140,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         .route(
             "/api/v1/watch/namespaces/:namespace/resourcequotas",
-            get(handlers::watch::watch_resourcequotas),
+            get(handlers::watch_resources::watch_resourcequotas),
         )
         // ResourceQuotas (all namespaces)
         .route(
@@ -2046,7 +2149,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         .route(
             "/api/v1/watch/resourcequotas",
-            get(handlers::watch::watch_resourcequotas_all),
+            get(handlers::watch_resources::watch_resourcequotas_all),
         )
         // LimitRanges (namespace-scoped)
         .route(
@@ -2237,7 +2340,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         .route(
             "/apis/storagemigration.k8s.io/v1beta1/watch/storageversionmigrations",
-            get(handlers::watch::watch_storageversionmigrations),
+            get(handlers::watch_resources::watch_storageversionmigrations),
         )
         // Coordination v1 API - Leases (namespace-scoped)
         .route(
@@ -2364,7 +2467,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         .route(
             "/apis/certificates.k8s.io/v1beta1/watch/clustertrustbundles",
-            get(handlers::watch::watch_clustertrustbundles),
+            get(handlers::watch_resources::watch_clustertrustbundles),
         )
         // Certificates v1alpha1 API - ClusterTrustBundles, the same storage
         // as v1beta1 (storage_certificates.go:122-138; same gate)
@@ -2387,11 +2490,11 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         .route(
             "/apis/certificates.k8s.io/v1beta1/watch/podcertificaterequests",
-            get(handlers::watch::watch_all_podcertificaterequests),
+            get(handlers::watch_resources::watch_all_podcertificaterequests),
         )
         .route(
             "/apis/certificates.k8s.io/v1beta1/watch/namespaces/:namespace/podcertificaterequests",
-            get(handlers::watch::watch_podcertificaterequests),
+            get(handlers::watch_resources::watch_podcertificaterequests),
         )
         // Discovery API - EndpointSlices (namespace-scoped)
         .route(
@@ -2415,7 +2518,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch endpointslices in a namespace
         .route(
             "/apis/discovery.k8s.io/v1/watch/namespaces/:namespace/endpointslices",
-            get(handlers::watch::watch_endpointslices),
+            get(handlers::watch_resources::watch_endpointslices),
         )
         // Autoscaling v1 API - HorizontalPodAutoscalers (namespace-scoped)
         .route(
@@ -2760,7 +2863,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         .route(
             "/apis/networking.k8s.io/v1/watch/servicecidrs",
-            get(handlers::watch::watch_servicecidrs),
+            get(handlers::watch_resources::watch_servicecidrs),
         )
         .route(
             "/apis/networking.k8s.io/v1/servicecidrs/:name/status",
@@ -2784,7 +2887,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         .route(
             "/apis/networking.k8s.io/v1/watch/ipaddresses",
-            get(handlers::watch::watch_ipaddresses),
+            get(handlers::watch_resources::watch_ipaddresses),
         )
         // Networking v1 API - IngressClasses (cluster-scoped)
         .route(
@@ -2816,7 +2919,7 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         .route(
             "/apis/node.k8s.io/v1/watch/runtimeclasses",
-            get(handlers::watch::watch_runtimeclasses),
+            get(handlers::watch_resources::watch_runtimeclasses),
         )
         // Core v1 API - PodTemplates (namespace-scoped)
         .route(
@@ -2963,31 +3066,31 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         // Watch routes for remaining resource types
         .route(
             "/apis/apiextensions.k8s.io/v1/watch/customresourcedefinitions",
-            get(handlers::watch::watch_crds),
+            get(handlers::watch_resources::watch_crds),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1/watch/validatingwebhookconfigurations",
-            get(handlers::watch::watch_validatingwebhookconfigurations),
+            get(handlers::watch_resources::watch_validatingwebhookconfigurations),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1/watch/mutatingwebhookconfigurations",
-            get(handlers::watch::watch_mutatingwebhookconfigurations),
+            get(handlers::watch_resources::watch_mutatingwebhookconfigurations),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1/watch/validatingadmissionpolicies",
-            get(handlers::watch::watch_validatingadmissionpolicies),
+            get(handlers::watch_resources::watch_validatingadmissionpolicies),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1/watch/validatingadmissionpolicybindings",
-            get(handlers::watch::watch_validatingadmissionpolicybindings),
+            get(handlers::watch_resources::watch_validatingadmissionpolicybindings),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1beta1/watch/mutatingadmissionpolicies",
-            get(handlers::watch::watch_mutatingadmissionpolicies),
+            get(handlers::watch_resources::watch_mutatingadmissionpolicies),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1beta1/watch/mutatingadmissionpolicybindings",
-            get(handlers::watch::watch_mutatingadmissionpolicybindings),
+            get(handlers::watch_resources::watch_mutatingadmissionpolicybindings),
         )
         .route(
             "/apis/admissionregistration.k8s.io/v1beta1/watch/validatingadmissionpolicies",
@@ -2999,27 +3102,27 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         .route(
             "/apis/policy/v1/watch/namespaces/:namespace/poddisruptionbudgets",
-            get(handlers::watch::watch_poddisruptionbudgets),
+            get(handlers::watch_resources::watch_poddisruptionbudgets),
         )
         .route(
             "/apis/policy/v1/watch/poddisruptionbudgets",
-            get(handlers::watch::watch_poddisruptionbudgets_all),
+            get(handlers::watch_resources::watch_poddisruptionbudgets_all),
         )
         .route(
             "/api/v1/watch/namespaces/:namespace/limitranges",
-            get(handlers::watch::watch_limitranges),
+            get(handlers::watch_resources::watch_limitranges),
         )
         .route(
             "/api/v1/watch/namespaces/:namespace/replicationcontrollers",
-            get(handlers::watch::watch_replicationcontrollers),
+            get(handlers::watch_resources::watch_replicationcontrollers),
         )
         .route(
             "/apis/scheduling.k8s.io/v1/watch/priorityclasses",
-            get(handlers::watch::watch_priorityclasses),
+            get(handlers::watch_resources::watch_priorityclasses),
         )
         .route(
             "/apis/storage.k8s.io/v1/watch/storageclasses",
-            get(handlers::watch::watch_storageclasses),
+            get(handlers::watch_resources::watch_storageclasses),
         )
         .route(
             "/apis/autoscaling/v1/watch/namespaces/:namespace/horizontalpodautoscalers",
@@ -3031,51 +3134,51 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
         )
         .route(
             "/apis/rbac.authorization.k8s.io/v1/watch/clusterroles",
-            get(handlers::watch::watch_clusterroles),
+            get(handlers::watch_resources::watch_clusterroles),
         )
         .route(
             "/apis/rbac.authorization.k8s.io/v1/watch/clusterrolebindings",
-            get(handlers::watch::watch_clusterrolebindings),
+            get(handlers::watch_resources::watch_clusterrolebindings),
         )
         .route(
             "/apis/rbac.authorization.k8s.io/v1/watch/namespaces/:namespace/roles",
-            get(handlers::watch::watch_roles),
+            get(handlers::watch_resources::watch_roles),
         )
         .route(
             "/apis/rbac.authorization.k8s.io/v1/watch/namespaces/:namespace/rolebindings",
-            get(handlers::watch::watch_rolebindings),
+            get(handlers::watch_resources::watch_rolebindings),
         )
         .route(
             "/apis/coordination.k8s.io/v1/watch/namespaces/:namespace/leases",
-            get(handlers::watch::watch_leases),
+            get(handlers::watch_resources::watch_leases),
         )
         .route(
             "/apis/networking.k8s.io/v1/watch/namespaces/:namespace/ingresses",
-            get(handlers::watch::watch_ingresses),
+            get(handlers::watch_resources::watch_ingresses),
         )
         .route(
             "/apis/networking.k8s.io/v1/watch/namespaces/:namespace/networkpolicies",
-            get(handlers::watch::watch_networkpolicies),
+            get(handlers::watch_resources::watch_networkpolicies),
         )
         .route(
             "/apis/certificates.k8s.io/v1/watch/certificatesigningrequests",
-            get(handlers::watch::watch_certificatesigningrequests),
+            get(handlers::watch_resources::watch_certificatesigningrequests),
         )
         .route(
             "/apis/flowcontrol.apiserver.k8s.io/v1/watch/flowschemas",
-            get(handlers::watch::watch_flowschemas),
+            get(handlers::watch_resources::watch_flowschemas),
         )
         .route(
             "/apis/flowcontrol.apiserver.k8s.io/v1/watch/prioritylevelconfigurations",
-            get(handlers::watch::watch_prioritylevelconfigurations),
+            get(handlers::watch_resources::watch_prioritylevelconfigurations),
         )
         .route(
             "/api/v1/watch/namespaces/:namespace/podtemplates",
-            get(handlers::watch::watch_podtemplates),
+            get(handlers::watch_resources::watch_podtemplates),
         )
         .route(
             "/apis/apps/v1/watch/namespaces/:namespace/controllerrevisions",
-            get(handlers::watch::watch_controllerrevisions),
+            get(handlers::watch_resources::watch_controllerrevisions),
         )
         // CRD fallback — must be inside protected_routes so auth middleware applies
         .fallback(custom_resource_fallback);
@@ -3336,28 +3439,18 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     // Combine routes and add shared state.
     // K8s (Go) treats /path and /path/ identically. Axum doesn't, so we
     // normalize URIs by stripping trailing slashes before routing.
-    let mut app = Router::new().merge(public_routes).merge(protected_routes);
-
-    // Serve the console SPA at /console/ when a console directory is configured.
-    if let Some(dir) = console_dir {
-        info!("Console UI enabled, serving from {:?} at /console/", dir);
-        let index_file = dir.join("index.html");
-        let serve_dir = ServeDir::new(dir).fallback(ServeFile::new(&index_file));
-        app = app.nest_service("/console", serve_dir);
-    }
+    let app = Router::new().merge(public_routes).merge(protected_routes);
 
     let app = app
         .layer(axum_middleware::map_request(
             |mut req: axum::extract::Request| async move {
                 let path = req.uri().path();
-                // Strip trailing slash for non-root paths (but not /console/ paths,
-                // which are handled by ServeDir and need trailing slashes intact,
-                // and not /debug/pprof or /debug/flags: the upstream debug routes
+                // Strip trailing slash for non-root paths (but not /debug/pprof or
+                // /debug/flags: the upstream debug routes
                 // distinguish the bare path (302 to the trailing-slash form) from
                 // the trailing-slash form (the index), so the slash carries meaning)
                 if path.len() > 1
                     && path.ends_with('/')
-                    && !path.starts_with("/console")
                     && !path.starts_with("/debug/pprof")
                     && !path.starts_with("/debug/flags")
                 {
@@ -3458,6 +3551,10 @@ pub fn build_router(state: Arc<ApiServerState>, console_dir: Option<&Path>) -> R
     .layer(axum::middleware::from_fn(
         crate::handlers::list_options::list_snapshot_middleware,
     ))
+    // `WithMuxAndDiscoveryComplete` (server/config.go:1093).
+    .layer(axum::middleware::from_fn(move |r, n| {
+        crate::lifecycle::mux_and_discovery_complete_with(mux_lifecycle, r, n)
+    }))
     // `WithPanicRecovery` (apiserver/pkg/server/filters/wrap.go:30-58): the
     // outermost recovery; a panicking handler answers `http.Error(w,
     // "This request caused apiserver to panic. Look in the logs for
@@ -3583,6 +3680,24 @@ mod discovery_negotiation_tests {
             .await
             .unwrap();
         assert_eq!(&body[..4], b"k8s\0");
+    }
+
+    #[tokio::test]
+    async fn api_versions_negotiates_yaml() {
+        let resp = get("application/yaml").await;
+        assert_eq!(resp.headers()["content-type"], "application/yaml");
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("kind: APIVersions"), "{text}");
+        // json outranks yaml by order at equal q; q decides otherwise.
+        let resp = get("application/json, application/yaml").await;
+        assert_eq!(resp.headers()["content-type"], "application/json");
+        let resp = get("application/json;q=0.5, application/yaml").await;
+        assert_eq!(resp.headers()["content-type"], "application/yaml");
+        let resp = get("*/*").await;
+        assert_eq!(resp.headers()["content-type"], "application/json");
     }
 
     #[tokio::test]

@@ -173,10 +173,13 @@ pub async fn execute_with(
     let mut api_path = match get_resource_api_path(resource_type, namespace, name) {
         Ok(p) => p,
         Err(_) => {
-            let mapper = crate::discovery::RestMapper::from_server(client).await?;
-            let m = mapper.resolve(resource_type).ok_or_else(|| {
-                anyhow::anyhow!("the server doesn't have a resource type \"{resource_type}\"")
-            })?;
+            let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
+            let m = mapper
+                .resolve_or_refresh(client, resource_type)
+                .await
+                .ok_or_else(|| {
+                    anyhow::anyhow!("the server doesn't have a resource type \"{resource_type}\"")
+                })?;
             crate::ops::build_path(m, Some(namespace), Some(name))
         }
     };

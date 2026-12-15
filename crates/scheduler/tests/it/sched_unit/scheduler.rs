@@ -1793,8 +1793,9 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(h.get_sample_count(), c0 + 1);
-        assert_eq!(h.get_sample_sum(), s0 + 3.0);
+        // Unlabelled histogram shared with concurrent tests: at least ours.
+        assert!(h.get_sample_count() > c0);
+        assert!(h.get_sample_sum() >= s0 + 3.0);
     }
 
     /// `prepareCandidate` clears the nomination of the lower-priority pods
@@ -2333,6 +2334,12 @@ mod tests {
     // The binding cycle as its own task (schedule_one.go:123-134)
     // -----------------------------------------------------------------
 
+    fn pod_requesting_for(name: &str, cpu: &str, scheduler: &str) -> Pod {
+        let mut p = pod_requesting(name, cpu);
+        p.spec.as_mut().unwrap().scheduler_name = Some(scheduler.to_string());
+        p
+    }
+
     fn pod_requesting(name: &str, cpu: &str) -> Pod {
         let mut p = make_pending_pod(name, "default");
         p.spec.as_mut().unwrap().containers[0].resources =
@@ -2428,10 +2435,13 @@ mod tests {
     /// to where it was.
     #[tokio::test]
     async fn scheduler_metrics_binding_success_is_recorded() {
+        // The metrics are process-wide and the tests of this binary run
+        // concurrently: a profile of its own keeps the labelled series private.
+        const PROFILE: &str = "metrics-binding-success";
         let m = kubernetes_rs_scheduler::metrics::metrics();
         let scheduled = || {
             m.schedule_attempts
-                .with_label_values(&["scheduled", "default-scheduler"])
+                .with_label_values(&["scheduled", PROFILE])
                 .get()
         };
         let before = scheduled();
@@ -2445,14 +2455,14 @@ mod tests {
         storage
             .create(
                 "/registry/pods/default/pod-1",
-                &pod_requesting("pod-1", "1"),
+                &pod_requesting_for("pod-1", "1", PROFILE),
             )
             .await
             .unwrap();
         let scheduler = running(Scheduler::new_with_name(
             storage.clone(),
             1,
-            "default-scheduler".to_string(),
+            PROFILE.to_string(),
         ));
         let queue = test_queue();
         let pod: Pod = storage.get("/registry/pods/default/pod-1").await.unwrap();
@@ -2468,19 +2478,15 @@ mod tests {
         scheduler.bindings.wait_idle().await;
 
         assert_eq!(scheduled(), before + 1.0);
-        assert_eq!(
-            m.pod_scheduling_attempts.get_sample_count(),
-            attempts_before + 1
-        );
-        assert_eq!(
-            m.goroutines
-                .with_label_values(&[kubernetes_rs_scheduler::metrics::BINDING])
-                .get(),
-            0.0
-        );
+        // Unlabelled histogram shared with concurrent tests: at least ours.
+        assert!(m.pod_scheduling_attempts.get_sample_count() > attempts_before);
+        // The binding goroutine ended (its gauge Dec runs before the guard is
+        // released). The `goroutines{binding}` gauge is process-wide, so the
+        // balance is asserted on this scheduler's own in-flight count.
+        assert_eq!(scheduler.bindings.running(), 0);
         assert!(
             m.scheduling_latency
-                .with_label_values(&["scheduled", "default-scheduler"])
+                .with_label_values(&["scheduled", PROFILE])
                 .get_sample_count()
                 >= 1
         );
@@ -2491,10 +2497,12 @@ mod tests {
     /// three nodes observes `Filter/Success` once.
     #[tokio::test]
     async fn scheduler_metrics_filter_extension_point_once_per_search() {
+        // Own profile: see `scheduler_metrics_binding_success_is_recorded`.
+        const PROFILE: &str = "metrics-filter-once";
         let m = kubernetes_rs_scheduler::metrics::metrics();
         let count = || {
             m.framework_extension_point_duration
-                .with_label_values(&["Filter", "Success", "default-scheduler"])
+                .with_label_values(&["Filter", "Success", PROFILE])
                 .get_sample_count()
         };
         let before = count();
@@ -2508,14 +2516,14 @@ mod tests {
         storage
             .create(
                 "/registry/pods/default/pod-1",
-                &pod_requesting("pod-1", "1"),
+                &pod_requesting_for("pod-1", "1", PROFILE),
             )
             .await
             .unwrap();
         let scheduler = running(Scheduler::new_with_name(
             storage.clone(),
             1,
-            "default-scheduler".to_string(),
+            PROFILE.to_string(),
         ));
         let queue = test_queue();
         let pod: Pod = storage.get("/registry/pods/default/pod-1").await.unwrap();
@@ -2719,5 +2727,130 @@ mod tests {
             .await;
         assert!(second.is_err(), "AssumePod must fail the second cycle");
         assert_eq!(scheduler.cache.assumed_count(), 1);
+    }
+
+    /// scheduler.go:353-355: the APIDispatcher exists only when the
+    /// `SchedulerAsyncAPICalls` gate is on.
+    #[test]
+    #[serial_test::serial]
+    fn api_dispatcher_follows_async_api_calls_gate() {
+        use kubernetes_rs_common::feature_gates::set_from_map;
+        let build = || {
+            let client = Arc::new(
+                kubernetes_rs_client::http::ApiClient::new("http://127.0.0.1:1", true, None)
+                    .unwrap(),
+            );
+            Scheduler::new_api_with_profiles(
+                ApiBackend::new(client),
+                1,
+                kubernetes_rs_scheduler::profile::Map::new_map(vec![
+                    kubernetes_rs_scheduler::profile::Profile::named(DEFAULT_SCHEDULER_NAME),
+                ])
+                .unwrap(),
+            )
+        };
+        set_from_map(&[("SchedulerAsyncAPICalls".to_string(), false)]).unwrap();
+        assert!(build().api_dispatcher.is_none());
+        set_from_map(&[("SchedulerAsyncAPICalls".to_string(), true)]).unwrap();
+        let on = build();
+        set_from_map(&[("SchedulerAsyncAPICalls".to_string(), false)]).unwrap();
+        assert!(on.api_dispatcher.is_some());
+    }
+
+    /// `Scheduler.Run` (scheduler.go:542-556) closes the APIDispatcher when it
+    /// stops: cancelling the run (aborting its task, our `ctx.Done()`) cancels
+    /// the context of calls still in flight, which then report through `onFinish`.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn run_cancellation_closes_dispatcher_and_cancels_pending_calls() {
+        use kubernetes_rs_common::feature_gates::set_from_map;
+        use kubernetes_rs_scheduler::call_queue::{
+            ApiCall, ApiObject, CallError, CancelSignal, ExecuteFuture,
+        };
+        struct Pending;
+        impl ApiCall for Pending {
+            fn execute(
+                &self,
+                mut cancel: CancelSignal,
+                _client: Arc<kubernetes_rs_client::http::ApiClient>,
+            ) -> ExecuteFuture {
+                Box::pin(async move {
+                    let _ = cancel.wait_for(|c| *c).await;
+                    Err("context canceled".to_string())
+                })
+            }
+            fn call_type(&self) -> &'static str {
+                "run_close_test"
+            }
+            fn uid(&self) -> String {
+                "uid".into()
+            }
+            fn merge(&mut self, _old: &dyn ApiCall) -> Result<(), String> {
+                Ok(())
+            }
+            fn sync(&mut self, obj: &dyn ApiObject) -> Result<Box<dyn ApiObject>, String> {
+                Ok(obj.clone_box())
+            }
+            fn is_no_op(&self) -> bool {
+                false
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+        set_from_map(&[("SchedulerAsyncAPICalls".to_string(), true)]).unwrap();
+        // An API server answering every request with an empty list, so the
+        // informers sync and `run` reaches the dispatcher.
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let Ok((mut s, _)) = l.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 1 << 16];
+                    let _ = s.read(&mut buf).await;
+                    let body = r#"{"kind":"List","apiVersion":"v1","metadata":{"resourceVersion":"1"},"items":[]}"#;
+                    let _ = s
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                });
+            }
+        });
+        let client = Arc::new(
+            kubernetes_rs_client::http::ApiClient::new(&format!("http://{addr}"), true, None)
+                .unwrap(),
+        );
+        let scheduler = Arc::new(Scheduler::new_api_with_profiles(
+            ApiBackend::new(client),
+            3600,
+            kubernetes_rs_scheduler::profile::Map::new_map(vec![
+                kubernetes_rs_scheduler::profile::Profile::named(DEFAULT_SCHEDULER_NAME),
+            ])
+            .unwrap(),
+        ));
+        set_from_map(&[("SchedulerAsyncAPICalls".to_string(), false)]).unwrap();
+        let dispatcher = scheduler.api_dispatcher.clone().unwrap();
+        let runner = tokio::spawn(Arc::clone(&scheduler).run());
+        // Run starts the dispatcher; a queued call is popped and left in flight.
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        dispatcher.add(Box::new(Pending), Some(tx)).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(rx.try_recv().is_err(), "call must still be in flight");
+        runner.abort();
+        let _ = runner.await;
+        let r = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("Run's shutdown must cancel the in-flight call")
+            .unwrap();
+        assert_eq!(r, Err(CallError::Other("context canceled".to_string())));
     }
 }

@@ -18,12 +18,11 @@
 # dependency pinned by commit, fetched by cargo during the build.
 #   docker build -f all-in-one-musl.Dockerfile -t kubernetes-rs-all-in-one:musl .
 #
-# Unlike all-in-one.Dockerfile (glibc / debian-slim, ships iptables + the web
-# console), this image is deliberately minimal: no shell, no libc, no iptables.
+# Unlike all-in-one.Dockerfile (glibc / debian-slim, ships iptables),
+# this image is deliberately minimal: no shell, no libc, no iptables.
 # The in-process kube-proxy needs host iptables, absent here, so the image runs
 # with `--disable-proxy` — the same posture the all-in-one container already
 # takes. Run a standalone kube-proxy (host network) for full Service DNAT.
-# The web console is served from `--console-dir` at runtime; mount it if wanted.
 
 # ── Builder: Alpine is musl-native, so the host target is already
 #    <arch>-unknown-linux-musl (x86_64 or aarch64, whichever the runner is) and

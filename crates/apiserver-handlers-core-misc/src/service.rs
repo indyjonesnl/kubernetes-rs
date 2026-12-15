@@ -1,8 +1,8 @@
 //! Service endpoints.
 //!
 //! Writes and the `/status` subresource go through the generic endpoint
-//! handlers and [`crate::registry::generic::Store`] with the Service
-//! strategies and storage hooks ([`crate::registry::core::service`]) —
+//! handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the Service
+//! strategies and storage hooks ([`kubernetes_rs_apiserver_registry::core::service`]) —
 //! upstream's `pkg/registry/core/service/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly, but every item they emit runs through the
@@ -10,9 +10,6 @@
 //! `Store.List` and `Store.WatchPredicate` do (store.go:381-383, :1463-1465;
 //! `defaultOnReadServiceList` storage.go:243-252).
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::core::service::storage as service_storage;
-use crate::{handlers::watch::WatchParams, middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -20,12 +17,17 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_handlers_core::watch::WatchParams;
+use kubernetes_rs_apiserver_registry::core::service::storage as service_storage;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::Service,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -56,7 +58,7 @@ fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestSc
         } else {
             store
         }),
-        apply: Some(crate::ssa::apply_legacy::<Service>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Service>),
         convert_to_internal: Some(service_storage::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -289,7 +291,7 @@ pub async fn patch_status(
 /// Service is passed through unchanged.
 pub(crate) fn default_on_read_watch_converter(
     primary: kubernetes_rs_common::resources::IPFamily,
-) -> crate::handlers::watch::WatchObjectConverter {
+) -> kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter {
     Arc::new(move |val: serde_json::Value| {
         let primary = primary.clone();
         Box::pin(async move {
@@ -315,7 +317,7 @@ pub async fn list(
     // Check if this is a watch request
     if params.watch.unwrap_or(false) {
         debug!("Watch request for services in namespace: {}", namespace);
-        return crate::handlers::watch_resources::watch_services(
+        return crate::watches::watch_services(
             State(state),
             Extension(auth_ctx),
             Path(namespace),
@@ -341,9 +343,10 @@ pub async fn list(
     let prefix = build_prefix("services", Some(&namespace));
     let primary = state.cluster_ip_allocators.primary_family();
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &list_options).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &list_options)
+        .await?;
 
-    let mut services = crate::handlers::list_options::list_items::<Service, _>(
+    let mut services = kubernetes_rs_apiserver_core::list_options::list_items::<Service, _>(
         &*state.storage,
         &prefix,
         &list_options,
@@ -363,7 +366,7 @@ pub async fn list(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut services,
         &params_map,
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Service"),
@@ -372,7 +375,7 @@ pub async fn list(
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
     // revision and the items are read separately, so take the max (#1825).
-    let resource_version = crate::handlers::list_options::list_resource_version(
+    let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
         &state.storage,
         &list_options,
         &services,
@@ -381,26 +384,26 @@ pub async fn list(
 
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
-    if crate::handlers::table::wants_table(accept) {
-        let table = crate::handlers::table::typed_table(
+    if kubernetes_rs_middleware::table::wants_table(accept) {
+        let table = kubernetes_rs_middleware::table::typed_table(
             "Service",
             services,
             Some(resource_version.to_string()),
         );
-        return Ok(crate::audit::json_response(table).into_response());
+        return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     // Wrap in proper List object
     let mut list = List::new("ServiceList", "v1", services);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
             &list_options,
             &list.items,
         )
         .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// List all services across all namespaces
@@ -419,9 +422,9 @@ pub async fn list_all_services(
         debug!("Watch request for all services");
         let converter =
             default_on_read_watch_converter(state.cluster_ip_allocators.primary_family());
-        return crate::handlers::watch::watch_cluster_scoped_converted::<Service>(
-            state, auth_ctx, "services", "", params, converter, None,
-        )
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            Service,
+        >(state, auth_ctx, "services", "", params, converter, None)
         .await;
     }
 
@@ -440,9 +443,10 @@ pub async fn list_all_services(
     let prefix = build_prefix("services", None);
     let primary = state.cluster_ip_allocators.primary_family();
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &list_options).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &list_options)
+        .await?;
 
-    let mut services = crate::handlers::list_options::list_items::<Service, _>(
+    let mut services = kubernetes_rs_apiserver_core::list_options::list_items::<Service, _>(
         &*state.storage,
         &prefix,
         &list_options,
@@ -462,7 +466,7 @@ pub async fn list_all_services(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut services,
         &params_map,
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Service"),
@@ -471,7 +475,7 @@ pub async fn list_all_services(
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
     // revision and the items are read separately, so take the max (#1825).
-    let resource_version = crate::handlers::list_options::list_resource_version(
+    let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
         &state.storage,
         &list_options,
         &services,
@@ -480,23 +484,23 @@ pub async fn list_all_services(
 
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
-    if crate::handlers::table::wants_table(accept) {
-        let table = crate::handlers::table::typed_table(
+    if kubernetes_rs_middleware::table::wants_table(accept) {
+        let table = kubernetes_rs_middleware::table::typed_table(
             "Service",
             services,
             Some(resource_version.to_string()),
         );
-        return Ok(crate::audit::json_response(table).into_response());
+        return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     let mut list = List::new("ServiceList", "v1", services);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
             &list_options,
             &list.items,
         )
         .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

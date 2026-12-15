@@ -1,15 +1,12 @@
-//! LimitRange endpoints.
+//! Endpoints (the core `v1` resource) handlers.
 //!
 //! Writes go through the
-//! generic endpoint handlers and [`crate::registry::generic::Store`] with the
-//! LimitRange strategies ([`crate::registry::core::limitrange`]) — upstream's
-//! `pkg/registry/core/limitrange/storage` wired into
+//! generic endpoint handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
+//! Endpoints strategy ([`kubernetes_rs_apiserver_registry::core::endpoint`]) — upstream's
+//! `pkg/registry/core/endpoint/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::core::limitrange;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,36 +14,41 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_handlers_core::watch::WatchParams;
+use kubernetes_rs_apiserver_registry::core::endpoint;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::LimitRange,
+    resources::Endpoints,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-/// The LimitRange `RequestScope`: `v1` `LimitRange` served as
-/// `limitranges`, backed by `limitrange.NewREST`'s store.
-fn scope(state: &ApiServerState) -> RequestScope<LimitRange> {
-    let store = limitrange::new_store(state.storage.clone());
+/// The Endpoints `RequestScope`: `v1` `Endpoints` served as `endpoints`,
+/// backed by `endpoint.NewREST`'s store.
+fn scope(state: &ApiServerState) -> RequestScope<Endpoints> {
+    let store = endpoint::new_store(state.storage.clone());
     RequestScope {
         kind: GroupVersionKind {
             group: String::new(),
             version: "v1".to_string(),
-            kind: "LimitRange".to_string(),
+            kind: "Endpoints".to_string(),
         },
         resource: GroupVersionResource {
             group: String::new(),
             version: "v1".to_string(),
-            resource: "limitranges".to_string(),
+            resource: "endpoints".to_string(),
         },
         subresource: None,
         store: Box::new(store),
-        apply: Some(crate::ssa::apply_legacy::<LimitRange>),
-        convert_to_internal: Some(limitrange::convert_to_internal),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Endpoints>),
+        convert_to_internal: Some(endpoint::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
     }
@@ -62,7 +64,7 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create(
+pub async fn create_endpoints(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
@@ -80,7 +82,7 @@ pub async fn create(
     .await
 }
 
-pub async fn get(
+pub async fn get_endpoints(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -97,7 +99,7 @@ pub async fn get(
     .await
 }
 
-pub async fn update(
+pub async fn update_endpoints(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -116,7 +118,7 @@ pub async fn update(
     .await
 }
 
-pub async fn patch(
+pub async fn patch_endpoints(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -137,7 +139,7 @@ pub async fn patch(
     .await
 }
 
-pub async fn delete(
+pub async fn delete_endpoints(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -156,7 +158,7 @@ pub async fn delete(
     .await
 }
 
-pub async fn deletecollection_limitranges(
+pub async fn deletecollection_endpoints(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
@@ -174,31 +176,31 @@ pub async fn deletecollection_limitranges(
     .await
 }
 
-pub async fn list(
+/// List endpoints in namespace
+pub async fn list_endpoints(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_namespaced::<LimitRange>(
-            state,
-            auth_ctx,
-            namespace,
-            "limitranges",
-            "",
-            watch_params,
+    Query(params): Query<WatchParams>,
+    Query(list_options): Query<std::collections::HashMap<String, String>>,
+) -> Result<Response> {
+    debug!("Listing endpoints in namespace: {}", namespace);
+
+    // Check if this is a watch request
+    if params.watch.unwrap_or(false) {
+        return crate::watches::watch_endpoints(
+            State(state),
+            Extension(auth_ctx),
+            Path(namespace),
+            Query(params),
         )
         .await;
     }
 
-    debug!("Listing LimitRanges in namespace: {}", namespace);
-
     // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "limitranges")
-        .with_api_group("")
-        .with_namespace(&namespace);
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "endpoints")
+        .with_namespace(&namespace)
+        .with_api_group("");
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -207,53 +209,67 @@ pub async fn list(
         }
     }
 
-    let prefix = build_prefix("limitranges", Some(&namespace));
+    let prefix = build_prefix("endpoints", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &list_options)
+        .await?;
 
-    let mut limit_ranges = crate::handlers::list_options::list_items::<LimitRange, _>(
+    let mut endpoints = kubernetes_rs_apiserver_core::list_options::list_items::<Endpoints, _>(
         &*state.storage,
         &prefix,
-        &params,
+        &list_options,
     )
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut limit_ranges,
-        &params,
-        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "LimitRange"),
+    let mut params_map = HashMap::new();
+    if let Some(fs) = params.field_selector {
+        params_map.insert("fieldSelector".to_string(), fs);
+    }
+    if let Some(ls) = params.label_selector {
+        params_map.insert("labelSelector".to_string(), ls);
+    }
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut endpoints,
+        &params_map,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Endpoints"),
     )?;
 
-    let mut list = List::new("LimitRangeList", "v1", limit_ranges);
+    let mut list = List::new("EndpointsList", "v1", endpoints);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &list_options,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
-pub async fn list_all(
+/// List all endpoints across all namespaces
+pub async fn list_all_endpoints(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<HashMap<String, String>>,
-) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<LimitRange>(
+    Query(params): Query<WatchParams>,
+    Query(list_options): Query<std::collections::HashMap<String, String>>,
+) -> Result<Response> {
+    debug!("Listing all endpoints");
+
+    // Check if this is a watch request
+    if params.watch.unwrap_or(false) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Endpoints>(
             state,
             auth_ctx,
-            "limitranges",
+            "endpoints",
             "",
-            watch_params,
+            params,
         )
         .await;
     }
 
-    debug!("Listing all LimitRanges");
-
-    // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "limitranges").with_api_group("");
+    // Check authorization (cluster-wide list)
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "endpoints").with_api_group("");
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -262,28 +278,40 @@ pub async fn list_all(
         }
     }
 
-    let prefix = build_prefix("limitranges", None);
+    let prefix = build_prefix("endpoints", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &list_options)
+        .await?;
 
-    let mut limit_ranges = crate::handlers::list_options::list_items::<LimitRange, _>(
+    let mut endpoints = kubernetes_rs_apiserver_core::list_options::list_items::<Endpoints, _>(
         &*state.storage,
         &prefix,
-        &params,
+        &list_options,
     )
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut limit_ranges,
-        &params,
-        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "LimitRange"),
+    let mut params_map = HashMap::new();
+    if let Some(fs) = params.field_selector {
+        params_map.insert("fieldSelector".to_string(), fs);
+    }
+    if let Some(ls) = params.label_selector {
+        params_map.insert("labelSelector".to_string(), ls);
+    }
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut endpoints,
+        &params_map,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Endpoints"),
     )?;
 
-    let mut list = List::new("LimitRangeList", "v1", limit_ranges);
+    let mut list = List::new("EndpointsList", "v1", endpoints);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &list_options,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

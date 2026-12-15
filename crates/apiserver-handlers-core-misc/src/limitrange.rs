@@ -1,15 +1,12 @@
-//! ServiceAccount endpoints.
+//! LimitRange endpoints.
 //!
-//! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the ServiceAccount strategy
-//! ([`crate::registry::core::serviceaccount`]) — upstream's
-//! `pkg/registry/core/serviceaccount/storage` wired into
+//! Writes go through the
+//! generic endpoint handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
+//! LimitRange strategies ([`kubernetes_rs_apiserver_registry::core::limitrange`]) — upstream's
+//! `pkg/registry/core/limitrange/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::core::serviceaccount;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,35 +14,40 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::core::limitrange;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::ServiceAccount,
+    resources::LimitRange,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-/// The ServiceAccount `RequestScope`: core `v1` `ServiceAccount` served as
-/// `serviceaccounts`, backed by `serviceaccount.NewREST`.
-fn scope(state: &ApiServerState) -> RequestScope<ServiceAccount> {
+/// The LimitRange `RequestScope`: `v1` `LimitRange` served as
+/// `limitranges`, backed by `limitrange.NewREST`'s store.
+fn scope(state: &ApiServerState) -> RequestScope<LimitRange> {
+    let store = limitrange::new_store(state.storage.clone());
     RequestScope {
         kind: GroupVersionKind {
             group: String::new(),
             version: "v1".to_string(),
-            kind: "ServiceAccount".to_string(),
+            kind: "LimitRange".to_string(),
         },
         resource: GroupVersionResource {
             group: String::new(),
             version: "v1".to_string(),
-            resource: "serviceaccounts".to_string(),
+            resource: "limitranges".to_string(),
         },
         subresource: None,
-        store: Box::new(serviceaccount::new_store(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<ServiceAccount>),
-        convert_to_internal: None,
+        store: Box::new(store),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<LimitRange>),
+        convert_to_internal: Some(limitrange::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
     }
@@ -68,10 +70,6 @@ pub async fn create(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    // No token Secret is minted here: upstream's registry is a plain
-    // `genericregistry.Store` (pkg/registry/core/serviceaccount/storage/
-    // storage.go) and has not auto-generated one since 1.24
-    // (`LegacyServiceAccountTokenNoAutoGeneration`). #2106.
     endpoints::create_resource(
         &state,
         &scope(&state),
@@ -140,7 +138,7 @@ pub async fn patch(
     .await
 }
 
-pub async fn delete_service_account(
+pub async fn delete(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -159,7 +157,7 @@ pub async fn delete_service_account(
     .await
 }
 
-pub async fn deletecollection_serviceaccounts(
+pub async fn deletecollection_limitranges(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
@@ -183,46 +181,26 @@ pub async fn list(
     Path(namespace): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    // Check if this is a watch request
-    if params
-        .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
-        .unwrap_or(false)
-    {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
-            timeout_seconds: params
-                .get("timeoutSeconds")
-                .and_then(|v| v.parse::<u64>().ok()),
-            label_selector: params.get("labelSelector").cloned(),
-            field_selector: params.get("fieldSelector").cloned(),
-            watch: Some(true),
-            allow_watch_bookmarks: params
-                .get("allowWatchBookmarks")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-            send_initial_events: params
-                .get("sendInitialEvents")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-        };
-        return crate::handlers::watch::watch_namespaced::<ServiceAccount>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<LimitRange>(
             state,
             auth_ctx,
             namespace,
-            "serviceaccounts",
+            "limitranges",
             "",
             watch_params,
         )
         .await;
     }
 
-    debug!("Listing service accounts in namespace: {}", namespace);
+    debug!("Listing LimitRanges in namespace: {}", namespace);
 
     // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "serviceaccounts")
-        .with_namespace(&namespace)
-        .with_api_group("");
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "limitranges")
+        .with_api_group("")
+        .with_namespace(&namespace);
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -231,84 +209,11 @@ pub async fn list(
         }
     }
 
-    let prefix = build_prefix("serviceaccounts", Some(&namespace));
+    let prefix = build_prefix("limitranges", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut service_accounts: Vec<ServiceAccount> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
-
-    // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut service_accounts,
-        &params,
-        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ServiceAccount"),
-    )?;
-
-    let mut list = List::new("ServiceAccountList", "v1", service_accounts);
-    list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
-    );
-    Ok(crate::audit::json_response(list).into_response())
-}
-
-/// List all serviceaccounts across all namespaces
-pub async fn list_all_serviceaccounts(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<HashMap<String, String>>,
-) -> Result<axum::response::Response> {
-    // Check if this is a watch request
-    if params
-        .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
-        .unwrap_or(false)
-    {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
-            timeout_seconds: params
-                .get("timeoutSeconds")
-                .and_then(|v| v.parse::<u64>().ok()),
-            label_selector: params.get("labelSelector").cloned(),
-            field_selector: params.get("fieldSelector").cloned(),
-            watch: Some(true),
-            allow_watch_bookmarks: params
-                .get("allowWatchBookmarks")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-            send_initial_events: params
-                .get("sendInitialEvents")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-        };
-        return crate::handlers::watch::watch_cluster_scoped::<ServiceAccount>(
-            state,
-            auth_ctx,
-            "serviceaccounts",
-            "",
-            watch_params,
-        )
-        .await;
-    }
-
-    debug!("Listing all serviceaccounts");
-
-    // Check authorization (cluster-wide list)
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "serviceaccounts").with_api_group("");
-
-    match state.authorizer.authorize(&attrs).await? {
-        Decision::Allow => {}
-        Decision::Deny(reason) => {
-            return Err(kubernetes_rs_common::Error::Forbidden(reason));
-        }
-    }
-
-    let prefix = build_prefix("serviceaccounts", None);
-    // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
-
-    let mut service_accounts = crate::handlers::list_options::list_items::<ServiceAccount, _>(
+    let mut limit_ranges = kubernetes_rs_apiserver_core::list_options::list_items::<LimitRange, _>(
         &*state.storage,
         &prefix,
         &params,
@@ -316,18 +221,80 @@ pub async fn list_all_serviceaccounts(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut service_accounts,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut limit_ranges,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ServiceAccount"),
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "LimitRange"),
     )?;
 
-    let mut list = List::new("ServiceAccountList", "v1", service_accounts);
+    let mut list = List::new("LimitRangeList", "v1", limit_ranges);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
-// Use the macro to create a PATCH handler
+pub async fn list_all(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<axum::response::Response> {
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<LimitRange>(
+            state,
+            auth_ctx,
+            "limitranges",
+            "",
+            watch_params,
+        )
+        .await;
+    }
+
+    debug!("Listing all LimitRanges");
+
+    // Check authorization
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "limitranges").with_api_group("");
+
+    match state.authorizer.authorize(&attrs).await? {
+        Decision::Allow => {}
+        Decision::Deny(reason) => {
+            return Err(kubernetes_rs_common::Error::Forbidden(reason));
+        }
+    }
+
+    let prefix = build_prefix("limitranges", None);
+    // ValidateListOptions + the resourceVersion floor (#2683).
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
+
+    let mut limit_ranges = kubernetes_rs_apiserver_core::list_options::list_items::<LimitRange, _>(
+        &*state.storage,
+        &prefix,
+        &params,
+    )
+    .await?;
+
+    // Apply field and label selector filtering
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut limit_ranges,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "LimitRange"),
+    )?;
+
+    let mut list = List::new("LimitRangeList", "v1", limit_ranges);
+    list.metadata.resource_version = Some(
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
+    );
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
+}

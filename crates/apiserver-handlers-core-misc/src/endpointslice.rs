@@ -1,15 +1,12 @@
 //! EndpointSlice endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the EndpointSlice strategy
-//! ([`crate::registry::discovery::endpointslice`]) — upstream's
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the EndpointSlice strategy
+//! ([`kubernetes_rs_apiserver_registry::discovery::endpointslice`]) — upstream's
 //! `pkg/registry/discovery/endpointslice/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::discovery::endpointslice;
-use crate::{handlers::watch::WatchParams, middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,12 +14,17 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_handlers_core::watch::WatchParams;
+use kubernetes_rs_apiserver_registry::discovery::endpointslice;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::EndpointSlice,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -44,7 +46,7 @@ fn scope(state: &ApiServerState) -> RequestScope<EndpointSlice> {
         },
         subresource: None,
         store: Box::new(endpointslice::new_store(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<EndpointSlice>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<EndpointSlice>),
         convert_to_internal: Some(endpointslice::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -185,7 +187,7 @@ pub async fn list_endpointslices(
 
     // Check if this is a watch request
     if params.watch.unwrap_or(false) {
-        return crate::handlers::watch_resources::watch_endpointslices(
+        return crate::watches::watch_endpointslices(
             State(state),
             Extension(auth_ctx),
             Path(namespace),
@@ -208,13 +210,13 @@ pub async fn list_endpointslices(
 
     let prefix = build_prefix("endpointslices", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &list_options).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &list_options)
+        .await?;
 
-    let mut endpointslices = crate::handlers::list_options::list_items::<EndpointSlice, _>(
-        &*state.storage,
-        &prefix,
-        &list_options,
-    )
+    let mut endpointslices = kubernetes_rs_apiserver_core::list_options::list_items::<
+        EndpointSlice,
+        _,
+    >(&*state.storage, &prefix, &list_options)
     .await?;
 
     // Apply field and label selector filtering
@@ -225,7 +227,7 @@ pub async fn list_endpointslices(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut endpointslices,
         &params_map,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -237,14 +239,14 @@ pub async fn list_endpointslices(
 
     let mut list = List::new("EndpointSliceList", "discovery.k8s.io/v1", endpointslices);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
             &list_options,
             &list.items,
         )
         .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// List all endpointslices across all namespaces
@@ -258,7 +260,7 @@ pub async fn list_all_endpointslices(
 
     // Check if this is a watch request
     if params.watch.unwrap_or(false) {
-        return crate::handlers::watch::watch_cluster_scoped::<EndpointSlice>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<EndpointSlice>(
             state,
             auth_ctx,
             "endpointslices",
@@ -281,13 +283,13 @@ pub async fn list_all_endpointslices(
 
     let prefix = build_prefix("endpointslices", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &list_options).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &list_options)
+        .await?;
 
-    let mut endpointslices = crate::handlers::list_options::list_items::<EndpointSlice, _>(
-        &*state.storage,
-        &prefix,
-        &list_options,
-    )
+    let mut endpointslices = kubernetes_rs_apiserver_core::list_options::list_items::<
+        EndpointSlice,
+        _,
+    >(&*state.storage, &prefix, &list_options)
     .await?;
 
     // Apply field and label selector filtering
@@ -298,7 +300,7 @@ pub async fn list_all_endpointslices(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut endpointslices,
         &params_map,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -310,12 +312,12 @@ pub async fn list_all_endpointslices(
 
     let mut list = List::new("EndpointSliceList", "discovery.k8s.io/v1", endpointslices);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
             &list_options,
             &list.items,
         )
         .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

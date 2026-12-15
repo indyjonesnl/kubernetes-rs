@@ -1,13 +1,14 @@
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     extract::{Path, State},
     Extension, Json,
 };
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     resources::ComponentStatus,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use std::sync::Arc;
 use tracing::debug;
 
@@ -42,7 +43,9 @@ pub async fn get(
         }
     };
 
-    Ok(crate::audit::json_response(component_status))
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(
+        component_status,
+    ))
 }
 
 /// List all component statuses
@@ -56,7 +59,7 @@ pub async fn list(
     // Check authorization
     let attrs = RequestAttributes::new(
         auth_ctx.user,
-        crate::request_scope::list_or_watch_verb(),
+        kubernetes_rs_apiserver_core::request_scope::list_or_watch_verb(),
         "componentstatuses",
     )
     .with_api_group("");
@@ -65,7 +68,7 @@ pub async fn list(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    crate::handlers::validate_synthesized_list_options(&params)?;
+    kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(&params)?;
 
     // Return status for all known components
     let components = vec![
@@ -75,7 +78,12 @@ pub async fn list(
     ];
 
     let mut list = List::new("ComponentStatusList", "v1", components);
-    list.metadata.resource_version =
-        Some(crate::handlers::list_collection_resource_version(&_state.storage, &list.items).await);
-    Ok(crate::audit::json_response(list))
+    list.metadata.resource_version = Some(
+        kubernetes_rs_apiserver_core::list_revision::list_collection_resource_version(
+            &_state.storage,
+            &list.items,
+        )
+        .await,
+    );
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list))
 }

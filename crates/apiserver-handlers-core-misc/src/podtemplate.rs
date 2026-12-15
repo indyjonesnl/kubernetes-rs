@@ -1,53 +1,53 @@
-//! ConfigMap endpoints.
+//! PodTemplate endpoints.
 //!
-//! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the ConfigMap strategy
-//! ([`crate::registry::core::configmap`]) — upstream's
-//! `pkg/registry/core/configmap/storage` wired into
-//! `endpoints/handlers/{create,update,patch,delete}.go`. Reads (get, list,
-//! watch) are still served here directly.
+//! Writes go through the
+//! generic endpoint handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
+//! PodTemplate strategies ([`kubernetes_rs_apiserver_registry::core::podtemplate`]) — upstream's
+//! `pkg/registry/core/podtemplate/storage` wired into
+//! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
+//! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     http::HeaderMap,
-    response::{IntoResponse, Response},
+    response::Response,
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::core::podtemplate;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::ConfigMap,
+    resources::PodTemplate,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tracing::{debug, info};
+use tracing::debug;
 
-/// The ConfigMap `RequestScope`: `v1` `ConfigMap` served as `configmaps`,
-/// backed by `configmap.NewREST`'s store.
-fn scope(state: &ApiServerState) -> RequestScope<ConfigMap> {
+/// The PodTemplate `RequestScope`: `v1` `PodTemplate` served as
+/// `podtemplates`, backed by `podtemplate.NewREST`'s store.
+fn scope(state: &ApiServerState) -> RequestScope<PodTemplate> {
+    let store = podtemplate::new_store(state.storage.clone());
     RequestScope {
         kind: GroupVersionKind {
             group: String::new(),
             version: "v1".to_string(),
-            kind: "ConfigMap".to_string(),
+            kind: "PodTemplate".to_string(),
         },
         resource: GroupVersionResource {
             group: String::new(),
             version: "v1".to_string(),
-            resource: "configmaps".to_string(),
+            resource: "podtemplates".to_string(),
         },
         subresource: None,
-        store: Box::new(crate::registry::core::configmap::new_store(
-            state.storage.clone(),
-        )),
-        apply: Some(crate::ssa::apply_configmap),
-        // ConfigMap has no defaulter and no conversion logic.
-        convert_to_internal: None,
+        store: Box::new(store),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<PodTemplate>),
+        convert_to_internal: Some(podtemplate::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
     }
@@ -63,7 +63,7 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create(
+pub async fn create_podtemplate(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
@@ -81,7 +81,7 @@ pub async fn create(
     .await
 }
 
-pub async fn get(
+pub async fn get_podtemplate(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -98,7 +98,7 @@ pub async fn get(
     .await
 }
 
-pub async fn update(
+pub async fn update_podtemplate(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -117,7 +117,7 @@ pub async fn update(
     .await
 }
 
-pub async fn patch(
+pub async fn patch_podtemplate(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -138,7 +138,7 @@ pub async fn patch(
     .await
 }
 
-pub async fn delete_configmap(
+pub async fn delete_podtemplate(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -157,7 +157,7 @@ pub async fn delete_configmap(
     .await
 }
 
-pub async fn deletecollection_configmaps(
+pub async fn deletecollection_podtemplates(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
@@ -175,28 +175,25 @@ pub async fn deletecollection_configmaps(
     .await
 }
 
-pub async fn list(
+pub async fn list_podtemplates(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
+    use axum::response::IntoResponse;
+
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        info!(
-            "Configmap watch request for namespace {}: rv={:?}, sendInitialEvents={:?}",
-            namespace,
-            params.get("resourceVersion"),
-            params.get("sendInitialEvents"),
-        );
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -210,21 +207,21 @@ pub async fn list(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_namespaced::<ConfigMap>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<PodTemplate>(
             state,
             auth_ctx,
             namespace,
-            "configmaps",
+            "podtemplates",
             "",
             watch_params,
         )
         .await;
     }
 
-    debug!("Listing configmaps in namespace: {}", namespace);
+    debug!("Listing podtemplates in namespace: {}", namespace);
 
     // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "configmaps")
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "podtemplates")
         .with_api_group("")
         .with_namespace(&namespace);
 
@@ -236,135 +233,49 @@ pub async fn list(
     }
 
     // ValidateListOptions + the resourceVersion floor (#2224).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let prefix = build_prefix("configmaps", Some(&namespace));
-    let mut configmaps: Vec<ConfigMap> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
-
-    // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut configmaps,
-        &params,
-        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
-    )?;
-
-    // Deterministic sort by name so `?continue` chains are stable
-    // regardless of underlying storage iteration order.
-    configmaps.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
-
-    paginate_configmaps_response(&state, configmaps, &params, "ConfigMapList").await
-}
-
-/// List all configmaps across all namespaces
-pub async fn list_all_configmaps(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<HashMap<String, String>>,
-) -> Result<axum::response::Response> {
-    // Check if this is a watch request
-    if params
-        .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
-        .unwrap_or(false)
-    {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
-            timeout_seconds: params
-                .get("timeoutSeconds")
-                .and_then(|v| v.parse::<u64>().ok()),
-            label_selector: params.get("labelSelector").cloned(),
-            field_selector: params.get("fieldSelector").cloned(),
-            watch: Some(true),
-            allow_watch_bookmarks: params
-                .get("allowWatchBookmarks")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-            send_initial_events: params
-                .get("sendInitialEvents")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-        };
-        return crate::handlers::watch::watch_cluster_scoped::<ConfigMap>(
-            state,
-            auth_ctx,
-            "configmaps",
-            "",
-            watch_params,
-        )
-        .await;
-    }
-
-    debug!("Listing all configmaps");
-
-    // Check authorization (cluster-wide list)
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "configmaps").with_api_group("");
-
-    match state.authorizer.authorize(&attrs).await? {
-        Decision::Allow => {}
-        Decision::Deny(reason) => {
-            return Err(kubernetes_rs_common::Error::Forbidden(reason));
-        }
-    }
-
-    // ValidateListOptions + the resourceVersion floor (#2224).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
-
-    let prefix = build_prefix("configmaps", None);
-    let mut configmaps = crate::handlers::list_options::list_items::<ConfigMap, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
-    .await?;
+    let prefix = build_prefix("podtemplates", Some(&namespace));
+    let mut podtemplates: Vec<PodTemplate> =
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut configmaps,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut podtemplates,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "PodTemplate"),
     )?;
 
-    // Cluster-scoped LIST sorts by (namespace, name) so paginated
-    // chains across namespaces are deterministic.
-    configmaps.sort_by(|a, b| {
+    // Deterministic sort by (namespace, name) so `?continue` chains are
+    // stable regardless of underlying storage iteration order. The offset
+    // helper below relies on a total, repeatable order across pages.
+    podtemplates.sort_by(|a, b| {
         a.metadata
             .namespace
             .cmp(&b.metadata.namespace)
             .then_with(|| a.metadata.name.cmp(&b.metadata.name))
     });
 
-    paginate_configmaps_response(&state, configmaps, &params, "ConfigMapList").await
-}
-
-/// Apply `?limit` / `?continue` semantics over an already-sorted slice
-/// of ConfigMaps and wrap the response as a `ConfigMapList` with
-/// `metadata.continue`, `metadata.remainingItemCount`, and
-/// `metadata.resourceVersion`. Mirrors the pattern used by the Pod
-/// handler.
-async fn paginate_configmaps_response(
-    state: &Arc<ApiServerState>,
-    configmaps: Vec<ConfigMap>,
-    params: &HashMap<String, String>,
-    list_kind: &str,
-) -> Result<axum::response::Response> {
+    // Apply pagination
     let limit = params.get("limit").and_then(|l| l.parse::<i64>().ok());
     let continue_token = params.get("continue").cloned();
-
     let pagination_params = kubernetes_rs_common::PaginationParams {
         limit,
         continue_token,
     };
-
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
     // revision and the items are read separately, so take the max (#1825).
-    let resource_version =
-        crate::handlers::list_options::list_resource_version(&state.storage, params, &configmaps)
-            .await;
+    let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
+        &state.storage,
+        &params,
+        &podtemplates,
+    )
+    .await;
 
     let paginated =
-        match kubernetes_rs_common::paginate(configmaps, pagination_params, &resource_version) {
+        match kubernetes_rs_common::paginate(podtemplates, pagination_params, &resource_version) {
             Ok(p) => p,
             Err(e) => {
                 if e.message.contains("410 Gone") {
@@ -379,19 +290,144 @@ async fn paginate_configmaps_response(
                     }
                     return Ok((
                         axum::http::StatusCode::GONE,
-                        crate::audit::json_response(status),
+                        kubernetes_rs_apiserver_core::audit::json_response(status),
                     )
                         .into_response());
                 }
-                // Malformed continue token / encoding error -> 400 BadRequest
-                // Status object (kind=Status), matching upstream apiserver.
-                return Err(kubernetes_rs_common::Error::BadRequest(e.message));
+                return Err(kubernetes_rs_common::Error::InvalidResource(e.message));
             }
         };
 
-    let mut list = List::new(list_kind, "v1", paginated.items);
+    let mut list = List::new("PodTemplateList", "v1", paginated.items);
     list.metadata.continue_token = paginated.continue_token;
     list.metadata.remaining_item_count = paginated.remaining_item_count;
     list.metadata.resource_version = Some(paginated.resource_version);
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
+}
+
+/// List all podtemplates across all namespaces
+pub async fn list_all_podtemplates(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<axum::response::Response> {
+    use axum::response::IntoResponse;
+
+    // Check if this is a watch request
+    if params
+        .get("watch")
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
+        .unwrap_or(false)
+    {
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
+            timeout_seconds: params
+                .get("timeoutSeconds")
+                .and_then(|v| v.parse::<u64>().ok()),
+            label_selector: params.get("labelSelector").cloned(),
+            field_selector: params.get("fieldSelector").cloned(),
+            watch: Some(true),
+            allow_watch_bookmarks: params
+                .get("allowWatchBookmarks")
+                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
+            send_initial_events: params
+                .get("sendInitialEvents")
+                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
+        };
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<PodTemplate>(
+            state,
+            auth_ctx,
+            "podtemplates",
+            "",
+            watch_params,
+        )
+        .await;
+    }
+
+    debug!("Listing all podtemplates");
+
+    // Check authorization (cluster-wide list)
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "podtemplates").with_api_group("");
+
+    match state.authorizer.authorize(&attrs).await? {
+        Decision::Allow => {}
+        Decision::Deny(reason) => {
+            return Err(kubernetes_rs_common::Error::Forbidden(reason));
+        }
+    }
+
+    // ValidateListOptions + the resourceVersion floor (#2224).
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
+
+    let prefix = build_prefix("podtemplates", None);
+    let mut podtemplates: Vec<PodTemplate> =
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
+
+    // Apply field and label selector filtering
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut podtemplates,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "PodTemplate"),
+    )?;
+
+    // Deterministic sort by (namespace, name) so `?continue` chains are
+    // stable regardless of underlying storage iteration order. The offset
+    // helper below relies on a total, repeatable order across pages.
+    podtemplates.sort_by(|a, b| {
+        a.metadata
+            .namespace
+            .cmp(&b.metadata.namespace)
+            .then_with(|| a.metadata.name.cmp(&b.metadata.name))
+    });
+
+    // Apply pagination
+    let limit = params.get("limit").and_then(|l| l.parse::<i64>().ok());
+    let continue_token = params.get("continue").cloned();
+    let pagination_params = kubernetes_rs_common::PaginationParams {
+        limit,
+        continue_token,
+    };
+    // The list RV must never fall below an item this same list returns.
+    // Upstream gets both from one etcd range response; here the store
+    // revision and the items are read separately, so take the max (#1825).
+    let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
+        &state.storage,
+        &params,
+        &podtemplates,
+    )
+    .await;
+
+    let paginated =
+        match kubernetes_rs_common::paginate(podtemplates, pagination_params, &resource_version) {
+            Ok(p) => p,
+            Err(e) => {
+                if e.message.contains("410 Gone") {
+                    let mut status =
+                        kubernetes_rs_common::Status::failure(&e.message, "Expired", 410);
+                    if let Some(token) = e.fresh_continue_token {
+                        status.metadata = Some(kubernetes_rs_common::ListMeta {
+                            resource_version: Some(resource_version),
+                            continue_token: Some(token),
+                            remaining_item_count: None,
+                        });
+                    }
+                    return Ok((
+                        axum::http::StatusCode::GONE,
+                        kubernetes_rs_apiserver_core::audit::json_response(status),
+                    )
+                        .into_response());
+                }
+                return Err(kubernetes_rs_common::Error::InvalidResource(e.message));
+            }
+        };
+
+    let mut list = List::new("PodTemplateList", "v1", paginated.items);
+    list.metadata.continue_token = paginated.continue_token;
+    list.metadata.remaining_item_count = paginated.remaining_item_count;
+    list.metadata.resource_version = Some(paginated.resource_version);
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

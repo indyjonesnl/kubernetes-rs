@@ -1,15 +1,17 @@
-//! PersistentVolume endpoints.
+//! Namespace endpoints.
 //!
-//! Writes, and the `/status` subresource, go through the
-//! generic endpoint handlers and [`crate::registry::generic::Store`] with the
-//! PersistentVolume strategies ([`crate::registry::core::persistentvolume`])
-//! — upstream's `pkg/registry/core/persistentvolume/storage` wired into
-//! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
-//! still served here directly.
+//! Writes, `/status` and `/finalize` go through the generic endpoint handlers
+//! with the Namespace storage ([`kubernetes_rs_apiserver_registry::core::namespace`]) —
+//! upstream's `pkg/registry/core/namespace/storage` wired into
+//! `endpoints/handlers/{create,update,patch,delete}.go`. Namespaces serve no
+//! DeleteCollection (the REST does not implement `rest.CollectionDeleter`).
+//! Lists and watches are still served here directly.
+//!
+//! Creating a namespace has no side effects here: the ServiceAccounts
+//! controller creates `default` (pkg/controller/serviceaccount/
+//! serviceaccounts_controller.go) and the root-CA publisher creates
+//! `kube-root-ca.crt` (pkg/controller/certificates/rootcacertpublisher).
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::core::persistentvolume;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,43 +19,46 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_handlers_core::watch;
+use kubernetes_rs_apiserver_registry::core::namespace;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::PersistentVolume,
+    resources::Namespace,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-/// The PersistentVolume `RequestScope`: `v1` `PersistentVolume` served as
-/// `persistentvolumes` (or its `/status`), backed by
-/// `persistentvolume.NewREST`'s stores.
-fn scope(
-    state: &ApiServerState,
-    subresource: Option<&'static str>,
-) -> RequestScope<PersistentVolume> {
-    let store: Box<dyn crate::registry::rest::RestStorage<PersistentVolume>> = match subresource {
-        Some(_) => Box::new(persistentvolume::new_status_store(state.storage.clone())),
-        None => Box::new(persistentvolume::new_store(state.storage.clone())),
-    };
+/// The Namespace `RequestScope`: `v1` `Namespace` served as `namespaces` (or
+/// its `/status` or `/finalize`), backed by `namespace.NewREST`'s storage.
+fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestScope<Namespace> {
+    let store: Box<dyn kubernetes_rs_apiserver_registry::rest::RestStorage<Namespace>> =
+        match subresource {
+            Some("status") => Box::new(namespace::new_status_store(state.storage.clone())),
+            Some(_) => Box::new(namespace::new_finalize_store(state.storage.clone())),
+            None => Box::new(namespace::new_rest(state.storage.clone())),
+        };
     RequestScope {
         kind: GroupVersionKind {
             group: String::new(),
             version: "v1".to_string(),
-            kind: "PersistentVolume".to_string(),
+            kind: "Namespace".to_string(),
         },
         resource: GroupVersionResource {
             group: String::new(),
             version: "v1".to_string(),
-            resource: "persistentvolumes".to_string(),
+            resource: "namespaces".to_string(),
         },
         subresource,
         store,
-        apply: Some(crate::ssa::apply_legacy::<PersistentVolume>),
-        convert_to_internal: Some(persistentvolume::convert_to_internal),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Namespace>),
+        convert_to_internal: Some(namespace::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
     }
@@ -69,7 +74,7 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create_pv(
+pub async fn create(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
@@ -86,7 +91,7 @@ pub async fn create_pv(
     .await
 }
 
-pub async fn get_pv(
+pub async fn get(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -103,7 +108,7 @@ pub async fn get_pv(
     .await
 }
 
-pub async fn update_pv(
+pub async fn update(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -122,7 +127,7 @@ pub async fn update_pv(
     .await
 }
 
-pub async fn patch_pv(
+pub async fn patch(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -143,7 +148,7 @@ pub async fn patch_pv(
     .await
 }
 
-pub async fn delete_pv(
+pub async fn delete_ns(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -162,24 +167,7 @@ pub async fn delete_pv(
     .await
 }
 
-pub async fn deletecollection_persistentvolumes(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Response> {
-    endpoints::delete_collection(
-        &state,
-        &scope(&state, None),
-        &auth_ctx.user,
-        None,
-        &params,
-        &body,
-    )
-    .await
-}
-
-/// GET `/status`: `StatusREST.Get` is the store's `Get` (storage.go:94-96).
+/// GET `/status`: `StatusREST.Get` is the store's `Get` (storage/storage.go:322-325).
 pub async fn get_status(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
@@ -197,7 +185,7 @@ pub async fn get_status(
     .await
 }
 
-/// PUT `/status`: `StatusREST.Update` (storage.go:99-103).
+/// PUT `/status`: `StatusREST.Update` (storage/storage.go:327-332).
 pub async fn update_status(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
@@ -238,21 +226,45 @@ pub async fn patch_status(
     )
     .await
 }
-pub async fn list_pvs(
+
+/// PUT `/finalize`: `FinalizeREST.Update` (storage/storage.go:353-358).
+pub async fn finalize(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Path(name): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Response> {
+    endpoints::update_resource(
+        &state,
+        &scope(&state, Some("finalize")),
+        &auth_ctx.user,
+        None,
+        &name,
+        &params,
+        &body,
+    )
+    .await
+}
+
+pub async fn list(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
-) -> Result<axum::response::Response> {
+) -> Result<Response> {
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        debug!("Watching namespaces");
+        // Parse WatchParams from the query parameters
+        let watch_params = watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -262,24 +274,25 @@ pub async fn list_pvs(
             allow_watch_bookmarks: params
                 .get("allowWatchBookmarks")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
+
             send_initial_events: params
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped::<PersistentVolume>(
+        return watch::watch_cluster_scoped::<Namespace>(
             state,
             auth_ctx,
-            "persistentvolumes",
+            "namespaces",
             "",
             watch_params,
         )
         .await;
     }
 
-    debug!("Listing all PersistentVolumes");
+    debug!("Listing namespaces");
 
-    let attrs =
-        RequestAttributes::new(auth_ctx.user, "list", "persistentvolumes").with_api_group("");
+    // Check authorization
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "namespaces").with_api_group("");
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -288,24 +301,32 @@ pub async fn list_pvs(
         }
     }
 
-    let prefix = build_prefix("persistentvolumes", None);
+    let prefix = build_prefix("namespaces", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut pvs: Vec<PersistentVolume> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+    let mut namespaces = kubernetes_rs_apiserver_core::list_options::list_items::<Namespace, _>(
+        &*state.storage,
+        &prefix,
+        &params,
+    )
+    .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut pvs,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut namespaces,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "PersistentVolume"),
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Namespace"),
     )?;
 
-    let mut list = List::new("PersistentVolumeList", "v1", pvs);
+    let mut list = List::new("NamespaceList", "v1", namespaces);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

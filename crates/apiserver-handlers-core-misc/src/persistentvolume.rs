@@ -1,15 +1,12 @@
-//! ResourceQuota endpoints.
+//! PersistentVolume endpoints.
 //!
 //! Writes, and the `/status` subresource, go through the
-//! generic endpoint handlers and [`crate::registry::generic::Store`] with the
-//! ResourceQuota strategies ([`crate::registry::core::resourcequota`]) —
-//! upstream's `pkg/registry/core/resourcequota/storage` wired into
+//! generic endpoint handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
+//! PersistentVolume strategies ([`kubernetes_rs_apiserver_registry::core::persistentvolume`])
+//! — upstream's `pkg/registry/core/persistentvolume/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::core::resourcequota;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,40 +14,48 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::core::persistentvolume;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::ResourceQuota,
+    resources::PersistentVolume,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-/// The ResourceQuota `RequestScope`: `v1` `ResourceQuota` served as
-/// `resourcequotas` (or its `/status`), backed by `resourcequota.NewREST`'s
-/// stores.
-fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestScope<ResourceQuota> {
-    let store: Box<dyn crate::registry::rest::RestStorage<ResourceQuota>> = match subresource {
-        Some(_) => Box::new(resourcequota::new_status_store(state.storage.clone())),
-        None => Box::new(resourcequota::new_store(state.storage.clone())),
-    };
+/// The PersistentVolume `RequestScope`: `v1` `PersistentVolume` served as
+/// `persistentvolumes` (or its `/status`), backed by
+/// `persistentvolume.NewREST`'s stores.
+fn scope(
+    state: &ApiServerState,
+    subresource: Option<&'static str>,
+) -> RequestScope<PersistentVolume> {
+    let store: Box<dyn kubernetes_rs_apiserver_registry::rest::RestStorage<PersistentVolume>> =
+        match subresource {
+            Some(_) => Box::new(persistentvolume::new_status_store(state.storage.clone())),
+            None => Box::new(persistentvolume::new_store(state.storage.clone())),
+        };
     RequestScope {
         kind: GroupVersionKind {
             group: String::new(),
             version: "v1".to_string(),
-            kind: "ResourceQuota".to_string(),
+            kind: "PersistentVolume".to_string(),
         },
         resource: GroupVersionResource {
             group: String::new(),
             version: "v1".to_string(),
-            resource: "resourcequotas".to_string(),
+            resource: "persistentvolumes".to_string(),
         },
         subresource,
         store,
-        apply: Some(crate::ssa::apply_legacy::<ResourceQuota>),
-        convert_to_internal: None,
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<PersistentVolume>),
+        convert_to_internal: Some(persistentvolume::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
     }
@@ -66,10 +71,9 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create(
+pub async fn create_pv(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
@@ -77,34 +81,34 @@ pub async fn create(
         &state,
         &scope(&state, None),
         &auth_ctx.user,
-        Some(&namespace),
+        None,
         &params,
         &body,
     )
     .await
 }
 
-pub async fn get(
+pub async fn get_pv(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Path((namespace, name)): Path<(String, String)>,
+    Path(name): Path<String>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
     endpoints::get_resource(
         &state,
         &scope(&state, None),
         &auth_ctx.user,
-        Some(&namespace),
+        None,
         &name,
         &params,
     )
     .await
 }
 
-pub async fn update(
+pub async fn update_pv(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Path((namespace, name)): Path<(String, String)>,
+    Path(name): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
@@ -112,7 +116,7 @@ pub async fn update(
         &state,
         &scope(&state, None),
         &auth_ctx.user,
-        Some(&namespace),
+        None,
         &name,
         &params,
         &body,
@@ -120,10 +124,10 @@ pub async fn update(
     .await
 }
 
-pub async fn patch(
+pub async fn patch_pv(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Path((namespace, name)): Path<(String, String)>,
+    Path(name): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: Bytes,
@@ -132,7 +136,7 @@ pub async fn patch(
         &state,
         &scope(&state, None),
         &auth_ctx.user,
-        Some(&namespace),
+        None,
         &name,
         &params,
         patch_content_type(&headers),
@@ -141,10 +145,10 @@ pub async fn patch(
     .await
 }
 
-pub async fn delete(
+pub async fn delete_pv(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Path((namespace, name)): Path<(String, String)>,
+    Path(name): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
@@ -152,7 +156,7 @@ pub async fn delete(
         &state,
         &scope(&state, None),
         &auth_ctx.user,
-        Some(&namespace),
+        None,
         &name,
         &params,
         &body,
@@ -160,10 +164,9 @@ pub async fn delete(
     .await
 }
 
-pub async fn deletecollection_resourcequotas(
+pub async fn deletecollection_persistentvolumes(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
@@ -171,36 +174,36 @@ pub async fn deletecollection_resourcequotas(
         &state,
         &scope(&state, None),
         &auth_ctx.user,
-        Some(&namespace),
+        None,
         &params,
         &body,
     )
     .await
 }
 
-/// GET `/status`: `StatusREST.Get` is the store's `Get` (storage.go:97-99).
+/// GET `/status`: `StatusREST.Get` is the store's `Get` (storage.go:94-96).
 pub async fn get_status(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Path((namespace, name)): Path<(String, String)>,
+    Path(name): Path<String>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
     endpoints::get_resource(
         &state,
         &scope(&state, Some("status")),
         &auth_ctx.user,
-        Some(&namespace),
+        None,
         &name,
         &params,
     )
     .await
 }
 
-/// PUT `/status`: `StatusREST.Update` (storage.go:102-106).
+/// PUT `/status`: `StatusREST.Update` (storage.go:99-103).
 pub async fn update_status(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Path((namespace, name)): Path<(String, String)>,
+    Path(name): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
@@ -208,7 +211,7 @@ pub async fn update_status(
         &state,
         &scope(&state, Some("status")),
         &auth_ctx.user,
-        Some(&namespace),
+        None,
         &name,
         &params,
         &body,
@@ -220,7 +223,7 @@ pub async fn update_status(
 pub async fn patch_status(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Path((namespace, name)): Path<(String, String)>,
+    Path(name): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: Bytes,
@@ -229,7 +232,7 @@ pub async fn patch_status(
         &state,
         &scope(&state, Some("status")),
         &auth_ctx.user,
-        Some(&namespace),
+        None,
         &name,
         &params,
         patch_content_type(&headers),
@@ -237,31 +240,45 @@ pub async fn patch_status(
     )
     .await
 }
-pub async fn list(
+pub async fn list_pvs(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_namespaced::<ResourceQuota>(
-            state,
-            auth_ctx,
-            namespace,
-            "resourcequotas",
-            "",
-            watch_params,
-        )
+    // Check if this is a watch request
+    if params
+        .get("watch")
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
+        .unwrap_or(false)
+    {
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
+            timeout_seconds: params
+                .get("timeoutSeconds")
+                .and_then(|v| v.parse::<u64>().ok()),
+            label_selector: params.get("labelSelector").cloned(),
+            field_selector: params.get("fieldSelector").cloned(),
+            watch: Some(true),
+            allow_watch_bookmarks: params
+                .get("allowWatchBookmarks")
+                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
+            send_initial_events: params
+                .get("sendInitialEvents")
+                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
+        };
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            PersistentVolume,
+        >(state, auth_ctx, "persistentvolumes", "", watch_params)
         .await;
     }
 
-    debug!("Listing ResourceQuotas in namespace: {}", namespace);
+    debug!("Listing all PersistentVolumes");
 
-    // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "resourcequotas")
-        .with_api_group("")
-        .with_namespace(&namespace);
+    let attrs =
+        RequestAttributes::new(auth_ctx.user, "list", "persistentvolumes").with_api_group("");
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -270,85 +287,29 @@ pub async fn list(
         }
     }
 
-    let prefix = build_prefix("resourcequotas", Some(&namespace));
+    let prefix = build_prefix("persistentvolumes", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut quotas = crate::handlers::list_options::list_items::<ResourceQuota, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
-    .await?;
+    let mut pvs: Vec<PersistentVolume> =
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut quotas,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut pvs,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ResourceQuota"),
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "PersistentVolume"),
     )?;
 
-    let mut list = List::new("ResourceQuotaList", "v1", quotas);
+    let mut list = List::new("PersistentVolumeList", "v1", pvs);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
-    );
-    Ok(crate::audit::json_response(list).into_response())
-}
-
-pub async fn list_all(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<HashMap<String, String>>,
-) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<ResourceQuota>(
-            state,
-            auth_ctx,
-            "resourcequotas",
-            "",
-            watch_params,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
         )
-        .await;
-    }
-
-    debug!("Listing all ResourceQuotas");
-
-    // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "resourcequotas").with_api_group("");
-
-    match state.authorizer.authorize(&attrs).await? {
-        Decision::Allow => {}
-        Decision::Deny(reason) => {
-            return Err(kubernetes_rs_common::Error::Forbidden(reason));
-        }
-    }
-
-    let prefix = build_prefix("resourcequotas", None);
-    // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
-
-    let mut quotas = crate::handlers::list_options::list_items::<ResourceQuota, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
-    .await?;
-
-    // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut quotas,
-        &params,
-        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ResourceQuota"),
-    )?;
-
-    let mut list = List::new("ResourceQuotaList", "v1", quotas);
-    list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
-
-// Use the macro to create a PATCH handler

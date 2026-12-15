@@ -270,6 +270,15 @@ enum Commands {
         /// The length of time to wait before giving up on a delete with --force (0 = 5 minutes)
         #[arg(long)]
         timeout: Option<String>,
+
+        /// If true, the configuration of current object will be saved in its
+        /// annotation. Otherwise, the annotation will be unchanged.
+        #[arg(long)]
+        save_config: bool,
+
+        /// Name of the manager used to track field ownership.
+        #[arg(long, default_value = "kubectl-replace")]
+        field_manager: String,
     },
 
     /// Run a particular image on the cluster
@@ -482,6 +491,11 @@ enum Commands {
         /// Address to bind to
         #[arg(long, default_value = "localhost")]
         address: String,
+
+        /// The length of time (like 5s, 2m, or 3h, higher than zero) to wait
+        /// until at least one pod is running
+        #[arg(long, default_value = "1m", value_parser = commands::drain::parse_go_duration)]
+        pod_running_timeout: std::time::Duration,
     },
 
     /// Copy files to/from containers
@@ -1501,6 +1515,24 @@ async fn main() -> Result<()> {
     let resolved =
         resolve(&config, &cli.config_flags.to_overrides()).map_err(anyhow::Error::msg)?;
     let default_namespace = resolved.namespace.clone();
+    // `ToDiscoveryClient` (config_flags.go:302-315): always cached; `--cache-dir`
+    // beats `$KUBECACHEDIR`, which beats `~/.kube/cache`.
+    if let Some(dir) = cli
+        .config_flags
+        .cache_dir
+        .clone()
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(kubernetes_rs_kubectl::discovery::default_cache_dir)
+    {
+        kubernetes_rs_kubectl::discovery::enable_disk_cache(&dir, &resolved.cluster.server);
+    }
+    // `Namespace()`'s second return: true when `--namespace` was passed.
+    let enforce_namespace = cli
+        .config_flags
+        .namespace
+        .as_deref()
+        .is_some_and(|n| !n.is_empty());
     let client = build_api_client(&resolved)
         .map_err(anyhow::Error::msg)?
         // `rest.SetKubernetesDefaults`: the component's default User-Agent.
@@ -1671,6 +1703,7 @@ async fn main() -> Result<()> {
                     &client,
                     sub,
                     namespace.as_deref().unwrap_or(&default_namespace),
+                    enforce_namespace,
                 )
                 .await?;
             } else if !file.is_empty() {
@@ -1697,10 +1730,14 @@ async fn main() -> Result<()> {
             dry_run,
             force,
             timeout,
+            save_config,
+            field_manager,
         } => {
             let opts = commands::replace::ReplaceOptions {
                 dry_run,
                 force,
+                save_config,
+                field_manager,
                 timeout: match timeout.as_deref() {
                     Some(t) => kubernetes_rs_kubectl::config_flags::parse_timeout(t)
                         .map_err(anyhow::Error::msg)?,
@@ -1859,13 +1896,15 @@ async fn main() -> Result<()> {
             ports,
             namespace,
             address,
+            pod_running_timeout,
         } => {
-            commands::port_forward::execute(
+            commands::port_forward::execute_target(
                 &client,
                 &pod_name,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &ports,
                 &address,
+                pod_running_timeout,
             )
             .await?;
         }
@@ -2153,7 +2192,8 @@ async fn main() -> Result<()> {
             api_version,
             recursive,
         } => {
-            commands::explain::execute(&resource, api_version.as_deref(), recursive).await?;
+            commands::explain::run_explain(&client, &resource, api_version.as_deref(), recursive)
+                .await?;
         }
         Commands::Wait {
             resource,
@@ -2403,4 +2443,100 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod proxy_flag_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// The clap tree is large; build it on a bigger stack than the 2 MiB
+    /// default test thread.
+    fn big_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn proxy_filter_flags_default_to_upstream_values() {
+        big_stack(|| {
+            let cli = Cli::try_parse_from(["kubectl", "proxy"]).unwrap();
+            let Commands::Proxy {
+                accept_paths,
+                reject_paths,
+                accept_hosts,
+                reject_methods,
+                disable_filter,
+                ..
+            } = cli.command
+            else {
+                panic!("not proxy");
+            };
+            assert_eq!(accept_paths, "^.*");
+            assert_eq!(
+                reject_paths,
+                "^/api/.*/pods/.*/exec,^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run"
+            );
+            assert_eq!(accept_hosts, "^localhost$,^127\\.0\\.0\\.1$,^\\[::1\\]$");
+            assert_eq!(reject_methods, "^$");
+            assert!(!disable_filter);
+        });
+    }
+
+    #[test]
+    fn proxy_filter_flags_parse_all_five() {
+        big_stack(|| {
+            let cli = Cli::try_parse_from([
+                "kubectl",
+                "proxy",
+                "--accept-paths=^/api/",
+                "--reject-paths=^/api/v1/secrets",
+                "--accept-hosts=^example\\.com$",
+                "--reject-methods=^POST$,^PUT$",
+                "--disable-filter",
+            ])
+            .unwrap();
+            let Commands::Proxy {
+                accept_paths,
+                reject_paths,
+                accept_hosts,
+                reject_methods,
+                disable_filter,
+                ..
+            } = cli.command
+            else {
+                panic!("not proxy");
+            };
+            assert_eq!(accept_paths, "^/api/");
+            assert_eq!(reject_paths, "^/api/v1/secrets");
+            assert_eq!(accept_hosts, "^example\\.com$");
+            assert_eq!(reject_methods, "^POST$,^PUT$");
+            assert!(disable_filter);
+        });
+    }
+
+    #[test]
+    fn proxy_help_lists_filter_flags() {
+        big_stack(|| {
+            let mut cmd = Cli::command();
+            let help = cmd
+                .find_subcommand_mut("proxy")
+                .unwrap()
+                .render_long_help()
+                .to_string();
+            for f in [
+                "--accept-paths",
+                "--reject-paths",
+                "--accept-hosts",
+                "--reject-methods",
+                "--disable-filter",
+            ] {
+                assert!(help.contains(f), "{f} missing:\n{help}");
+            }
+        });
+    }
 }

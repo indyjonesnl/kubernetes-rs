@@ -65,17 +65,6 @@
 #   storage
 
 # ---------------------------------------------------------------------
-# Stage 1: console SPA build (only api-server uses the output, but
-# defining it here keeps the file self-contained).
-# ---------------------------------------------------------------------
-FROM node:26-slim AS console-builder
-WORKDIR /console
-COPY console/package.json console/package-lock.json* ./
-RUN npm ci --ignore-scripts
-COPY console/ ./
-RUN npm run build
-
-# ---------------------------------------------------------------------
 # Stage 2: shared cargo builder — compiles ALL service binaries in a
 # single cargo invocation so dependency compile time is paid once.
 # ---------------------------------------------------------------------
@@ -187,16 +176,24 @@ COPY crates/scheduler/Cargo.toml          crates/scheduler/Cargo.toml
 COPY crates/storage/Cargo.toml            crates/storage/Cargo.toml
 COPY crates/streamproxy/Cargo.toml        crates/streamproxy/Cargo.toml
 COPY crates/cel-checker/Cargo.toml        crates/cel-checker/Cargo.toml
+COPY crates/apiserver-defaults/Cargo.toml crates/apiserver-defaults/Cargo.toml
+COPY crates/apiserver-plumbing/Cargo.toml crates/apiserver-plumbing/Cargo.toml
+COPY crates/apiserver-admission/Cargo.toml crates/apiserver-admission/Cargo.toml
+COPY crates/apiserver-endpoints/Cargo.toml crates/apiserver-endpoints/Cargo.toml
+COPY crates/apiserver-handlers-core/Cargo.toml crates/apiserver-handlers-core/Cargo.toml
+COPY crates/apiserver-handlers-admissionregistration/Cargo.toml crates/apiserver-handlers-admissionregistration/Cargo.toml
+COPY crates/apiserver-core/Cargo.toml crates/apiserver-core/Cargo.toml
+COPY crates/apiserver-registry/Cargo.toml crates/apiserver-registry/Cargo.toml
 COPY crates/csi/Cargo.toml        crates/csi/Cargo.toml
 COPY crates/test_support/Cargo.toml       crates/test_support/Cargo.toml
 
 # build.rs scripts + proto/ files belong with the manifests because
 # they participate in dependency resolution / codegen during the
-# Pass-1 build. common/build.rs stamps the version/SHA; api-server/build.rs
+# Pass-1 build. common/build.rs stamps the version/SHA; apiserver-plumbing/build.rs
 # compiles protos.
 COPY crates/common/build.rs     crates/common/build.rs
-COPY crates/api-server/build.rs crates/api-server/build.rs
-COPY crates/api-server/proto    crates/api-server/proto
+COPY crates/apiserver-plumbing/build.rs crates/apiserver-plumbing/build.rs
+COPY crates/apiserver-plumbing/proto    crates/apiserver-plumbing/proto
 # crates/cri/build.rs runs tonic-build over the vendored CRI proto at compile
 # time, so the proto must be present from Pass-1.
 COPY crates/cri/build.rs        crates/cri/build.rs
@@ -216,7 +213,7 @@ COPY crates/kubelet/proto        crates/kubelet/proto
 #                 kube-proxy, scheduler
 # `echo "fn main(){}"` in every main.rs; empty lib.rs is fine.
 RUN set -eux; \
-    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker csi test_support; do \
+    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-admissionregistration csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubernetes-rs; do \
@@ -270,6 +267,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-client \
         -p kubernetes-rs-common \
         -p kubernetes-rs-cel-checker \
+        -p kubernetes-rs-apiserver-defaults \
+        -p kubernetes-rs-apiserver-plumbing \
+        -p kubernetes-rs-apiserver-admission \
+        -p kubernetes-rs-apiserver-endpoints \
+        -p kubernetes-rs-apiserver-handlers-core \
+        -p kubernetes-rs-apiserver-handlers-admissionregistration \
+        -p kubernetes-rs-apiserver-core \
+        -p kubernetes-rs-apiserver-registry \
         -p kubernetes-rs-cri \
         -p kubernetes-rs-middleware \
         -p kubernetes-rs-protobuf \
@@ -304,6 +309,14 @@ COPY crates/protobuf/src             crates/protobuf/src
 COPY crates/client/src               crates/client/src
 COPY crates/common/src               crates/common/src
 COPY crates/cel-checker/src               crates/cel-checker/src
+COPY crates/apiserver-defaults/src        crates/apiserver-defaults/src
+COPY crates/apiserver-plumbing/src        crates/apiserver-plumbing/src
+COPY crates/apiserver-admission/src        crates/apiserver-admission/src
+COPY crates/apiserver-endpoints/src        crates/apiserver-endpoints/src
+COPY crates/apiserver-handlers-core/src        crates/apiserver-handlers-core/src
+COPY crates/apiserver-handlers-admissionregistration/src        crates/apiserver-handlers-admissionregistration/src
+COPY crates/apiserver-core/src        crates/apiserver-core/src
+COPY crates/apiserver-registry/src        crates/apiserver-registry/src
 COPY crates/common/tests             crates/common/tests
 COPY crates/controller-core/src      crates/controller-core/src
 COPY crates/controller-manager/src   crates/controller-manager/src
@@ -421,7 +434,6 @@ COPY --from=binaries /api-server /app/api-server
 # (build/server-image/kube-apiserver/Dockerfile); kubeadm/Talos manifests exec
 # it by that name (#3908).
 RUN ln -s /app/api-server /usr/local/bin/kube-apiserver
-COPY --from=console-builder /console/dist /app/console
 COPY deploy/api-server/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 

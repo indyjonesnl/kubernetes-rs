@@ -213,6 +213,28 @@ pub async fn handle_single_check(checks: &[HealthChecker], name: &str) -> Respon
     }
 }
 
+/// [`handle_single_check`], where the 404 for an unknown check is the mux's
+/// not-found: it is the `notfoundhandler` at the end of the delegation chain
+/// upstream (not_found_handler.go:47-69), so a request made before the HTTP
+/// paths were installed gets the negotiated 503 instead.
+async fn handle_single_check_or_unavailable(
+    checks: &[HealthChecker],
+    name: &str,
+    req: axum::extract::Request,
+) -> Response {
+    // Decided before awaiting: `Request` is not `Sync`.
+    let unavailable = if checks.iter().any(|c| c.name == name) {
+        None
+    } else {
+        crate::lifecycle::not_found_handler_unavailable(&req)
+    };
+    drop(req);
+    match unavailable {
+        Some(r) => r,
+        None => handle_single_check(checks, name).await,
+    }
+}
+
 pub async fn healthz(
     State(state): State<Arc<ApiServerState>>,
     RawQuery(query): RawQuery,
@@ -240,25 +262,28 @@ pub async fn readyz(
 pub async fn healthz_check(
     State(state): State<Arc<ApiServerState>>,
     Path(name): Path<String>,
+    req: axum::extract::Request,
 ) -> Response {
     let checks = health_checks(&state, HealthEndpoint::Healthz);
-    handle_single_check(&checks, &name).await
+    handle_single_check_or_unavailable(&checks, &name, req).await
 }
 
 pub async fn livez_check(
     State(state): State<Arc<ApiServerState>>,
     Path(name): Path<String>,
+    req: axum::extract::Request,
 ) -> Response {
     let checks = health_checks(&state, HealthEndpoint::Livez);
-    handle_single_check(&checks, &name).await
+    handle_single_check_or_unavailable(&checks, &name, req).await
 }
 
 pub async fn readyz_check(
     State(state): State<Arc<ApiServerState>>,
     Path(name): Path<String>,
+    req: axum::extract::Request,
 ) -> Response {
     let checks = health_checks(&state, HealthEndpoint::Readyz);
-    handle_single_check(&checks, &name).await
+    handle_single_check_or_unavailable(&checks, &name, req).await
 }
 
 /// Storage connectivity check (the `etcd` / `etcd-readiness` checks): the

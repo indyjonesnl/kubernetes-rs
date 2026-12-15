@@ -1158,7 +1158,12 @@ pub fn container_logs_response(bytes: Vec<u8>) -> Response {
         // gap both land in one TCP segment, Go's chunked reader consumes the
         // terminator in the same `Read` as the data and hands back
         // `(n, io.EOF)` — which `wsstream.messageCopy` throws away.
-        tokio::task::yield_now().await;
+        //
+        // The gap must be a real timer, not `yield_now()`: hyper >= 1.13's
+        // `poll_loop` writes again immediately when a write may progress, so a
+        // self-waking yield is re-polled in the same pass and the terminator is
+        // buffered with the data before the flush.
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     };
     Response::builder()
         .status(StatusCode::OK)

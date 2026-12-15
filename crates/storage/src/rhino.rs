@@ -514,6 +514,9 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
             .map_err(|e| map_backend_error(key, "update", "check resource", &e))?;
 
             let existing_kv = existing_kv.ok_or_else(|| Error::NotFound(key.to_string()))?;
+            // `getState` (etcd3/store.go) decodes the object it is about to
+            // replace; an undecodable one fails the update.
+            crate::noop_candidate(&existing_kv.value, existing_kv.mod_revision)?;
 
             let (new_rev, _prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
                 self.backend
@@ -531,6 +534,9 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
                 .map_err(|e| map_backend_error(key, "update", "re-read resource", &e))?;
 
                 let latest_kv = latest_kv.ok_or_else(|| Error::NotFound(key.to_string()))?;
+                // GuaranteedUpdate re-runs `getState` (transform + decode) on every
+                // retry: the value may have changed since the first read.
+                crate::noop_candidate(&latest_kv.value, latest_kv.mod_revision)?;
 
                 let (new_rev, _prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
                     self.backend

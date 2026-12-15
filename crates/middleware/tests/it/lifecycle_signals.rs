@@ -197,3 +197,64 @@ fn lifecycle_signals_http_server_shutdown_timeout() {
         Duration::from_secs(2)
     );
 }
+
+/// `TestMuxAndDiscoveryCompleteSignals` (genericapiserver_test.go:495-525):
+/// registration, duplicate refusal and delegate aggregation.
+#[test]
+fn mux_and_discovery_complete_signals_registry() {
+    let root = MuxAndDiscoveryCompleteSignals::new();
+    assert!(root.signals().is_empty());
+    root.register("rootTestSignal", LifecycleSignal::new("a"))
+        .unwrap();
+    assert_eq!(root.signals().len(), 1);
+    assert_eq!(
+        root.register("rootTestSignal", LifecycleSignal::new("a")),
+        Err("rootTestSignal already registered".to_string())
+    );
+
+    let delegate = MuxAndDiscoveryCompleteSignals::new();
+    delegate
+        .register("delegateTestSignal", LifecycleSignal::new("b"))
+        .unwrap();
+    let new_root = MuxAndDiscoveryCompleteSignals::new();
+    new_root.register_delegate_signals(&delegate).unwrap();
+    assert_eq!(new_root.signals().len(), 1);
+    new_root
+        .register("newRootTestSignal", LifecycleSignal::new("c"))
+        .unwrap();
+    assert_eq!(new_root.signals().len(), 2);
+    // A delegate signal colliding with an existing name is an error (config.go:897-899).
+    assert!(root.register_delegate_signals(&root.clone()).is_err());
+}
+
+/// `TestMuxAndDiscoveryComplete` (genericapiserver_graceful_termination_test.go:567-611):
+/// the aggregate signal fires only once every registered signal has, and
+/// waiting ends when stop is requested.
+#[tokio::test]
+async fn mux_and_discovery_complete_waits_for_all_signals() {
+    let reg = MuxAndDiscoveryCompleteSignals::new();
+    let (s1, s2) = (LifecycleSignal::new("s1"), LifecycleSignal::new("s2"));
+    reg.register("TestSignal", s1.clone()).unwrap();
+    reg.register("TestSignal2", s2.clone()).unwrap();
+    let complete = LifecycleSignal::new("MuxAndDiscoveryComplete");
+    let stop = LifecycleSignal::new("Stop");
+    let (r, c, st) = (reg.clone(), complete.clone(), stop.clone());
+    let task = tokio::spawn(async move { r.wait(&c, &st).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!complete.is_signaled());
+    s1.signal();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!complete.is_signaled(), "TestSignal2 is still open");
+    s2.signal();
+    assert!(task.await.unwrap());
+    assert!(complete.is_signaled());
+
+    // stop wins while a signal is still open
+    let reg = MuxAndDiscoveryCompleteSignals::new();
+    reg.register("open", LifecycleSignal::new("open")).unwrap();
+    let complete = LifecycleSignal::new("MuxAndDiscoveryComplete");
+    let stop = LifecycleSignal::new("Stop");
+    stop.signal();
+    assert!(!reg.wait(&complete, &stop).await);
+    assert!(!complete.is_signaled());
+}

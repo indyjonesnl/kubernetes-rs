@@ -142,10 +142,32 @@ fn cache_key() {
 }
 
 #[test]
-fn key_over_u16_is_an_error() {
-    let long = "a".repeat(65536);
-    assert!(CacheKeyBuilder::new().add_string(&long).build().is_err());
-    assert!(generate_cache_key(long.as_bytes(), b"").is_err());
+fn key_at_u16_max_is_ok_and_over_reports_actual_length() {
+    // cryptobyte: 65535 fits a 2-byte prefix; 65536 and 65537 do not
+    // (vendor/golang.org/x/crypto/cryptobyte/builder.go:283).
+    let ok = "a".repeat(65535);
+    assert!(CacheKeyBuilder::new().add_string(&ok).build().is_ok());
+    assert!(generate_cache_key(ok.as_bytes(), b"").is_ok());
+    for n in [65536usize, 65537] {
+        let long = "a".repeat(n);
+        let want = format!("cryptobyte: pending child length {n} exceeds 2-byte length prefix");
+        assert_eq!(
+            CacheKeyBuilder::new()
+                .add_string(&long)
+                .build()
+                .unwrap_err(),
+            want
+        );
+        assert_eq!(generate_cache_key(long.as_bytes(), b"").unwrap_err(), want);
+        let a = ann(&[("k", long.as_str())]);
+        assert_eq!(
+            CacheKeyBuilder::new()
+                .add_annotations(&a)
+                .build()
+                .unwrap_err(),
+            want
+        );
+    }
 }
 
 #[test]

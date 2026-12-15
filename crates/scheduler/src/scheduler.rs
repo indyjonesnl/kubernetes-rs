@@ -223,6 +223,8 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// Long-lived VolumeBinding assume caches (`volumeBinder.pvCache` /
     /// `pvcCache`), refreshed from the volume listers every cycle.
     pub volume_binder: Arc<std::sync::Mutex<crate::volume_assume::VolumeBinder>>,
+    /// DynamicResources' `inFlightAllocations`.
+    pub claim_tracker: Arc<crate::dra_allocated::ClaimTracker>,
     /// Poll interval of `BindPodVolumes` (1s upstream).
     pub volume_bind_poll: Duration,
     /// `Scheduler.nextStartNodeIndex` (scheduler.go): where the next cycle
@@ -276,6 +278,10 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     pub(crate) storage_listers: std::sync::OnceLock<Arc<crate::data_plane::StorageListers>>,
     /// `Scheduler.Extenders` (scheduler.go): the configured HTTP extenders.
     pub extenders: Vec<Arc<crate::extender::HttpExtender>>,
+    /// `Scheduler.APIDispatcher` (scheduler.go:353-355): set only in API mode
+    /// when the `SchedulerAsyncAPICalls` gate is on (Beta, off by default in
+    /// 1.35). Started and closed by [`Scheduler::run`].
+    pub api_dispatcher: Option<Arc<crate::api_dispatcher::ApiDispatcher>>,
 }
 
 /// See [`Scheduler::before_preempt_pod`].
@@ -291,12 +297,14 @@ impl Scheduler<StorageBackend> {
         interval_secs: u64,
         profiles: crate::profile::Map,
     ) -> Self {
+        let client = Arc::clone(&api.client);
         Self {
             data: DataPlane::Api(api),
             recorder: None,
             interval: Duration::from_secs(interval_secs),
             profiles,
             volume_binder: Arc::default(),
+            claim_tracker: Arc::default(),
             volume_bind_poll: crate::volume_bind::BIND_POLL_INTERVAL,
             next_start_node_index: AtomicUsize::new(0),
             preemption_offset_override: AtomicUsize::new(usize::MAX),
@@ -312,6 +320,16 @@ impl Scheduler<StorageBackend> {
             api_subs: std::sync::Mutex::new(None),
             storage_listers: std::sync::OnceLock::new(),
             extenders: Vec::new(),
+            // scheduler.go:353-355: `if feature.DefaultFeatureGate.Enabled(
+            // features.SchedulerAsyncAPICalls) { apiDispatcher =
+            // apidispatcher.New(client, options.parallelism,
+            // apicalls.Relevances) }`.
+            api_dispatcher: gate_enabled("SchedulerAsyncAPICalls").then(|| {
+                Arc::new(crate::api_dispatcher::ApiDispatcher::new(
+                    Arc::clone(&client),
+                    crate::api_calls::relevances(),
+                ))
+            }),
         }
     }
 }
@@ -339,6 +357,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             interval: Duration::from_secs(interval_secs),
             profiles,
             volume_binder: Arc::default(),
+            claim_tracker: Arc::default(),
             volume_bind_poll: crate::volume_bind::BIND_POLL_INTERVAL,
             next_start_node_index: AtomicUsize::new(0),
             preemption_offset_override: AtomicUsize::new(usize::MAX),
@@ -354,6 +373,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             api_subs: std::sync::Mutex::new(None),
             storage_listers: std::sync::OnceLock::new(),
             extenders: Vec::new(),
+            api_dispatcher: None,
         }
     }
 
@@ -972,6 +992,21 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 }
             }))
         };
+        // scheduler.go:542-556 `Run`: `if sched.APIDispatcher != nil {
+        // sched.APIDispatcher.Run(logger) }` and `defer
+        // sched.APIDispatcher.Close()` on return.
+        struct CloseDispatcher(Option<Arc<crate::api_dispatcher::ApiDispatcher>>);
+        impl Drop for CloseDispatcher {
+            fn drop(&mut self) {
+                if let Some(d) = &self.0 {
+                    d.close();
+                }
+            }
+        }
+        if let Some(d) = &self.api_dispatcher {
+            d.run();
+        }
+        let _close_dispatcher = CloseDispatcher(self.api_dispatcher.clone());
 
         let worker_queue = Arc::clone(&queue);
         let worker_self = Arc::clone(&self);
@@ -1000,7 +1035,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 tokio::select! {
                     ev = pod_sub.recv() => {
                         match ev {
-                            Ok(StoreEvent::Added(p) | StoreEvent::Modified(p)) => {
+                            Ok(StoreEvent::Added(p) | StoreEvent::Modified { new: p, .. }) => {
                                 self.on_pod_event(&queue, &mut seen, p);
                             }
                             Ok(StoreEvent::Deleted(p) | StoreEvent::DeletedFinalStateUnknown { obj: Some(p), .. }) => {
@@ -1013,7 +1048,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     }
                     ev = node_sub.recv() => {
                         match ev {
-                            Ok(StoreEvent::Added(n) | StoreEvent::Modified(n)) => {
+                            Ok(StoreEvent::Added(n) | StoreEvent::Modified { new: n, .. }) => {
                                 self.on_node_event(&queue, &mut seen, n);
                             }
                             Ok(StoreEvent::Deleted(n) | StoreEvent::DeletedFinalStateUnknown { obj: Some(n), .. }) => {
@@ -2178,10 +2213,12 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let handle = CycleHandle {
             data: &self.data,
             binder: &self.volume_binder,
+            claims: &self.claim_tracker,
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
+            recorder: self.recorder.as_ref(),
         };
 
         // `assume` (schedule_one.go:955-975): record the pod on the node
@@ -2280,10 +2317,12 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let handle = CycleHandle {
             data: &self.data,
             binder: &self.volume_binder,
+            claims: &self.claim_tracker,
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
+            recorder: self.recorder.as_ref(),
         };
 
         // PreBindPreFlights (:282) and PreBind (:327).
@@ -2384,10 +2423,12 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             let handle = CycleHandle {
                 data: &self.data,
                 binder: &self.volume_binder,
+                claims: &self.claim_tracker,
                 bind_timeout: profile.volume_bind_timeout,
                 bind_poll: self.volume_bind_poll,
                 volumes: self.storage_volumes.get().map(|v| v.as_ref()),
                 listers: self.storage_listers(),
+                recorder: self.recorder.as_ref(),
             };
             profile
                 .framework
@@ -2595,10 +2636,12 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let handle = CycleHandle {
             data: &self.data,
             binder: &self.volume_binder,
+            claims: &self.claim_tracker,
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
+            recorder: self.recorder.as_ref(),
         };
         let (pre_filter_result, pre_filter_status, plugins_with_nodes) = fw
             .run_pre_filter_plugins(cycle_state, pod, nodes, all_pods, &handle)
@@ -2750,7 +2793,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 // checkNode, metrics.Filter)`, :694); the nominated/hinted
                 // node is a search over one node.
                 if full_search {
-                    crate::parallelize::Parallelizer::default()
+                    fw.parallelizer()
                 } else {
                     crate::parallelize::Parallelizer::new(1)
                 },
@@ -2891,7 +2934,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         return None;
                     }
                 };
-                match crate::score::total_scores(&ran, n) {
+                match crate::score::total_scores(&ran, n, fw.parallelizer()) {
                     Ok(t) => t,
                     Err(e) => {
                         warn!("applying score defaultWeights on Score plugins: {}", e);
@@ -3254,10 +3297,12 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let handle = CycleHandle {
             data: &self.data,
             binder: &self.volume_binder,
+            claims: &self.claim_tracker,
             bind_timeout: profile_ref.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
+            recorder: self.recorder.as_ref(),
         };
         let mut non_violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
         let mut violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
@@ -4148,6 +4193,7 @@ pub(crate) async fn bind_pod<S: Storage + Send + Sync + 'static>(
 struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     data: &'a DataPlane<S>,
     binder: &'a std::sync::Mutex<crate::volume_assume::VolumeBinder>,
+    claims: &'a crate::dra_allocated::ClaimTracker,
     /// `VolumeBindingArgs.BindTimeoutSeconds` and the poll interval of
     /// `BindPodVolumes`.
     bind_timeout: Duration,
@@ -4156,6 +4202,8 @@ struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     volumes: Option<&'a crate::data_plane::VolumeReflectors>,
     /// Storage mode's pod/node informers (`nodeLister`), once running.
     listers: Option<&'a crate::data_plane::StorageListers>,
+    /// The scheduler's event recorder (`None` in API mode).
+    recorder: Option<&'a EventRecorder<S>>,
 }
 
 impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
@@ -4177,6 +4225,63 @@ impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
 
 #[async_trait::async_trait]
 impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, S> {
+    async fn record_normal_event(&self, pod: &Pod, reason: &str, message: &str) {
+        let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
+        let component = crate::profile::pod_scheduler_name(pod);
+        if let Some(recorder) = self.recorder {
+            let involved = ObjectReference {
+                kind: Some("Pod".to_string()),
+                namespace: Some(ns.to_string()),
+                name: Some(pod.metadata.name.clone()),
+                uid: Some(pod.metadata.uid.clone()),
+                api_version: Some("v1".to_string()),
+                resource_version: pod.metadata.resource_version.clone(),
+                field_path: None,
+            };
+            let source = EventSource {
+                component: component.to_string(),
+                host: None,
+            };
+            if let Err(e) = recorder
+                .event(&involved, &source, EventType::Normal, reason, message)
+                .await
+            {
+                warn!(
+                    "Failed to record {reason} event for pod {ns}/{}: {e}",
+                    pod.metadata.name
+                );
+            }
+        } else {
+            self.data
+                .emit_event_api(
+                    component,
+                    ns,
+                    reason,
+                    message,
+                    EventType::Normal,
+                    ("Pod", ns, &pod.metadata.name, &pod.metadata.uid),
+                    event_action(reason),
+                    &reporting_instance(component),
+                )
+                .await;
+        }
+    }
+
+    async fn update_resource_claim(
+        &self,
+        claim: &kubernetes_rs_common::resources::ResourceClaim,
+    ) -> Result<kubernetes_rs_common::resources::ResourceClaim, crate::fwk::ClaimWriteError> {
+        use crate::fwk::ClaimWriteError;
+        let ns = claim.metadata.namespace.as_deref().unwrap_or("default");
+        self.data
+            .update_resource_claim(ns, &claim.metadata.name, claim)
+            .await
+            .map_err(|e| match e {
+                kubernetes_rs_common::Error::Conflict(m) => ClaimWriteError::Conflict(m),
+                e => ClaimWriteError::Other(e.to_string()),
+            })
+    }
+
     async fn update_resource_claim_status(
         &self,
         claim: &kubernetes_rs_common::resources::ResourceClaim,
@@ -4273,6 +4378,47 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
         &self,
     ) -> Result<Vec<kubernetes_rs_common::resources::Namespace>, String> {
         self.data.list_namespaces().await.map_err(|e| e.to_string())
+    }
+
+    fn claim_has_pending_allocation(&self, claim_uid: &str) -> bool {
+        self.claims.claim_has_pending_allocation(claim_uid)
+    }
+
+    fn signal_claim_pending_allocation(
+        &self,
+        claim_uid: &str,
+        claim: &kubernetes_rs_common::resources::ResourceClaim,
+    ) {
+        self.claims
+            .signal_claim_pending_allocation(claim_uid, claim.clone());
+    }
+
+    fn remove_claim_pending_allocation(&self, claim_uid: &str) -> bool {
+        self.claims.remove_claim_pending_allocation(claim_uid)
+    }
+
+    fn claims_pending_allocation(&self) -> Vec<kubernetes_rs_common::resources::ResourceClaim> {
+        self.claims.pending_claims()
+    }
+
+    async fn device_class(
+        &self,
+        name: &str,
+    ) -> Result<Option<kubernetes_rs_common::resources::dra::DeviceClass>, String> {
+        match self.data.get_device_class(name).await {
+            Ok(c) => Ok(Some(c)),
+            Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    async fn resource_claims(
+        &self,
+    ) -> Result<Vec<kubernetes_rs_common::resources::ResourceClaim>, String> {
+        self.data
+            .list_resource_claims()
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn resource_slices(

@@ -2,12 +2,11 @@
 
 A ground-up reimplementation of Kubernetes in Rust. This is the index of the
 current documentation set. The [HTML documentation site](guide/index.html) has
-themed pages with search, navigation, and console screenshots.
+themed pages with search and navigation.
 
 ## Getting Started
 
 - [Quick Start](QUICKSTART.md) — get a cluster running in a few minutes
-- [Console User Guide](CONSOLE_USER_GUIDE.md) — the built-in web console
 
 ## Architecture & Development
 

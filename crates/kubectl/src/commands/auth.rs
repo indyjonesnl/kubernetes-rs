@@ -331,11 +331,25 @@ pub async fn execute(
                 ..Default::default()
             };
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let mapper = if list {
+            let mut mapper = if list {
                 None
             } else {
                 RestMapper::from_server(client).await.ok()
             };
+            // The factory's deferred mapper (cani.go `ResourceFor`): a miss on a
+            // stale cache-backed mapper resets it and retries.
+            if let (Some(m), false, 2, Some(arg)) = (mapper.as_mut(), list, args.len(), args.get(1))
+            {
+                if !arg.starts_with('/') {
+                    let resource = arg.split('/').next().unwrap_or_default();
+                    m.retry_on_miss(client, |mm| {
+                        let mut w = Vec::new();
+                        resource_for(mm, resource, &mut w);
+                        w.is_empty().then_some(())
+                    })
+                    .await;
+                }
+            }
             o.complete(&args, ns, mapper.as_ref())?;
             o.validate(mapper.as_ref())?;
             for w in &o.warnings {

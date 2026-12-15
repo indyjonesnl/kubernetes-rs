@@ -2697,7 +2697,6 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-controller-core",
  "kubernetes-rs-controller-manager",
- "kubernetes-rs-cri",
  "kubernetes-rs-discovery",
  "kubernetes-rs-middleware",
  "kubernetes-rs-protobuf",

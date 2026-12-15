@@ -46,7 +46,6 @@ kubernetes-rs-discovery = { path = "../discovery" }
 kubernetes-rs-protobuf = { path = "../protobuf" }
 kubernetes-rs-admission-webhook = { path = "../admission-webhook" }
 kubernetes-rs-storage = { path = "../storage" }
-kubernetes-rs-cri = { path = "../cri" }
 kubernetes-rs-streamproxy = { path = "../streamproxy" }
 tokio.workspace = true
 prometheus.workspace = true

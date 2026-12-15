@@ -382,6 +382,33 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
     }
     let only_cpu_and_memory = only_cpu_and_memory(&form);
 
+    // `criStatsProvider.listPodStats` with `PodAndContainerStatsFromCRI`
+    // (`cri_stats_provider.go:163-190`): pod stats strictly from
+    // `ListPodSandboxStats`, with the volume stats attached as
+    // `makePodStorageStats` does (not for `only_cpu_and_memory`). `None`
+    // (gate off, or `Unimplemented`) keeps the storage-derived zero counters below.
+    // A legitimate CRI failure (anything but `Unimplemented`) fails the request
+    // (`summary.go:106-108`: "failed to list pod stats").
+    let node = json!({
+        "nodeName": state.node_name,
+        "cpu": { "usageNanoCores": 0u64 },
+        "memory": { "workingSetBytes": 0u64 },
+    });
+    match cri_pod_summaries(&state, only_cpu_and_memory).await {
+        Ok(Some(summary)) => {
+            return Json(json!({ "node": node, "pods": summary })).into_response();
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tracing::error!(error = %e, "HTTP InternalServerError serving /stats/summary");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Internal Error: failed to list pod stats: {e}"),
+            )
+                .into_response();
+        }
+    }
+
     let pods = match pods_for_node(&state.storage, &state.node_name).await {
         Ok(list) => list.items,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -419,15 +446,50 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
         })
         .collect();
 
-    Json(json!({
-        "node": {
-            "nodeName": state.node_name,
-            "cpu": { "usageNanoCores": 0u64 },
-            "memory": { "workingSetBytes": 0u64 },
-        },
-        "pods": pod_summaries,
-    }))
-    .into_response()
+    Json(json!({ "node": node, "pods": pod_summaries })).into_response()
+}
+
+/// Pod summaries from CRI sandbox stats, or `None` when they are not
+/// available strictly from CRI (see [`crate::cri_stats_provider::list_pod_stats`]).
+/// Any CRI error other than `Unimplemented` is returned (`listPodStats`,
+/// `cri_stats_provider.go:175-181`); `Unimplemented` yields `None` because
+/// the cAdvisor-merging partial path is not ported (#5539).
+async fn cri_pod_summaries(
+    state: &ServerState,
+    only_cpu_and_memory: bool,
+) -> std::result::Result<Option<Vec<serde_json::Value>>, kubernetes_rs_cri::CriError> {
+    let Some(kubelet) = state.kubelet.as_ref() else {
+        return Ok(None);
+    };
+    let from_cri = kubernetes_rs_common::feature_gates::gate_enabled("PodAndContainerStatsFromCRI")
+        .unwrap_or(false);
+    let mut cri = kubelet.runtime.cri_client();
+    // `GetCPUAndMemoryStats` -> `ListPodCPUAndMemoryStats` (`summary.go:129-159`):
+    // pod CPU and memory only, no volume stats.
+    let pods = if only_cpu_and_memory {
+        crate::cri_stats_provider::list_pod_cpu_and_memory_stats(&mut cri, from_cri).await?
+    } else {
+        crate::cri_stats_provider::list_pod_stats(&mut cri, from_cri).await?
+    };
+    let Some(pods) = pods else {
+        return Ok(None);
+    };
+    let analyzer = kubelet.resource_analyzer.get();
+    Ok(Some(
+        pods.into_iter()
+            .map(|p| {
+                let volume = analyzer
+                    .filter(|_| !only_cpu_and_memory)
+                    .and_then(|a| a.get_pod_volume_stats(&p.pod_ref.uid))
+                    .map(|v| v.all());
+                let mut summary = json!(p);
+                if let Some(volume) = volume {
+                    summary["volume"] = json!(volume);
+                }
+                summary
+            })
+            .collect(),
+    ))
 }
 
 /// Build the router fragment containing the read-only kubelet routes.

@@ -33,6 +33,7 @@ kubernetes-rs-apiserver-admission = { path = "../apiserver-admission" }
 kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
 kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }
 kubernetes-rs-apiserver-handlers-admissionregistration = { path = "../apiserver-handlers-admissionregistration" }
+kubernetes-rs-apiserver-handlers-workloads = { path = "../apiserver-handlers-workloads" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
 x509-parser.workspace = true
 rustls.workspace = true # client-cert verification for front-proxy authn (#3414)

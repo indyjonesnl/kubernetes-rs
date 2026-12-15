@@ -1,18 +1,14 @@
 //! Pod endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the Pod strategies
-//! ([`crate::registry::core::pod`]) — upstream's
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the Pod strategies
+//! ([`kubernetes_rs_apiserver_registry::core::pod`]) — upstream's
 //! `pkg/registry/core/pod/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. The admission the
 //! pod handlers used to run inline is the in-tree chain of
-//! [`crate::endpoints::handlers::Admission`]. Lists and watches are still
+//! [`kubernetes_rs_apiserver_endpoints::endpoints::handlers::Admission`]. Lists and watches are still
 //! served here directly; `/eviction` keeps its own handler.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::core::pod;
-use crate::registry::rest::{RequestContext, RestStorage};
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -20,6 +16,10 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::core::pod;
+use kubernetes_rs_apiserver_registry::rest::{RequestContext, RestStorage};
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
@@ -27,6 +27,7 @@ use kubernetes_rs_common::{
     resources::{Binding, Pod},
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -58,7 +59,7 @@ fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestSc
         },
         subresource,
         store,
-        apply: Some(crate::ssa::apply_legacy::<Pod>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Pod>),
         convert_to_internal: Some(pod::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -77,12 +78,12 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
 
 /// Attach the opt-in so the response middleware emits a native protobuf
 /// envelope when the client negotiates `application/vnd.kubernetes.protobuf`.
-/// The native encoder (`crate::response::NativePodProtoEncoder`) writes real
+/// The native encoder (`kubernetes_rs_apiserver_core::response::NativePodProtoEncoder`) writes real
 /// protobuf derived from `crate::protobuf::PROTO_REGISTRY`, which is what
 /// client-go's typed decoder needs (it never consults `Unknown.contentType`).
 fn with_proto_opt_in(mut resp: Response) -> Response {
     resp.extensions_mut()
-        .insert(crate::response::NativeProtoOptIn::pod());
+        .insert(kubernetes_rs_apiserver_core::response::NativeProtoOptIn::pod());
     resp
 }
 
@@ -391,7 +392,9 @@ pub async fn create_binding(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    use crate::endpoints::handlers::admission::{Admission, CreateValidation, OperationOptions};
+    use kubernetes_rs_apiserver_endpoints::endpoints::handlers::admission::{
+        Admission, CreateValidation, OperationOptions,
+    };
     use kubernetes_rs_common::admission::Operation;
 
     info!("Creating binding for pod {}/{}", namespace, name);
@@ -407,12 +410,15 @@ pub async fn create_binding(
     )
     .await?;
 
-    let options = crate::endpoints::handlers::create::checked_create_options(&params)?;
+    let options =
+        kubernetes_rs_apiserver_endpoints::endpoints::handlers::create::checked_create_options(
+            &params,
+        )?;
     let dry_run = endpoints::is_dry_run(options.dry_run.as_deref());
 
     let mut binding: Binding = decode_request_body(&body)?;
     // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    crate::audit::log_request_object(
+    kubernetes_rs_apiserver_core::audit::log_request_object(
         &binding,
         (
             &scope.resource.group,
@@ -424,8 +430,9 @@ pub async fn create_binding(
     // `CreateNamedResource` (create.go:119-140): the strict serializer is used
     // for Warn (the default, `fieldValidation("")`) and Strict; Warn turns the
     // strict decoding errors into warnings, Strict rejects them.
-    let decode_warnings =
-        crate::handlers::validation::validate_strict_fields(&params, &body, &binding)?;
+    let decode_warnings = kubernetes_rs_apiserver_defaults::validation::validate_strict_fields(
+        &params, &body, &binding,
+    )?;
     let ctx = RequestContext::new(Some(&namespace))
         .with_user(&auth_ctx.user)
         .with_name(&name);
@@ -481,7 +488,9 @@ pub async fn create_eviction(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    use crate::endpoints::handlers::admission::{Admission, CreateValidation, OperationOptions};
+    use kubernetes_rs_apiserver_endpoints::endpoints::handlers::admission::{
+        Admission, CreateValidation, OperationOptions,
+    };
     use kubernetes_rs_common::admission::Operation;
     use kubernetes_rs_common::resources::Eviction;
     use kubernetes_rs_common::Error;
@@ -499,7 +508,10 @@ pub async fn create_eviction(
     )
     .await?;
 
-    let options = crate::endpoints::handlers::create::checked_create_options(&params)?;
+    let options =
+        kubernetes_rs_apiserver_endpoints::endpoints::handlers::create::checked_create_options(
+            &params,
+        )?;
     let dry_run = endpoints::is_dry_run(options.dry_run.as_deref());
 
     // `EvictionREST.AcceptsGroupVersion` (eviction.go:87-95): both policy/v1
@@ -528,7 +540,7 @@ pub async fn create_eviction(
         eviction.type_meta.api_version = "policy/v1".to_string();
     }
     // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    crate::audit::log_request_object(
+    kubernetes_rs_apiserver_core::audit::log_request_object(
         &eviction,
         (
             &scope.resource.group,
@@ -542,7 +554,7 @@ pub async fn create_eviction(
         .with_user(&auth_ctx.user)
         .with_name(&name)
         .with_group_version("policy", "v1");
-    crate::registry::rest::ensure_object_namespace_matches_request_namespace(
+    kubernetes_rs_apiserver_registry::rest::ensure_object_namespace_matches_request_namespace(
         Some(&namespace),
         &mut eviction.metadata,
     )?;
@@ -601,7 +613,7 @@ async fn admit_binding_topology_labels(
     binding: &mut Binding,
 ) -> Result<()> {
     use kubernetes_rs_common::feature_gates::{enabled, Feature};
-    if !crate::admission::plugins::enabled("PodTopologyLabels")
+    if !kubernetes_rs_apiserver_admission::plugins::enabled("PodTopologyLabels")
         || !enabled(Feature::PodTopologyLabelsAdmission)
     {
         return Ok(());
@@ -611,7 +623,7 @@ async fn admit_binding_topology_labels(
     if binding.target.kind.as_deref() != Some("Node") {
         return Ok(());
     }
-    let labels = crate::endpoints::handlers::admission::topology_labels_for_node_name(
+    let labels = kubernetes_rs_apiserver_endpoints::endpoints::handlers::admission::topology_labels_for_node_name(
         &*state.storage,
         &binding.target.name,
     )
@@ -636,15 +648,16 @@ pub async fn list(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
         info!("Starting watch for pods in namespace: {}", namespace);
         // Parse WatchParams from the query parameters
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -659,7 +672,7 @@ pub async fn list(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_namespaced::<Pod>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Pod>(
             state,
             auth_ctx,
             namespace,
@@ -685,14 +698,15 @@ pub async fn list(
     }
 
     // ValidateListOptions + the resourceVersion floor (#2224).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let prefix = build_prefix("pods", Some(&namespace));
     let mut pods: Vec<Pod> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut pods,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
@@ -723,8 +737,12 @@ pub async fn list(
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
     // revision and the items are read separately, so take the max (#1825).
-    let resource_version =
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &pods).await;
+    let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
+        &state.storage,
+        &params,
+        &pods,
+    )
+    .await;
 
     // Apply pagination
     let paginated = match kubernetes_rs_common::paginate(pods, pagination_params, &resource_version)
@@ -742,7 +760,7 @@ pub async fn list(
                 }
                 return Ok((
                     axum::http::StatusCode::GONE,
-                    crate::audit::json_response(status),
+                    kubernetes_rs_apiserver_core::audit::json_response(status),
                 )
                     .into_response());
             }
@@ -752,10 +770,12 @@ pub async fn list(
 
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
-    if crate::handlers::table::wants_table(accept) {
-        let table =
-            crate::handlers::table::pods_table(paginated.items, Some(resource_version.clone()));
-        return Ok(crate::audit::json_response(table).into_response());
+    if kubernetes_rs_middleware::table::wants_table(accept) {
+        let table = kubernetes_rs_middleware::table::pods_table(
+            paginated.items,
+            Some(resource_version.clone()),
+        );
+        return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     // Wrap in proper List object with pagination metadata
@@ -768,9 +788,9 @@ pub async fn list(
     // protobuf envelope when the client negotiates
     // `application/vnd.kubernetes.protobuf`. See `build_pod_response` for
     // the encoder rationale.
-    let mut resp = crate::audit::json_response(list).into_response();
+    let mut resp = kubernetes_rs_apiserver_core::audit::json_response(list).into_response();
     resp.extensions_mut()
-        .insert(crate::response::NativeProtoOptIn::pod_list());
+        .insert(kubernetes_rs_apiserver_core::response::NativeProtoOptIn::pod_list());
     Ok(resp)
 }
 
@@ -784,15 +804,16 @@ pub async fn list_all_pods(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
         info!("Watch request for all pods");
         // Parse WatchParams from the query parameters
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -807,7 +828,7 @@ pub async fn list_all_pods(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped::<Pod>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Pod>(
             state,
             auth_ctx,
             "pods",
@@ -830,15 +851,18 @@ pub async fn list_all_pods(
     }
 
     // ValidateListOptions + the resourceVersion floor (#2224).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let prefix = build_prefix("pods", None);
-    let mut pods =
-        crate::handlers::list_options::list_items::<Pod, _>(&*state.storage, &prefix, &params)
-            .await?;
+    let mut pods = kubernetes_rs_apiserver_core::list_options::list_items::<Pod, _>(
+        &*state.storage,
+        &prefix,
+        &params,
+    )
+    .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut pods,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
@@ -866,8 +890,12 @@ pub async fn list_all_pods(
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
     // revision and the items are read separately, so take the max (#1825).
-    let resource_version =
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &pods).await;
+    let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
+        &state.storage,
+        &params,
+        &pods,
+    )
+    .await;
 
     // Apply pagination
     let paginated = match kubernetes_rs_common::paginate(pods, pagination_params, &resource_version)
@@ -885,7 +913,7 @@ pub async fn list_all_pods(
                 }
                 return Ok((
                     axum::http::StatusCode::GONE,
-                    crate::audit::json_response(status),
+                    kubernetes_rs_apiserver_core::audit::json_response(status),
                 )
                     .into_response());
             }
@@ -895,10 +923,12 @@ pub async fn list_all_pods(
 
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
-    if crate::handlers::table::wants_table(accept) {
-        let table =
-            crate::handlers::table::pods_table(paginated.items, Some(resource_version.clone()));
-        return Ok(crate::audit::json_response(table).into_response());
+    if kubernetes_rs_middleware::table::wants_table(accept) {
+        let table = kubernetes_rs_middleware::table::pods_table(
+            paginated.items,
+            Some(resource_version.clone()),
+        );
+        return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     // Wrap in proper List object with pagination metadata
@@ -907,5 +937,5 @@ pub async fn list_all_pods(
     list.metadata.remaining_item_count = paginated.remaining_item_count;
     list.metadata.resource_version = Some(paginated.resource_version);
 
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

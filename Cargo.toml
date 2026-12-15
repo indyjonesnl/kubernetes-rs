@@ -9,6 +9,7 @@ members = [
     "crates/apiserver-endpoints",
     "crates/apiserver-handlers-core",
     "crates/apiserver-handlers-admissionregistration",
+    "crates/apiserver-handlers-core-pod",
     "crates/apiserver-handlers-workloads",
     "crates/apiserver-registry",
     "crates/middleware",

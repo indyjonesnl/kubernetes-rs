@@ -1,0 +1,38 @@
+[package]
+name = "kubernetes-rs-apiserver-handlers-core-pod"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Pod and node resource handlers of the kubernetes-rs api-server: Pod (with its subresources and the kubelet/nod"
+
+[lib]
+name = "kubernetes_rs_apiserver_handlers_core_pod"
+path = "src/lib.rs"
+test = false
+
+[dependencies]
+kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
+kubernetes-rs-apiserver-plumbing = { path = "../apiserver-plumbing" }
+kubernetes-rs-admission-webhook = { path = "../admission-webhook" }
+kubernetes-rs-streamproxy = { path = "../streamproxy" }
+kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
+kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-middleware = { path = "../middleware" }
+kubernetes-rs-storage = { path = "../storage" }
+serde_json.workspace = true
+serde.workspace = true
+futures.workspace = true
+anyhow.workspace = true
+http-body-util = "0.1"
+tracing.workspace = true
+axum = { workspace = true, features = ["ws"] }
+hyper.workspace = true
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
+kubernetes-rs-apiserver-admission = { path = "../apiserver-admission" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+tokio.workspace = true
+url = "2.5.8"

@@ -8029,27 +8029,6 @@
    "status": "Failure"
   }
  },
- "Pod/create/combo-16:overhead-neg+mount-subpath-abs#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].volumeMounts.subPath",
-      "message": "Invalid value: \"/abs\": must be a relative path",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.containers[0].volumeMounts.subPath: Invalid value: \"/abs\": must be a relative path",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Pod/create/combo-18:tgps-neg+probe-grpc-port#status": {
   "rust": {
    "apiVersion": "v1",
@@ -8190,27 +8169,6 @@
    },
    "kind": "Status",
    "message": "Pod \"x\" is invalid: spec.volumes[0].name: Invalid value: \"Bad_V\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/create/combo-34:toleration-exists-value+overhead-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.tolerations[0].operator",
-      "message": "Invalid value: \"v\": value must be empty when `operator` is 'Exists'",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.tolerations[0].operator: Invalid value: \"v\": value must be empty when `operator` is 'Exists'",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8441,9 +8399,6 @@
    "reason": "Invalid",
    "status": "Failure"
   }
- },
- "Pod/create/overhead-neg#outcome": {
-  "rust": "ok"
  },
  "Pod/create/ownerref-two-controllers#status": {
   "rust": {

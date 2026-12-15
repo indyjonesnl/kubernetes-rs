@@ -24,10 +24,10 @@ use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     dump::decode_request_body,
-    resources::{Binding, Node, Pod},
+    resources::{Binding, Pod},
     List, Result,
 };
-use kubernetes_rs_storage::{build_key, build_prefix, Storage};
+use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info};
@@ -611,7 +611,11 @@ async fn admit_binding_topology_labels(
     if binding.target.kind.as_deref() != Some("Node") {
         return Ok(());
     }
-    let labels = topology_labels_for_node_name(&*state.storage, &binding.target.name).await?;
+    let labels = crate::endpoints::handlers::admission::topology_labels_for_node_name(
+        &*state.storage,
+        &binding.target.name,
+    )
+    .await?;
     if !labels.is_empty() {
         binding
             .metadata
@@ -620,32 +624,6 @@ async fn admit_binding_topology_labels(
             .extend(labels);
     }
     Ok(())
-}
-
-/// `Plugin.topologyLabelsForNodeName`
-/// (plugin/pkg/admission/podtopologylabels/admission.go:150-169): the node's
-/// labels the plugin is configured to copy. A node that is not there is
-/// ignored, "to avoid risking breaking compatibility/behaviour".
-pub(crate) async fn topology_labels_for_node_name<S: Storage + ?Sized>(
-    storage: &S,
-    node_name: &str,
-) -> Result<HashMap<String, String>> {
-    // The plugin's default `Config.Labels` (admission.go:41-43).
-    const TOPOLOGY_LABELS: [&str; 2] = [
-        "topology.kubernetes.io/zone",
-        "topology.kubernetes.io/region",
-    ];
-    let node_key = build_key("nodes", None::<&str>, node_name);
-    let node: Node = match storage.get(&node_key).await {
-        Ok(node) => node,
-        Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(HashMap::new()),
-        Err(e) => return Err(e),
-    };
-    let node_labels = node.metadata.labels.unwrap_or_default();
-    Ok(TOPOLOGY_LABELS
-        .into_iter()
-        .filter_map(|k| node_labels.get(k).map(|v| (k.to_string(), v.clone())))
-        .collect())
 }
 
 pub async fn list(

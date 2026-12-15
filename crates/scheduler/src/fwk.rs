@@ -18,6 +18,7 @@
 use crate::node_volume_limits::NodeVolumeLimitsSnapshot;
 use crate::volume_binding::VolumeSnapshot;
 use async_trait::async_trait;
+use kubernetes_rs_common::resources::dra::DeviceClass;
 use kubernetes_rs_common::resources::{Namespace, Node, Pod, ResourceClaim, ResourceSlice};
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -183,6 +184,10 @@ pub struct CycleState {
     skip_filter_plugins: HashSet<String>,
     skip_score_plugins: HashSet<String>,
     skip_pre_bind_plugins: HashSet<String>,
+    /// The framework's `Parallelizer()` (`handle.Parallelizer()` upstream,
+    /// which plugins capture at construction); PreScore plugins that fan out
+    /// over the nodes read it here because ours are built without a handle.
+    parallelizer: crate::parallelize::Parallelizer,
 }
 
 impl Clone for CycleState {
@@ -201,11 +206,21 @@ impl Clone for CycleState {
             skip_filter_plugins: self.skip_filter_plugins.clone(),
             skip_score_plugins: self.skip_score_plugins.clone(),
             skip_pre_bind_plugins: self.skip_pre_bind_plugins.clone(),
+            parallelizer: self.parallelizer,
         }
     }
 }
 
 impl CycleState {
+    /// The workers PreScore plugins fan out over.
+    pub fn parallelizer(&self) -> crate::parallelize::Parallelizer {
+        self.parallelizer
+    }
+
+    pub fn set_parallelizer(&mut self, parallelizer: crate::parallelize::Parallelizer) {
+        self.parallelizer = parallelizer;
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -529,6 +544,38 @@ pub trait Handle: Send + Sync {
         Err("no cluster access".to_string())
     }
 
+    /// `draManager.DeviceClasses().Get(name)`. `Ok(None)` is a NotFound, which
+    /// PreFilter turns into "device class ... does not exist"
+    /// (dynamicresources.go `validateDeviceClass`).
+    async fn device_class(&self, _name: &str) -> Result<Option<DeviceClass>, String> {
+        Err("no cluster access".to_string())
+    }
+
+    /// `draManager.ResourceClaims().List()`: every claim, for
+    /// `ListAllAllocatedDevices`.
+    async fn resource_claims(&self) -> Result<Vec<ResourceClaim>, String> {
+        Err("no cluster access".to_string())
+    }
+
+    /// `ClaimHasPendingAllocation(uid)`: the scheduler picked an allocation
+    /// for the claim in Reserve and has not written it yet.
+    fn claim_has_pending_allocation(&self, _claim_uid: &str) -> bool {
+        false
+    }
+
+    /// `SignalClaimPendingAllocation(uid, claim)`.
+    fn signal_claim_pending_allocation(&self, _claim_uid: &str, _claim: &ResourceClaim) {}
+
+    /// `RemoveClaimPendingAllocation(uid)`: whether it was pending.
+    fn remove_claim_pending_allocation(&self, _claim_uid: &str) -> bool {
+        false
+    }
+
+    /// The claims with a pending allocation (`inFlightAllocations`).
+    fn claims_pending_allocation(&self) -> Vec<ResourceClaim> {
+        Vec::new()
+    }
+
     /// `draManager.ResourceSlices().List()`.
     async fn resource_slices(&self) -> Result<Vec<ResourceSlice>, String> {
         Err("no cluster access".to_string())
@@ -544,6 +591,15 @@ pub trait Handle: Send + Sync {
         Err("no cluster access".to_string())
     }
 
+    /// `ClientSet().ResourceV1().ResourceClaims(ns).Update(claim)` (adds the
+    /// finalizer in `bindClaim`): the updated claim.
+    async fn update_resource_claim(
+        &self,
+        _claim: &ResourceClaim,
+    ) -> Result<ResourceClaim, ClaimWriteError> {
+        Err(ClaimWriteError::Other("no cluster access".to_string()))
+    }
+
     /// `ClientSet().ResourceV1().ResourceClaims(ns).UpdateStatus(claim)`
     /// (dynamicresources.go `bindClaim`, `Unreserve`): the updated claim.
     async fn update_resource_claim_status(
@@ -557,6 +613,11 @@ pub trait Handle: Send + Sync {
     async fn bind_pod(&self, _pod: &Pod, _node_name: &str) -> Result<(), String> {
         Err("no cluster access".to_string())
     }
+
+    /// `EventRecorder().Eventf(pod, nil, type, reason, "Scheduling", msg)`
+    /// (the framework `Handle`'s recorder): a Normal event about `pod`.
+    /// Failures are logged, never propagated.
+    async fn record_normal_event(&self, _pod: &Pod, _reason: &str, _message: &str) {}
 }
 
 /// Why a ResourceClaim write failed: a conflict is retried

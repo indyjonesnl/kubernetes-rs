@@ -1,0 +1,20 @@
+[package]
+name = "kubernetes-rs-apiserver-defaults"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Leaf helpers shared by the api-server's registry and handlers: API defaulting, strict-field validation, selector filtering and CRD CEL validation"
+
+[lib]
+name = "kubernetes_rs_apiserver_defaults"
+path = "src/lib.rs"
+
+[dependencies]
+kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-middleware = { path = "../middleware" }
+serde.workspace = true
+serde_json.workspace = true
+serde_ignored = "0.1"
+tracing.workspace = true
+cel.workspace = true

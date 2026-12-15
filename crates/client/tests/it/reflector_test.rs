@@ -185,10 +185,14 @@ async fn watch_events_mutate_store_and_emit() {
     r.sync_once().await.unwrap();
     assert!(r.store().get("b").is_none()); // added, modified, then deleted
     assert!(matches!(events.try_recv().unwrap(), StoreEvent::Added(_)));
-    assert!(matches!(
-        events.try_recv().unwrap(),
-        StoreEvent::Modified(_)
-    ));
+    // `OnUpdate(old, new)`: the Modified event carries the previous object.
+    match events.try_recv().unwrap() {
+        StoreEvent::Modified { old, new } => {
+            assert_eq!(old.map(|o| o.v), Some(1));
+            assert_eq!(new.v, 2);
+        }
+        other => panic!("expected Modified, got {other:?}"),
+    }
     assert!(matches!(events.try_recv().unwrap(), StoreEvent::Deleted(_)));
 }
 
@@ -498,7 +502,7 @@ async fn transform_applies_to_watch_modified() {
     r.sync_once().await.unwrap();
     assert_eq!(r.store().get("a").unwrap().v, 102);
     match rx.recv().await.unwrap() {
-        StoreEvent::Modified(o) => assert_eq!(o.v, 102),
+        StoreEvent::Modified { new: o, .. } => assert_eq!(o.v, 102),
         other => panic!("unexpected {other:?}"),
     }
 }
@@ -653,7 +657,9 @@ async fn list_emits_add_update_and_final_state_unknown_deletes() {
     assert!(ev.try_recv().is_err());
     r.reset_for_relist();
     let _ = r.sync_once().await; // empty watch = VeryShortWatchError
-    assert!(matches!(ev.try_recv().unwrap(), StoreEvent::Modified(o) if o.name == "a" && o.v == 2));
+    assert!(
+        matches!(ev.try_recv().unwrap(), StoreEvent::Modified { new: o, .. } if o.name == "a" && o.v == 2)
+    );
     assert!(matches!(ev.try_recv().unwrap(), StoreEvent::Added(o) if o.name == "c"));
     match ev.try_recv().unwrap() {
         StoreEvent::DeletedFinalStateUnknown { key, obj } => {
@@ -845,14 +851,77 @@ async fn watch_backoff_resets_after_the_reset_duration() {
     let calls = lw.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 5, "calls: {calls:?}");
     let gap = |i: usize| calls[i + 1] - calls[i];
-    assert_eq!(gap(0), Duration::from_millis(800));
-    assert_eq!(gap(1), Duration::from_millis(1600));
-    assert_eq!(gap(2), Duration::from_millis(3200));
+    // `wait.Jitter(d, 1.0)` adds [0, d): each delay is in [base, 2*base).
+    let in_range = |g: Duration, base: Duration| g >= base && g < base * 2;
+    assert!(in_range(gap(0), Duration::from_millis(800)), "{:?}", gap(0));
+    assert!(
+        in_range(gap(1), Duration::from_millis(1600)),
+        "{:?}",
+        gap(1)
+    );
+    assert!(
+        in_range(gap(2), Duration::from_millis(3200)),
+        "{:?}",
+        gap(2)
+    );
     // 130s healthy watch, then the backoff starts over at 800ms (it would be
     // 6.4s without the reset).
-    assert_eq!(
-        gap(3),
-        Duration::from_secs(130) + Duration::from_millis(800)
+    let tail = gap(3) - Duration::from_secs(130);
+    assert!(in_range(tail, Duration::from_millis(800)), "{tail:?}");
+}
+
+/// ONE `r.backoffManager` (reflector.go:282) serves the watch-establish 429
+/// path (:571) and `BackoffUntil` (:368-372): a failure that makes `run`
+/// back off right after a 429 backoff continues the doubling instead of
+/// starting over at 800ms.
+struct SharedBackoffLw {
+    calls: Mutex<Vec<tokio::time::Instant>>,
+}
+
+#[async_trait::async_trait]
+impl ListWatch<Obj> for SharedBackoffLw {
+    async fn list(&self) -> anyhow::Result<(Vec<Obj>, String)> {
+        Ok((vec![ob("a", 1)], "5".into()))
+    }
+    async fn watch<'a>(
+        &'a self,
+        _rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<Obj>>> {
+        let n = {
+            let mut c = self.calls.lock().unwrap();
+            c.push(tokio::time::Instant::now());
+            c.len()
+        };
+        match n {
+            // watch-establish 429: backoff #1 (inside sync_once).
+            1 => Err(status(429, "TooManyRequests")),
+            // non-retriable error: sync_once returns Err, `run` backoff #2.
+            2 => Err(anyhow::anyhow!("boom")),
+            _ => Ok(Box::pin(futures::stream::pending())),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_and_watch_paths_share_one_backoff_manager() {
+    use std::time::Duration;
+    let lw = Arc::new(SharedBackoffLw {
+        calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw.clone(), key));
+    let r2 = r.clone();
+    let h = tokio::spawn(async move { r2.run().await });
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    h.abort();
+    let calls = lw.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3, "calls: {calls:?}");
+    let g0 = calls[1] - calls[0];
+    let g1 = calls[2] - calls[1];
+    assert!(g0 >= Duration::from_millis(800) && g0 < Duration::from_millis(1600));
+    // Shared state: the second backoff is the 1.6s step, not a fresh 800ms.
+    assert!(
+        g1 >= Duration::from_millis(1600) && g1 < Duration::from_millis(3200),
+        "{g1:?}"
     );
 }
 
@@ -986,11 +1055,11 @@ async fn relist_emits_added_modified_and_deleted_for_the_diff() {
 
     assert!(matches!(
         events.try_recv().unwrap(),
-        StoreEvent::Modified(o) if o.name == "a"
+        StoreEvent::Modified { new: o, .. } if o.name == "a"
     ));
     assert!(matches!(
         events.try_recv().unwrap(),
-        StoreEvent::Modified(o) if o.name == "b"
+        StoreEvent::Modified { new: o, .. } if o.name == "b"
     ));
     assert!(matches!(
         events.try_recv().unwrap(),
@@ -1041,7 +1110,7 @@ async fn relist_with_no_changes_emits_only_modified_events() {
     let mut names = vec![];
     while let Ok(ev) = events.try_recv() {
         match ev {
-            StoreEvent::Modified(o) => names.push(o.name.clone()),
+            StoreEvent::Modified { new: o, .. } => names.push(o.name.clone()),
             _ => panic!("unexpected event variant"),
         }
     }
@@ -1157,4 +1226,200 @@ async fn subscribe_with_replay_returns_store_snapshot_then_live_events() {
     );
     // The already-applied watch event is not replayed on the receiver.
     assert!(rx.try_recv().is_err());
+}
+
+// `NewIndexerInformer`: the reflector's store keeps its indexes in step with
+// the list and with watch events.
+#[tokio::test]
+async fn reflector_store_maintains_indexers() {
+    use kubernetes_rs_client::index::IndexFunc;
+    use std::collections::HashMap;
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![
+            (
+                WatchEvent::Modified(Obj {
+                    name: "a".into(),
+                    v: 2,
+                }),
+                Some("3".into()),
+            ),
+            (
+                WatchEvent::Deleted(Obj {
+                    name: "b".into(),
+                    v: 1,
+                }),
+                Some("4".into()),
+            ),
+        ]]),
+        list_result: (
+            vec![
+                Obj {
+                    name: "a".into(),
+                    v: 1,
+                },
+                Obj {
+                    name: "b".into(),
+                    v: 1,
+                },
+            ],
+            "2".into(),
+        ),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let by_v: IndexFunc<Obj> = Arc::new(|o: &Obj| Ok(vec![o.v.to_string()]));
+    let r = Reflector::with_indexers(lw, key, HashMap::from([("v".to_string(), by_v)]));
+    r.sync_once().await.unwrap();
+    let names = |v: &str| {
+        let mut n: Vec<_> = r
+            .store()
+            .by_index("v", v)
+            .unwrap()
+            .into_iter()
+            .map(|o| o.name)
+            .collect();
+        n.sort();
+        n
+    };
+    // a moved from v=1 to v=2; b was deleted.
+    assert_eq!(names("1"), Vec::<String>::new());
+    assert_eq!(names("2"), vec!["a".to_string()]);
+    assert!(r.store().by_index("nope", "1").is_err());
+}
+
+// ResourceEventHandlerRegistration.HasSynced (shared_informer.go:645-724):
+// synced only once the replayed initial items were processed.
+#[tokio::test]
+async fn tracked_subscription_syncs_after_replayed_items_are_processed() {
+    let lw = Arc::new(MockLw {
+        // One event: an empty watch trips the very-short-watch check
+        // (reflector.go watchHandler).
+        batches: Mutex::new(vec![vec![(
+            WatchEvent::Modified(Obj {
+                name: "a".into(),
+                v: 2,
+            }),
+            Some("3".into()),
+        )]]),
+        list_result: (
+            vec![
+                Obj {
+                    name: "a".into(),
+                    v: 1,
+                },
+                Obj {
+                    name: "b".into(),
+                    v: 1,
+                },
+            ],
+            "2".into(),
+        ),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw, key));
+    // Registered before the list: nothing to replay yet, and not synced.
+    let mut early = r.subscribe_tracked();
+    assert!(early.items.is_empty());
+    assert!(!early.has_synced());
+
+    r.sync_once().await.unwrap();
+    // The reflector has listed, but the early registration has not handled the
+    // initial list yet: shared_informer.go processorListener.add Start()s each
+    // isInInitialList add, run() Finished()es it after OnAdd.
+    assert!(!early.has_synced());
+    let mut names = vec![];
+    while let Ok(ev) = early.initial.try_recv() {
+        match ev {
+            StoreEvent::Added(o) => names.push(o.name),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(!early.has_synced());
+        early.processed();
+    }
+    names.sort();
+    assert_eq!(names, ["a", "b"]);
+    assert!(early.has_synced());
+
+    // Registered after: two items to replay; synced only once both processed,
+    // and nothing is delivered on `initial`.
+    let mut late = r.subscribe_tracked();
+    assert_eq!(late.items.len(), 2);
+    assert!(late.initial.try_recv().is_err());
+    assert!(!late.has_synced());
+    late.processed();
+    assert!(!late.has_synced());
+    late.processed();
+    assert!(late.has_synced());
+}
+
+// A registration made before the first list whose list is empty is synced as
+// soon as the reflector is (no notifications to wait for), and an early
+// registration does not make plain subscribers see the initial list.
+#[tokio::test]
+async fn early_tracked_subscription_with_empty_list_syncs_and_plain_subscribers_unaffected() {
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![(
+            WatchEvent::Modified(Obj {
+                name: "n".into(),
+                v: 1,
+            }),
+            Some("2".into()),
+        )]]),
+        list_result: (vec![], "1".into()),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw, key));
+    let mut plain = r.subscribe();
+    let early = r.subscribe_tracked();
+    assert!(!early.has_synced());
+    r.sync_once().await.unwrap();
+    assert!(early.has_synced());
+    // Only the watch event reaches the plain subscriber, as before.
+    assert!(matches!(plain.try_recv(), Ok(StoreEvent::Added(_))));
+    assert!(plain.try_recv().is_err());
+}
+
+// Initial-list adds queued for an early registration are counted at queue
+// time: an unprocessed one keeps it unsynced even after later watch events.
+#[tokio::test]
+async fn early_tracked_subscription_stays_unsynced_until_all_initial_adds_processed() {
+    let lw = Arc::new(MockLw {
+        batches: Mutex::new(vec![vec![(
+            WatchEvent::Modified(Obj {
+                name: "a".into(),
+                v: 2,
+            }),
+            Some("3".into()),
+        )]]),
+        list_result: (
+            vec![
+                Obj {
+                    name: "a".into(),
+                    v: 1,
+                },
+                Obj {
+                    name: "b".into(),
+                    v: 1,
+                },
+            ],
+            "2".into(),
+        ),
+        watch_calls: Mutex::new(vec![]),
+    });
+    let r = Arc::new(Reflector::new(lw, key));
+    let mut early = r.subscribe_tracked();
+    r.sync_once().await.unwrap();
+    assert!(r.has_synced());
+    assert!(!early.has_synced());
+    assert!(early.initial.try_recv().is_ok());
+    early.processed();
+    assert!(!early.has_synced());
+    assert!(early.initial.try_recv().is_ok());
+    early.processed();
+    assert!(early.has_synced());
+    // The watch event arrived on the live receiver, not on `initial`.
+    assert!(early.initial.try_recv().is_err());
+    assert!(matches!(
+        early.rx.try_recv(),
+        Ok(StoreEvent::Modified { .. })
+    ));
 }

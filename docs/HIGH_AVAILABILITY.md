@@ -1,7 +1,6 @@
 # High Availability (HA) in kubernetes-rs
 
 
-> **Tip:** The web console deploys on all API server instances in HA mode. Access it via any API server or the HAProxy load balancer.
 This document describes the High Availability features implemented in kubernetes-rs, providing production-grade reliability and fault tolerance.
 
 ## Overview

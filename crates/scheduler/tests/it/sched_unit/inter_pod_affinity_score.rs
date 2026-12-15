@@ -192,7 +192,7 @@ mod tests {
         args: Args,
     ) -> Result<Option<Vec<i64>>, String> {
         let nss = namespaces();
-        let Some(state) = pre_score(incoming, nodes, pods, &nss, &args)? else {
+        let Some(state) = pre_score(incoming, nodes, pods, &nss, &args, Default::default())? else {
             return Ok(None);
         };
         let mut scores: Vec<i64> = nodes.iter().map(|n| score(&state, n)).collect();

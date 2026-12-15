@@ -239,17 +239,90 @@ fn in_cluster_credentials_from(token_file: &str, root_ca_file: &str) -> Option<C
     })
 }
 
-/// `certutil.ParseCertsPEM` (client-go/util/cert/pem.go:35-62): only PEM
-/// `CERTIFICATE` blocks without headers count; each must parse as X.509, and
-/// at least one is required. Returns the number of certificates.
-fn parse_certs_pem(data: &[u8]) -> Result<usize, String> {
-    let blocks = pem::parse_many(data).map_err(|e| e.to_string())?;
-    let mut n = 0;
-    for b in blocks {
-        if b.tag() != "CERTIFICATE" || !b.headers().iter().next().is_none() {
+/// One block found by [`pem_decode_all`]: type, whether it had headers, DER.
+struct PemBlock {
+    kind: String,
+    has_headers: bool,
+    der: Vec<u8>,
+}
+
+/// Go's `pem.Decode` loop (encoding/pem/pem.go): a block starts at a
+/// `-----BEGIN <type>-----` line (start of data or after a newline), ends at
+/// the matching `-----END <type>-----` line, and its body is base64 after
+/// optional `Key: value` headers. Data between blocks is skipped, and a block
+/// that is unterminated or whose base64 is invalid is skipped by resuming the
+/// search just after its BEGIN marker.
+fn pem_decode_all(data: &[u8]) -> Vec<PemBlock> {
+    use base64::Engine;
+    let text = String::from_utf8_lossy(data);
+    let text: &str = &text;
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = text[pos..].find("-----BEGIN ") {
+        let start = pos + rel;
+        if start != 0 && !text[..start].ends_with('\n') {
+            pos = start + 1;
             continue;
         }
-        x509_parser::parse_x509_certificate(b.contents()).map_err(|e| e.to_string())?;
+        let after = start + "-----BEGIN ".len();
+        let line_end = text[after..].find('\n').map_or(text.len(), |i| after + i);
+        let line = text[after..line_end].trim_end_matches('\r');
+        let Some(kind) = line.strip_suffix("-----") else {
+            pos = after;
+            continue;
+        };
+        let body_start = (line_end + 1).min(text.len());
+        let end_marker = format!("\n-----END {kind}-----");
+        let Some(end_rel) = text[line_end..].find(&end_marker) else {
+            pos = after;
+            continue;
+        };
+        let body = &text[body_start.min(line_end + end_rel + 1)..line_end + end_rel + 1];
+        let mut has_headers = false;
+        let mut b64 = String::new();
+        let mut in_headers = true;
+        for l in body.lines() {
+            let l = l.trim();
+            if in_headers && l.contains(':') {
+                has_headers = true;
+                continue;
+            }
+            if in_headers && l.is_empty() && has_headers {
+                in_headers = false;
+                continue;
+            }
+            in_headers = false;
+            b64.push_str(l);
+        }
+        match base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) {
+            Ok(der) => {
+                out.push(PemBlock {
+                    kind: kind.to_string(),
+                    has_headers,
+                    der,
+                });
+                pos = line_end + end_rel + end_marker.len();
+            }
+            Err(_) => pos = after,
+        }
+    }
+    out
+}
+
+/// `certutil.ParseCertsPEM` (client-go/util/cert/pem.go:35-62): only PEM
+/// `CERTIFICATE` blocks without headers count; each must parse as X.509 with
+/// no trailing data (`x509.ParseCertificate`, "x509: trailing data"), and at
+/// least one is required. Returns the number of certificates.
+fn parse_certs_pem(data: &[u8]) -> Result<usize, String> {
+    let mut n = 0;
+    for b in pem_decode_all(data) {
+        if b.kind != "CERTIFICATE" || b.has_headers {
+            continue;
+        }
+        let (rest, _) = x509_parser::parse_x509_certificate(&b.der).map_err(|e| e.to_string())?;
+        if !rest.is_empty() {
+            return Err("x509: trailing data".into());
+        }
         n += 1;
     }
     if n == 0 {
@@ -758,5 +831,33 @@ mod in_cluster_tests {
         std::env::remove_var("KUBERNETES_SERVICE_PORT");
         assert!(in_cluster_credentials_from(t, c).is_none());
         std::env::remove_var("KUBERNETES_SERVICE_HOST");
+    }
+
+    #[test]
+    fn parse_certs_pem_follows_go_semantics() {
+        use base64::Engine;
+        let c = rcgen::generate_simple_self_signed(vec!["a.test".to_string()]).unwrap();
+        let pem = c.cert.pem();
+        let der = c.cert.der().to_vec();
+        // junk after a valid cert, and junk between two certs, is skipped
+        assert_eq!(parse_certs_pem(format!("{pem}garbage\n").as_bytes()), Ok(1));
+        assert_eq!(
+            parse_certs_pem(format!("junk\n{pem}-----BEGIN X-----\n!!!\njunk\n{pem}").as_bytes()),
+            Ok(2)
+        );
+        // trailing bytes inside the DER: "x509: trailing data"
+        let mut padded = der;
+        padded.extend_from_slice(b"\x00\x01");
+        let b64 = base64::engine::general_purpose::STANDARD.encode(padded);
+        let bad = format!("-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----\n");
+        assert_eq!(
+            parse_certs_pem(bad.as_bytes()),
+            Err("x509: trailing data".into())
+        );
+        // non-certificate blocks are ignored; none left means an error
+        assert!(
+            parse_certs_pem(b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")
+                .is_err()
+        );
     }
 }

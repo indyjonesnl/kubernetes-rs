@@ -202,23 +202,48 @@ fn read_token_file(path: &str) -> Option<String> {
 }
 
 const IN_CLUSTER_TOKEN: &str = "/var/run/secrets/kubernetes.io/serviceaccount/token";
+const IN_CLUSTER_ROOT_CA: &str = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt";
 
-/// `rest.InClusterConfig` (client-go rest/config.go): the service host/port
-/// from the environment and the service account token.
+/// `rest.InClusterConfig` (client-go rest/config.go `InClusterConfig`): the
+/// service host/port from the environment, the service account token, and the
+/// service account CA as `TLSClientConfig.CAFile` when it loads (`certutil.NewPool`).
 fn in_cluster_credentials() -> Option<ClientCredentials> {
-    let host = std::env::var("KUBERNETES_SERVICE_HOST")
-        .ok()
-        .filter(|h| !h.is_empty())?;
-    let port = std::env::var("KUBERNETES_SERVICE_PORT")
-        .ok()
-        .filter(|p| !p.is_empty())?;
-    let _ = (host, port);
-    let token = read_token_file(IN_CLUSTER_TOKEN)?;
+    in_cluster_credentials_from(IN_CLUSTER_TOKEN, IN_CLUSTER_ROOT_CA)
+}
+
+fn in_cluster_credentials_from(token_file: &str, root_ca_file: &str) -> Option<ClientCredentials> {
+    // ErrNotInCluster when either is empty.
+    for v in ["KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT"] {
+        std::env::var(v).ok().filter(|h| !h.is_empty())?;
+    }
+    let token = read_token_file(token_file)?;
+    // `certutil.NewPool(rootCAFile)`: unreadable or certificate-free is only
+    // logged (`klog.Errorf`) and the config continues without a CA.
+    let tls_ca_pem = match std::fs::read(root_ca_file) {
+        Ok(pem) if pem_has_certificate(&pem) => Some(pem),
+        Ok(_) => {
+            tracing::error!(
+                "Expected to load root CA config from {root_ca_file}, but got err: data does not contain any valid RSA or ECDSA certificates"
+            );
+            None
+        }
+        Err(e) => {
+            tracing::error!(
+                "Expected to load root CA config from {root_ca_file}, but got err: {e}"
+            );
+            None
+        }
+    };
     Some(ClientCredentials {
         bearer_token: Some(token),
-        bearer_token_file: Some(IN_CLUSTER_TOKEN.to_string()),
+        bearer_token_file: Some(token_file.to_string()),
+        tls_ca_pem,
         ..Default::default()
     })
+}
+
+fn pem_has_certificate(pem: &[u8]) -> bool {
+    String::from_utf8_lossy(pem).contains("-----BEGIN CERTIFICATE-----")
 }
 
 /// `defaultAuthenticationInfoResolver`.
@@ -667,5 +692,46 @@ mod tests {
         assert_eq!(c.bearer_token.as_deref(), Some("loop"));
         let other = credentials_for(Plugin::Validating, "x.ns.svc:443").unwrap();
         assert_eq!(other.bearer_token, None);
+    }
+}
+
+#[cfg(test)]
+mod in_cluster_tests {
+    use super::*;
+
+    #[test]
+    fn service_account_ca_is_propagated_and_failures_are_tolerated() {
+        let d = std::env::temp_dir().join(format!("incluster-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let tok = d.join("token");
+        std::fs::write(&tok, "sa-token\n").unwrap();
+        let ca = d.join("ca.crt");
+        let (t, c) = (tok.to_str().unwrap(), ca.to_str().unwrap());
+        // Env is process-global: all cases live in one test.
+        std::env::set_var("KUBERNETES_SERVICE_HOST", "10.0.0.1");
+        std::env::set_var("KUBERNETES_SERVICE_PORT", "443");
+
+        let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        std::fs::write(&ca, pem).unwrap();
+        let got = in_cluster_credentials_from(t, c).unwrap();
+        assert_eq!(got.bearer_token.as_deref(), Some("sa-token"));
+        assert_eq!(got.tls_ca_pem.as_deref(), Some(pem.as_bytes()));
+
+        // invalid CA: logged, credentials still returned without a CA
+        std::fs::write(&ca, "not a cert").unwrap();
+        let got = in_cluster_credentials_from(t, c).unwrap();
+        assert_eq!(got.bearer_token.as_deref(), Some("sa-token"));
+        assert!(got.tls_ca_pem.is_none());
+
+        // absent CA
+        std::fs::remove_file(&ca).unwrap();
+        let got = in_cluster_credentials_from(t, c).unwrap();
+        assert_eq!(got.bearer_token.as_deref(), Some("sa-token"));
+        assert!(got.tls_ca_pem.is_none());
+
+        // ErrNotInCluster
+        std::env::remove_var("KUBERNETES_SERVICE_PORT");
+        assert!(in_cluster_credentials_from(t, c).is_none());
+        std::env::remove_var("KUBERNETES_SERVICE_HOST");
     }
 }

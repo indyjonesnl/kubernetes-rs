@@ -514,8 +514,8 @@ impl AggregationController {
 
 /// Serves a request through an APIService's `proxyHandler` the way the
 /// aggregator proxy does: the decision ladder and endpoint resolution of
-/// [`crate::handlers::aggregator::resolve_aggregator_target_for_handler`],
-/// then [`crate::handlers::aggregator::forward_to_aggregator`] (which dials
+/// [`crate::aggregator::resolve_aggregator_target_for_handler`],
+/// then [`crate::aggregator::forward_to_aggregator`] (which dials
 /// through the egress selector's `Cluster` dialer, as `proxyTransportDial`).
 pub struct ProxySpecServer<S: kubernetes_rs_storage::Storage + Send + Sync + 'static> {
     storage: Arc<S>,
@@ -562,7 +562,7 @@ impl<S: kubernetes_rs_storage::Storage + Send + Sync + 'static> SpecServer for P
         version: &str,
         req: HandlerRequest,
     ) -> HandlerResponse {
-        let target = match crate::handlers::aggregator::resolve_aggregator_target_for_handler(
+        let target = match crate::aggregator::resolve_aggregator_target_for_handler(
             self.storage.as_ref(),
             group,
             version,
@@ -585,14 +585,14 @@ impl<S: kubernetes_rs_storage::Storage + Send + Sync + 'static> SpecServer for P
 }
 
 /// Forwards `req` (a `GET` as `req.user`/`req.groups`) to the resolved
-/// aggregated server through [`crate::handlers::aggregator::forward_to_aggregator`]:
+/// aggregated server through [`crate::aggregator::forward_to_aggregator`]:
 /// the egress selector's `Cluster` dialer (`proxyTransportDial`), the
 /// front-proxy client identity and the `X-Remote-*` identity headers, as the
 /// APIService's `proxyHandler` does for any request. `dialer` is the proxy
 /// transport's dial fixed at construction (`None` looks the selector up per
 /// request, `Some(None)` is the default dial).
 pub async fn forward_handler_request(
-    target: &crate::handlers::aggregator::AggregatorTarget,
+    target: &crate::aggregator::AggregatorTarget,
     req: &HandlerRequest,
     dialer: Option<Option<crate::egress_selector::Dialer>>,
 ) -> HandlerResponse {
@@ -617,7 +617,7 @@ pub async fn forward_handler_request(
     }
     let resp = match dialer {
         None => {
-            crate::handlers::aggregator::forward_to_aggregator(
+            crate::aggregator::forward_to_aggregator(
                 target,
                 &auth_ctx,
                 axum::http::Method::GET,
@@ -628,7 +628,7 @@ pub async fn forward_handler_request(
             .await
         }
         Some(dialer) => {
-            crate::handlers::aggregator::forward_to_aggregator_with_dialer(
+            crate::aggregator::forward_to_aggregator_with_dialer(
                 target,
                 &auth_ctx,
                 axum::http::Method::GET,

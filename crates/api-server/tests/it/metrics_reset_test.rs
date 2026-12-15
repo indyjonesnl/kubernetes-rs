@@ -28,7 +28,7 @@ fn app(profiling: bool, skip_auth: bool, anonymous: bool) -> (axum::Router, Arc<
     )
     .with_profiling_enabled(profiling)
     .with_anonymous_enabled(anonymous);
-    (build_router(Arc::new(state), None), metrics)
+    (build_router(Arc::new(state)), metrics)
 }
 
 async fn call(app: &axum::Router, method: &str) -> (StatusCode, String) {

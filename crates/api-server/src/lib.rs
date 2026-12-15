@@ -2,97 +2,49 @@
 // (`kubernetes_rs_api_server::...`), which `self` aliases here.
 extern crate self as kubernetes_rs_api_server;
 
-pub mod abac;
-pub mod admission;
-pub mod audit;
-pub mod audit_format;
-pub mod audit_metrics;
-pub mod audit_truncate;
-pub mod audit_webhook;
-pub mod authentication_config;
-pub mod authorization_config;
-pub mod authorization_config_metrics;
-pub mod authorization_filter;
-pub mod authorization_match_conditions;
-pub mod authorization_metrics;
-pub mod authorization_reload;
-pub mod authorization_webhook;
-pub mod authorization_webhook_metrics;
-pub mod authorizer;
-pub mod encryption_config;
-pub mod lifecycle;
-pub mod negotiated_error;
-pub mod node_graph_populator;
-pub mod request_scope;
-pub mod request_timeout;
-pub mod trace_provider;
-pub mod tracing_config;
 pub use kubernetes_rs_admission_webhook as admission_webhook;
+pub use kubernetes_rs_apiserver_admission as admission;
+pub use kubernetes_rs_apiserver_core::{
+    abac, apiserver_identity, apiserver_request_metrics, audit, audit_metrics,
+    authorization_config, authorization_config_metrics, authorization_match_conditions,
+    authorization_metrics, authorization_reload, authorization_webhook,
+    authorization_webhook_metrics, authorizer, cache_metrics, cache_watcher, deprecation,
+    dynamic_certificates, egress_http, egress_selector, flow_control, flow_control_conc_alloc,
+    flow_control_debug, flow_control_integrator, flow_control_metrics, flow_control_queueset,
+    list_options, list_revision, node_graph_populator, node_restriction, patch, post_start_hooks,
+    prometheus_client, request_scope, response, served_rest_mapper, shared_informer_factory,
+    watch_cache,
+};
+pub use kubernetes_rs_apiserver_plumbing::{
+    audit_format, audit_truncate, audit_webhook, authentication_config, authorization_filter,
+    autoregister, bootstrap_token_authenticator, crd_openapi, crdregistration, debug_socket,
+    encryption_config, encryption_config_metrics, encryption_reload, flow_control_filter,
+    flow_control_object_count, flow_control_stats_poller, flow_control_watch_tracker,
+    flow_control_work_estimator, gnostic, konnectivity, kube_openapi, legacy_token_tracking,
+    lifecycle, max_in_flight_filter, negotiated_error, oidc_authenticator, openapi, openapiconv,
+    peer_cert_acceptor, request_header_authentication, request_timeout, storage_readiness_hook,
+    streaming, trace_provider, tracing_config, watcher_bookmark, webhook_transport,
+};
 pub mod aggregated_discovery;
+pub mod aggregator;
 pub mod aggregator_mux;
-pub mod apiserver_identity;
 pub mod apiservice_registration;
-pub mod autoregister;
 pub mod bootstrap;
-pub mod crdregistration;
-pub mod kube_openapi;
-pub mod legacy_token_tracking;
 pub use kubernetes_rs_admission_webhook::cel_evaluators as cel;
+pub use kubernetes_rs_apiserver_endpoints::{endpoints, state};
 pub use kubernetes_rs_middleware::cbor;
-pub mod apiserver_request_metrics;
-pub mod conversion;
-pub mod deprecation;
-pub mod dynamic_certificates;
-pub mod egress_http;
-pub mod egress_selector;
-pub mod endpoints;
-pub mod flow_control;
-pub mod flow_control_conc_alloc;
-pub mod flow_control_debug;
-pub mod flow_control_filter;
-pub mod flow_control_integrator;
-pub mod flow_control_metrics;
-pub mod flow_control_object_count;
-pub mod flow_control_queueset;
-pub mod flow_control_stats_poller;
-pub mod flow_control_watch_tracker;
-pub mod flow_control_work_estimator;
-pub mod gnostic;
 pub mod handlers;
-pub mod konnectivity;
-pub mod max_in_flight_filter;
 pub use kubernetes_rs_middleware as middleware;
-pub mod bootstrap_token_authenticator;
-pub mod oidc_authenticator;
-pub mod openapi;
 pub mod openapi_aggregator;
-pub mod openapiconv;
 pub mod openapiv3_aggregator;
-pub mod patch;
-pub mod peer_cert_acceptor;
-pub mod post_start_hooks;
-pub mod prometheus_client;
-pub mod registry;
-pub mod request_header_authentication;
 pub use kubernetes_rs_admission_webhook::service_resolver;
-pub mod shared_informer_factory;
-pub mod storage_readiness_hook;
+pub use kubernetes_rs_apiserver_registry as registry;
+pub use registry::{conversion, fieldmanager, ssa};
 pub mod upgrade_aware;
-pub mod webhook_transport;
 pub use kubernetes_rs_protobuf as protobuf;
-pub mod cache_metrics;
-pub mod cache_watcher;
-pub mod debug_socket;
-pub mod fieldmanager;
-pub mod response;
 pub mod router;
 pub mod server_debug;
-pub mod ssa;
 pub mod startup;
-pub mod state;
-pub mod streaming;
-pub mod watch_cache;
-pub mod watcher_bookmark;
 pub mod zpages;
 
 use axum_server::tls_rustls::RustlsConfig;
@@ -101,7 +53,6 @@ use kubernetes_rs_common::observability::MetricsRegistry;
 use kubernetes_rs_common::tls::TlsConfig;
 use kubernetes_rs_storage::StorageBackend;
 use state::ApiServerState;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{info, warn};
 
@@ -239,10 +190,6 @@ pub struct ApiServerConfig {
     /// route aggregated requests to endpoint IPs rather than the ClusterIP.
     pub enable_aggregator_routing: bool,
     pub prometheus_url: Option<String>,
-    /// Path to the console SPA build directory. When set, the API server
-    /// serves the console UI at `/console/` and falls back to `index.html`
-    /// for client-side routing.
-    pub console_dir: Option<PathBuf>,
     /// Path to client CA certificate for x509 client-certificate authentication.
     /// When set, the API server verifies any client cert presented against this
     /// CA and maps its Subject CN→username and O→groups (#1129). The cert is
@@ -415,7 +362,6 @@ impl Default for ApiServerConfig {
             egress_selector_config_file: String::new(),
             enable_aggregator_routing: false,
             prometheus_url: None,
-            console_dir: None,
             client_ca_file: None,
             request_header: Default::default(),
             prepared_tls: None,
@@ -655,7 +601,13 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     // every Service stored without one.
     bootstrap::start_service_ip_repair_controllers(&state).await?;
 
-    let app = router::build_router(state, config.console_dir.as_deref());
+    let app = router::build_router(state);
+    // The `MuxAndDiscoveryComplete` goroutine of `RunWithContext`
+    // (genericapiserver.go:541-556), as main.rs starts it. The embedded
+    // server has no stop signal of its own: it runs until the process ends.
+    lifecycle::watch_mux_and_discovery_complete(
+        kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop"),
+    );
 
     if config.tls {
         // Reuse the cert generated/loaded above so the serving cert matches

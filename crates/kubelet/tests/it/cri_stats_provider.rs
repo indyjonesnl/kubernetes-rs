@@ -269,8 +269,8 @@ async fn list_pod_stats_strictly_from_cri_builds_pod_stats() {
     assert_eq!(p0.pod_ref.uid, "sandbox0-uid");
     assert_eq!(p0.pod_ref.namespace, "sandbox0-ns");
     assert_eq!(p0.start_time.unwrap().timestamp_nanos_opt(), Some(100));
-    assert_eq!(p0.containers.len(), 2);
-    let c0 = &p0.containers[0];
+    assert_eq!(p0.containers.as_ref().unwrap().len(), 2);
+    let c0 = &p0.containers.as_ref().unwrap()[0];
     assert_eq!(c0.name, "c0");
     assert_eq!(c0.start_time.unwrap().timestamp_nanos_opt(), Some(110));
     assert_eq!(c0.cpu.usage_core_nano_seconds, Some(20));
@@ -302,8 +302,8 @@ async fn list_pod_stats_strictly_from_cri_builds_pod_stats() {
     // The not-running container is not in the container map.
     let p1 = &stats[1];
     assert_eq!(p1.pod_ref.uid, "sandbox1-uid");
-    assert_eq!(p1.containers.len(), 1);
-    assert_eq!(p1.containers[0].name, "c2");
+    assert_eq!(p1.containers.as_ref().unwrap().len(), 1);
+    assert_eq!(p1.containers.as_ref().unwrap()[0].name, "c2");
 }
 
 #[tokio::test]
@@ -449,7 +449,7 @@ fn psi_and_io_stats_follow_kubelet_psi_gate() {
 }
 
 /// `ListPodCPUAndMemoryStats` (`cri_stats_provider.go:382-406`): only pod CPU
-/// and memory; no containers, network, process, IO or rootfs stats.
+/// and memory; no containers (nil, so `null`), network, process, IO or rootfs stats.
 #[tokio::test]
 async fn pod_cpu_and_memory_stats_only() {
     let (mut cri, _d) = serve_two_pods("cpumem").await;
@@ -473,7 +473,9 @@ async fn pod_cpu_and_memory_stats_only() {
     let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
     keys.sort();
     assert_eq!(keys, ["containers", "cpu", "memory", "podRef", "startTime"]);
-    assert_eq!(json["containers"], serde_json::json!([]));
+    // `Containers` has no omitempty and stays nil here: `null` on the wire.
+    assert!(p0.containers.is_none());
+    assert_eq!(json["containers"], serde_json::Value::Null);
 }
 
 /// A non-`Unimplemented` `ListPodSandboxStats` failure is returned by both

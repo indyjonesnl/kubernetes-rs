@@ -217,7 +217,10 @@ pub struct ContainerStats {
 pub struct PodStats {
     pub pod_ref: PodReference,
     pub start_time: Option<DateTime<Utc>>,
-    pub containers: Vec<ContainerStats>,
+    /// `Containers []ContainerStats json:"containers"` (no `omitempty`): a nil
+    /// slice is `null` on the wire. `buildPodStats` leaves it nil; it becomes a
+    /// list only once a container is appended (`ps.Containers = append(...)`).
+    pub containers: Option<Vec<ContainerStats>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu: Option<CpuStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -525,7 +528,9 @@ pub fn pod_stats_strictly_from_cri(
             else {
                 continue;
             };
-            ps.containers.push(make_container_stats(cstat, container));
+            ps.containers
+                .get_or_insert_with(Vec::new)
+                .push(make_container_stats(cstat, container));
         }
         add_cri_pod_stats(&mut ps, stat);
         out.push(ps);

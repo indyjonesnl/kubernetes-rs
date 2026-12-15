@@ -1072,6 +1072,16 @@ pub struct AdmissionWebhookManager<S: Storage> {
 #[derive(Default)]
 struct ConfigCache {
     entries: std::sync::Mutex<std::collections::HashMap<String, CacheEntry>>,
+    /// Per-prefix watch-start reservation: held across `storage.watch().await`
+    /// so concurrent cold-cache requests share one startup (an informer is
+    /// likewise started once and shared by every reader).
+    start_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Watches successfully established (test observability).
+    #[cfg(test)]
+    watches_started: std::sync::atomic::AtomicUsize,
+    /// Make the next `storage.watch` attempt fail (test only).
+    #[cfg(test)]
+    fail_next_watch: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -1084,6 +1094,19 @@ struct CacheEntry {
 impl ConfigCache {
     fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, CacheEntry>> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_watching(&self, prefix: &str) -> bool {
+        self.lock().get(prefix).is_some_and(|e| e.watching)
+    }
+
+    fn start_lock(&self, prefix: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.start_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(prefix.to_string())
+            .or_default()
+            .clone()
     }
 
     /// An event (or the end of the watch) was seen for `prefix`.
@@ -2907,25 +2930,43 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             }
             g.get(prefix).map_or(0, |e| e.generation)
         };
-        // Start the watch before listing so no write is missed.
-        let needs_watch = !self
-            .config_cache
-            .lock()
-            .get(prefix)
-            .is_some_and(|e| e.watching);
+        // Start the watch before listing so no write is missed. The startup
+        // is reserved per prefix: only one caller awaits `storage.watch`;
+        // the others wait on the reservation and then see `watching`. A
+        // failed startup releases the reservation so the next request retries.
         let mut watch_started = false;
-        if needs_watch {
-            if let Ok(mut stream) = self.storage.watch(prefix).await {
-                watch_started = true;
-                let cache = self.config_cache.clone();
-                let key = prefix.to_string();
-                cache.lock().entry(key.clone()).or_default().watching = true;
-                tokio::spawn(async move {
-                    while stream.next().await.is_some() {
-                        cache.invalidate(&key, false);
-                    }
-                    cache.invalidate(&key, true);
-                });
+        if !self.config_cache.is_watching(prefix) {
+            let start_lock = self.config_cache.start_lock(prefix);
+            let _reservation = start_lock.lock().await;
+            if !self.config_cache.is_watching(prefix) {
+                #[cfg(test)]
+                let forced_failure = self
+                    .config_cache
+                    .fail_next_watch
+                    .swap(false, std::sync::atomic::Ordering::SeqCst);
+                #[cfg(not(test))]
+                let forced_failure = false;
+                let started = if forced_failure {
+                    None
+                } else {
+                    self.storage.watch(prefix).await.ok()
+                };
+                if let Some(mut stream) = started {
+                    watch_started = true;
+                    #[cfg(test)]
+                    self.config_cache
+                        .watches_started
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let cache = self.config_cache.clone();
+                    let key = prefix.to_string();
+                    cache.lock().entry(key.clone()).or_default().watching = true;
+                    tokio::spawn(async move {
+                        while stream.next().await.is_some() {
+                            cache.invalidate(&key, false);
+                        }
+                        cache.invalidate(&key, true);
+                    });
+                }
             }
         }
         // Without a live watch there is nothing to invalidate the entry:
@@ -7018,6 +7059,30 @@ mod tests {
         storage.delete(&format!("{prefix}a")).await.unwrap();
         manager.invalidate_configurations();
         assert_eq!(count_validating_configs(&manager).await, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_webhook_configuration_cache_single_watch_and_retry() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let storage = Arc::new(MemoryStorage::new());
+        let manager = Arc::new(AdmissionWebhookManager::new(storage.clone()));
+        let prefix = "/registry/validatingwebhookconfigurations/";
+        // A failed startup releases the reservation; the next request retries.
+        manager.config_cache.fail_next_watch.store(true, SeqCst);
+        manager.cached_configurations(prefix).await.unwrap();
+        assert_eq!(manager.config_cache.watches_started.load(SeqCst), 0);
+        // Concurrent cold-cache requests start exactly one watch.
+        let mut tasks = Vec::new();
+        for _ in 0..32 {
+            let m = manager.clone();
+            tasks.push(tokio::spawn(async move {
+                m.cached_configurations(prefix).await.unwrap();
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        assert_eq!(manager.config_cache.watches_started.load(SeqCst), 1);
     }
 
     #[tokio::test]

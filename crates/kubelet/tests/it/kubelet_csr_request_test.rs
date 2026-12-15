@@ -39,9 +39,9 @@ mod kubelet_csr_request {
         v1beta1_available: bool,
         get_calls: AtomicUsize,
         list_versions: Mutex<Vec<CsrVersion>>,
-        /// The first WATCH fails with an in-stream 410 Expired; the first LIST
+        /// The first WATCH fails with this in-stream status; the first LIST
         /// returns the CSR pending and later LISTs return it issued.
-        expire_first_watch: bool,
+        first_watch_error: Option<ApiStatusError>,
         watch_calls: AtomicUsize,
     }
 
@@ -58,7 +58,7 @@ mod kubelet_csr_request {
                 v1beta1_available: false,
                 get_calls: AtomicUsize::new(0),
                 list_versions: Mutex::new(vec![]),
-                expire_first_watch: false,
+                first_watch_error: None,
                 watch_calls: AtomicUsize::new(0),
             }
         }
@@ -145,7 +145,7 @@ mod kubelet_csr_request {
                 return Err(CsrApiError::NotFound);
             }
             let first_list = self.list_versions.lock().unwrap().len() <= 2;
-            let item = if self.expire_first_watch && first_list {
+            let item = if self.first_watch_error.is_some() && first_list {
                 self.object(name, &[], None)
             } else {
                 self.served(name)
@@ -167,16 +167,10 @@ mod kubelet_csr_request {
                 resource_version, "4",
                 "watch starts from the list's version"
             );
-            if self.expire_first_watch && self.watch_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                let expired = ApiStatusError {
-                    code: 410,
-                    reason: "Expired".into(),
-                    message: "too old resource version: 4 (10)".into(),
-                    retry_after_seconds: None,
-                    causes: vec![],
-                    cause_messages: vec![],
-                };
-                return Ok(futures::stream::iter([Err(anyhow::Error::new(expired))]).boxed());
+            if self.watch_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                if let Some(status) = self.first_watch_error.clone() {
+                    return Ok(futures::stream::iter([Err(anyhow::Error::new(status))]).boxed());
+                }
             }
             let mut events: Vec<_> = self.watch_events.lock().unwrap().drain(..).collect();
             if self.deleted {
@@ -185,6 +179,17 @@ mod kubelet_csr_request {
             Ok(futures::stream::iter(events.into_iter().map(Ok))
                 .chain(futures::stream::pending())
                 .boxed())
+        }
+    }
+
+    fn status(code: u16, reason: &str, message: &str, causes: &[&str]) -> ApiStatusError {
+        ApiStatusError {
+            code,
+            reason: reason.into(),
+            message: message.into(),
+            retry_after_seconds: None,
+            causes: causes.iter().map(|c| c.to_string()).collect(),
+            cause_messages: causes.iter().map(|_| String::new()).collect(),
         }
     }
 
@@ -325,22 +330,63 @@ mod kubelet_csr_request {
         );
     }
 
-    /// reflector.go ListAndWatch: a WATCH that fails with 410 Expired is not
-    /// retried from the same resourceVersion; the informer LISTs again, and
-    /// the certificate issued in the meantime arrives with that LIST.
+    /// `Reflector.watch` (reflector.go:558-582): a WATCH that fails with an
+    /// error other than 429 is not retried from the same resourceVersion; the
+    /// informer LISTs again, and the certificate issued in the meantime arrives
+    /// with that LIST. Expired (410), too-large resourceVersion and any other
+    /// status take the same path.
     #[tokio::test(start_paused = true)]
-    async fn wait_for_certificate_relists_after_expired_watch() {
+    async fn wait_for_certificate_relists_after_failed_watch() {
+        let cases = [
+            (
+                "expired",
+                status(410, "Expired", "too old resource version: 4 (10)", &[]),
+            ),
+            (
+                "too large resource version",
+                status(
+                    504,
+                    "Timeout",
+                    "Too large resource version: 4, current: 2",
+                    &["ResourceVersionTooLarge"],
+                ),
+            ),
+            ("internal error", status(500, "InternalError", "boom", &[])),
+        ];
+        for (description, error) in cases {
+            let mut f = Fake::new(Failure::None);
+            f.first_watch_error = Some(error);
+            let cert = wait_for_certificate(&f, "x", "fake-uid", ctx(60))
+                .await
+                .unwrap();
+            assert_eq!(cert, b"issued certificate", "{description}");
+            // The probe, the first LIST, and the second LIST after the failure.
+            assert_eq!(f.list_versions.lock().unwrap().len(), 3, "{description}");
+            assert!(f.watch_calls.load(Ordering::SeqCst) >= 1, "{description}");
+        }
+    }
+
+    /// reflector.go:566-573: a 429 backs off and watches again from the same
+    /// resourceVersion, without a new LIST.
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_certificate_rewatches_after_too_many_requests() {
         let mut f = Fake::new(Failure::None);
-        f.expire_first_watch = true;
+        f.first_watch_error = Some(status(429, "TooManyRequests", "slow down", &[]));
+        f.watch_events
+            .lock()
+            .unwrap()
+            .push(WatchEvent::Modified(CsrObject(f.object(
+                "x",
+                &["Approved"],
+                Some("watched certificate"),
+            ))));
         let cert = wait_for_certificate(&f, "x", "fake-uid", ctx(60))
             .await
             .unwrap();
-        assert_eq!(cert, b"issued certificate");
-        // The probe, the first LIST, and the second LIST after the expiry.
-        assert_eq!(f.list_versions.lock().unwrap().len(), 3);
-        // The expired WATCH was the first; the relist, not a re-watch from the
-        // same resourceVersion, is what delivered the certificate.
-        assert!(f.watch_calls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(cert, b"watched certificate");
+        // Only the probe and the first LIST; the second WATCH delivered it.
+        assert_eq!(f.list_versions.lock().unwrap().len(), 2);
+        assert_eq!(f.watch_calls.load(Ordering::SeqCst), 2);
     }
 
     /// The context's cancellation interrupts the wait.

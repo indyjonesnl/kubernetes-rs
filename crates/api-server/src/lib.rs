@@ -432,6 +432,33 @@ pub fn install_server_options(config: &ApiServerConfig) -> anyhow::Result<()> {
             .ok()
             .map(|a| ("127.0.0.1".to_string(), a.port())),
     ));
+    // `LoopbackClientConfig` (`SecureServingInfo.NewLoopbackClientConfig`,
+    // server/config_selfclient.go:50-61; nil without TLS): a per-process
+    // random bearer token the authentication chain accepts as
+    // `system:apiserver` (`system:masters`), the self-signed loopback
+    // certificate as the CA, and the `apiserver-loopback-client` server name
+    // that selects that certificate via SNI. The webhook resolver wrapper
+    // returns it for `kubernetes.default.svc:443` (authentication.go:55-57,
+    // :80-82). The token is only ever issued with TLS to verify.
+    if config.tls {
+        let loopback_ca = kubernetes_rs_common::tls::install_loopback_cert()?;
+        let loopback_token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        kubernetes_rs_middleware::set_loopback_token(loopback_token.clone());
+        kubernetes_rs_admission_webhook::auth_info::set_loopback_credentials(
+            kubernetes_rs_admission_webhook::auth_info::ClientCredentials {
+                bearer_token: Some(loopback_token),
+                tls_ca_pem: Some(loopback_ca.into_bytes()),
+                tls_server_name: Some(
+                    kubernetes_rs_common::tls::LOOPBACK_CLIENT_SERVER_NAME.to_string(),
+                ),
+                ..Default::default()
+            },
+        );
+    }
     // The webhook client's dial: `NewDefaultAuthenticationInfoResolverWrapper`
     // (util/webhook/authentication.go:46), built from the same egress selector.
     kubernetes_rs_admission_webhook::transport::set_transport(std::sync::Arc::new(

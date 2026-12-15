@@ -361,7 +361,7 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         canary::spawn_monitor(
             ops,
             reload,
-            std::time::Duration::from_secs(config.sync_interval.max(1)),
+            std::time::Duration::from_millis(config.sync_period_ms),
         )
     };
 
@@ -517,11 +517,6 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
             }
         };
 
-        // Periodic resync as a safety net — 10s keeps iptables fresh even if
-        // watch events are missed.
-        let mut resync = tokio::time::interval(std::time::Duration::from_secs(10));
-        resync.tick().await; // consume the immediate first tick
-
         let mut watch_broken = false;
         while !watch_broken {
             tokio::select! {
@@ -588,9 +583,6 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
                             watch_broken = true;
                         }
                     }
-                }
-                _ = resync.tick() => {
-                    run_now();
                 }
                 _ = tokio::signal::ctrl_c() => {
                     info!("Received SIGINT — shutting down");

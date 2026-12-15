@@ -46,7 +46,10 @@ async fn negotiate_discovery(
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.contains("APIGroupDiscoveryList"));
-    if aggregated {
+    // A 304 is written by the aggregated-discovery etag handler directly
+    // (`ServeHTTPWithETag`, discovery/aggregated/etag.go), never through
+    // `WriteObjectNegotiated`, and it carries no Content-Type to recognise.
+    if aggregated || resp.status() == StatusCode::NOT_MODIFIED {
         return resp;
     }
     // `WriteObjectNegotiated` -> `NegotiateOutputMediaType` with

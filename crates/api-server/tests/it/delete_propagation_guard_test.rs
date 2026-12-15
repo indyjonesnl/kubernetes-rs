@@ -21,8 +21,6 @@
 //! cannot pass the options, that is a reason to change the handler or the
 //! helper, not to add a line here.
 
-use std::path::{Path, PathBuf};
-
 /// Reuses the literal-stripping brace matcher's contract: a top-level item in
 /// rustfmt output closes with a bare `}` in column 0.
 fn delete_fn_bodies(src: &str) -> Vec<(String, String)> {
@@ -51,13 +49,7 @@ fn delete_fn_bodies(src: &str) -> Vec<(String, String)> {
 
 #[test]
 fn every_delete_handler_passes_the_request_delete_options() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("handlers dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-        .collect();
-    files.sort();
+    let files = crate::handler_sources::handler_source_files();
 
     let mut offenders = Vec::new();
     let mut checked = 0usize;

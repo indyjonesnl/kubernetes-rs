@@ -6,12 +6,7 @@
 //! - /attach - Attach to running containers (proxied to kubelet)
 //! - /portforward - Forward ports to pods (proxied to kubelet)
 
-use crate::{
-    handlers::node_conn::{node_conn, NodeConn},
-    middleware::AuthContext,
-    state::ApiServerState,
-    streaming,
-};
+use crate::node_conn::{node_conn, NodeConn};
 use axum::{
     body::Body,
     extract::{ws::WebSocketUpgrade, Path, Request, State},
@@ -20,10 +15,13 @@ use axum::{
     Extension,
 };
 use futures::TryStreamExt as _;
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_plumbing::streaming;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     Error, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::Storage;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -229,12 +227,14 @@ fn generic_server_response(code: StatusCode, pod_name: &str) -> Response {
     };
     (
         code,
-        crate::audit::json_response(kubernetes_rs_common::types::Status::failure_with_details(
-            message,
-            reason,
-            code.as_u16(),
-            details,
-        )),
+        kubernetes_rs_apiserver_core::audit::json_response(
+            kubernetes_rs_common::types::Status::failure_with_details(
+                message,
+                reason,
+                code.as_u16(),
+                details,
+            ),
+        ),
     )
         .into_response()
 }
@@ -414,9 +414,9 @@ type LogByteStream = std::pin::Pin<
 /// kubelet client's `DialHolder` is `Lookup(Cluster)` (set from
 /// `cmd/kube-apiserver/app/server.go:251`). No selector, or none for
 /// `Cluster`, keeps the default dial.
-pub fn kubelet_dialer() -> Option<crate::egress_selector::Dialer> {
-    crate::egress_selector::egress_selector()
-        .and_then(|s| s.lookup(crate::egress_selector::EgressType::Cluster))
+pub fn kubelet_dialer() -> Option<kubernetes_rs_apiserver_core::egress_selector::Dialer> {
+    kubernetes_rs_apiserver_core::egress_selector::egress_selector()
+        .and_then(|s| s.lookup(kubernetes_rs_apiserver_core::egress_selector::EgressType::Cluster))
 }
 
 /// The kubelet client transport over `dialer`: the same TLS config as the
@@ -426,12 +426,12 @@ pub fn kubelet_dialer() -> Option<crate::egress_selector::Dialer> {
 /// kubelet_client.go:114-128) with the dial through the egress selector.
 /// `insecure_skip_tls_verify` selects `InsecureSkipTLSVerifyTransport`.
 fn kubelet_egress_connector(
-    dialer: crate::egress_selector::Dialer,
+    dialer: kubernetes_rs_apiserver_core::egress_selector::Dialer,
     insecure_skip_tls_verify: bool,
-) -> Result<crate::egress_http::EgressConnector> {
+) -> Result<kubernetes_rs_apiserver_core::egress_http::EgressConnector> {
     let tls = kubernetes_rs_streamproxy::kubelet_tls_config(insecure_skip_tls_verify)
         .map_err(|e| Error::Internal(format!("failed to build kubelet client: {e}")))?;
-    Ok(crate::egress_http::EgressConnector::new(dialer, tls, None))
+    Ok(kubernetes_rs_apiserver_core::egress_http::EgressConnector::new(dialer, tls, None))
 }
 
 /// The default-dial kubelet connector: `ConnectionInfo.Transport`, or
@@ -503,7 +503,7 @@ fn bad_gateway() -> Response {
 pub async fn proxy_kubelet_upgrade(
     target: Uri,
     req: Request,
-    dialer: Option<crate::egress_selector::Dialer>,
+    dialer: Option<kubernetes_rs_apiserver_core::egress_selector::Dialer>,
 ) -> Response {
     match dialer {
         None => kubernetes_rs_streamproxy::proxy_upgrade(target, req).await,
@@ -523,7 +523,7 @@ pub async fn proxy_kubelet_upgrade(
 pub async fn proxy_kubelet_stream(
     target: Uri,
     req: Request,
-    dialer: Option<crate::egress_selector::Dialer>,
+    dialer: Option<kubernetes_rs_apiserver_core::egress_selector::Dialer>,
     insecure_skip_tls_verify: bool,
 ) -> Response {
     match dialer {
@@ -617,7 +617,7 @@ where
 pub async fn fetch_kubelet_log_stream(
     target_url: &Uri,
     pod_name: &str,
-    dialer: Option<crate::egress_selector::Dialer>,
+    dialer: Option<kubernetes_rs_apiserver_core::egress_selector::Dialer>,
     insecure_skip_tls_verify: bool,
 ) -> Result<std::result::Result<LogByteStream, Response>> {
     match dialer {
@@ -1246,7 +1246,7 @@ fn should_tunnel_portforward(headers: &axum::http::HeaderMap) -> bool {
 pub async fn proxy_kubelet_tunnel(
     target: Uri,
     req: Request,
-    dialer: Option<crate::egress_selector::Dialer>,
+    dialer: Option<kubernetes_rs_apiserver_core::egress_selector::Dialer>,
 ) -> Response {
     match dialer {
         None => kubernetes_rs_streamproxy::tunnel::tunneling_handler(target, req).await,

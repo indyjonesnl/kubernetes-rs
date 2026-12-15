@@ -1,16 +1,12 @@
-//! PodDisruptionBudget endpoints.
+//! DaemonSet endpoints.
 //!
-//! Writes, and the `/status` subresource, go through the generic endpoint
-//! handlers and [`crate::registry::generic::Store`] with the
-//! PodDisruptionBudget strategies
-//! ([`crate::registry::policy::poddisruptionbudget`]) — upstream's
-//! `pkg/registry/policy/poddisruptionbudget/storage` wired into
+//! Writes, and the `/status` subresource, go through the
+//! generic endpoint handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
+//! DaemonSet strategies ([`kubernetes_rs_apiserver_registry::apps::daemonset`]) — upstream's
+//! `pkg/registry/apps/daemonset/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::policy::poddisruptionbudget;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -18,43 +14,43 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::apps::daemonset;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::PodDisruptionBudget,
+    resources::DaemonSet,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-/// The PodDisruptionBudget `RequestScope`: `policy/v1`
-/// `PodDisruptionBudget` served as `poddisruptionbudgets` (or its `/status`),
-/// backed by `poddisruptionbudget.NewREST`'s stores.
-fn scope(
-    state: &ApiServerState,
-    subresource: Option<&'static str>,
-) -> RequestScope<PodDisruptionBudget> {
+/// The DaemonSet `RequestScope`: `apps/v1` `DaemonSet` served as
+/// `daemonsets` (or its `/status`), backed by `daemonset.NewREST`'s stores.
+fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestScope<DaemonSet> {
     let store = match subresource {
-        Some(_) => poddisruptionbudget::new_status_store(state.storage.clone()),
-        None => poddisruptionbudget::new_store(state.storage.clone()),
+        Some(_) => daemonset::new_status_store(state.storage.clone()),
+        None => daemonset::new_store(state.storage.clone()),
     };
     RequestScope {
         kind: GroupVersionKind {
-            group: "policy".to_string(),
+            group: "apps".to_string(),
             version: "v1".to_string(),
-            kind: "PodDisruptionBudget".to_string(),
+            kind: "DaemonSet".to_string(),
         },
         resource: GroupVersionResource {
-            group: "policy".to_string(),
+            group: "apps".to_string(),
             version: "v1".to_string(),
-            resource: "poddisruptionbudgets".to_string(),
+            resource: "daemonsets".to_string(),
         },
         subresource,
         store: Box::new(store),
-        apply: Some(crate::ssa::apply_legacy::<PodDisruptionBudget>),
-        convert_to_internal: Some(poddisruptionbudget::convert_to_internal),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<DaemonSet>),
+        convert_to_internal: Some(daemonset::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
     }
@@ -145,7 +141,7 @@ pub async fn patch(
     .await
 }
 
-pub async fn delete(
+pub async fn delete_daemonset(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -164,7 +160,7 @@ pub async fn delete(
     .await
 }
 
-pub async fn deletecollection_poddisruptionbudgets(
+pub async fn deletecollection_daemonsets(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
@@ -182,7 +178,7 @@ pub async fn deletecollection_poddisruptionbudgets(
     .await
 }
 
-/// GET `/status`: `StatusREST.Get` is the store's `Get` (storage.go:84-87).
+/// GET `/status`: `StatusREST.Get` is the store's `Get` (storage.go:99-101).
 pub async fn get_status(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
@@ -200,7 +196,7 @@ pub async fn get_status(
     .await
 }
 
-/// PUT `/status`: `StatusREST.Update` (storage.go:89-94).
+/// PUT `/status`: `StatusREST.Update` (storage.go:104-108).
 pub async fn update_status(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
@@ -241,23 +237,23 @@ pub async fn patch_status(
     )
     .await
 }
-
 pub async fn list(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+    Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -271,23 +267,23 @@ pub async fn list(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_namespaced::<PodDisruptionBudget>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<DaemonSet>(
             state,
             auth_ctx,
             namespace,
-            "poddisruptionbudgets",
-            "policy",
+            "daemonsets",
+            "apps",
             watch_params,
         )
         .await;
     }
 
-    debug!("Listing poddisruptionbudgets in namespace: {}", namespace);
+    debug!("Listing daemonsets in namespace: {}", namespace);
 
     // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "poddisruptionbudgets")
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "daemonsets")
         .with_namespace(&namespace)
-        .with_api_group("policy");
+        .with_api_group("apps");
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -296,43 +292,50 @@ pub async fn list(
         }
     }
 
-    let prefix = build_prefix("poddisruptionbudgets", Some(&namespace));
+    let prefix = build_prefix("daemonsets", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut pdbs: Vec<PodDisruptionBudget> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+    let mut daemonsets: Vec<DaemonSet> =
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut pdbs,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut daemonsets,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new("policy", "v1", "PodDisruptionBudget"),
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "DaemonSet"),
     )?;
 
-    let mut list = List::new("PodDisruptionBudgetList", "policy/v1", pdbs);
+    let mut list = List::new("DaemonSetList", "apps/v1", daemonsets);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
-pub async fn list_all(
+/// List all daemonsets across all namespaces
+pub async fn list_all_daemonsets(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+    Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -346,21 +349,20 @@ pub async fn list_all(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped::<PodDisruptionBudget>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<DaemonSet>(
             state,
             auth_ctx,
-            "poddisruptionbudgets",
-            "policy",
+            "daemonsets",
+            "apps",
             watch_params,
         )
         .await;
     }
 
-    debug!("Listing all poddisruptionbudgets");
+    debug!("Listing all daemonsets");
 
-    // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "poddisruptionbudgets")
-        .with_api_group("policy");
+    // Check authorization (cluster-wide list)
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "daemonsets").with_api_group("apps");
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -369,24 +371,32 @@ pub async fn list_all(
         }
     }
 
-    let prefix = build_prefix("poddisruptionbudgets", None);
+    let prefix = build_prefix("daemonsets", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut pdbs: Vec<PodDisruptionBudget> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+    let mut daemonsets = kubernetes_rs_apiserver_core::list_options::list_items::<DaemonSet, _>(
+        &*state.storage,
+        &prefix,
+        &params,
+    )
+    .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut pdbs,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut daemonsets,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new("policy", "v1", "PodDisruptionBudget"),
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "DaemonSet"),
     )?;
 
-    let mut list = List::new("PodDisruptionBudgetList", "policy/v1", pdbs);
+    let mut list = List::new("DaemonSetList", "apps/v1", daemonsets);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

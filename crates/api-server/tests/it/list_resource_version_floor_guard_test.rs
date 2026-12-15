@@ -33,8 +33,6 @@
 //! It is not a floor over a returned item set, because a watch returns no item
 //! set.
 
-use std::path::{Path, PathBuf};
-
 fn fn_bodies(src: &str) -> Vec<(String, String)> {
     let lines: Vec<&str> = src.lines().collect();
     let mut out = Vec::new();
@@ -70,13 +68,7 @@ fn is_list_path(name: &str, body: &str) -> bool {
 
 #[test]
 fn no_list_handler_stamps_its_resource_version_from_a_bare_store_revision() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("handlers dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-        .collect();
-    files.sort();
+    let files = crate::handler_sources::handler_source_files();
 
     let mut offenders = Vec::new();
     let mut list_fns = 0usize;

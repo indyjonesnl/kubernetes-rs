@@ -1,55 +1,53 @@
-//! CronJob endpoints.
+//! ControllerRevision endpoints.
 //!
-//! Writes, and the `/status` subresource, go through the
-//! generic endpoint handlers and [`crate::registry::generic::Store`] with the
-//! CronJob strategies ([`crate::registry::batch::cronjob`]) — upstream's
-//! `pkg/registry/batch/cronjob/storage` wired into
+//! Writes go through the
+//! generic endpoint handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
+//! ControllerRevision strategies ([`kubernetes_rs_apiserver_registry::apps::controllerrevision`]) — upstream's
+//! `pkg/registry/apps/controllerrevision/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::batch::cronjob;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     http::HeaderMap,
-    response::{IntoResponse, Response},
+    response::Response,
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::apps::controllerrevision;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::CronJob,
+    resources::ControllerRevision,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-/// The CronJob `RequestScope`: `batch/v1` `CronJob` served as
-/// `cronjobs` (or its `/status`), backed by `cronjob.NewREST`'s stores.
-fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestScope<CronJob> {
-    let store: Box<dyn crate::registry::rest::RestStorage<CronJob>> = match subresource {
-        Some(_) => Box::new(cronjob::new_status_store(state.storage.clone())),
-        None => Box::new(cronjob::new_store(state.storage.clone())),
-    };
+/// The ControllerRevision `RequestScope`: `apps/v1` `ControllerRevision` served as
+/// `controllerrevisions`, backed by `controllerrevision.NewREST`'s store.
+fn scope(state: &ApiServerState) -> RequestScope<ControllerRevision> {
+    let store = controllerrevision::new_store(state.storage.clone());
     RequestScope {
         kind: GroupVersionKind {
-            group: "batch".to_string(),
+            group: "apps".to_string(),
             version: "v1".to_string(),
-            kind: "CronJob".to_string(),
+            kind: "ControllerRevision".to_string(),
         },
         resource: GroupVersionResource {
-            group: "batch".to_string(),
+            group: "apps".to_string(),
             version: "v1".to_string(),
-            resource: "cronjobs".to_string(),
+            resource: "controllerrevisions".to_string(),
         },
-        subresource,
-        store,
-        apply: Some(crate::ssa::apply_legacy::<CronJob>),
-        convert_to_internal: Some(cronjob::convert_to_internal),
+        subresource: None,
+        store: Box::new(store),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ControllerRevision>),
+        convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
     }
@@ -65,7 +63,7 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create(
+pub async fn create_controllerrevision(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
@@ -74,7 +72,7 @@ pub async fn create(
 ) -> Result<Response> {
     endpoints::create_resource(
         &state,
-        &scope(&state, None),
+        &scope(&state),
         &auth_ctx.user,
         Some(&namespace),
         &params,
@@ -83,7 +81,7 @@ pub async fn create(
     .await
 }
 
-pub async fn get(
+pub async fn get_controllerrevision(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -91,7 +89,7 @@ pub async fn get(
 ) -> Result<Response> {
     endpoints::get_resource(
         &state,
-        &scope(&state, None),
+        &scope(&state),
         &auth_ctx.user,
         Some(&namespace),
         &name,
@@ -100,7 +98,7 @@ pub async fn get(
     .await
 }
 
-pub async fn update(
+pub async fn update_controllerrevision(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -109,7 +107,7 @@ pub async fn update(
 ) -> Result<Response> {
     endpoints::update_resource(
         &state,
-        &scope(&state, None),
+        &scope(&state),
         &auth_ctx.user,
         Some(&namespace),
         &name,
@@ -119,7 +117,7 @@ pub async fn update(
     .await
 }
 
-pub async fn patch(
+pub async fn patch_controllerrevision(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -129,7 +127,7 @@ pub async fn patch(
 ) -> Result<Response> {
     endpoints::patch_resource(
         &state,
-        &scope(&state, None),
+        &scope(&state),
         &auth_ctx.user,
         Some(&namespace),
         &name,
@@ -140,7 +138,7 @@ pub async fn patch(
     .await
 }
 
-pub async fn delete_cronjob(
+pub async fn delete_controllerrevision(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -149,7 +147,7 @@ pub async fn delete_cronjob(
 ) -> Result<Response> {
     endpoints::delete_resource(
         &state,
-        &scope(&state, None),
+        &scope(&state),
         &auth_ctx.user,
         Some(&namespace),
         &name,
@@ -159,7 +157,7 @@ pub async fn delete_cronjob(
     .await
 }
 
-pub async fn deletecollection_cronjobs(
+pub async fn deletecollection_controllerrevisions(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
@@ -168,7 +166,7 @@ pub async fn deletecollection_cronjobs(
 ) -> Result<Response> {
     endpoints::delete_collection(
         &state,
-        &scope(&state, None),
+        &scope(&state),
         &auth_ctx.user,
         Some(&namespace),
         &params,
@@ -177,81 +175,25 @@ pub async fn deletecollection_cronjobs(
     .await
 }
 
-/// GET `/status`: `StatusREST.Get` is the store's `Get` (storage.go:97-99).
-pub async fn get_status(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path((namespace, name)): Path<(String, String)>,
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> Result<Response> {
-    endpoints::get_resource(
-        &state,
-        &scope(&state, Some("status")),
-        &auth_ctx.user,
-        Some(&namespace),
-        &name,
-        &params,
-    )
-    .await
-}
-
-/// PUT `/status`: `StatusREST.Update` (storage.go:102-106).
-pub async fn update_status(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path((namespace, name)): Path<(String, String)>,
-    Query(params): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Response> {
-    endpoints::update_resource(
-        &state,
-        &scope(&state, Some("status")),
-        &auth_ctx.user,
-        Some(&namespace),
-        &name,
-        &params,
-        &body,
-    )
-    .await
-}
-
-/// PATCH `/status`: a patch into `StatusREST.Update`.
-pub async fn patch_status(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path((namespace, name)): Path<(String, String)>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response> {
-    endpoints::patch_resource(
-        &state,
-        &scope(&state, Some("status")),
-        &auth_ctx.user,
-        Some(&namespace),
-        &name,
-        &params,
-        patch_content_type(&headers),
-        &body,
-    )
-    .await
-}
-pub async fn list(
+pub async fn list_controllerrevisions(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
+    use axum::response::IntoResponse;
+
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -265,23 +207,23 @@ pub async fn list(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_namespaced::<CronJob>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<ControllerRevision>(
             state,
             auth_ctx,
             namespace,
-            "cronjobs",
-            "batch",
+            "controllerrevisions",
+            "apps",
             watch_params,
         )
         .await;
     }
 
-    debug!("Listing cronjobs in namespace: {}", namespace);
+    debug!("Listing controllerrevisions in namespace: {}", namespace);
 
     // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "cronjobs")
-        .with_namespace(&namespace)
-        .with_api_group("batch");
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "controllerrevisions")
+        .with_api_group("apps")
+        .with_namespace(&namespace);
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -290,44 +232,52 @@ pub async fn list(
         }
     }
 
-    let prefix = build_prefix("cronjobs", Some(&namespace));
+    let prefix = build_prefix("controllerrevisions", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut cronjobs: Vec<CronJob> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+    let mut crs: Vec<ControllerRevision> =
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut cronjobs,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut crs,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new("batch", "v1", "CronJob"),
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "ControllerRevision"),
     )?;
 
-    let mut list = List::new("CronJobList", "batch/v1", cronjobs);
+    let mut list = List::new("ControllerRevisionList", "apps/v1", crs);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
-/// List all cronjobs across all namespaces
-pub async fn list_all_cronjobs(
+/// List all controllerrevisions across all namespaces
+pub async fn list_all_controllerrevisions(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
+    use axum::response::IntoResponse;
+
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -341,20 +291,17 @@ pub async fn list_all_cronjobs(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped::<CronJob>(
-            state,
-            auth_ctx,
-            "cronjobs",
-            "batch",
-            watch_params,
-        )
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            ControllerRevision,
+        >(state, auth_ctx, "controllerrevisions", "apps", watch_params)
         .await;
     }
 
-    debug!("Listing all cronjobs");
+    debug!("Listing all controllerrevisions");
 
     // Check authorization (cluster-wide list)
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "cronjobs").with_api_group("batch");
+    let attrs =
+        RequestAttributes::new(auth_ctx.user, "list", "controllerrevisions").with_api_group("apps");
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -363,27 +310,29 @@ pub async fn list_all_cronjobs(
         }
     }
 
-    let prefix = build_prefix("cronjobs", None);
+    let prefix = build_prefix("controllerrevisions", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut cronjobs =
-        crate::handlers::list_options::list_items::<CronJob, _>(&*state.storage, &prefix, &params)
+    let mut crs: Vec<ControllerRevision> =
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut cronjobs,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut crs,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new("batch", "v1", "CronJob"),
+        kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "ControllerRevision"),
     )?;
 
-    let mut list = List::new("CronJobList", "batch/v1", cronjobs);
+    let mut list = List::new("ControllerRevisionList", "apps/v1", crs);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
-
-// Use the macro to create a PATCH handler

@@ -1,15 +1,12 @@
 //! HorizontalPodAutoscaler endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the HPA strategy
-//! ([`crate::registry::autoscaling::horizontalpodautoscaler`]) — upstream's
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the HPA strategy
+//! ([`kubernetes_rs_apiserver_registry::autoscaling::horizontalpodautoscaler`]) — upstream's
 //! `pkg/registry/autoscaling/horizontalpodautoscaler/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::autoscaling::horizontalpodautoscaler;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::{Body, Bytes},
     extract::{OriginalUri, Path, Query, State},
@@ -17,6 +14,9 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::autoscaling::horizontalpodautoscaler;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
@@ -26,6 +26,7 @@ use kubernetes_rs_common::{
     },
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_prefix, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -67,7 +68,7 @@ fn scope(
         } else {
             store
         }),
-        apply: Some(crate::ssa::apply_legacy::<HorizontalPodAutoscaler>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<HorizontalPodAutoscaler>),
         convert_to_internal: Some(horizontalpodautoscaler::convert_to_internal),
         patch_conversion: (version == "v1").then_some(V1_PATCH_CONVERSION),
         forbid_create: false,
@@ -77,8 +78,9 @@ fn scope(
 /// The conversion a PATCH to an `autoscaling/v1` endpoint applies around the
 /// patch: it is written against v1, so it applies there and the result goes
 /// back to the stored v2 object (patch.go:323-338, :449-462).
-const V1_PATCH_CONVERSION: crate::endpoints::handlers::RequestVersionConversion =
-    crate::endpoints::handlers::RequestVersionConversion {
+const V1_PATCH_CONVERSION:
+    kubernetes_rs_apiserver_endpoints::endpoints::handlers::RequestVersionConversion =
+    kubernetes_rs_apiserver_endpoints::endpoints::handlers::RequestVersionConversion {
         to_request_version: hpa_v2_to_v1,
         from_request_version: |_stored, patched| hpa_v1_to_v2(&patched),
         strict_decode: Some(strict_decode_hpa_v1),
@@ -90,7 +92,7 @@ const V1_PATCH_CONVERSION: crate::endpoints::handlers::RequestVersionConversion 
 fn strict_decode_hpa_v1(params: &HashMap<String, String>, patched: &[u8]) -> Result<Vec<String>> {
     let v1: HorizontalPodAutoscalerV1 = serde_json::from_slice(patched)
         .map_err(|e| kubernetes_rs_common::Error::BadRequest(e.to_string()))?;
-    crate::handlers::validation::validate_strict_fields(params, patched, &v1)
+    kubernetes_rs_apiserver_defaults::validation::validate_strict_fields(params, patched, &v1)
 }
 
 /// A request body in the shape the scope decodes. An `autoscaling/v1` body is
@@ -177,11 +179,11 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
 fn hpa_watch_gvk(
     uri: &Uri,
 ) -> (
-    crate::handlers::watch::WatchObjectConverter,
+    kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter,
     Option<(String, String)>,
 ) {
     let v1 = served_version(uri) == "v1";
-    let converter: crate::handlers::watch::WatchObjectConverter =
+    let converter: kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter =
         Arc::new(move |mut val: serde_json::Value| {
             Box::pin(async move {
                 if let Some(obj) = val.as_object_mut() {
@@ -219,10 +221,10 @@ pub async fn watch_namespace(
     OriginalUri(uri): OriginalUri,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
-    Query(params): Query<crate::handlers::watch::WatchParams>,
+    Query(params): Query<kubernetes_rs_apiserver_handlers_core::watch::WatchParams>,
 ) -> Result<Response> {
     let (converter, bookmark_gvk) = hpa_watch_gvk(&uri);
-    crate::handlers::watch::watch_namespaced_converted::<
+    kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
         kubernetes_rs_common::resources::CustomResource,
     >(
         state,
@@ -368,10 +370,11 @@ pub async fn list(
     Path(namespace): Path<String>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
         let (converter, bookmark_gvk) = hpa_watch_gvk(&uri);
-        return crate::handlers::watch::watch_namespaced_converted::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
             kubernetes_rs_common::resources::CustomResource,
         >(
             state,
@@ -405,7 +408,7 @@ pub async fn list(
 
     let prefix = build_prefix("horizontalpodautoscalers", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut hpas = state
         .storage
@@ -413,7 +416,7 @@ pub async fn list(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut hpas,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -425,13 +428,17 @@ pub async fn list(
 
     let mut list = List::new("HorizontalPodAutoscalerList", "autoscaling/v2", hpas);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
     let mut value = serde_json::to_value(&list)
         .map_err(|e| kubernetes_rs_common::Error::Internal(e.to_string()))?;
     to_served_json(&uri, &mut value);
-    Ok(crate::audit::json_response(value).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(value).into_response())
 }
 
 pub async fn list_all(
@@ -440,10 +447,11 @@ pub async fn list_all(
     Extension(auth_ctx): Extension<AuthContext>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
         let (converter, bookmark_gvk) = hpa_watch_gvk(&uri);
-        return crate::handlers::watch::watch_cluster_scoped_converted::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             kubernetes_rs_common::resources::CustomResource,
         >(
             state,
@@ -472,7 +480,7 @@ pub async fn list_all(
 
     let prefix = build_prefix("horizontalpodautoscalers", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut hpas = state
         .storage
@@ -480,7 +488,7 @@ pub async fn list_all(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut hpas,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -492,13 +500,17 @@ pub async fn list_all(
 
     let mut list = List::new("HorizontalPodAutoscalerList", "autoscaling/v2", hpas);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
     let mut value = serde_json::to_value(&list)
         .map_err(|e| kubernetes_rs_common::Error::Internal(e.to_string()))?;
     to_served_json(&uri, &mut value);
-    Ok(crate::audit::json_response(value).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(value).into_response())
 }
 
 /// GET `/status`: `StatusREST.Get` is the store's `Get`.

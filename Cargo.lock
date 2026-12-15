@@ -2696,6 +2696,8 @@ dependencies = [
  "kubernetes-rs-apiserver-endpoints",
  "kubernetes-rs-apiserver-handlers-admissionregistration",
  "kubernetes-rs-apiserver-handlers-core",
+ "kubernetes-rs-apiserver-handlers-core-pod",
+ "kubernetes-rs-apiserver-handlers-workloads",
  "kubernetes-rs-apiserver-plumbing",
  "kubernetes-rs-apiserver-registry",
  "kubernetes-rs-client",
@@ -2895,6 +2897,53 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-stream",
+ "tracing",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-handlers-core-pod"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum 0.7.9",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "kubernetes-rs-admission-webhook",
+ "kubernetes-rs-apiserver-admission",
+ "kubernetes-rs-apiserver-core",
+ "kubernetes-rs-apiserver-defaults",
+ "kubernetes-rs-apiserver-endpoints",
+ "kubernetes-rs-apiserver-handlers-core",
+ "kubernetes-rs-apiserver-plumbing",
+ "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-common",
+ "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
+ "kubernetes-rs-streamproxy",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-handlers-workloads"
+version = "0.1.0"
+dependencies = [
+ "axum 0.7.9",
+ "kubernetes-rs-apiserver-core",
+ "kubernetes-rs-apiserver-defaults",
+ "kubernetes-rs-apiserver-endpoints",
+ "kubernetes-rs-apiserver-handlers-core",
+ "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-common",
+ "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
+ "serde_json",
  "tracing",
 ]
 

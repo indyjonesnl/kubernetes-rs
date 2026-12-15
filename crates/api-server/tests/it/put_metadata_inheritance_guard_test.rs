@@ -25,7 +25,6 @@
 //! completeness is the property under test.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 /// The DRA resources are the only handlers still persisting a PUT without
 /// reinstating the stored object's server-owned metadata.
@@ -184,7 +183,6 @@ fn update_fn_bodies(src: &str) -> Vec<(String, String)> {
 
 #[test]
 fn every_put_handler_reinstates_server_owned_metadata() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/handlers");
     let pending: BTreeSet<(String, String)> = PENDING_READ
         .iter()
         .chain(PENDING_DRA_METADATA_TYPE.iter())
@@ -195,13 +193,7 @@ fn every_put_handler_reinstates_server_owned_metadata() {
     let mut seen_pending: BTreeSet<(String, String)> = BTreeSet::new();
     let mut checked = 0usize;
 
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .expect("handlers dir")
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-        .collect();
-    files.sort();
+    let files = crate::handler_sources::handler_source_files();
 
     for path in files {
         let file_name = path.file_name().unwrap().to_string_lossy().to_string();

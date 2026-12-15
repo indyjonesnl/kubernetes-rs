@@ -1,15 +1,12 @@
 //! Deployment endpoints.
 //!
 //! Writes, and the `/status` and `/scale` subresources, go through the
-//! generic endpoint handlers and [`crate::registry::generic::Store`] with the
-//! Deployment strategies ([`crate::registry::apps::deployment`]) — upstream's
+//! generic endpoint handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
+//! Deployment strategies ([`kubernetes_rs_apiserver_registry::apps::deployment`]) — upstream's
 //! `pkg/registry/apps/deployment/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::apps::deployment;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,12 +14,16 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::apps::deployment;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::{Deployment, Scale},
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -48,7 +49,7 @@ fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestSc
         },
         subresource,
         store: Box::new(store),
-        apply: Some(crate::ssa::apply_legacy::<Deployment>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Deployment>),
         convert_to_internal: Some(deployment::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -71,7 +72,7 @@ fn scale_scope(state: &ApiServerState) -> RequestScope<Scale> {
         },
         subresource: Some("scale"),
         store: Box::new(deployment::new_scale_rest(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<Scale>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Scale>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -335,13 +336,14 @@ pub async fn list(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -355,7 +357,7 @@ pub async fn list(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_namespaced::<Deployment>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Deployment>(
             state,
             auth_ctx,
             namespace,
@@ -382,13 +384,14 @@ pub async fn list(
 
     let prefix = build_prefix("deployments", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut deployments: Vec<Deployment> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut deployments,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "Deployment"),
@@ -397,27 +400,34 @@ pub async fn list(
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
     // revision and the items are read separately, so take the max (#1825).
-    let resource_version =
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &deployments)
-            .await;
+    let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
+        &state.storage,
+        &params,
+        &deployments,
+    )
+    .await;
 
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
-    if crate::handlers::table::wants_table(accept) {
-        let table = crate::handlers::table::typed_table(
+    if kubernetes_rs_middleware::table::wants_table(accept) {
+        let table = kubernetes_rs_middleware::table::typed_table(
             "Deployment",
             deployments,
             Some(resource_version.to_string()),
         );
-        return Ok(crate::audit::json_response(table).into_response());
+        return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     let mut list = List::new("DeploymentList", "apps/v1", deployments);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// List all deployments across all namespaces
@@ -430,13 +440,14 @@ pub async fn list_all_deployments(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -450,7 +461,7 @@ pub async fn list_all_deployments(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped::<Deployment>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Deployment>(
             state,
             auth_ctx,
             "deployments",
@@ -474,9 +485,9 @@ pub async fn list_all_deployments(
 
     let prefix = build_prefix("deployments", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut deployments = crate::handlers::list_options::list_items::<Deployment, _>(
+    let mut deployments = kubernetes_rs_apiserver_core::list_options::list_items::<Deployment, _>(
         &*state.storage,
         &prefix,
         &params,
@@ -484,7 +495,7 @@ pub async fn list_all_deployments(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut deployments,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new("apps", "v1", "Deployment"),
@@ -493,25 +504,32 @@ pub async fn list_all_deployments(
     // The list RV must never fall below an item this same list returns.
     // Upstream gets both from one etcd range response; here the store
     // revision and the items are read separately, so take the max (#1825).
-    let resource_version =
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &deployments)
-            .await;
+    let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
+        &state.storage,
+        &params,
+        &deployments,
+    )
+    .await;
 
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
-    if crate::handlers::table::wants_table(accept) {
-        let table = crate::handlers::table::typed_table(
+    if kubernetes_rs_middleware::table::wants_table(accept) {
+        let table = kubernetes_rs_middleware::table::typed_table(
             "Deployment",
             deployments,
             Some(resource_version.to_string()),
         );
-        return Ok(crate::audit::json_response(table).into_response());
+        return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     let mut list = List::new("DeploymentList", "apps/v1", deployments);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

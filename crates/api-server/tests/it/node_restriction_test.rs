@@ -353,7 +353,7 @@ fn the_pod_create_and_delete_handlers_apply_the_restriction() {
         );
     }
 
-    let pod_rs = read("src/handlers/pod.rs");
+    let pod_rs = read("../apiserver-handlers-core-pod/src/pod.rs");
     for (fname, endpoint) in [
         ("pub async fn create(", "endpoints::create_resource"),
         ("pub async fn delete_pod(", "endpoints::delete_resource"),

@@ -16,10 +16,15 @@
 //! `getPodAndContainerMaps` with `removeTerminatedPods` /
 //! `removeTerminatedContainers` (:476, :1052, :1089).
 //!
-//! Not ported yet (later slices): rootfs/log/ephemeral-storage stats
-//! (`makePodStorageStats` beyond the volume list the caller attaches), PSI
-//! and IO stats (`KubeletPSI`), the `cpuUsageCache` fallback for
-//! `UsageNanoCores`, and the partially-CRI path's cAdvisor merge.
+//! Also ported: `makePSIStats` (:929), `addCRIPodIOStats` and the `KubeletPSI`
+//! IO/PSI parts of `makeContainerStats`, plus the CRI-reported writable-layer
+//! fields of the container rootfs (`used`/`inodesUsed`/time).
+//!
+//! Not ported yet (tracked in #5539): rootfs capacity/available (cAdvisor
+//! `FsInfo`), container log stats, ephemeral-storage stats
+//! (`makePodStorageStats` beyond the volume list the caller attaches), the
+//! `cpuUsageCache` fallback for `UsageNanoCores`, and the partially-CRI
+//! path's cAdvisor merge.
 //!
 //! Deliberate deviation: the fallback is logged at `debug` (upstream
 //! `logger.V(5)`), and there is no cAdvisor to merge with in the fallback path.
@@ -87,6 +92,43 @@ pub struct CpuStats {
     pub usage_nano_cores: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_core_nano_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub psi: Option<PsiStats>,
+}
+
+/// `statsapi.PSIData`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct PsiData {
+    pub total: u64,
+    pub avg10: f64,
+    pub avg60: f64,
+    pub avg300: f64,
+}
+
+/// `statsapi.PSIStats`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct PsiStats {
+    pub full: PsiData,
+    pub some: PsiData,
+}
+
+/// `statsapi.IOStats`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct IoStats {
+    pub time: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub psi: Option<PsiStats>,
+}
+
+/// `statsapi.FsStats`, limited to the CRI-derived writable-layer fields.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsStats {
+    pub time: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inodes_used: Option<u64>,
 }
 
 /// `statsapi.MemoryStats`.
@@ -106,6 +148,8 @@ pub struct MemoryStats {
     pub page_faults: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub major_page_faults: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub psi: Option<PsiStats>,
 }
 
 /// `statsapi.SwapStats`.
@@ -161,6 +205,9 @@ pub struct ContainerStats {
     pub cpu: CpuStats,
     pub memory: MemoryStats,
     pub swap: SwapStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub io: Option<IoStats>,
+    pub rootfs: FsStats,
 }
 
 /// `statsapi.PodStats`, limited to the CRI-derived fields. `volume` is
@@ -179,6 +226,8 @@ pub struct PodStats {
     pub network: Option<NetworkStats>,
     #[serde(rename = "process_stats", skip_serializing_if = "Option::is_none")]
     pub process_stats: Option<ProcessStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub io: Option<IoStats>,
 }
 
 /// `time.Unix(0, nanos)`.
@@ -189,6 +238,31 @@ fn unix_nanos(nanos: i64) -> Option<DateTime<Utc>> {
 /// `valueOfUInt64Value`.
 fn value_of(v: &Option<v1::UInt64Value>) -> Option<u64> {
     v.as_ref().map(|v| v.value)
+}
+
+/// `KubeletPSI` feature gate.
+fn psi_enabled() -> bool {
+    kubernetes_rs_common::feature_gates::gate_enabled("KubeletPSI").unwrap_or(false)
+}
+
+/// `makePSIStats` (`cri_stats_provider.go:929-954`): nil unless `KubeletPSI`
+/// is on and the runtime reported PSI.
+fn make_psi_stats(stats: &Option<v1::PsiStats>) -> Option<PsiStats> {
+    let stats = stats.as_ref().filter(|_| psi_enabled())?;
+    let data = |d: &Option<v1::PsiData>| {
+        d.as_ref()
+            .map(|d| PsiData {
+                total: d.total,
+                avg10: d.avg10,
+                avg60: d.avg60,
+                avg300: d.avg300,
+            })
+            .unwrap_or_default()
+    };
+    Some(PsiStats {
+        full: data(&stats.full),
+        some: data(&stats.some),
+    })
 }
 
 /// `buildPodStats` (`cri_stats_provider.go:587`): the summary start time is
@@ -229,6 +303,7 @@ pub fn make_container_stats(
             result.cpu.time = unix_nanos(cpu.timestamp);
             result.cpu.usage_core_nano_seconds = value_of(&cpu.usage_core_nano_seconds);
             result.cpu.usage_nano_cores = value_of(&cpu.usage_nano_cores);
+            result.cpu.psi = make_psi_stats(&cpu.psi);
         }
         None => {
             result.cpu.time = Some(now);
@@ -242,6 +317,7 @@ pub fn make_container_stats(
             result.memory.working_set_bytes = value_of(&mem.working_set_bytes);
             result.memory.usage_bytes = value_of(&mem.usage_bytes);
             result.memory.rss_bytes = value_of(&mem.rss_bytes);
+            result.memory.psi = make_psi_stats(&mem.psi);
         }
         None => {
             result.memory.time = Some(now);
@@ -261,6 +337,23 @@ pub fn make_container_stats(
             result.swap.swap_usage_bytes = Some(0);
             result.swap.swap_available_bytes = Some(0);
         }
+    }
+    if psi_enabled() {
+        result.io = Some(match &stats.io {
+            Some(io) => IoStats {
+                time: unix_nanos(io.timestamp),
+                psi: make_psi_stats(&io.psi),
+            },
+            None => IoStats {
+                time: Some(now),
+                psi: None,
+            },
+        });
+    }
+    if let Some(layer) = &stats.writable_layer {
+        result.rootfs.time = unix_nanos(layer.timestamp);
+        result.rootfs.used_bytes = value_of(&layer.used_bytes);
+        result.rootfs.inodes_used = value_of(&layer.inodes_used);
     }
     result
 }
@@ -302,6 +395,7 @@ pub fn add_cri_pod_stats(ps: &mut PodStats, sandbox_stats: &v1::PodSandboxStats)
             rss_bytes: value_of(&mem.rss_bytes),
             page_faults: value_of(&mem.page_faults),
             major_page_faults: value_of(&mem.major_page_faults),
+            psi: make_psi_stats(&mem.psi),
         });
     }
     if let Some(cpu) = &linux.cpu {
@@ -309,12 +403,22 @@ pub fn add_cri_pod_stats(ps: &mut PodStats, sandbox_stats: &v1::PodSandboxStats)
             time: unix_nanos(cpu.timestamp),
             usage_nano_cores: value_of(&cpu.usage_nano_cores),
             usage_core_nano_seconds: value_of(&cpu.usage_core_nano_seconds),
+            psi: make_psi_stats(&cpu.psi),
         });
     }
     if let Some(process) = &linux.process {
         ps.process_stats = Some(ProcessStats {
             process_count: value_of(&process.process_count),
         });
+    }
+    // `addCRIPodIOStats` (`cri_stats_provider_linux.go:107-119`).
+    if psi_enabled() {
+        if let Some(io) = &linux.io {
+            ps.io = Some(IoStats {
+                time: unix_nanos(io.timestamp),
+                psi: make_psi_stats(&io.psi),
+            });
+        }
     }
 }
 

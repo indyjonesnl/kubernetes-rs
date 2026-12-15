@@ -342,3 +342,108 @@ fn pod_stats_serialize_like_statsapi() {
     assert_eq!(v["process_stats"]["process_count"], 3);
     assert!(v.get("cpu").is_none());
 }
+
+fn psi(total: u64) -> Option<v1::PsiStats> {
+    Some(v1::PsiStats {
+        full: Some(v1::PsiData {
+            total,
+            avg10: 1.5,
+            avg60: 2.5,
+            avg300: 3.5,
+        }),
+        some: None,
+    })
+}
+
+/// `makeContainerStats` copies the CRI writable layer into the container
+/// rootfs (time, usedBytes, inodesUsed) and does not copy the container
+/// memory `availableBytes` / page faults (`cri_stats_provider.go:788-796`).
+#[test]
+fn container_rootfs_from_writable_layer() {
+    let container = v1::Container::default();
+    let mut stats = container_stats("c");
+    stats.writable_layer = Some(v1::FilesystemUsage {
+        timestamp: 77,
+        fs_id: None,
+        used_bytes: u(5),
+        inodes_used: u(6),
+    });
+    stats.memory = Some(v1::MemoryUsage {
+        available_bytes: u(1),
+        page_faults: u(2),
+        major_page_faults: u(3),
+        ..Default::default()
+    });
+    let got = make_container_stats(&stats, &container);
+    assert_eq!(got.rootfs.time.unwrap().timestamp_nanos_opt(), Some(77));
+    assert_eq!(got.rootfs.used_bytes, Some(5));
+    assert_eq!(got.rootfs.inodes_used, Some(6));
+    assert_eq!(got.memory.available_bytes, None);
+    assert_eq!(got.memory.page_faults, None);
+    assert_eq!(got.memory.major_page_faults, None);
+    // No writable layer: empty rootfs, as upstream's `&FsStats{}`.
+    let empty = make_container_stats(&container_stats("c"), &container);
+    assert_eq!(empty.rootfs, FsStats::default());
+}
+
+/// `makePSIStats` / `addCRIPodIOStats`: PSI and IO stats only with `KubeletPSI`.
+#[test]
+#[serial_test::serial]
+fn psi_and_io_stats_follow_kubelet_psi_gate() {
+    let container = v1::Container::default();
+    let mut stats = container_stats("c");
+    stats.cpu = Some(v1::CpuUsage {
+        timestamp: 1,
+        psi: psi(9),
+        ..Default::default()
+    });
+    stats.io = Some(v1::IoUsage {
+        timestamp: 4,
+        psi: psi(8),
+    });
+    let sandbox = v1::PodSandboxStats {
+        linux: Some(v1::LinuxPodSandboxStats {
+            io: Some(v1::IoUsage {
+                timestamp: 5,
+                psi: psi(7),
+            }),
+            memory: Some(v1::MemoryUsage {
+                timestamp: 6,
+                psi: psi(6),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let set = |on: bool| {
+        kubernetes_rs_common::feature_gates::set_from_map(&[("KubeletPSI".to_string(), on)])
+            .unwrap()
+    };
+    // `KubeletPSI` is Beta (default on) in 1.35: switch it off first.
+    set(false);
+    let off = make_container_stats(&stats, &container);
+    let mut ps_off = PodStats::default();
+    add_cri_pod_stats(&mut ps_off, &sandbox);
+    set(true);
+    let on = make_container_stats(&stats, &container);
+    let mut ps = PodStats::default();
+    add_cri_pod_stats(&mut ps, &sandbox);
+    let missing_io = make_container_stats(&container_stats("c"), &container);
+    assert!(off.cpu.psi.is_none() && off.io.is_none());
+    assert!(ps_off.io.is_none() && ps_off.memory.unwrap().psi.is_none());
+
+    let cpu_psi = on.cpu.psi.unwrap();
+    assert_eq!(cpu_psi.full.total, 9);
+    assert_eq!(cpu_psi.full.avg300, 3.5);
+    assert_eq!(cpu_psi.some, PsiData::default());
+    let io = on.io.unwrap();
+    assert_eq!(io.time.unwrap().timestamp_nanos_opt(), Some(4));
+    assert_eq!(io.psi.unwrap().full.total, 8);
+    assert_eq!(ps.io.unwrap().psi.unwrap().full.total, 7);
+    assert_eq!(ps.memory.unwrap().psi.unwrap().full.total, 6);
+    // No CRI io usage: IOStats is still present with a time and no PSI.
+    let io = missing_io.io.unwrap();
+    assert!(io.time.is_some() && io.psi.is_none());
+}

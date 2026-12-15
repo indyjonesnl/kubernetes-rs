@@ -1,15 +1,12 @@
-//! VolumeAttachment endpoints.
+//! VolumeSnapshotContent endpoints.
 //!
-//! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the VolumeAttachment strategy
-//! ([`crate::registry::storage::volumeattachment`]) — upstream's
-//! `pkg/registry/storage/volumeattachment/storage` wired into
+//! Writes, and the `/status` subresource, go through the generic endpoint
+//! handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the strategies of
+//! [`kubernetes_rs_apiserver_registry::snapshot::volumesnapshotcontent`] — the
+//! apiextensions-apiserver's custom-resource strategy wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::storage::volumeattachment;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,34 +14,38 @@ use axum::{
     response::Response,
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::snapshot::volumesnapshotcontent;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::VolumeAttachment,
+    resources::VolumeSnapshotContent,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-/// The VolumeAttachment `RequestScope`: `storage.k8s.io/v1` `VolumeAttachment` served as
-/// `volumeattachments`, backed by `volumeattachment.NewREST`.
+/// The VolumeSnapshotContent `RequestScope`: `snapshot.storage.k8s.io/v1`
+/// served as `volumesnapshotcontents` (or its `/status`).
 fn scope(
     state: &ApiServerState,
     subresource: Option<&'static str>,
-) -> RequestScope<VolumeAttachment> {
-    let (store, status_store) = volumeattachment::new_stores(state.storage.clone());
+) -> RequestScope<VolumeSnapshotContent> {
+    let (store, status_store) = volumesnapshotcontent::new_stores(state.storage.clone());
     RequestScope {
         kind: GroupVersionKind {
-            group: "storage.k8s.io".to_string(),
+            group: "snapshot.storage.k8s.io".to_string(),
             version: "v1".to_string(),
-            kind: "VolumeAttachment".to_string(),
+            kind: "VolumeSnapshotContent".to_string(),
         },
         resource: GroupVersionResource {
-            group: "storage.k8s.io".to_string(),
+            group: "snapshot.storage.k8s.io".to_string(),
             version: "v1".to_string(),
-            resource: "volumeattachments".to_string(),
+            resource: "volumesnapshotcontents".to_string(),
         },
         subresource,
         store: Box::new(if subresource.is_some() {
@@ -52,7 +53,7 @@ fn scope(
         } else {
             store
         }),
-        apply: Some(crate::ssa::apply_legacy::<VolumeAttachment>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<VolumeSnapshotContent>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -69,7 +70,7 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create_volumeattachment(
+pub async fn create_volumesnapshotcontent(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
@@ -86,7 +87,7 @@ pub async fn create_volumeattachment(
     .await
 }
 
-pub async fn get_volumeattachment(
+pub async fn get_volumesnapshotcontent(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -103,68 +104,7 @@ pub async fn get_volumeattachment(
     .await
 }
 
-pub async fn list_volumeattachments(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> Result<axum::response::Response> {
-    debug!("Listing all VolumeAttachments");
-
-    // Honor `?watch=true` on the collection endpoint (informer/Lens path).
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped::<VolumeAttachment>(
-            state,
-            auth_ctx,
-            "volumeattachments",
-            "storage.k8s.io",
-            crate::handlers::watch::watch_params_from_query(&params),
-        )
-        .await;
-    }
-
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "volumeattachments")
-        .with_api_group("storage.k8s.io");
-
-    match state.authorizer.authorize(&attrs).await? {
-        Decision::Allow => {}
-        Decision::Deny(reason) => {
-            return Err(kubernetes_rs_common::Error::Forbidden(reason));
-        }
-    }
-
-    let prefix = build_prefix("volumeattachments", None);
-    // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
-
-    let mut vas = crate::handlers::list_options::list_items::<VolumeAttachment, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
-    .await?;
-
-    // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut vas,
-        &params,
-        kubernetes_rs_common::field_label::ResourceType::new(
-            "storage.k8s.io",
-            "v1",
-            "VolumeAttachment",
-        ),
-    )?;
-
-    let mut list = List::new("VolumeAttachmentList", "storage.k8s.io/v1", vas);
-    list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
-    );
-    Ok(axum::response::IntoResponse::into_response(
-        crate::audit::json_response(list),
-    ))
-}
-
-pub async fn update_volumeattachment(
+pub async fn update_volumesnapshotcontent(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -183,7 +123,7 @@ pub async fn update_volumeattachment(
     .await
 }
 
-pub async fn patch_volumeattachment(
+pub async fn patch_volumesnapshotcontent(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -204,7 +144,7 @@ pub async fn patch_volumeattachment(
     .await
 }
 
-pub async fn delete_volumeattachment(
+pub async fn delete_volumesnapshotcontent(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -223,7 +163,7 @@ pub async fn delete_volumeattachment(
     .await
 }
 
-pub async fn deletecollection_volumeattachments(
+pub async fn deletecollection_volumesnapshotcontents(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
@@ -240,7 +180,7 @@ pub async fn deletecollection_volumeattachments(
     .await
 }
 
-/// GET `/status`: `StatusREST.Get` is the store's `Get`.
+/// GET `/status`: the status subresource's Get is the store's Get.
 pub async fn get_status(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
@@ -258,7 +198,7 @@ pub async fn get_status(
     .await
 }
 
-/// PUT `/status`: `StatusREST.Update`.
+/// PUT `/status`.
 pub async fn update_status(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
@@ -278,7 +218,7 @@ pub async fn update_status(
     .await
 }
 
-/// PATCH `/status`: a patch into `StatusREST.Update`.
+/// PATCH `/status`.
 pub async fn patch_status(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
@@ -298,4 +238,76 @@ pub async fn patch_status(
         &body,
     )
     .await
+}
+
+pub async fn list_volumesnapshotcontents(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<axum::response::Response> {
+    debug!("Listing all VolumeSnapshotContents");
+
+    // Honor `?watch=true` on the collection endpoint (informer/Lens path).
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            VolumeSnapshotContent,
+        >(
+            state,
+            auth_ctx,
+            "volumesnapshotcontents",
+            "snapshot.storage.k8s.io",
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
+        )
+        .await;
+    }
+
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "volumesnapshotcontents")
+        .with_api_group("snapshot.storage.k8s.io");
+
+    match state.authorizer.authorize(&attrs).await? {
+        Decision::Allow => {}
+        Decision::Deny(reason) => {
+            return Err(kubernetes_rs_common::Error::Forbidden(reason));
+        }
+    }
+
+    let prefix = build_prefix("volumesnapshotcontents", None);
+    // ValidateListOptions + the resourceVersion floor (#2683).
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
+
+    let mut vscs =
+        kubernetes_rs_apiserver_core::list_options::list_items::<VolumeSnapshotContent, _>(
+            &*state.storage,
+            &prefix,
+            &params,
+        )
+        .await?;
+
+    // Apply field and label selector filtering
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut vscs,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "snapshot.storage.k8s.io",
+            "v1",
+            "VolumeSnapshotContent",
+        ),
+    )?;
+
+    let mut list = List::new(
+        "VolumeSnapshotContentList",
+        "snapshot.storage.k8s.io/v1",
+        vscs,
+    );
+    list.metadata.resource_version = Some(
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
+    );
+    Ok(axum::response::IntoResponse::into_response(
+        kubernetes_rs_apiserver_core::audit::json_response(list),
+    ))
 }

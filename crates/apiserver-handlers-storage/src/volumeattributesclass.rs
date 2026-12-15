@@ -1,51 +1,52 @@
-//! StorageClass endpoints.
+//! VolumeAttributesClass endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the StorageClass strategy
-//! ([`crate::registry::storage::storageclass`]) — upstream's
-//! `pkg/registry/storage/storageclass/storage` wired into
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the VolumeAttributesClass strategy
+//! ([`kubernetes_rs_apiserver_registry::storage::volumeattributesclass`]) — upstream's
+//! `pkg/registry/storage/volumeattributesclass/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::storage::storageclass;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     http::HeaderMap,
-    response::{IntoResponse, Response},
+    response::Response,
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::storage::volumeattributesclass;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::StorageClass,
+    resources::csi::VolumeAttributesClass,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-/// The StorageClass `RequestScope`: `storage.k8s.io/v1` `StorageClass` served as
-/// `storageclasses`, backed by `storageclass.NewREST`.
-fn scope(state: &ApiServerState) -> RequestScope<StorageClass> {
+/// The VolumeAttributesClass `RequestScope`: `storage.k8s.io/v1` `VolumeAttributesClass` served as
+/// `volumeattributesclasses`, backed by `volumeattributesclass.NewREST`.
+fn scope(state: &ApiServerState) -> RequestScope<VolumeAttributesClass> {
     RequestScope {
         kind: GroupVersionKind {
             group: "storage.k8s.io".to_string(),
             version: "v1".to_string(),
-            kind: "StorageClass".to_string(),
+            kind: "VolumeAttributesClass".to_string(),
         },
         resource: GroupVersionResource {
             group: "storage.k8s.io".to_string(),
             version: "v1".to_string(),
-            resource: "storageclasses".to_string(),
+            resource: "volumeattributesclasses".to_string(),
         },
         subresource: None,
-        store: Box::new(storageclass::new_store(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<StorageClass>),
-        convert_to_internal: Some(storageclass::convert_to_internal),
+        store: Box::new(volumeattributesclass::new_store(state.storage.clone())),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<VolumeAttributesClass>),
+        convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
     }
@@ -61,7 +62,7 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create_storageclass(
+pub async fn create_volumeattributesclass(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
@@ -70,7 +71,7 @@ pub async fn create_storageclass(
     endpoints::create_resource(&state, &scope(&state), &auth_ctx.user, None, &params, &body).await
 }
 
-pub async fn get_storageclass(
+pub async fn get_volumeattributesclass(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -79,7 +80,7 @@ pub async fn get_storageclass(
     endpoints::get_resource(&state, &scope(&state), &auth_ctx.user, None, &name, &params).await
 }
 
-pub async fn update_storageclass(
+pub async fn update_volumeattributesclass(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -98,7 +99,7 @@ pub async fn update_storageclass(
     .await
 }
 
-pub async fn patch_storageclass(
+pub async fn patch_volumeattributesclass(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -119,7 +120,7 @@ pub async fn patch_storageclass(
     .await
 }
 
-pub async fn delete_storageclass(
+pub async fn delete_volumeattributesclass(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -138,7 +139,7 @@ pub async fn delete_storageclass(
     .await
 }
 
-pub async fn deletecollection_storageclasses(
+pub async fn deletecollection_volumeattributesclasses(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
@@ -147,26 +148,28 @@ pub async fn deletecollection_storageclasses(
     endpoints::delete_collection(&state, &scope(&state), &auth_ctx.user, None, &params, &body).await
 }
 
-pub async fn list_storageclasses(
+pub async fn list_volumeattributesclasses(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<HashMap<String, String>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<StorageClass>(
+    debug!("Listing all VolumeAttributesClasses");
+
+    // Honor `?watch=true` on the collection endpoint (informer/Lens path).
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            VolumeAttributesClass,
+        >(
             state,
             auth_ctx,
-            "storageclasses",
+            "volumeattributesclasses",
             "storage.k8s.io",
-            watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
         )
         .await;
     }
 
-    debug!("Listing all StorageClasses");
-
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "storageclasses")
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "volumeattributesclasses")
         .with_api_group("storage.k8s.io");
 
     match state.authorizer.authorize(&attrs).await? {
@@ -176,32 +179,39 @@ pub async fn list_storageclasses(
         }
     }
 
-    let prefix = build_prefix("storageclasses", None);
+    let prefix = build_prefix("volumeattributesclasses", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut scs = crate::handlers::list_options::list_items::<StorageClass, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
-    .await?;
+    let mut vacs =
+        kubernetes_rs_apiserver_core::list_options::list_items::<VolumeAttributesClass, _>(
+            &*state.storage,
+            &prefix,
+            &params,
+        )
+        .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut scs,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut vacs,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
             "storage.k8s.io",
             "v1",
-            "StorageClass",
+            "VolumeAttributesClass",
         ),
     )?;
 
-    let mut list = List::new("StorageClassList", "storage.k8s.io/v1", scs);
+    let mut list = List::new("VolumeAttributesClassList", "storage.k8s.io/v1", vacs);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(axum::response::IntoResponse::into_response(
+        kubernetes_rs_apiserver_core::audit::json_response(list),
+    ))
 }

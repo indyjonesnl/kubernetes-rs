@@ -1,15 +1,12 @@
-//! CSINode endpoints.
+//! CSIDriver endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the CSINode strategy
-//! ([`crate::registry::storage::csinode`]) — upstream's
-//! `pkg/registry/storage/csinode/storage` wired into
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the CSIDriver strategy
+//! ([`kubernetes_rs_apiserver_registry::storage::csidriver`]) — upstream's
+//! `pkg/registry/storage/csidriver/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::storage::csinode;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,35 +14,39 @@ use axum::{
     response::Response,
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::storage::csidriver;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::CSINode,
+    resources::CSIDriver,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-/// The CSINode `RequestScope`: `storage.k8s.io/v1` `CSINode` served as
-/// `csinodes`, backed by `csinode.NewREST`.
-fn scope(state: &ApiServerState) -> RequestScope<CSINode> {
+/// The CSIDriver `RequestScope`: `storage.k8s.io/v1` `CSIDriver` served as
+/// `csidrivers`, backed by `csidriver.NewREST`.
+fn scope(state: &ApiServerState) -> RequestScope<CSIDriver> {
     RequestScope {
         kind: GroupVersionKind {
             group: "storage.k8s.io".to_string(),
             version: "v1".to_string(),
-            kind: "CSINode".to_string(),
+            kind: "CSIDriver".to_string(),
         },
         resource: GroupVersionResource {
             group: "storage.k8s.io".to_string(),
             version: "v1".to_string(),
-            resource: "csinodes".to_string(),
+            resource: "csidrivers".to_string(),
         },
         subresource: None,
-        store: Box::new(csinode::new_store(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<CSINode>),
-        convert_to_internal: None,
+        store: Box::new(csidriver::new_store(state.storage.clone())),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<CSIDriver>),
+        convert_to_internal: Some(csidriver::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
     }
@@ -61,7 +62,7 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create_csinode(
+pub async fn create_csidriver(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
@@ -70,7 +71,7 @@ pub async fn create_csinode(
     endpoints::create_resource(&state, &scope(&state), &auth_ctx.user, None, &params, &body).await
 }
 
-pub async fn get_csinode(
+pub async fn get_csidriver(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -79,27 +80,27 @@ pub async fn get_csinode(
     endpoints::get_resource(&state, &scope(&state), &auth_ctx.user, None, &name, &params).await
 }
 
-pub async fn list_csinodes(
+pub async fn list_csidrivers(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    debug!("Listing all CSINodes");
+    debug!("Listing all CSIDrivers");
 
     // Honor `?watch=true` on the collection endpoint (informer/Lens path).
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped::<CSINode>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<CSIDriver>(
             state,
             auth_ctx,
-            "csinodes",
+            "csidrivers",
             "storage.k8s.io",
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
         )
         .await;
     }
 
-    let attrs =
-        RequestAttributes::new(auth_ctx.user, "list", "csinodes").with_api_group("storage.k8s.io");
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "csidrivers")
+        .with_api_group("storage.k8s.io");
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -108,32 +109,39 @@ pub async fn list_csinodes(
         }
     }
 
-    let prefix = build_prefix("csinodes", None);
+    let prefix = build_prefix("csidrivers", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut nodes =
-        crate::handlers::list_options::list_items::<CSINode, _>(&*state.storage, &prefix, &params)
-            .await?;
+    let mut drivers = kubernetes_rs_apiserver_core::list_options::list_items::<CSIDriver, _>(
+        &*state.storage,
+        &prefix,
+        &params,
+    )
+    .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut nodes,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut drivers,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new("storage.k8s.io", "v1", "CSINode"),
+        kubernetes_rs_common::field_label::ResourceType::new("storage.k8s.io", "v1", "CSIDriver"),
     )?;
 
-    let mut list = List::new("CSINodeList", "storage.k8s.io/v1", nodes);
+    let mut list = List::new("CSIDriverList", "storage.k8s.io/v1", drivers);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
     Ok(axum::response::IntoResponse::into_response(
-        crate::audit::json_response(list),
+        kubernetes_rs_apiserver_core::audit::json_response(list),
     ))
 }
 
-pub async fn update_csinode(
+pub async fn update_csidriver(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -152,7 +160,7 @@ pub async fn update_csinode(
     .await
 }
 
-pub async fn patch_csinode(
+pub async fn patch_csidriver(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -173,7 +181,7 @@ pub async fn patch_csinode(
     .await
 }
 
-pub async fn delete_csinode(
+pub async fn delete_csidriver(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -192,7 +200,7 @@ pub async fn delete_csinode(
     .await
 }
 
-pub async fn deletecollection_csinodes(
+pub async fn deletecollection_csidrivers(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,

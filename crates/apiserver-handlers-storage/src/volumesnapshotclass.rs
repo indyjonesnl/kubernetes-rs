@@ -1,15 +1,12 @@
 //! VolumeSnapshotClass endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the strategy of
-//! [`crate::registry::snapshot::volumesnapshotclass`] — the
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the strategy of
+//! [`kubernetes_rs_apiserver_registry::snapshot::volumesnapshotclass`] — the
 //! apiextensions-apiserver's custom-resource strategy wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. The CRD has no status
 //! subresource. Lists and watches are still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::snapshot::volumesnapshotclass;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,12 +14,16 @@ use axum::{
     response::Response,
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::snapshot::volumesnapshotclass;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::VolumeSnapshotClass,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -44,7 +45,7 @@ fn scope(state: &ApiServerState) -> RequestScope<VolumeSnapshotClass> {
         },
         subresource: None,
         store: Box::new(volumesnapshotclass::new_store(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<VolumeSnapshotClass>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<VolumeSnapshotClass>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -155,13 +156,15 @@ pub async fn list_volumesnapshotclasses(
     debug!("Listing all VolumeSnapshotClasses");
 
     // Honor `?watch=true` on the collection endpoint (informer/Lens path).
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped::<VolumeSnapshotClass>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            VolumeSnapshotClass,
+        >(
             state,
             auth_ctx,
             "volumesnapshotclasses",
             "snapshot.storage.k8s.io",
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
         )
         .await;
     }
@@ -178,17 +181,18 @@ pub async fn list_volumesnapshotclasses(
 
     let prefix = build_prefix("volumesnapshotclasses", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut vscs = crate::handlers::list_options::list_items::<VolumeSnapshotClass, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
-    .await?;
+    let mut vscs =
+        kubernetes_rs_apiserver_core::list_options::list_items::<VolumeSnapshotClass, _>(
+            &*state.storage,
+            &prefix,
+            &params,
+        )
+        .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut vscs,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -204,10 +208,14 @@ pub async fn list_volumesnapshotclasses(
         vscs,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
     Ok(axum::response::IntoResponse::into_response(
-        crate::audit::json_response(list),
+        kubernetes_rs_apiserver_core::audit::json_response(list),
     ))
 }

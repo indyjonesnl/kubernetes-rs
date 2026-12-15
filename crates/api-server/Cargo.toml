@@ -34,6 +34,7 @@ kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
 kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }
 kubernetes-rs-apiserver-handlers-admissionregistration = { path = "../apiserver-handlers-admissionregistration" }
 kubernetes-rs-apiserver-handlers-core-misc = { path = "../apiserver-handlers-core-misc" }
+kubernetes-rs-apiserver-handlers-storage = { path = "../apiserver-handlers-storage" }
 kubernetes-rs-apiserver-handlers-core-pod = { path = "../apiserver-handlers-core-pod" }
 kubernetes-rs-apiserver-handlers-workloads = { path = "../apiserver-handlers-workloads" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }

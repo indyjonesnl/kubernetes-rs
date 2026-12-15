@@ -1,8 +1,8 @@
 //! `storagemigration.k8s.io/v1beta1` StorageVersionMigration endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the StorageVersionMigration
-//! strategies ([`crate::registry::storagemigration::storageversionmigration`]),
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the StorageVersionMigration
+//! strategies ([`kubernetes_rs_apiserver_registry::storagemigration::storageversionmigration`]),
 //! upstream's `pkg/registry/storagemigration/storagemigration/storage`.
 //!
 //! The storage exists only under the `StorageVersionMigrator` feature gate
@@ -10,9 +10,6 @@
 //! default in v1.35, `pkg/features/kube_features.go:1829`); with it off every
 //! verb is a 404, as for a resource that was never installed.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::storagemigration::storageversionmigration;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -20,6 +17,9 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::storagemigration::storageversionmigration;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
@@ -27,6 +27,7 @@ use kubernetes_rs_common::{
     resources::storageversionmigration::StorageVersionMigration,
     Error, List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -64,7 +65,7 @@ fn scope(
             Some("status") => Box::new(status_store),
             _ => Box::new(store),
         },
-        apply: Some(crate::ssa::apply_legacy::<StorageVersionMigration>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<StorageVersionMigration>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -203,9 +204,12 @@ pub async fn list(
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response> {
     gate()?;
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<StorageVersionMigration>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            StorageVersionMigration,
+        >(
             state,
             auth_ctx,
             "storageversionmigrations",
@@ -223,16 +227,15 @@ pub async fn list(
     }
 
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let prefix = build_prefix("storageversionmigrations", None);
-    let mut items = crate::handlers::list_options::list_items::<StorageVersionMigration, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
+    let mut items = kubernetes_rs_apiserver_core::list_options::list_items::<
+        StorageVersionMigration,
+        _,
+    >(&*state.storage, &prefix, &params)
     .await?;
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut items,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -248,10 +251,14 @@ pub async fn list(
         items,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 // Status subresource.

@@ -113,28 +113,63 @@ pub fn parse_aggregated_discovery(doc: &Value) -> Result<Vec<ResourceMapping>> {
 /// Resolves a user-supplied resource reference (plural, singular, short name,
 /// or Kind) to a single `ResourceMapping`.
 pub struct RestMapper {
+    /// In discovery order: groups as discovery returned them (core first),
+    /// versions as the group listed them (preferred first) - the order of the
+    /// `MultiRESTMapper` `NewDiscoveryRESTMapper` builds (restmapper/discovery.go:43-110).
     mappings: Vec<ResourceMapping>,
-    by_key: HashMap<String, usize>, // lowercased key -> index, first writer wins
-    /// `CachedDiscoveryClient.Fresh()`: false when any discovery document came
-    /// from the disk cache, so a miss is worth retrying against the server.
+    by_key: HashMap<String, usize>, // lowercased key -> index, highest priority wins
+    /// `PriorityRESTMapper.ResourcePriority`: `(group, version)` patterns,
+    /// `None` = `AnyVersion`.
+    priority: Vec<(String, Option<String>)>,
     /// The disk cache this mapper was built from (the deferred mapper's
     /// `CachedDiscoveryInterface`); its `Fresh()` decides whether a miss retries.
     cache: Option<Arc<DiskDiscoveryCache>>,
 }
 
+/// `NewDiscoveryRESTMapper`'s `resourcePriority` (restmapper/discovery.go:43-110):
+/// `/v1` first, then per group (in discovery order) the preferred version
+/// followed by its other versions, then every group with any version.
+/// `mappings` is in discovery order; a group's first-listed version is its
+/// preferred one (aggregated discovery lists the preferred version first).
+fn resource_priority(mappings: &[ResourceMapping]) -> Vec<(String, Option<String>)> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for m in mappings {
+        match groups.iter_mut().find(|(g, _)| *g == m.group) {
+            Some((_, vs)) => {
+                if !vs.contains(&m.version.as_str()) {
+                    vs.push(&m.version);
+                }
+            }
+            None => groups.push((&m.group, vec![&m.version])),
+        }
+    }
+    let mut out = vec![(String::new(), Some("v1".to_string()))];
+    for (g, versions) in &groups {
+        for v in versions {
+            out.push((g.to_string(), Some(v.to_string())));
+        }
+    }
+    for (g, _) in &groups {
+        out.push((g.to_string(), None));
+    }
+    out
+}
+
 impl RestMapper {
-    pub fn new(mut mappings: Vec<ResourceMapping>) -> Self {
-        // Order so the core group is preferred on key collisions: sort with
-        // core ("") first. Insertion is first-writer-wins, so core entries
-        // claim shared keys (e.g. "events", "Event") ahead of grouped ones.
-        mappings.sort_by(|a, b| {
-            (!a.group.is_empty())
-                .cmp(&(!b.group.is_empty()))
-                .then_with(|| a.group.cmp(&b.group))
-                .then_with(|| a.plural.cmp(&b.plural))
-        });
+    pub fn new(mappings: Vec<ResourceMapping>) -> Self {
+        let priority = resource_priority(&mappings);
+        // `resourceMatches` rank of each mapping; lower = higher priority.
+        let rank = |m: &ResourceMapping| {
+            priority
+                .iter()
+                .position(|(g, v)| *g == m.group && v.as_ref().is_none_or(|v| *v == m.version))
+                .unwrap_or(usize::MAX)
+        };
+        let mut order: Vec<usize> = (0..mappings.len()).collect();
+        order.sort_by_key(|&i| rank(&mappings[i])); // stable: discovery order on ties
         let mut by_key = HashMap::new();
-        for (i, m) in mappings.iter().enumerate() {
+        for i in order {
+            let m = &mappings[i];
             let mut keys = vec![
                 m.plural.to_lowercase(),
                 m.singular.to_lowercase(),
@@ -142,14 +177,40 @@ impl RestMapper {
             ];
             keys.extend(m.short_names.iter().map(|s| s.to_lowercase()));
             for k in keys {
-                by_key.entry(k).or_insert(i); // first writer (core) wins
+                by_key.entry(k).or_insert(i); // first writer (highest priority) wins
             }
         }
         Self {
             mappings,
             by_key,
+            priority,
             cache: None,
         }
+    }
+
+    /// `PriorityRESTMapper.ResourceFor` (meta/priority.go:60-93): of the
+    /// `ResourcesFor` matches, one match returns it; otherwise each priority
+    /// pattern narrows the remaining set until a single one is left. `Err`
+    /// carries the ambiguous matches (`AmbiguousResourceError`).
+    pub fn resource_for(&self, name: &str) -> Result<&ResourceMapping, Vec<&ResourceMapping>> {
+        let all = self.resources_for(name);
+        if all.len() == 1 {
+            return Ok(all[0]);
+        }
+        let mut remaining = all.clone();
+        for (g, v) in &self.priority {
+            let matched: Vec<&ResourceMapping> = remaining
+                .iter()
+                .copied()
+                .filter(|m| m.group == *g && v.as_ref().is_none_or(|v| *v == m.version))
+                .collect();
+            match matched.len() {
+                0 => continue,
+                1 => return Ok(matched[0]),
+                _ => remaining = matched,
+            }
+        }
+        Err(all)
     }
 
     /// Resolve by plural / singular / short-name / Kind (case-insensitive).
@@ -226,7 +287,7 @@ impl RestMapper {
             })
             .collect();
         if !direct.is_empty() {
-            return direct;
+            return Self::dedup_gvr(direct);
         }
         let plurals: Vec<&str> = self
             .mappings
@@ -234,10 +295,27 @@ impl RestMapper {
             .filter(|m| m.short_names.iter().any(|s| s.to_lowercase() == n))
             .map(|m| m.plural.as_str())
             .collect();
-        self.mappings
-            .iter()
-            .filter(|m| plurals.contains(&m.plural.as_str()))
-            .collect()
+        Self::dedup_gvr(
+            self.mappings
+                .iter()
+                .filter(|m| plurals.contains(&m.plural.as_str()))
+                .collect(),
+        )
+    }
+
+    /// `MultiRESTMapper.ResourcesFor` de-duplicates identical GVRs, keeping
+    /// the first.
+    fn dedup_gvr(v: Vec<&ResourceMapping>) -> Vec<&ResourceMapping> {
+        let mut out: Vec<&ResourceMapping> = Vec::new();
+        for m in v {
+            if !out
+                .iter()
+                .any(|o| o.group == m.group && o.version == m.version && o.plural == m.plural)
+            {
+                out.push(m);
+            }
+        }
+        out
     }
 
     /// `Fresh()` of the backing cache; true without one.
@@ -304,7 +382,7 @@ impl RestMapper {
         }
     }
 
-    /// Returns all mappings in preference order (core group first).
+    /// Returns all mappings in discovery order (core group first).
     // Only the discovery parity test needs the full resolved set.
     pub fn all(&self) -> &[ResourceMapping] {
         &self.mappings

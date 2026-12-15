@@ -246,4 +246,82 @@ mod tests {
             .contains("all nodes must be field nodes"));
         assert!(split_and_parse_resource_request("pods[0]", &m).is_err());
     }
+
+    fn rmv(group: &str, version: &str, plural: &str, kind: &str) -> ResourceMapping {
+        ResourceMapping {
+            version: version.into(),
+            ..rm(group, plural, kind, &[])
+        }
+    }
+
+    /// NewDiscoveryRESTMapper (restmapper/discovery.go:43-110): groups stay in
+    /// the order discovery returned them, not alphabetical.
+    #[test]
+    fn priority_follows_discovery_group_order() {
+        let m = RestMapper::new(vec![
+            rm("", "pods", "Pod", &[]),
+            rmv("zed.io", "v1", "foos", "Foo"),
+            rmv("alpha.io", "v1", "foos", "Foo"),
+        ]);
+        // ResourcesFor = the MultiRESTMapper's order
+        let groups: Vec<&str> = m
+            .resources_for("foos")
+            .iter()
+            .map(|r| r.group.as_str())
+            .collect();
+        assert_eq!(groups, ["zed.io", "alpha.io"]);
+        // ResourceFor narrows by ResourcePriority: zed.io comes first
+        assert_eq!(m.resource_for("foos").unwrap().group, "zed.io");
+        // explain's unqualified name takes the first ResourcesFor entry
+        let (g, f) =
+            split_and_parse_resource_request_with_matching_prefix("foos.spec", &m).unwrap();
+        assert_eq!((g.group.as_str(), f), ("zed.io", vec!["spec".to_string()]));
+        // a qualified name still selects its group
+        let (g, _) =
+            split_and_parse_resource_request_with_matching_prefix("foos.alpha.io.spec", &m)
+                .unwrap();
+        assert_eq!(g.group, "alpha.io");
+        assert_eq!(m.resolve("foos").unwrap().group, "zed.io");
+    }
+
+    /// `/v1` is always first, whatever order discovery used.
+    #[test]
+    fn core_v1_has_priority_over_discovery_order() {
+        let m = RestMapper::new(vec![
+            rmv("zed.io", "v1", "events", "Event"),
+            rmv("", "v1", "events", "Event"),
+        ]);
+        // MultiRESTMapper order is discovery order ...
+        assert_eq!(m.resources_for("events")[0].group, "zed.io");
+        // ... ResourceFor is priority order.
+        assert_eq!(m.resource_for("events").unwrap().group, "");
+        assert_eq!(m.resolve("events").unwrap().group, "");
+    }
+
+    /// A group's preferred (first listed) version, then its other versions,
+    /// then later groups.
+    #[test]
+    fn priority_orders_versions_within_and_across_groups() {
+        let m = RestMapper::new(vec![
+            rmv("h.io", "v1", "bars", "Bar"),
+            rmv("g.io", "v2", "bars", "Bar"),
+            rmv("g.io", "v1", "bars", "Bar"),
+        ]);
+        assert_eq!(m.resource_for("bars").unwrap().group, "h.io");
+        let v: Vec<(&str, &str)> = m
+            .resources_for("bars")
+            .iter()
+            .map(|r| (r.group.as_str(), r.version.as_str()))
+            .collect();
+        assert_eq!(v, [("h.io", "v1"), ("g.io", "v2"), ("g.io", "v1")]);
+        // within one group the preferred (first listed) version wins
+        let (g, _) =
+            split_and_parse_resource_request_with_matching_prefix("bars.g.io.spec", &m).unwrap();
+        assert_eq!((g.group.as_str(), g.version.as_str()), ("g.io", "v2"));
+        let only_g = RestMapper::new(vec![
+            rmv("g.io", "v2", "bars", "Bar"),
+            rmv("g.io", "v1", "bars", "Bar"),
+        ]);
+        assert_eq!(only_g.resource_for("bars").unwrap().version, "v2");
+    }
 }

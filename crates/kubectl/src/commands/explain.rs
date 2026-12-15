@@ -162,12 +162,18 @@ pub fn split_and_parse_resource_request(
 ) -> Result<(Gvr, Vec<String>)> {
     let nodes = json_path_parse(in_resource)?;
     let resource = first_resource(&nodes)?;
-    // `mapper.ResourceFor`: the highest-priority match.
-    let m = mapper
-        .resources_for(resource)
-        .into_iter()
-        .next()
-        .ok_or_else(|| no_resource(resource))?;
+    // `mapper.ResourceFor` (PriorityRESTMapper): narrowed by resource priority.
+    let m = match mapper.resource_for(resource) {
+        Ok(m) => m,
+        Err(all) if all.is_empty() => return Err(no_resource(resource)),
+        Err(all) => anyhow::bail!(
+            "{resource} matches multiple resources {}",
+            all.iter()
+                .map(|m| format!("{}/{}, Resource={}", m.group, m.version, m.plural))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
     let fields = field_values(
         &nodes[1..],
         "invalid jsonpath syntax, all nodes must be field nodes",

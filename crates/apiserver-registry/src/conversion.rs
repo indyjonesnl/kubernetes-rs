@@ -392,6 +392,7 @@ impl<S: Storage + 'static> kubernetes_rs_admission_webhook::equivalent::Equivale
     fn equivalents<'a>(
         &'a self,
         r: &'a kubernetes_rs_common::admission::GroupVersionResource,
+        subresource: &'a str,
     ) -> kubernetes_rs_admission_webhook::equivalent::EquivFuture<
         'a,
         std::result::Result<
@@ -410,26 +411,42 @@ impl<S: Storage + 'static> kubernetes_rs_admission_webhook::equivalent::Equivale
                 .into_iter()
                 .find(|c| c.spec.group == r.group && c.spec.names.plural == r.resource)
             else {
-                return Ok(Vec::new());
+                return Ok(builtin_equivalents(r, subresource));
             };
+            // customresource_handler.go:762-769 RegisterKindFor: "" and
+            // "status" -> the CRD's kind (status only when the version enables
+            // it), "scale" -> autoscaling/v1 Scale (only when the version
+            // enables it). Any other subresource is not registered, so it has
+            // no equivalents.
             Ok(crd
                 .spec
                 .versions
                 .iter()
                 .filter(|v| v.served && v.name != r.version)
-                .map(|v| {
-                    (
+                .filter_map(|v| {
+                    let sub = v.subresources.as_ref();
+                    let (group, version, kind) = match subresource {
+                        "" => (r.group.clone(), v.name.clone(), crd.spec.names.kind.clone()),
+                        "status" if sub.is_some_and(|s| s.status.is_some()) => {
+                            (r.group.clone(), v.name.clone(), crd.spec.names.kind.clone())
+                        }
+                        "scale" if sub.is_some_and(|s| s.scale.is_some()) => {
+                            ("autoscaling".into(), "v1".into(), "Scale".into())
+                        }
+                        _ => return None,
+                    };
+                    Some((
                         GroupVersionResource {
                             group: r.group.clone(),
                             version: v.name.clone(),
                             resource: r.resource.clone(),
                         },
                         GroupVersionKind {
-                            group: r.group.clone(),
-                            version: v.name.clone(),
-                            kind: crd.spec.names.kind.clone(),
+                            group,
+                            version,
+                            kind,
                         },
-                    )
+                    ))
                 })
                 .collect())
         })
@@ -444,17 +461,372 @@ impl<S: Storage + 'static> kubernetes_rs_admission_webhook::equivalent::Equivale
         std::result::Result<serde_json::Value, String>,
     > {
         Box::pin(async move {
-            let crd = self
+            // The /scale subresource's object is already autoscaling/v1 Scale
+            // (customresource_handler.go:768), so converting it to that kind
+            // is the identity (ConvertToGVK to the same GVK).
+            if to.group == "autoscaling" && to.version == "v1" && to.kind == "Scale" {
+                return Ok(object);
+            }
+            let Some(crd) = self
                 .crds()
                 .await?
                 .into_iter()
                 .find(|c| c.spec.group == to.group && c.spec.names.kind == to.kind)
-                .ok_or_else(|| format!("unable to convert to {}: unknown kind", to.kind))?;
+            else {
+                return builtin_convert(object, to);
+            };
             let cr: CustomResource = serde_json::from_value(object).map_err(|e| e.to_string())?;
             let out = convert_custom_resource(&crd, cr, &to.version, &self.storage)
                 .await
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(out).map_err(|e| e.to_string())
         })
+    }
+}
+
+/// Built-in resources whose served versions share one schema, so the
+/// equivalent version is the same object under another `apiVersion`
+/// (upstream converts through the scheme's generated conversion functions,
+/// which for these types are field-for-field). Versions whose schemas differ
+/// (autoscaling v1/v2 HPA, resource.k8s.io v1/v1alpha3, ...) are left out:
+/// without a real conversion they stay Exact rather than send a mangled object.
+const SAME_SCHEMA_BUILTINS: &[(&str, &str)] = &[
+    (
+        "admissionregistration.k8s.io",
+        "validatingadmissionpolicies",
+    ),
+    (
+        "admissionregistration.k8s.io",
+        "validatingadmissionpolicybindings",
+    ),
+    ("admissionregistration.k8s.io", "mutatingadmissionpolicies"),
+    (
+        "admissionregistration.k8s.io",
+        "mutatingadmissionpolicybindings",
+    ),
+    ("certificates.k8s.io", "clustertrustbundles"),
+];
+
+/// `EquivalentResourcesFor` + `KindFor` for the allow-listed built-ins, from
+/// the served group versions.
+fn builtin_equivalents(
+    r: &kubernetes_rs_common::admission::GroupVersionResource,
+    subresource: &str,
+) -> Vec<(
+    kubernetes_rs_common::admission::GroupVersionResource,
+    kubernetes_rs_common::admission::GroupVersionKind,
+)> {
+    use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
+    if !SAME_SCHEMA_BUILTINS.contains(&(r.group.as_str(), r.resource.as_str())) {
+        return Vec::new();
+    }
+    kubernetes_rs_discovery::registered_kinds()
+        .into_iter()
+        .filter(|k| {
+            k.subresource == subresource
+                && k.group == r.group
+                && k.resource == r.resource
+                && k.version != r.version
+        })
+        .map(|k| {
+            (
+                GroupVersionResource {
+                    group: k.group.clone(),
+                    version: k.version.clone(),
+                    resource: k.resource.clone(),
+                },
+                GroupVersionKind {
+                    group: k.kind_group,
+                    version: k.kind_version,
+                    kind: k.kind,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Convert an allow-listed built-in by rewriting its `apiVersion`.
+fn builtin_convert(
+    mut object: serde_json::Value,
+    to: &kubernetes_rs_common::admission::GroupVersionKind,
+) -> std::result::Result<serde_json::Value, String> {
+    let known = kubernetes_rs_discovery::registered_kinds()
+        .into_iter()
+        .any(|k| {
+            k.subresource.is_empty()
+                && k.kind_group == to.group
+                && k.kind_version == to.version
+                && k.kind == to.kind
+                && SAME_SCHEMA_BUILTINS.contains(&(k.group.as_str(), k.resource.as_str()))
+        });
+    if !known {
+        return Err(format!("unable to convert to {}: unknown kind", to.kind));
+    }
+    let api_version = if to.group.is_empty() {
+        to.version.clone()
+    } else {
+        format!("{}/{}", to.group, to.version)
+    };
+    object["apiVersion"] = serde_json::Value::String(api_version);
+    Ok(object)
+}
+
+#[cfg(test)]
+mod equivalence_tests {
+    use super::*;
+
+    fn crd_two_versions() -> CustomResourceDefinition {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "apiextensions.k8s.io/v1",
+            "kind": "CustomResourceDefinition",
+            "metadata": {"name": "widgets.example.com"},
+            "spec": {
+                "group": "example.com",
+                "scope": "Namespaced",
+                "names": {"plural": "widgets", "singular": "widget", "kind": "Widget"},
+                "versions": [
+                    {"name": "v1", "served": true, "storage": true,
+                     "schema": {"openAPIV3Schema": {"type": "object"}},
+                     "subresources": {"status": {}, "scale": {
+                         "specReplicasPath": ".spec.replicas",
+                         "statusReplicasPath": ".status.replicas"}}},
+                    {"name": "v2", "served": true, "storage": false,
+                     "schema": {"openAPIV3Schema": {"type": "object"}},
+                     "subresources": {"status": {}, "scale": {
+                         "specReplicasPath": ".spec.replicas",
+                         "statusReplicasPath": ".status.replicas"}}},
+                    {"name": "v3", "served": true, "storage": false,
+                     "schema": {"openAPIV3Schema": {"type": "object"}}}
+                ]
+            }
+        }))
+        .unwrap()
+    }
+
+    /// The real `CrdEquivalence` through a mutating webhook on a `/scale`
+    /// request. As upstream (update.go admission runs on the object the
+    /// `/scale` REST storage serves; etcd.go `scaleUpdatedObjectInfo`
+    /// converts to the CR only afterwards), the request scope's kind is
+    /// autoscaling/v1 Scale and the admission object is the Scale, so the
+    /// equivalent match to another version's `widgets/scale` hands the
+    /// webhook a real Scale, and a patch of `spec.replicas` comes back as a
+    /// Scale (the request GVK).
+    #[tokio::test]
+    async fn real_provider_scale_request_reaches_mutating_webhook_as_scale() {
+        use base64::Engine;
+        use kubernetes_rs_admission_webhook::AdmissionWebhookManager;
+        use kubernetes_rs_common::admission::{
+            GroupVersionKind, GroupVersionResource, Operation, UserInfo,
+        };
+        use kubernetes_rs_storage::MemoryStorage;
+        use std::sync::Mutex;
+
+        let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let patch = serde_json::json!([{"op": "replace", "path": "/spec/replicas", "value": 7}]);
+        let patch_b64 = base64::engine::general_purpose::STANDARD.encode(patch.to_string());
+        let app = axum::Router::new()
+            .route(
+                "/mutate",
+                axum::routing::post(
+                    move |axum::extract::State(seen): axum::extract::State<
+                        Arc<Mutex<Vec<serde_json::Value>>>,
+                    >,
+                          axum::Json(review): axum::Json<serde_json::Value>| {
+                        let patch_b64 = patch_b64.clone();
+                        async move {
+                            let req = review["request"].clone();
+                            let uid = req["uid"].clone();
+                            seen.lock().unwrap().push(req);
+                            axum::Json(serde_json::json!({
+                                "apiVersion": "admission.k8s.io/v1",
+                                "kind": "AdmissionReview",
+                                "response": {"uid": uid, "allowed": true,
+                                    "patchType": "JSONPatch", "patch": patch_b64}
+                            }))
+                        }
+                    },
+                ),
+            )
+            .with_state(seen.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app.into_make_service()).await;
+        });
+
+        let storage = Arc::new(MemoryStorage::new());
+        storage
+            .create(
+                "/registry/customresourcedefinitions/widgets.example.com",
+                &crd_two_versions(),
+            )
+            .await
+            .unwrap();
+        let cfg: kubernetes_rs_common::resources::MutatingWebhookConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "admissionregistration.k8s.io/v1",
+                "kind": "MutatingWebhookConfiguration",
+                "metadata": {"name": "eq"},
+                "webhooks": [{
+                    "name": "eq.example.com",
+                    "clientConfig": {"url": format!("http://{addr}/mutate")},
+                    "rules": [{"operations": ["*"], "apiGroups": ["example.com"],
+                               "apiVersions": ["v2"], "resources": ["widgets/scale"]}],
+                    "failurePolicy": "Fail",
+                    "sideEffects": "None",
+                    "timeoutSeconds": 5,
+                    "admissionReviewVersions": ["v1"]
+                }]
+            }))
+            .unwrap();
+        storage
+            .create("/registry/mutatingwebhookconfigurations/eq", &cfg)
+            .await
+            .unwrap();
+
+        let manager = AdmissionWebhookManager::new(storage.clone())
+            .with_equivalence_provider(Arc::new(CrdEquivalence { storage }));
+        let scale = serde_json::json!({
+            "apiVersion": "autoscaling/v1", "kind": "Scale",
+            "metadata": {"name": "w", "namespace": "default"},
+            "spec": {"replicas": 3}
+        });
+        let (resp, mutated) = manager
+            .run_mutating_webhooks(
+                &Operation::Update,
+                &GroupVersionKind {
+                    group: "autoscaling".into(),
+                    version: "v1".into(),
+                    kind: "Scale".into(),
+                },
+                &GroupVersionResource {
+                    group: "example.com".into(),
+                    version: "v1".into(),
+                    resource: "widgets/scale".into(),
+                },
+                Some("default"),
+                "w",
+                Some(scale.clone()),
+                Some(scale),
+                &UserInfo {
+                    username: "u".into(),
+                    uid: "1".into(),
+                    groups: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        server.abort();
+        assert!(resp.is_allowed());
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen.len(),
+            1,
+            "webhook must be called through the equivalent"
+        );
+        assert_eq!(seen[0]["kind"]["group"], "autoscaling");
+        assert_eq!(seen[0]["kind"]["kind"], "Scale");
+        assert_eq!(seen[0]["resource"]["version"], "v2");
+        assert_eq!(seen[0]["subResource"], "scale");
+        assert_eq!(seen[0]["object"]["apiVersion"], "autoscaling/v1");
+        assert_eq!(seen[0]["object"]["kind"], "Scale");
+        assert_eq!(seen[0]["oldObject"]["kind"], "Scale");
+        let m = mutated.expect("mutated");
+        assert_eq!(m["kind"], "Scale");
+        assert_eq!(m["apiVersion"], "autoscaling/v1");
+        assert_eq!(m["spec"]["replicas"], 7);
+    }
+
+    /// customresource_handler.go:762-769 RegisterKindFor + generic/webhook.go
+    /// `KindFor(equivalent, attr.GetSubresource())`: scale is autoscaling/v1
+    /// Scale, status the CRD kind, and only versions that enable the
+    /// subresource are equivalents for it.
+    #[tokio::test]
+    async fn crd_equivalent_kind_is_subresource_aware() {
+        use kubernetes_rs_admission_webhook::equivalent::EquivalenceProvider;
+        use kubernetes_rs_common::admission::GroupVersionResource;
+        use kubernetes_rs_storage::MemoryStorage;
+        let storage = Arc::new(MemoryStorage::new());
+        let crd = crd_two_versions();
+        storage
+            .create(
+                "/registry/customresourcedefinitions/widgets.example.com",
+                &crd,
+            )
+            .await
+            .unwrap();
+        let p = CrdEquivalence { storage };
+        let r = GroupVersionResource {
+            group: "example.com".into(),
+            version: "v1".into(),
+            resource: "widgets".into(),
+        };
+        let main = p.equivalents(&r, "").await.unwrap();
+        assert_eq!(
+            main.iter()
+                .map(|(g, k)| (g.version.as_str(), k.kind.as_str(), k.group.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("v2", "Widget", "example.com"),
+                ("v3", "Widget", "example.com")
+            ]
+        );
+        let status = p.equivalents(&r, "status").await.unwrap();
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].1.kind, "Widget");
+        let scale = p.equivalents(&r, "scale").await.unwrap();
+        assert_eq!(scale.len(), 1);
+        assert_eq!(scale[0].0.version, "v2");
+        assert_eq!(
+            (
+                scale[0].1.group.as_str(),
+                scale[0].1.version.as_str(),
+                scale[0].1.kind.as_str()
+            ),
+            ("autoscaling", "v1", "Scale")
+        );
+        assert!(p.equivalents(&r, "bogus").await.unwrap().is_empty());
+        // Converting a Scale object to the Scale kind is the identity.
+        let obj = serde_json::json!({"apiVersion": "autoscaling/v1", "kind": "Scale", "spec": {"replicas": 3}});
+        assert_eq!(p.convert(obj.clone(), &scale[0].1).await.unwrap(), obj);
+    }
+
+    use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
+
+    #[test]
+    fn built_in_equivalents_are_other_served_versions_of_same_schema_types() {
+        let r = GroupVersionResource {
+            group: "admissionregistration.k8s.io".into(),
+            version: "v1".into(),
+            resource: "validatingadmissionpolicies".into(),
+        };
+        let eq = builtin_equivalents(&r, "");
+        assert!(eq
+            .iter()
+            .all(|(g, k)| g.version != "v1" && k.kind == "ValidatingAdmissionPolicy"));
+        // pods have no other version.
+        let pods = GroupVersionResource {
+            group: String::new(),
+            version: "v1".into(),
+            resource: "pods".into(),
+        };
+        assert!(builtin_equivalents(&pods, "").is_empty());
+        if let Some((_, k)) = eq.first() {
+            let out = builtin_convert(
+                serde_json::json!({"apiVersion": "admissionregistration.k8s.io/v1", "kind": k.kind}),
+                k,
+            )
+            .unwrap();
+            assert_eq!(
+                out["apiVersion"],
+                format!("admissionregistration.k8s.io/{}", k.version)
+            );
+        }
+        let bad = GroupVersionKind {
+            group: String::new(),
+            version: "v1".into(),
+            kind: "Pod".into(),
+        };
+        assert!(builtin_convert(serde_json::json!({}), &bad).is_err());
     }
 }

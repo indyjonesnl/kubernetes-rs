@@ -24,12 +24,12 @@ async fn finish(
 ) -> Result<()> {
     let opts = complete_options(flags, namespace)?;
     // Discovery is only needed to POST; a client dry run never leaves the process.
-    let mapper = if opts.dry_run == DryRunStrategy::Client {
+    let mut mapper = if opts.dry_run == DryRunStrategy::Client {
         RestMapper::new(Vec::new())
     } else {
         RestMapper::from_server(client).await?
     };
-    print!("{}", opts.run(client, &mapper, obj.clone()).await?);
+    print!("{}", opts.run(client, &mut mapper, obj.clone()).await?);
     Ok(())
 }
 

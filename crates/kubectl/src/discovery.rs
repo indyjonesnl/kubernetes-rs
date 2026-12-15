@@ -2,113 +2,9 @@ use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
 
-/// TTL of the on-disk discovery cache (`config_flags.go:315`: `6*time.Hour`).
-pub const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
-
-/// `computeDiscoverCacheDir` (config_flags.go:507-514): the scheme is dropped
-/// and every character outside `[\w/.()]` becomes `_`.
-pub fn compute_discovery_cache_dir(parent: &Path, host: &str) -> PathBuf {
-    let schemeless = host.replacen("https://", "", 1).replacen("http://", "", 1);
-    let safe: String = schemeless
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || matches!(c, '_' | '/' | '.' | '(' | ')') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    parent.join(safe)
-}
-
-/// `getDefaultCacheDir` (config_flags.go:321-327): `$KUBECACHEDIR`, else
-/// `~/.kube/cache`.
-pub fn default_cache_dir() -> Option<PathBuf> {
-    match std::env::var("KUBECACHEDIR") {
-        Ok(d) if !d.is_empty() => Some(PathBuf::from(d)),
-        _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".kube").join("cache")),
-    }
-}
-
-static DISCOVERY_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
-
-/// Enable the disk cache for [`RestMapper::from_server`], rooted at
-/// `<cache_dir>/discovery/<host>` like `ToDiscoveryClient` (config_flags.go:302-315).
-/// Always enabled upstream; a miss on a cached mapper is retried against the
-/// server by [`RestMapper::resolve_or_refresh`] (`DeferredDiscoveryRESTMapper`).
-pub fn enable_disk_cache(cache_dir: &Path, host: &str) {
-    let _ = DISCOVERY_CACHE_DIR.set(compute_discovery_cache_dir(
-        &cache_dir.join("discovery"),
-        host,
-    ));
-}
-
-/// Read `name` from the cache when younger than `ttl` (`getCachedFile`,
-/// cached_discovery.go:143-161).
-pub fn read_cached(dir: &Path, name: &str, ttl: Duration) -> Option<Value> {
-    let path = dir.join(name);
-    let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
-    if SystemTime::now() > modified + ttl {
-        return None;
-    }
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-}
-
-/// `writeCachedFile` (cached_discovery.go:164-198): 0750 directory, a temp
-/// file in the destination directory chmod'ed 0660, then an atomic rename.
-/// Failures are ignored; the cache is best effort.
-pub fn write_cached(dir: &Path, name: &str, v: &Value) {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    if std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o750)
-        .create(dir)
-        .is_err()
-    {
-        return;
-    }
-    let Ok(bytes) = serde_json::to_vec(v) else {
-        return;
-    };
-    // `os.CreateTemp(dir, base+".")`.
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let tmp = dir.join(format!("{name}.{}{nanos}", std::process::id()));
-    let written = (|| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(&bytes)?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o660))?;
-        drop(f);
-        std::fs::rename(&tmp, dir.join(name))
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-}
-
-/// `CachedDiscoveryClient.Invalidate` (cached_discovery.go:268-278), for the
-/// disk side: drop the cached documents so the next fetch goes to the server.
-pub fn invalidate_disk_cache() {
-    if let Some(d) = DISCOVERY_CACHE_DIR.get() {
-        for name in [CACHE_CORE, CACHE_APIS] {
-            let _ = std::fs::remove_file(d.join(name));
-        }
-    }
-}
-
-const CACHE_CORE: &str = "aggregated-api.json";
-const CACHE_APIS: &str = "aggregated-apis.json";
+pub use crate::discovery_cache::*;
 
 /// A resolved mapping from a resource (by any of its names) to the
 /// information every kubectl verb needs to build an API path.
@@ -207,7 +103,9 @@ pub struct RestMapper {
     by_key: HashMap<String, usize>, // lowercased key -> index, first writer wins
     /// `CachedDiscoveryClient.Fresh()`: false when any discovery document came
     /// from the disk cache, so a miss is worth retrying against the server.
-    fresh: bool,
+    /// The disk cache this mapper was built from (the deferred mapper's
+    /// `CachedDiscoveryInterface`); its `Fresh()` decides whether a miss retries.
+    cache: Option<Arc<DiskDiscoveryCache>>,
 }
 
 impl RestMapper {
@@ -236,7 +134,7 @@ impl RestMapper {
         Self {
             mappings,
             by_key,
-            fresh: true,
+            cache: None,
         }
     }
 
@@ -297,21 +195,21 @@ impl RestMapper {
         Some(m)
     }
 
-    /// `Fresh()`: true when no document came from the disk cache.
+    /// `Fresh()` of the backing cache; true without one.
     pub fn fresh(&self) -> bool {
-        self.fresh
+        self.cache.as_ref().is_none_or(|c| c.fresh())
     }
 
     /// `DeferredDiscoveryRESTMapper` miss handling (restmapper/discovery.go:225-238):
-    /// when a lookup fails on a cache-backed mapper (`!Fresh()`), `Reset()` it
-    /// (invalidate the disk cache and re-discover into `self`) and look up again.
+    /// when a lookup fails on a mapper whose cache is not fresh, `Reset()` it
+    /// (invalidate the cache, re-discover into `self`) and look up again.
     pub async fn resolve_or_refresh(
         &mut self,
         client: &ApiClient,
         reference: &str,
     ) -> Option<&ResourceMapping> {
-        if self.resolve(reference).is_none() && self.reset(client).await {
-            return self.resolve(reference);
+        if self.resolve(reference).is_none() {
+            self.reset(client).await;
         }
         self.resolve(reference)
     }
@@ -329,13 +227,30 @@ impl RestMapper {
         self.resolve_gvk(api_version, kind)
     }
 
-    /// `Reset()`: only when `!Fresh()`; returns whether it re-discovered.
+    /// Run a lookup that is not a plain `resolve`, retrying once after a
+    /// `Reset()` when it misses on a stale mapper.
+    pub async fn retry_on_miss<T>(
+        &mut self,
+        client: &ApiClient,
+        lookup: impl Fn(&RestMapper) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(v) = lookup(self) {
+            return Some(v);
+        }
+        self.reset(client).await;
+        lookup(self)
+    }
+
+    /// `Reset()`, gated by `!Fresh()`; returns whether it re-discovered.
     async fn reset(&mut self, client: &ApiClient) -> bool {
-        if self.fresh {
+        let Some(cache) = self.cache.clone() else {
+            return false;
+        };
+        if cache.fresh() {
             return false;
         }
-        invalidate_disk_cache();
-        match Self::from_server(client).await {
+        cache.invalidate();
+        match Self::from_server_cached(client, Some(cache)).await {
             Ok(m) => {
                 *self = m;
                 true
@@ -357,45 +272,37 @@ impl RestMapper {
     /// the core group (`/api`) and all named groups (`/apis`) — one HTTP call
     /// each — and merges them.
     pub async fn from_server(client: &ApiClient) -> anyhow::Result<Self> {
-        let cache = DISCOVERY_CACHE_DIR.get();
-        let cached = |name: &str| cache.and_then(|d| read_cached(d, name, DISCOVERY_CACHE_TTL));
-        let mut fresh = true;
-        let core = match cached(CACHE_CORE) {
-            Some(v) => {
-                fresh = false;
-                v
-            }
-            None => {
-                let v = client
-                    .get_raw_with_accept("/api", Self::AGG_ACCEPT)
-                    .await
-                    .context("unable to fetch core API discovery")?;
-                if let Some(d) = cache {
-                    write_cached(d, CACHE_CORE, &v);
+        Self::from_server_cached(client, global_cache()).await
+    }
+
+    /// [`Self::from_server`] against an explicit disk cache.
+    pub async fn from_server_cached(
+        client: &ApiClient,
+        cache: Option<Arc<DiskDiscoveryCache>>,
+    ) -> anyhow::Result<Self> {
+        let doc = |name: &'static str, path: &'static str, what: &'static str| {
+            let cache = cache.clone();
+            async move {
+                if let Some(v) = cache.as_ref().and_then(|c| c.get_cached_file(name)) {
+                    return Ok(v);
                 }
-                v
+                let v = match &cache {
+                    Some(c) => c.fetch(client, path, Self::AGG_ACCEPT).await,
+                    None => client.get_raw_with_accept(path, Self::AGG_ACCEPT).await,
+                }
+                .context(what)?;
+                if let Some(c) = &cache {
+                    c.write_cached_file(name, &v);
+                }
+                anyhow::Ok(v)
             }
         };
-        let apis = match cached(CACHE_APIS) {
-            Some(v) => {
-                fresh = false;
-                v
-            }
-            None => {
-                let v = client
-                    .get_raw_with_accept("/apis", Self::AGG_ACCEPT)
-                    .await
-                    .context("unable to fetch API group discovery")?;
-                if let Some(d) = cache {
-                    write_cached(d, CACHE_APIS, &v);
-                }
-                v
-            }
-        };
+        let core = doc(CACHE_CORE, "/api", "unable to fetch core API discovery").await?;
+        let apis = doc(CACHE_APIS, "/apis", "unable to fetch API group discovery").await?;
         let mut mappings = parse_aggregated_discovery(&core)?;
         mappings.extend(parse_aggregated_discovery(&apis)?);
         let mut mapper = Self::new(mappings);
-        mapper.fresh = fresh;
+        mapper.cache = cache;
         Ok(mapper)
     }
 }

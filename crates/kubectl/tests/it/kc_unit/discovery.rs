@@ -328,4 +328,274 @@ mod tests {
     fn fresh_mapper_is_fresh_by_default() {
         assert!(RestMapper::new(vec![]).fresh());
     }
+
+    use kubernetes_rs_kubectl::discovery_cache::{
+        cache_dirs, cached_get, DiskDiscoveryCache, SumDiskCache,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    fn group_doc(plural: &str, kind: &str) -> Value {
+        serde_json::json!({"items": [{
+            "metadata": {"name": "a"},
+            "versions": [{"version": "v1", "resources": [{
+                "resource": plural, "scope": "Namespaced",
+                "responseKind": {"kind": kind}, "verbs": ["get"]
+            }]}]
+        }]})
+    }
+
+    /// A minimal HTTP/1.1 server: `/api` and `/apis` serve `docs`, with an ETag
+    /// and `If-None-Match` support; counts requests and the 304s it answered.
+    struct FakeApi {
+        url: String,
+        requests: Arc<AtomicUsize>,
+        not_modified: Arc<AtomicUsize>,
+        docs: Arc<Mutex<(Value, Value)>>,
+    }
+
+    async fn fake_api(core: Value, apis: Value) -> FakeApi {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let not_modified = Arc::new(AtomicUsize::new(0));
+        let docs = Arc::new(Mutex::new((core, apis)));
+        let (r, n, d) = (requests.clone(), not_modified.clone(), docs.clone());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let (r, n, d) = (r.clone(), n.clone(), d.clone());
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let mut len = 0;
+                    loop {
+                        let k = sock.read(&mut buf[len..]).await.unwrap_or(0);
+                        if k == 0 {
+                            return;
+                        }
+                        len += k;
+                        if buf[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf[..len]).to_string();
+                    r.fetch_add(1, Ordering::SeqCst);
+                    let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let inm = req.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("if-none-match")
+                            .then(|| v.trim().to_string())
+                    });
+                    let body = {
+                        let g = d.lock().unwrap();
+                        if path == "/api" {
+                            g.0.clone()
+                        } else {
+                            g.1.clone()
+                        }
+                    }
+                    .to_string();
+                    let etag = format!(
+                        "\"{:x}\"",
+                        body.len() * 31 + body.bytes().map(u64::from).sum::<u64>() as usize
+                    );
+                    let resp = if inm.as_deref() == Some(etag.as_str()) {
+                        n.fetch_add(1, Ordering::SeqCst);
+                        format!("HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    } else {
+                        format!("HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        FakeApi {
+            url,
+            requests,
+            not_modified,
+            docs,
+        }
+    }
+
+    fn cache_at(dir: &std::path::Path, ttl: Duration) -> Arc<DiskDiscoveryCache> {
+        Arc::new(DiskDiscoveryCache::new(
+            dir.join("d"),
+            Some(dir.join("http")),
+            ttl,
+        ))
+    }
+
+    /// TestCachedDiscoveryClient_Fresh (cached_discovery_test.go:47).
+    #[test]
+    fn cache_fresh_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = serde_json::json!({"a": 1});
+        let c = cache_at(dir.path(), DISCOVERY_CACHE_TTL);
+        assert!(c.fresh(), "fresh after creation");
+        assert!(c.get_cached_file("f.json").is_none());
+        c.write_cached_file("f.json", &v);
+        assert_eq!(c.get_cached_file("f.json"), Some(v.clone()));
+        assert!(c.fresh(), "fresh when only our own files are used");
+
+        let c2 = cache_at(dir.path(), DISCOVERY_CACHE_TTL);
+        assert_eq!(c2.get_cached_file("f.json"), Some(v.clone()));
+        assert!(!c2.fresh(), "NOT fresh after reading a foreign file");
+
+        c2.invalidate();
+        assert!(c2.fresh(), "fresh after invalidation");
+        assert_eq!(c2.invalidations(), 1);
+        // The foreign file is still on disk (e.g. deletion failed) but must be
+        // ignored: only files written by this process count after Invalidate.
+        assert!(dir.path().join("d/f.json").exists());
+        assert!(c2.get_cached_file("f.json").is_none());
+        assert!(c2.fresh());
+        c2.write_cached_file("f.json", &serde_json::json!({"a": 2}));
+        assert_eq!(
+            c2.get_cached_file("f.json"),
+            Some(serde_json::json!({"a": 2}))
+        );
+        assert!(c2.fresh(), "our rewritten file is fresh");
+    }
+
+    /// TestNewCachedDiscoveryClient_TTL (cached_discovery_test.go:91).
+    #[test]
+    fn cache_ttl_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = cache_at(dir.path(), Duration::from_nanos(1));
+        c.write_cached_file("f.json", &serde_json::json!(1));
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(c.get_cached_file("f.json").is_none());
+    }
+
+    /// TestNewCachedDiscoveryClient_PathPerm + TestCacheRoundTripperPathPerm.
+    #[tokio::test]
+    async fn cache_dirs_and_files_have_0750_0660() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake_api(group_doc("foos", "Foo"), group_doc("foos", "Foo")).await;
+        let client = ApiClient::new(&api.url, false, None).unwrap();
+        let (d, h) = cache_dirs(&dir.path().join("root"), &api.url);
+        let c = Arc::new(DiskDiscoveryCache::new(d, Some(h), DISCOVERY_CACHE_TTL));
+        RestMapper::from_server_cached(&client, Some(c))
+            .await
+            .unwrap();
+        for e in walkdir::WalkDir::new(dir.path().join("root")).min_depth(1) {
+            let e = e.unwrap();
+            let mode = e.metadata().unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode,
+                if e.file_type().is_dir() { 0o750 } else { 0o660 },
+                "{:?}",
+                e.path()
+            );
+        }
+    }
+
+    /// TestSumDiskCache (round_tripper_test.go:180).
+    #[test]
+    fn sum_disk_cache_checks_integrity() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = SumDiskCache::new(dir.path().to_path_buf());
+        assert!(c.get("k").is_none());
+        c.set("k", b"hello");
+        assert_eq!(c.get("k").as_deref(), Some(&b"hello"[..]));
+        // corrupt every entry: the checksum no longer matches => a miss
+        for e in std::fs::read_dir(dir.path()).unwrap() {
+            let p = e.unwrap().path();
+            let mut b = std::fs::read(&p).unwrap();
+            *b.last_mut().unwrap() ^= 0xff;
+            std::fs::write(p, b).unwrap();
+        }
+        assert!(c.get("k").is_none());
+        c.set("k", b"x");
+        c.delete("k");
+        assert!(c.get("k").is_none());
+    }
+
+    /// TestCacheRoundTripper (round_tripper_test.go:74): the second request
+    /// carries `If-None-Match`, a 304 is answered from the cache.
+    #[tokio::test]
+    async fn etag_round_trip_serves_304_from_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake_api(group_doc("foos", "Foo"), group_doc("foos", "Foo")).await;
+        let client = ApiClient::new(&api.url, false, None).unwrap();
+        let cache = SumDiskCache::new(dir.path().to_path_buf());
+        let first = cached_get(&cache, &client, "/api", "application/json")
+            .await
+            .unwrap();
+        assert_eq!(api.not_modified.load(Ordering::SeqCst), 0);
+        let second = cached_get(&cache, &client, "/api", "application/json")
+            .await
+            .unwrap();
+        assert_eq!(first, second);
+        assert_eq!(api.requests.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            api.not_modified.load(Ordering::SeqCst),
+            1,
+            "conditional GET"
+        );
+    }
+
+    /// TestDeferredDiscoveryRESTMapper_CacheMiss (restmapper/discovery_test.go:245).
+    #[tokio::test]
+    async fn deferred_mapper_cache_miss_invalidates_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake_api(group_doc("bars", "Bar"), group_doc("foos", "Foo")).await;
+        let client = ApiClient::new(&api.url, false, None).unwrap();
+
+        // A previous process cached a discovery document without "foos".
+        let writer = cache_at(dir.path(), DISCOVERY_CACHE_TTL);
+        writer.write_cached_file("aggregated-api.json", &group_doc("bars", "Bar"));
+        writer.write_cached_file("aggregated-apis.json", &group_doc("bazs", "Baz"));
+
+        let cache = cache_at(dir.path(), DISCOVERY_CACHE_TTL);
+        let mut m = RestMapper::from_server_cached(&client, Some(cache.clone()))
+            .await
+            .unwrap();
+        assert_eq!(api.requests.load(Ordering::SeqCst), 0, "served from disk");
+        assert!(
+            !m.fresh(),
+            "NOT fresh after instantiation from a stale cache"
+        );
+        assert_eq!(cache.invalidations(), 0);
+
+        // a miss on the stale mapper: one invalidation, a real re-discovery
+        let found = m
+            .resolve_or_refresh(&client, "foos")
+            .await
+            .map(|r| r.kind.clone());
+        assert_eq!(found.as_deref(), Some("Foo"));
+        assert!(cache.fresh(), "fresh after the cache miss");
+        assert_eq!(cache.invalidations(), 1);
+        assert!(
+            api.requests.load(Ordering::SeqCst) >= 2,
+            "/api and /apis refetched"
+        );
+
+        // resolves again without another invalidation
+        let before = api.requests.load(Ordering::SeqCst);
+        assert!(m.resolve_or_refresh(&client, "foos").await.is_some());
+        assert_eq!(cache.invalidations(), 1);
+        assert_eq!(api.requests.load(Ordering::SeqCst), before);
+
+        // a miss on a fresh mapper does not invalidate or refetch
+        assert!(m.resolve_or_refresh(&client, "nope").await.is_none());
+        assert_eq!(cache.invalidations(), 1, "fresh => no second invalidation");
+        assert_eq!(api.requests.load(Ordering::SeqCst), before);
+
+        // a later stale state (another process's file) allows another invalidation
+        let cache2 = cache_at(dir.path(), DISCOVERY_CACHE_TTL);
+        let mut m2 = RestMapper::from_server_cached(&client, Some(cache2.clone()))
+            .await
+            .unwrap();
+        assert!(!m2.fresh());
+        api.docs.lock().unwrap().1 = group_doc("quxs", "Qux");
+        assert!(m2.resolve_or_refresh(&client, "quxs").await.is_some());
+        assert_eq!(cache2.invalidations(), 1);
+        assert!(api.requests.load(Ordering::SeqCst) > before);
+    }
 }

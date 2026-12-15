@@ -1943,6 +1943,55 @@ impl ApiClient {
         self.token.as_ref()
     }
 
+    /// The server base URL this client was built for.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// GET with a custom `Accept` and an optional `If-None-Match`, returning the
+    /// raw status, `ETag` and body without failing on 304 or non-2xx. The
+    /// building block of the discovery `CacheRoundTripper`
+    /// (client-go/discovery/cached/disk/round_tripper.go).
+    pub async fn get_raw_conditional(
+        &self,
+        path: &str,
+        accept: &str,
+        if_none_match: Option<&str>,
+    ) -> anyhow::Result<ConditionalResponse> {
+        let url = format!("{}{}", self.base_url, path);
+        self.limiter.acquire().await;
+        let mut request = self.client.get(&url).header("Accept", accept);
+        if let Some(etag) = if_none_match {
+            request = request.header("If-None-Match", etag);
+        }
+        request = self.with_user_agent(request);
+        request = self.with_auth(request);
+        let response = self
+            .send_retrying(request)
+            .await
+            .context("Failed to send GET request")?;
+        let status = response.status().as_u16();
+        let header = |n: &str| {
+            response
+                .headers()
+                .get(n)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let etag = header("etag");
+        let content_type = header("content-type");
+        let body = response
+            .text()
+            .await
+            .context("Failed to read response body")?;
+        Ok(ConditionalResponse {
+            status,
+            etag,
+            content_type,
+            body,
+        })
+    }
+
     /// GET a path with a custom `Accept` header, returning the parsed JSON.
     /// Used for aggregated API discovery (`APIGroupDiscoveryList`).
     pub async fn get_raw_with_accept(
@@ -1975,6 +2024,15 @@ impl ApiClient {
         serde_json::from_str(&text)
             .with_context(|| format!("failed to parse discovery response from {url} as JSON"))
     }
+}
+
+/// Response of [`ApiClient::get_raw_conditional`].
+#[derive(Debug, Clone)]
+pub struct ConditionalResponse {
+    pub status: u16,
+    pub etag: Option<String>,
+    pub content_type: Option<String>,
+    pub body: String,
 }
 
 /// `headerKeyEscape` (transport/round_trippers.go:697): %-encode every byte

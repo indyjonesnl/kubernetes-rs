@@ -246,6 +246,11 @@ struct PemBlock {
     der: Vec<u8>,
 }
 
+const LENIENT_BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    base64::engine::GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+);
+
 /// `getLine` (encoding/pem/pem.go): the first line without its `\n` / `\r\n`
 /// and with trailing spaces and tabs trimmed, and the rest after the newline.
 fn pem_get_line(data: &[u8]) -> (&[u8], &[u8]) {
@@ -336,7 +341,9 @@ fn pem_decode(data: &[u8]) -> Option<(PemBlock, &[u8])> {
             .copied()
             .filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
             .collect();
-        let Ok(der) = base64::engine::general_purpose::STANDARD.decode(&b64) else {
+        // Go's `base64.StdEncoding` is not `.Strict()`, so non-zero unused
+        // trailing bits in the last quantum are accepted.
+        let Ok(der) = LENIENT_BASE64.decode(&b64) else {
             continue;
         };
         let (_, after) = pem_get_line(&rest[end_index + END.len() - 1..]);
@@ -906,6 +913,33 @@ mod in_cluster_tests {
             parse_certs_pem(bad.as_bytes()),
             Err("x509: trailing data".into())
         );
+        // non-zero unused bits in the final padded quantum: Go's non-strict
+        // base64 accepts them
+        let flipped = loop {
+            let c = rcgen::generate_simple_self_signed(vec!["b.test".to_string()]).unwrap();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(c.cert.der().as_ref());
+            if let Some(body) = b64.strip_suffix('=') {
+                let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                let body = body.trim_end_matches('=');
+                let (head, last) = body.split_at(body.len() - 1);
+                let idx = alphabet
+                    .iter()
+                    .position(|&a| a == last.as_bytes()[0])
+                    .unwrap();
+                let tail = &b64[body.len()..];
+                break format!(
+                    "-----BEGIN CERTIFICATE-----\n{head}{}{tail}\n-----END CERTIFICATE-----\n",
+                    alphabet[idx ^ 1] as char
+                );
+            }
+        };
+        assert!(
+            base64::engine::general_purpose::STANDARD
+                .decode(flipped.lines().nth(1).unwrap())
+                .is_err(),
+            "the strict decoder must reject the flipped bits"
+        );
+        assert_eq!(parse_certs_pem(flipped.as_bytes()), Ok(1));
         // text after the END dashes: not a block, scanning continues
         let glued = pem.replacen(
             "-----END CERTIFICATE-----",

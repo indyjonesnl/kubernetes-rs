@@ -101,11 +101,15 @@ pub fn get_kubelet_mappings(ids_per_pod: u32, feature_enabled: bool) -> Result<(
     }
     // Check for the user first: getsubids may be backed by a remote lookup, so
     // "no entry" is only an error if the user exists.
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let prefix = format!("{KUBELET_USER}:");
-    if !passwd.lines().any(|l| l.starts_with(&prefix)) {
-        tracing::debug!("user namespaces: user not found, using default mappings");
-        return Ok(default);
+    // `user.Lookup(kubeletUser)`: an unknown user selects the defaults, any
+    // other lookup error fails.
+    match lookup_user(KUBELET_USER) {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::debug!("user namespaces: user not found, using default mappings");
+            return Ok(default);
+        }
+        Err(e) => return Err(e),
     }
     let Some(cmd) = which_getsubids() else {
         tracing::debug!("user namespaces: getsubids not found, using default mappings");
@@ -131,6 +135,55 @@ pub fn get_kubelet_mappings(ids_per_pod: u32, feature_enabled: bool) -> Result<(
         ));
     }
     parse_get_sub_ids_output(&uids)
+}
+
+/// Go's `os/user.Lookup` (cgo `lookupUser`, `cgo_lookup_unix.go`): `getpwnam_r`,
+/// which goes through NSS (files, LDAP, sssd, ...). `Ok(false)` is
+/// `UnknownUserError` (no entry, or `ENOENT`/`ESRCH`/`EBADF`/`EPERM`); any other
+/// failure is an error. `ERANGE` retries with a larger buffer, as Go does.
+pub fn lookup_user(name: &str) -> Result<bool, String> {
+    let cname = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
+    let mut buf_len = 1024usize;
+    loop {
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut buf = vec![0u8; buf_len];
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: all pointers refer to live locals; `buf` is `buf_len` bytes.
+        let rv = unsafe {
+            libc::getpwnam_r(
+                cname.as_ptr(),
+                &mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf_len,
+                &mut result,
+            )
+        };
+        match rv {
+            0 => return Ok(!result.is_null()),
+            libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM => return Ok(false),
+            libc::ERANGE if buf_len < (1 << 20) => buf_len *= 2,
+            e => {
+                return Err(format!(
+                    "user: lookup username {name}: {}",
+                    std::io::Error::from_raw_os_error(e)
+                ))
+            }
+        }
+    }
+}
+
+/// `GetOrCreateUserNamespaceMappings` on a nil manager (gate off,
+/// `userns_manager.go:406-425`): `spec.hostUsers` set is an error, else unset.
+pub fn disabled_user_namespace_mappings(
+    host_users: Option<bool>,
+) -> Result<Option<v1::UserNamespace>, String> {
+    if host_users.is_some() {
+        return Err(
+            "the feature gate \"UserNamespacesSupport\" is disabled: can't set spec.HostUsers"
+                .into(),
+        );
+    }
+    Ok(None)
 }
 
 /// `exec.LookPath("getsubids")`.
@@ -183,7 +236,10 @@ pub fn parse_get_sub_ids_output(input: &str) -> Result<(u32, u32), String> {
 /// whole ID range except the IDs below `ids_per_pod`. Returned when the gate is
 /// off, the kubelet user is unknown, or `getsubids` is absent.
 pub fn default_kubelet_mappings(ids_per_pod: u32) -> (u32, u32) {
-    (ids_per_pod, ((1u64 << 32) - ids_per_pod as u64) as u32)
+    (
+        ids_per_pod,
+        ((1u64 << 32) - ids_per_pod as u64 - ids_per_pod as u64) as u32,
+    )
 }
 
 /// `allocator.AllocationBitmap` with the random-scan strategy
@@ -284,6 +340,14 @@ impl UsernsManager {
             // We don't allow to map 0, as security is circumvented.
             return Err(format!(
                 "kubelet user assigned ID {id} must be greater or equal to {user_ns_length}"
+            ));
+        }
+        if id as u64 + mapping_len as u64 > u32::MAX as u64 {
+            // 2^32-1 is INVALID_UID in the kernel and can't be mapped
+            // (`userns_manager.go:160-167`).
+            return Err(format!(
+                "kubelet user assigned ID {id} with assigned IDs length {mapping_len} ends past the last mappable ID {}",
+                u32::MAX as u64 - 1
             ));
         }
         if !mapping_len.is_multiple_of(user_ns_length) {

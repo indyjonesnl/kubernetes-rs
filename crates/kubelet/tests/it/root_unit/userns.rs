@@ -6,8 +6,8 @@
 
 use kubernetes_rs_cri::v1;
 use kubernetes_rs_kubelet::userns::{
-    default_kubelet_mappings, parse_get_sub_ids_output, KubeletUsernsHost, UserNsPodsManager,
-    UsernsManager,
+    default_kubelet_mappings, disabled_user_namespace_mappings, lookup_user,
+    parse_get_sub_ids_output, KubeletUsernsHost, UserNsPodsManager, UsernsManager,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -397,7 +397,7 @@ fn userns_manager_get_sub_ids_output() {
     assert!(parse_get_sub_ids_output("0: kubelet 65536 4294967296").is_err());
     assert_eq!(
         default_kubelet_mappings(65536),
-        (65536, 4294967296u64.wrapping_sub(65536) as u32)
+        (65536, (4294967296u64 - 2 * 65536) as u32)
     );
 }
 
@@ -486,4 +486,40 @@ fn kubelet_host_drives_sandbox_user_namespace() {
 
     m.release("uid1");
     assert!(!m.pod_allocated("uid1"));
+}
+
+#[test]
+fn userns_manager_rejects_range_past_last_mappable_id() {
+    // MakeUserNsManager: id+len > MaxUint32 (userns_manager.go:160-167).
+    let t = TestPods {
+        mapping_first_id: TEST_USER_NS_LENGTH,
+        mapping_len: (4294967296u64 - TEST_USER_NS_LENGTH as u64) as u32,
+        ..Default::default()
+    };
+    let e = UsernsManager::make(Arc::new(t), None, true).err().unwrap();
+    assert!(e.contains("past the last mappable ID"), "{e}");
+    // The default range ends exactly at the last mappable ID and is accepted.
+    let (id, len) = default_kubelet_mappings(TEST_USER_NS_LENGTH);
+    let t = TestPods {
+        mapping_first_id: id,
+        mapping_len: len,
+        ..Default::default()
+    };
+    assert!(UsernsManager::make(Arc::new(t), None, true).is_ok());
+}
+
+#[test]
+fn nil_manager_validates_host_users() {
+    // GetOrCreateUserNamespaceMappings with the gate off.
+    assert_eq!(disabled_user_namespace_mappings(None), Ok(None));
+    for hu in [true, false] {
+        let e = disabled_user_namespace_mappings(Some(hu)).unwrap_err();
+        assert!(e.contains("can't set spec.HostUsers"), "{e}");
+    }
+}
+
+#[test]
+fn lookup_user_distinguishes_unknown_user() {
+    assert_eq!(lookup_user("root"), Ok(true));
+    assert_eq!(lookup_user("no-such-user-kubernetes-rs-x"), Ok(false));
 }

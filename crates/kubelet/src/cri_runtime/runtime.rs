@@ -689,11 +689,14 @@ impl CriContainerRuntime {
         &self,
         pod: &Pod,
     ) -> anyhow::Result<Option<v1::UserNamespace>> {
+        let host_users = pod.spec.as_ref().and_then(|s| s.host_users);
         let Some(m) = self.userns_manager.as_ref() else {
-            return Ok(None);
+            // A nil manager (gate off) still validates spec.hostUsers
+            // (`GetOrCreateUserNamespaceMappings`, `userns_manager.go:406-425`).
+            return crate::userns::disabled_user_namespace_mappings(host_users)
+                .map_err(|e| anyhow::anyhow!(e));
         };
         let handler = self.sandbox_runtime_handler(pod).await?;
-        let host_users = pod.spec.as_ref().and_then(|s| s.host_users);
         m.get_or_create_user_namespace_mappings(
             Some((pod.metadata.uid.as_str(), host_users)),
             &handler,

@@ -1392,6 +1392,41 @@ pub enum StorageBackend {
 /// `serde_json::Value` equality is structural (key order independent), so this
 /// is a faithful "byte-identical modulo resourceVersion" check for our
 /// deterministic struct serialization.
+/// The decoded object read for the no-op comparison, with the `resourceVersion`
+/// of the revision it was read at (what `Storage::get` would return), so the
+/// stale flag and the compared object come from one read.
+fn noop_candidate(data: &[u8], mod_revision: i64) -> Result<serde_json::Value> {
+    // Upstream `getState` (etcd3/store.go) fails the operation when the stored
+    // object cannot be decoded; it never treats that as permission to overwrite.
+    //
+    // `data` is the stored bytes, which are `k8s\0` protobuf when the object
+    // was written with `--storage-media-type=application/vnd.kubernetes.protobuf`
+    // (the default): decode through the codec like `getState`'s
+    // `decode(s.codec, ...)`, not as JSON.
+    let json = codec::decode_from_storage(data).ok_or_else(|| {
+        Error::Storage(format!(
+            "{}: failed to decode stored value",
+            codec::DECODE_ERROR_PREFIX
+        ))
+    })?;
+    let mut v: serde_json::Value = serde_json::from_slice(&json).map_err(Error::Serialization)?;
+    // A decoded Kubernetes object is always a map. The codec's universal
+    // (YAML) fallback accepts bare scalars and empty input (`not json` is a
+    // YAML string, an empty value is null), which upstream's typed decode
+    // rejects, so they must abort the update rather than look like an object.
+    if !v.is_object() {
+        return Err(Error::Storage(format!(
+            "{}: stored value is not an object",
+            codec::DECODE_ERROR_PREFIX
+        )));
+    }
+    if let Some(metadata) = v.get_mut("metadata") {
+        metadata["resourceVersion"] =
+            serde_json::Value::String(concurrency::mod_revision_to_resource_version(mod_revision));
+    }
+    Ok(v)
+}
+
 fn objects_equal_ignoring_resource_version(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     fn without_rv(v: &serde_json::Value) -> serde_json::Value {
         let mut v = v.clone();
@@ -1401,6 +1436,37 @@ fn objects_equal_ignoring_resource_version(a: &serde_json::Value, b: &serde_json
         v
     }
     without_rv(a) == without_rv(b)
+}
+
+impl StorageBackend {
+    /// `getState` (etcd3/store.go): read the existing object of an update, run
+    /// it through the transformer and decode it, and report `stale` only after
+    /// the decode succeeded. A stored value that cannot be decoded fails the
+    /// operation, stale or not; it is never permission to overwrite.
+    /// `None` for no such key, and for backends that do not expose the stored
+    /// bytes (memory, API), whose own `update` does the check.
+    async fn decoded_state(&self, key: &str) -> Result<Option<(serde_json::Value, bool)>> {
+        let read = match self {
+            StorageBackend::Etcd(s) => s.get_with_stale(key).await?,
+            #[cfg(feature = "sqlite")]
+            StorageBackend::Sqlite(s) => s
+                .backend
+                .get_with_stale(key)
+                .await
+                .map_err(|e| Error::Storage(format!("failed to read {key} for update: {e}")))?,
+            #[cfg(feature = "redis")]
+            StorageBackend::Redis(s) => s
+                .backend
+                .get_with_stale(key)
+                .await
+                .map_err(|e| Error::Storage(format!("failed to read {key} for update: {e}")))?,
+            _ => return Ok(None),
+        };
+        match read {
+            Some((data, stale, rev)) => Ok(Some((noop_candidate(&data, rev)?, stale))),
+            None => Ok(None),
+        }
+    }
 }
 
 impl StorageBackend {
@@ -1432,19 +1498,14 @@ impl StorageBackend {
 
     /// [`StorageBackend::new_with_etcd_compaction_interval`] plus the value
     /// transformers for encryption at rest (`--encryption-provider-config`).
-    /// Only the SQLite and Redis backends apply them; the etcd backend refuses
-    /// them rather than store plaintext the operator asked to encrypt.
+    /// The SQLite, Redis and etcd backends apply them at their read/write
+    /// boundary (`etcd3/store.go` `transformer.TransformToStorage` /
+    /// `TransformFromStorage`).
     pub async fn new_with_options(
         config: StorageConfig,
         etcd_compaction_interval: std::time::Duration,
         transformers: Option<transform::TransformerHandle>,
     ) -> Result<Self> {
-        if transformers.is_some() && matches!(config, StorageConfig::Etcd { .. }) {
-            return Err(Error::Storage(
-                "--encryption-provider-config is not supported with the etcd storage backend yet"
-                    .into(),
-            ));
-        }
         match config {
             StorageConfig::Etcd { endpoints, tls } => {
                 let storage = etcd::EtcdStorage::new_with_compaction_interval(
@@ -1453,6 +1514,10 @@ impl StorageBackend {
                     tls,
                 )
                 .await?;
+                let storage = match transformers {
+                    Some(handle) => storage.with_transformers(handle),
+                    None => storage,
+                };
                 Ok(StorageBackend::Etcd(storage))
             }
             #[cfg(feature = "sqlite")]
@@ -1700,9 +1765,36 @@ impl Storage for StorageBackend {
                     false
                 }
             };
-            if !is_api_backend {
+            // `getState` (etcd3/store.go) returns the decoded data and the `stale`
+            // flag of ONE read: `!origState.stale &&` of the check above means a
+            // stale object is always rewritten, so the write re-encrypts it under
+            // the primary. A failed read or transform is an error, not "fresh".
+            #[allow(unused_mut)]
+            let mut skip_noop = is_api_backend;
+            #[allow(unused_mut)]
+            let mut current: Option<serde_json::Value> = None;
+            if let Some((candidate, stale)) = self.decoded_state(key).await? {
+                if stale {
+                    skip_noop = true;
+                } else {
+                    current = Some(candidate);
+                }
+            } else if !matches!(self, StorageBackend::Memory(_)) && !is_api_backend {
+                // no such key (the backend update reports it)
+                skip_noop = true;
+            }
+            if !skip_noop {
                 if let Ok(incoming) = serde_json::to_value(value) {
-                    if let Ok(current) = Storage::get::<serde_json::Value>(self, key).await {
+                    let current = match current {
+                        Some(c) => Some(c),
+                        None => match Storage::get::<serde_json::Value>(self, key).await {
+                            Ok(c) => Some(c),
+                            // Missing key: the backend update reports it.
+                            Err(Error::NotFound(_)) => None,
+                            Err(e) => return Err(e),
+                        },
+                    };
+                    if let Some(current) = current {
                         // Only short-circuit when the caller's resourceVersion is
                         // absent or matches the stored one. A stale RV with
                         // otherwise-identical content must still surface a Conflict
@@ -1763,6 +1855,9 @@ impl Storage for StorageBackend {
     {
         prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
+            // Same `getState` decode-and-validate as `update`: an undecodable
+            // existing object must abort the write.
+            self.decoded_state(key).await?;
             match self {
                 StorageBackend::Etcd(s) => Storage::update_with_ttl(s, key, value, ttl).await,
                 #[cfg(feature = "sqlite")]
@@ -2358,5 +2453,24 @@ pub fn build_prefix(resource_type: &str, namespace: Option<&str>) -> String {
     match namespace {
         Some(ns) => format!("/registry/{}/{}/", resource_type, ns),
         None => format!("/registry/{}/", resource_type),
+    }
+}
+
+#[cfg(test)]
+mod noop_candidate_tests {
+    use super::*;
+
+    /// A `k8s\0` protobuf value (the default `--storage-media-type`) must
+    /// decode for the no-op comparison; parsing the raw bytes as JSON made
+    /// every update of a protobuf-stored object fail on the SQLite/Redis
+    /// backends (ServiceCIDR status never set, `/healthz` stayed 500).
+    #[test]
+    fn decodes_protobuf_stored_value() {
+        let json = r#"{"apiVersion":"networking.k8s.io/v1","kind":"ServiceCIDR","metadata":{"name":"kubernetes"},"spec":{"cidrs":["10.96.0.0/12"]}}"#;
+        let stored = codec::encode_for_storage(codec::StorageMediaType::Protobuf, json.as_bytes());
+        assert!(stored.starts_with(b"k8s\0"));
+        let v = noop_candidate(&stored, 7).unwrap();
+        assert_eq!(v["spec"]["cidrs"][0], "10.96.0.0/12");
+        assert_eq!(v["metadata"]["resourceVersion"], "7");
     }
 }

@@ -59,3 +59,56 @@ fn yaml_roundtrips_and_is_sniffed() {
     let back: Value = serde_json::from_slice(&decode_from_storage(&stored).unwrap()).unwrap();
     assert_eq!(back["metadata"]["name"], "c");
 }
+
+#[test]
+fn object_with_field_the_schema_lacks_is_stored_as_json() {
+    // Hand-written registry schemas can lack a field; storing protobuf would
+    // silently drop it, so the codec keeps JSON for that object.
+    let cm = br#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"c"},"bogusField":"x"}"#;
+    let stored = encode_for_storage(StorageMediaType::Protobuf, cm);
+    assert_eq!(stored, cm.to_vec());
+}
+
+#[test]
+fn unknown_zero_valued_fields_are_stored_as_json() {
+    // An unknown field holding a zero value must still force the JSON
+    // fallback: omitting it from the protobuf form would lose it.
+    for bogus in [
+        json!(false),
+        json!(0),
+        json!(null),
+        json!(""),
+        json!([]),
+        json!({}),
+        json!({"nested": {}}),
+        json!({"nested": [], "flag": false}),
+    ] {
+        let cm = json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": "c"}, "bogusField": bogus
+        });
+        let bytes = serde_json::to_vec(&cm).unwrap();
+        let stored = encode_for_storage(StorageMediaType::Protobuf, &bytes);
+        if bogus.is_null() {
+            // `null` and an absent key are the same JSON.
+            assert_eq!(&stored[..4], b"k8s\0", "{bogus}");
+        } else {
+            assert_eq!(stored, bytes, "{bogus}");
+        }
+    }
+}
+
+#[test]
+fn large_integers_survive_exactly_or_fall_back_to_json() {
+    // 2^53 and 2^53 + 1 are the same f64; a lossy round trip must not pass.
+    for n in [9007199254740992i64, 9007199254740993, i64::MAX] {
+        let cm = json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": "c", "generation": n}
+        });
+        let bytes = serde_json::to_vec(&cm).unwrap();
+        let stored = encode_for_storage(StorageMediaType::Protobuf, &bytes);
+        let back: Value = serde_json::from_slice(&decode_from_storage(&stored).unwrap()).unwrap();
+        assert_eq!(back["metadata"]["generation"], json!(n), "{n}");
+    }
+}

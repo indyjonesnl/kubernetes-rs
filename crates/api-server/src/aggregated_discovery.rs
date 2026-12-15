@@ -30,8 +30,8 @@ use async_trait::async_trait;
 use kubernetes_rs_storage::Storage;
 use serde_json::{json, Map, Value};
 
+use crate::aggregator::resolve_aggregator_target_with_storage;
 use crate::apiservice_registration::{DiscoveryFreshness, VersionDiscovery};
-use crate::handlers::aggregator::resolve_aggregator_target_with_storage;
 
 /// `discovery.AcceptV2` (client-go discovery_client.go:67).
 pub const ACCEPT_V2: &str = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList";

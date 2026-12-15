@@ -23,9 +23,9 @@
 //! storage version. This repo has no internal/versioned split to convert
 //! between: objects are held at the one served version per group.
 //!
-//! This slice supplies the codec seam only; the etcd/SQLite/Redis backends
-//! still write JSON until they are switched over (tracked in #4972). The
-//! default therefore stays [`StorageMediaType::Json`].
+//! The api-server's `--storage-media-type` defaults to protobuf, as upstream
+//! (`DefaultStorageMediaType`); the library default ([`StorageMediaType::Json`])
+//! applies to embedders that never call [`set_storage_media_type`].
 
 use kubernetes_rs_common::protobuf::{Unknown, UnknownTypeMeta};
 use prost::Message;
@@ -113,7 +113,49 @@ fn encode_protobuf(json: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(PROTO_MAGIC.len() + unknown.encoded_len());
     out.extend_from_slice(PROTO_MAGIC);
     unknown.encode(&mut out).ok()?;
+    // Deliberate deviation from upstream, whose generated marshalers are
+    // lossless by construction: kubernetes-rs's registry schemas are
+    // hand-written, so a field a schema lacks would be silently dropped from
+    // a stored object. Keep the protobuf form only when decoding it gives
+    // back everything the object carried; otherwise store JSON (always
+    // readable, see `decode_from_storage`).
+    let back: serde_json::Value =
+        serde_json::from_slice(&kubernetes_rs_protobuf::PROTO_REGISTRY.decode_k8s_resource(&out)?)
+            .ok()?;
+    if !carried(&value, &back) {
+        return None;
+    }
     Some(out)
+}
+
+/// True when everything `original` carried is present, equal, in `decoded`.
+///
+/// A key missing from `decoded` is only acceptable when its original value is
+/// `null` (an absent key and `null` are the same JSON). Any other value, zero
+/// values included (`false`, `0`, `""`, `[]`, `{}`), may belong to a field the
+/// hand-written schema lacks, and omitting it would silently lose it, so the
+/// caller falls back to JSON. Schema-known zero values survive because the
+/// encoder writes every present key to the wire.
+fn carried(original: &serde_json::Value, decoded: &serde_json::Value) -> bool {
+    use serde_json::Value::*;
+    match (original, decoded) {
+        (Null, _) => true,
+        (Object(o), Object(d)) => o
+            .iter()
+            .all(|(k, v)| d.get(k).map_or(v.is_null(), |dv| carried(v, dv))),
+        (Array(a), Array(d)) => a.len() == d.len() && a.iter().zip(d).all(|(x, y)| carried(x, y)),
+        (Number(a), Number(b)) => numbers_equal(a, b),
+        (a, b) => a == b,
+    }
+}
+
+/// Exact JSON number equality: integers compare as integers (an `f64`
+/// comparison conflates integers above 2^53), anything else as `f64`.
+fn numbers_equal(a: &serde_json::Number, b: &serde_json::Number) -> bool {
+    if a.is_f64() || b.is_f64() {
+        return a.as_f64() == b.as_f64();
+    }
+    a.as_i64() == b.as_i64() && a.as_u64() == b.as_u64()
 }
 
 /// Decode a stored value to JSON bytes, whatever its encoding: a `k8s\0`

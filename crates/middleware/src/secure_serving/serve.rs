@@ -397,9 +397,10 @@ pub fn build_server_config(info: &SecureServingInfo) -> Result<Arc<rustls::Serve
             .as_ref()
             .ok_or_else(|| "no serving certificate configured".to_string())?;
         let (certs, key) = cert.load()?;
-        builder
-            .with_single_cert(certs, key)
-            .map_err(|e| format!("invalid serving certificate: {e}"))?
+        builder.with_cert_resolver(
+            kubernetes_rs_common::tls::loopback_aware_single_cert(certs, key)
+                .map_err(|e| format!("invalid serving certificate: {e}"))?,
+        )
     } else {
         // `BuildNamedCertificates` (named_certificates.go): the serving
         // certificate (when set) is the default, followed by the SNI
@@ -425,7 +426,9 @@ pub fn build_server_config(info: &SecureServingInfo) -> Result<Arc<rustls::Serve
         }
         let resolver = NamedCertResolver::build(default_cert, &sni_certs)
             .map_err(|e| format!("unable to build named certificate map: {e}"))?;
-        builder.with_cert_resolver(Arc::new(resolver))
+        builder.with_cert_resolver(Arc::new(
+            kubernetes_rs_common::tls::LoopbackAwareResolver::new(Arc::new(resolver)),
+        ))
     };
     // enable HTTP2 for go's 1.7 HTTP Server
     config.alpn_protocols = if info.disable_http2 {

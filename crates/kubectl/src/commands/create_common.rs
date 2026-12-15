@@ -238,7 +238,7 @@ impl CreateSubcommandOptions {
     pub async fn run(
         &self,
         client: &ApiClient,
-        mapper: &RestMapper,
+        mapper: &mut RestMapper,
         mut obj: Value,
     ) -> Result<String> {
         create_or_update_annotation(self.create_annotation, &mut obj);
@@ -249,7 +249,8 @@ impl CreateSubcommandOptions {
                 .context("missing kind")?
                 .to_string();
             let mapping = mapper
-                .resolve(&kind)
+                .resolve_or_refresh(client, &kind)
+                .await
                 .with_context(|| format!("no matches for kind \"{kind}\""))?;
             // root-scoped kinds are created without a namespace
             let ns = mapping.namespaced.then_some(self.namespace.as_str());

@@ -79,7 +79,10 @@ fn config_map_handlers_only_enqueue_for_the_root_ca_configmap() {
         Enqueue::Namespace("default".into())
     );
     assert_eq!(
-        P::on_config_map_event(&StoreEvent::Modified(ca.clone())),
+        P::on_config_map_event(&StoreEvent::Modified {
+            old: None,
+            new: ca.clone()
+        }),
         Enqueue::Namespace("default".into())
     );
     // "delete other configmap" / "update with other configmap" do nothing.
@@ -88,7 +91,10 @@ fn config_map_handlers_only_enqueue_for_the_root_ca_configmap() {
         Enqueue::Ignore
     );
     assert_eq!(
-        P::on_config_map_event(&StoreEvent::Modified(other)),
+        P::on_config_map_event(&StoreEvent::Modified {
+            old: None,
+            new: other
+        }),
         Enqueue::Ignore
     );
     // The ConfigMap informer has no AddFunc.
@@ -110,12 +116,18 @@ fn namespace_handlers_enqueue_added_and_active_updates_only() {
         Enqueue::Namespace("new".into())
     );
     assert_eq!(
-        P::on_namespace_event(&StoreEvent::Modified(ns("new", Phase::Active))),
+        P::on_namespace_event(&StoreEvent::Modified {
+            old: None,
+            new: ns("new", Phase::Active)
+        }),
         Enqueue::Namespace("new".into())
     );
     // "update namespace with terminating state"
     assert_eq!(
-        P::on_namespace_event(&StoreEvent::Modified(ns("new", Phase::Terminating))),
+        P::on_namespace_event(&StoreEvent::Modified {
+            old: None,
+            new: ns("new", Phase::Terminating)
+        }),
         Enqueue::Ignore
     );
     assert_eq!(

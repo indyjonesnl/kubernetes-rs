@@ -2,6 +2,23 @@ use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::Arc;
+
+pub use crate::discovery_cache::*;
+
+/// `WithDiscoveryQPS(50.0)` (kubectl/pkg/cmd/cmd.go:92).
+pub const DISCOVERY_QPS: f64 = 50.0;
+/// `WithDiscoveryBurst(300)` (cmd.go:92; also the `NewConfigFlags` default,
+/// config_flags.go:500).
+pub const DISCOVERY_BURST: f64 = 300.0;
+
+/// The discovery client's own rest config copy (`config.Burst =
+/// f.discoveryBurst; config.QPS = f.discoveryQPS`, config_flags.go:299-300):
+/// a separate token bucket, so discovery is not throttled by (nor throttles)
+/// the command's client.
+pub fn discovery_client(client: &ApiClient) -> ApiClient {
+    client.with_independent_rate_limit(DISCOVERY_QPS, DISCOVERY_BURST)
+}
 
 /// A resolved mapping from a resource (by any of its names) to the
 /// information every kubectl verb needs to build an API path.
@@ -96,23 +113,63 @@ pub fn parse_aggregated_discovery(doc: &Value) -> Result<Vec<ResourceMapping>> {
 /// Resolves a user-supplied resource reference (plural, singular, short name,
 /// or Kind) to a single `ResourceMapping`.
 pub struct RestMapper {
+    /// In discovery order: groups as discovery returned them (core first),
+    /// versions as the group listed them (preferred first) - the order of the
+    /// `MultiRESTMapper` `NewDiscoveryRESTMapper` builds (restmapper/discovery.go:43-110).
     mappings: Vec<ResourceMapping>,
-    by_key: HashMap<String, usize>, // lowercased key -> index, first writer wins
+    by_key: HashMap<String, usize>, // lowercased key -> index, highest priority wins
+    /// `PriorityRESTMapper.ResourcePriority`: `(group, version)` patterns,
+    /// `None` = `AnyVersion`.
+    priority: Vec<(String, Option<String>)>,
+    /// The disk cache this mapper was built from (the deferred mapper's
+    /// `CachedDiscoveryInterface`); its `Fresh()` decides whether a miss retries.
+    cache: Option<Arc<DiskDiscoveryCache>>,
+}
+
+/// `NewDiscoveryRESTMapper`'s `resourcePriority` (restmapper/discovery.go:43-110):
+/// `/v1` first, then per group (in discovery order) the preferred version
+/// followed by its other versions, then every group with any version.
+/// `mappings` is in discovery order; a group's first-listed version is its
+/// preferred one (aggregated discovery lists the preferred version first).
+fn resource_priority(mappings: &[ResourceMapping]) -> Vec<(String, Option<String>)> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for m in mappings {
+        match groups.iter_mut().find(|(g, _)| *g == m.group) {
+            Some((_, vs)) => {
+                if !vs.contains(&m.version.as_str()) {
+                    vs.push(&m.version);
+                }
+            }
+            None => groups.push((&m.group, vec![&m.version])),
+        }
+    }
+    let mut out = vec![(String::new(), Some("v1".to_string()))];
+    for (g, versions) in &groups {
+        for v in versions {
+            out.push((g.to_string(), Some(v.to_string())));
+        }
+    }
+    for (g, _) in &groups {
+        out.push((g.to_string(), None));
+    }
+    out
 }
 
 impl RestMapper {
-    pub fn new(mut mappings: Vec<ResourceMapping>) -> Self {
-        // Order so the core group is preferred on key collisions: sort with
-        // core ("") first. Insertion is first-writer-wins, so core entries
-        // claim shared keys (e.g. "events", "Event") ahead of grouped ones.
-        mappings.sort_by(|a, b| {
-            (!a.group.is_empty())
-                .cmp(&(!b.group.is_empty()))
-                .then_with(|| a.group.cmp(&b.group))
-                .then_with(|| a.plural.cmp(&b.plural))
-        });
+    pub fn new(mappings: Vec<ResourceMapping>) -> Self {
+        let priority = resource_priority(&mappings);
+        // `resourceMatches` rank of each mapping; lower = higher priority.
+        let rank = |m: &ResourceMapping| {
+            priority
+                .iter()
+                .position(|(g, v)| *g == m.group && v.as_ref().is_none_or(|v| *v == m.version))
+                .unwrap_or(usize::MAX)
+        };
+        let mut order: Vec<usize> = (0..mappings.len()).collect();
+        order.sort_by_key(|&i| rank(&mappings[i])); // stable: discovery order on ties
         let mut by_key = HashMap::new();
-        for (i, m) in mappings.iter().enumerate() {
+        for i in order {
+            let m = &mappings[i];
             let mut keys = vec![
                 m.plural.to_lowercase(),
                 m.singular.to_lowercase(),
@@ -120,10 +177,40 @@ impl RestMapper {
             ];
             keys.extend(m.short_names.iter().map(|s| s.to_lowercase()));
             for k in keys {
-                by_key.entry(k).or_insert(i); // first writer (core) wins
+                by_key.entry(k).or_insert(i); // first writer (highest priority) wins
             }
         }
-        Self { mappings, by_key }
+        Self {
+            mappings,
+            by_key,
+            priority,
+            cache: None,
+        }
+    }
+
+    /// `PriorityRESTMapper.ResourceFor` (meta/priority.go:60-93): of the
+    /// `ResourcesFor` matches, one match returns it; otherwise each priority
+    /// pattern narrows the remaining set until a single one is left. `Err`
+    /// carries the ambiguous matches (`AmbiguousResourceError`).
+    pub fn resource_for(&self, name: &str) -> Result<&ResourceMapping, Vec<&ResourceMapping>> {
+        let all = self.resources_for(name);
+        if all.len() == 1 {
+            return Ok(all[0]);
+        }
+        let mut remaining = all.clone();
+        for (g, v) in &self.priority {
+            let matched: Vec<&ResourceMapping> = remaining
+                .iter()
+                .copied()
+                .filter(|m| m.group == *g && v.as_ref().is_none_or(|v| *v == m.version))
+                .collect();
+            match matched.len() {
+                0 => continue,
+                1 => return Ok(matched[0]),
+                _ => remaining = matched,
+            }
+        }
+        Err(all)
     }
 
     /// Resolve by plural / singular / short-name / Kind (case-insensitive).
@@ -165,7 +252,137 @@ impl RestMapper {
             .find(|m| m.group.eq_ignore_ascii_case(grp) && names(m, res))
     }
 
-    /// Returns all mappings in preference order (core group first).
+    /// `RESTMapping(gvk.GroupKind(), gvk.Version)` as used by the resource
+    /// builder (cli-runtime resource/mapper.go:66): resolve by the object's
+    /// `apiVersion` + `kind`, not by Kind alone. Discovery here holds one
+    /// (preferred) version per resource, so the requested version is carried
+    /// onto the returned mapping, as upstream builds the path from it.
+    pub fn resolve_gvk(&self, api_version: &str, kind: &str) -> Option<ResourceMapping> {
+        let (group, version) = api_version.rsplit_once('/').unwrap_or(("", api_version));
+        let mut m = self
+            .mappings
+            .iter()
+            .find(|m| m.group == group && m.kind == kind)?
+            .clone();
+        if !version.is_empty() {
+            m.version = version.to_string();
+        }
+        Some(m)
+    }
+
+    /// `ResourcesFor(GroupVersionResource{Resource: name})` (meta.RESTMapper): every
+    /// mapping the partial resource names, in mapper priority order (core
+    /// group first), across ALL groups. `name` matches a plural, a singular
+    /// or a Kind; failing that a short name expands (ShortcutExpander) to its
+    /// plural, taking every group's resource of that name.
+    pub fn resources_for(&self, name: &str) -> Vec<&ResourceMapping> {
+        let n = name.to_lowercase();
+        let direct: Vec<&ResourceMapping> = self
+            .mappings
+            .iter()
+            .filter(|m| {
+                m.plural.to_lowercase() == n
+                    || m.singular.to_lowercase() == n
+                    || m.kind.to_lowercase() == n
+            })
+            .collect();
+        if !direct.is_empty() {
+            return Self::dedup_gvr(direct);
+        }
+        let plurals: Vec<&str> = self
+            .mappings
+            .iter()
+            .filter(|m| m.short_names.iter().any(|s| s.to_lowercase() == n))
+            .map(|m| m.plural.as_str())
+            .collect();
+        Self::dedup_gvr(
+            self.mappings
+                .iter()
+                .filter(|m| plurals.contains(&m.plural.as_str()))
+                .collect(),
+        )
+    }
+
+    /// `MultiRESTMapper.ResourcesFor` de-duplicates identical GVRs, keeping
+    /// the first.
+    fn dedup_gvr(v: Vec<&ResourceMapping>) -> Vec<&ResourceMapping> {
+        let mut out: Vec<&ResourceMapping> = Vec::new();
+        for m in v {
+            if !out
+                .iter()
+                .any(|o| o.group == m.group && o.version == m.version && o.plural == m.plural)
+            {
+                out.push(m);
+            }
+        }
+        out
+    }
+
+    /// `Fresh()` of the backing cache; true without one.
+    pub fn fresh(&self) -> bool {
+        self.cache.as_ref().is_none_or(|c| c.fresh())
+    }
+
+    /// `DeferredDiscoveryRESTMapper` miss handling (restmapper/discovery.go:225-238):
+    /// when a lookup fails on a mapper whose cache is not fresh, `Reset()` it
+    /// (invalidate the cache, re-discover into `self`) and look up again.
+    pub async fn resolve_or_refresh(
+        &mut self,
+        client: &ApiClient,
+        reference: &str,
+    ) -> Option<&ResourceMapping> {
+        if self.resolve(reference).is_none() {
+            self.reset(client).await;
+        }
+        self.resolve(reference)
+    }
+
+    /// [`Self::resolve_or_refresh`] for `resolve_gvk` (`RESTMapping(gk, versions)`).
+    pub async fn resolve_gvk_or_refresh(
+        &mut self,
+        client: &ApiClient,
+        api_version: &str,
+        kind: &str,
+    ) -> Option<ResourceMapping> {
+        if self.resolve_gvk(api_version, kind).is_none() {
+            self.reset(client).await;
+        }
+        self.resolve_gvk(api_version, kind)
+    }
+
+    /// Run a lookup that is not a plain `resolve`, retrying once after a
+    /// `Reset()` when it misses on a stale mapper.
+    pub async fn retry_on_miss<T>(
+        &mut self,
+        client: &ApiClient,
+        lookup: impl Fn(&RestMapper) -> Option<T>,
+    ) -> Option<T> {
+        if let Some(v) = lookup(self) {
+            return Some(v);
+        }
+        self.reset(client).await;
+        lookup(self)
+    }
+
+    /// `Reset()`, gated by `!Fresh()`; returns whether it re-discovered.
+    async fn reset(&mut self, client: &ApiClient) -> bool {
+        let Some(cache) = self.cache.clone() else {
+            return false;
+        };
+        if cache.fresh() {
+            return false;
+        }
+        cache.invalidate();
+        match Self::from_server_cached(client, Some(cache)).await {
+            Ok(m) => {
+                *self = m;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Returns all mappings in discovery order (core group first).
     // Only the discovery parity test needs the full resolved set.
     pub fn all(&self) -> &[ResourceMapping] {
         &self.mappings
@@ -178,16 +395,39 @@ impl RestMapper {
     /// the core group (`/api`) and all named groups (`/apis`) — one HTTP call
     /// each — and merges them.
     pub async fn from_server(client: &ApiClient) -> anyhow::Result<Self> {
-        let core = client
-            .get_raw_with_accept("/api", Self::AGG_ACCEPT)
-            .await
-            .context("unable to fetch core API discovery")?;
-        let apis = client
-            .get_raw_with_accept("/apis", Self::AGG_ACCEPT)
-            .await
-            .context("unable to fetch API group discovery")?;
+        Self::from_server_cached(client, global_cache()).await
+    }
+
+    /// [`Self::from_server`] against an explicit disk cache.
+    pub async fn from_server_cached(
+        client: &ApiClient,
+        cache: Option<Arc<DiskDiscoveryCache>>,
+    ) -> anyhow::Result<Self> {
+        let discovery = discovery_client(client);
+        let client = &discovery;
+        let doc = |name: &'static str, path: &'static str, what: &'static str| {
+            let cache = cache.clone();
+            async move {
+                if let Some(v) = cache.as_ref().and_then(|c| c.get_cached_file(name)) {
+                    return Ok(v);
+                }
+                let v = match &cache {
+                    Some(c) => c.fetch(client, path, Self::AGG_ACCEPT).await,
+                    None => client.get_raw_with_accept(path, Self::AGG_ACCEPT).await,
+                }
+                .context(what)?;
+                if let Some(c) = &cache {
+                    c.write_cached_file(name, &v);
+                }
+                anyhow::Ok(v)
+            }
+        };
+        let core = doc(CACHE_CORE, "/api", "unable to fetch core API discovery").await?;
+        let apis = doc(CACHE_APIS, "/apis", "unable to fetch API group discovery").await?;
         let mut mappings = parse_aggregated_discovery(&core)?;
         mappings.extend(parse_aggregated_discovery(&apis)?);
-        Ok(Self::new(mappings))
+        let mut mapper = Self::new(mappings);
+        mapper.cache = cache;
+        Ok(mapper)
     }
 }

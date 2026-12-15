@@ -4,9 +4,11 @@
 // and processing their responses.
 
 pub mod admission_metrics;
+pub mod auth_info;
 pub use kubernetes_rs_common::cancellation;
 pub mod cel_evaluators;
 pub mod equivalent;
+pub mod exec_credential;
 pub mod operation_options;
 pub mod rules_matcher;
 pub mod service_resolver;
@@ -584,6 +586,10 @@ impl AdmissionWebhookClient {
         request: &AdmissionReviewRequest,
     ) -> Result<AdmissionReviewResponse> {
         let url = self.build_webhook_target(&webhook.client_config)?;
+        let url = WebhookTarget {
+            plugin: transport::Plugin::Validating,
+            ..url
+        };
         let timeout = resolve_webhook_timeout(webhook.timeout_seconds);
 
         info!("Calling validating webhook {} at {}", webhook.name, url);
@@ -627,6 +633,10 @@ impl AdmissionWebhookClient {
         request: &AdmissionReviewRequest,
     ) -> Result<AdmissionReviewResponse> {
         let url = self.build_webhook_target(&webhook.client_config)?;
+        let url = WebhookTarget {
+            plugin: transport::Plugin::Mutating,
+            ..url
+        };
         let timeout = resolve_webhook_timeout(webhook.timeout_seconds);
 
         info!("Calling mutating webhook {} at {}", webhook.name, url);
@@ -798,12 +808,27 @@ impl AdmissionWebhookClient {
             kubernetes_rs_common::Error::Internal(format!("failed to encode webhook request: {e}"))
         })?;
 
+        // `AuthenticationInfoResolver.ClientConfigFor(Service)`
+        // (util/webhook/client.go `HookClient` -> `hookClientConfig`).
+        // A resolver error is `ErrCallingWebhook` "could not get REST client"
+        // (a 500), so failurePolicy applies; it never degrades to anonymous.
+        let credentials = auth_info::credentials_for_cluster(
+            target.plugin,
+            &target.credentials_key(),
+            &target.exec_cluster(ca_bundle),
+        )
+        .map_err(|e| CallFailure {
+            error: kubernetes_rs_common::Error::Internal(format!("could not get REST client: {e}")),
+            code: 500,
+            canceled: false,
+        })?;
         let response = transport::transport()
             .post_json(transport::WebhookHttpRequest {
                 target: &request_target,
                 body,
                 timeout,
                 ca_bundle,
+                credentials: &credentials,
             })
             .await
             .map_err(|e| {
@@ -858,6 +883,7 @@ impl AdmissionWebhookClient {
                 kubernetes_rs_common::Error::Internal(full_error)
             })?;
 
+        credentials.on_unauthorized(response.status);
         if !(200..300).contains(&response.status) {
             // client-go turns a non-2xx response into a `StatusError` with the
             // HTTP code, which `ErrCallingWebhook.Status` keeps
@@ -981,6 +1007,7 @@ impl AdmissionWebhookClient {
                 url: format!("https://{}{}", service.host_port(), path),
                 service: Some(service),
                 dial: Dial::Default,
+                plugin: transport::Plugin::None,
             });
         }
 
@@ -1334,7 +1361,10 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         };
                         if equivalents_cache.is_none() {
                             let found = provider
-                                .equivalents(&equivalent::base_resource(gvr))
+                                .equivalents(
+                                    &equivalent::base_resource(gvr),
+                                    gvr.resource.split_once('/').map_or("", |(_, s)| s),
+                                )
                                 .await
                                 .map_err(|e| {
                                     kubernetes_rs_common::Error::Internal(format!(
@@ -1476,7 +1506,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // `NewInternalError` (500), so failurePolicy applies
                     // (validating/dispatcher.go:263-266,
                     // mutating/dispatcher.go:262-265).
-                    let raw_url = match self.client.build_webhook_target(&webhook.client_config) {
+                    let raw_url = match self
+                        .client
+                        .build_webhook_target(&webhook.client_config)
+                        .map(|t| WebhookTarget {
+                            plugin: transport::Plugin::Validating,
+                            ..t
+                        }) {
                         Ok(u) => u,
                         Err(e) => {
                             let ignore =
@@ -1957,6 +1993,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             })
             .await?;
 
+        // `EquivalentResourcesFor` for this request, resolved once.
+        let mut equivalents_cache: Option<Vec<(GroupVersionResource, GroupVersionKind)>> = None;
         let mut all_patches = Vec::new();
         let mut all_warnings = Vec::new();
         let mut should_reinvoke = false;
@@ -1980,9 +2018,17 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         .count();
                     let webhook_uid =
                         format!("{}/{}/{}", config.metadata.name, webhook.name, duplicates);
-                    // Check if this webhook applies to this request
+                    // `ShouldCallHook` (generic/webhook.go:156): exact match,
+                    // else matchPolicy Equivalent through the other served
+                    // versions, resolved below after the selectors.
+                    let mut needs_equivalent = false;
                     if !self.webhook_matches(&webhook.rules, operation, gvk, gvr, namespace) {
-                        continue;
+                        if self.equivalence().is_none()
+                            || !equivalent::policy_is_equivalent(webhook.match_policy.as_ref())
+                        {
+                            continue;
+                        }
+                        needs_equivalent = true;
                     }
 
                     // Check namespaceSelector for mutating webhooks
@@ -2070,6 +2116,79 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         }
                     }
 
+                    // generic/webhook.go:182-211: with no exact rule match and
+                    // matchPolicy Equivalent, try the equivalent resources. A
+                    // failed lookup is an internal error, not "no match".
+                    let mut equivalent_match: Option<equivalent::EquivalentMatch> = None;
+                    if needs_equivalent {
+                        let Some(provider) = self.equivalence() else {
+                            continue;
+                        };
+                        if equivalents_cache.is_none() {
+                            let found = provider
+                                .equivalents(
+                                    &equivalent::base_resource(gvr),
+                                    gvr.resource.split_once('/').map_or("", |(_, s)| s),
+                                )
+                                .await
+                                .map_err(|e| {
+                                    kubernetes_rs_common::Error::Internal(format!(
+                                        "unable to determine equivalent resources of {}: {e}",
+                                        gvr.resource
+                                    ))
+                                })?;
+                            equivalents_cache = Some(found);
+                        }
+                        equivalent_match = equivalent::match_equivalent(
+                            equivalents_cache.as_deref().unwrap_or_default(),
+                            &webhook.rules,
+                            webhook.match_policy.as_ref(),
+                            operation,
+                            gvr,
+                            namespace,
+                        );
+                        if equivalent_match.is_none() {
+                            continue;
+                        }
+                    }
+
+                    // `VersionedAttribute(invocation.Kind)` (generic/webhook.go:224,
+                    // mutating/dispatcher.go): the objects are converted to the
+                    // matched version BEFORE matchConditions run; a conversion
+                    // failure is `NewInternalError`, whatever the failurePolicy.
+                    // Converted afresh per webhook: earlier webhooks may have
+                    // patched the object.
+                    let (eff_gvk, eff_object, eff_old_object) = match &equivalent_match {
+                        None => (gvk.clone(), object.clone(), old_object.clone()),
+                        Some(eq) => {
+                            let Some(p) = self.equivalence() else {
+                                continue;
+                            };
+                            let mut out = Vec::new();
+                            for o in [object.as_ref(), old_object.as_ref()] {
+                                out.push(match o {
+                                    None => None,
+                                    Some(v) => {
+                                        Some(p.convert(v.clone(), &eq.gvk).await.map_err(|e| {
+                                            kubernetes_rs_common::Error::Internal(format!(
+                                                "unable to convert to {}/{}, Kind={}: {e}",
+                                                eq.gvk.group, eq.gvk.version, eq.gvk.kind
+                                            ))
+                                        })?)
+                                    }
+                                });
+                            }
+                            let old = out.pop().flatten();
+                            let new = out.pop().flatten();
+                            (eq.gvk.clone(), new, old)
+                        }
+                    };
+                    let mut eq_object = if equivalent_match.is_some() {
+                        eff_object.clone()
+                    } else {
+                        None
+                    };
+
                     // Evaluate matchConditions (CEL expressions) for mutating webhooks.
                     // Source of truth: `crate::cel_evaluators::MatchConditionEvaluator`.
                     // K8s ref: staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/rules/rules.go
@@ -2077,11 +2196,11 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         if !conditions.is_empty() {
                             let request = build_admission_request_for_match(
                                 operation,
-                                gvk,
+                                &eff_gvk,
                                 namespace,
                                 name,
-                                object.as_ref(),
-                                old_object.as_ref(),
+                                eff_object.as_ref(),
+                                eff_old_object.as_ref(),
                                 Some(user_info),
                             );
                             // webhook/generic/webhook.go:224-240 `ShouldCallHook` over
@@ -2177,10 +2296,28 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         (gvr.clone(), None)
                     };
 
+                    // `CreateAdmissionObjects` (request/admissionreview.go): kind /
+                    // resource / objects are those of the matched (equivalent)
+                    // version; requestKind / requestResource stay the original.
+                    let (req_kind, req_resource) = match &equivalent_match {
+                        None => (gvk.clone(), wire_gvr.clone()),
+                        Some(eq) => (
+                            eq.gvk.clone(),
+                            GroupVersionResource {
+                                group: eq.gvr.group.clone(),
+                                version: eq.gvr.version.clone(),
+                                resource: eq
+                                    .gvr
+                                    .resource
+                                    .split_once('/')
+                                    .map_or(eq.gvr.resource.clone(), |(r, _)| r.to_string()),
+                            },
+                        ),
+                    };
                     let request = AdmissionReviewRequest {
                         uid: uuid::Uuid::new_v4().to_string(),
-                        kind: gvk.clone(),
-                        resource: wire_gvr.clone(),
+                        kind: req_kind,
+                        resource: req_resource,
                         sub_resource: sub_resource.clone(),
                         request_kind: Some(gvk.clone()),
                         request_resource: Some(wire_gvr),
@@ -2189,8 +2326,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         namespace: namespace.map(|s| s.to_string()),
                         operation: operation.clone(),
                         user_info: user_info.clone(),
-                        object: object.clone(),
-                        old_object: old_object.clone(),
+                        object: eff_object,
+                        old_object: eff_old_object,
                         dry_run: if dry_run { Some(true) } else { None },
                         options: operation_options::current(),
                     };
@@ -2200,7 +2337,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // `NewInternalError` (500), so failurePolicy applies
                     // (validating/dispatcher.go:263-266,
                     // mutating/dispatcher.go:262-265).
-                    let raw_url = match self.client.build_webhook_target(&webhook.client_config) {
+                    let raw_url = match self
+                        .client
+                        .build_webhook_target(&webhook.client_config)
+                        .map(|t| WebhookTarget {
+                            plugin: transport::Plugin::Mutating,
+                            ..t
+                        }) {
                         Ok(u) => u,
                         Err(e) => {
                             let ignore =
@@ -2222,6 +2365,16 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     "Failed calling webhook, failing open {}: could not get REST client",
                                     webhook.name
                                 );
+                                // dispatcher.go:200-203 runs before the
+                                // fail-open `continue`: an IfNeeded webhook is
+                                // reinvocable although its call failed.
+                                if matches!(
+                                    webhook.reinvocation_policy,
+                                    Some(ReinvocationPolicy::IfNeeded)
+                                ) {
+                                    reinvoke_ctx
+                                        .add_reinvocable_webhook_to_previously_invoked(webhook_uid);
+                                }
                                 // dispatcher.go:247 (deferred) and :396.
                                 record_mutation_annotation(
                                     round,
@@ -2236,6 +2389,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     ),
                                     webhook.name.clone(),
                                 );
+                                // `select { case <-ctx.Done(): return
+                                // NewTimeoutError(...); default: continue }`
+                                // (mutating/dispatcher.go:216-223) applies to
+                                // every fail-open ErrCallingWebhook, including
+                                // the REST-client one (:264).
+                                if current_request_cancellation().is_some_and(|c| c.is_done()) {
+                                    return Err(request_timeout_error());
+                                }
                                 continue;
                             }
                             return Err(kubernetes_rs_common::Error::Internal(format!(
@@ -2492,14 +2653,41 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             },
                         )?;
 
-                        // Apply patches to object
-                        if let Some(ref mut obj) = object {
+                        // Apply patches to the matched version's object (the
+                        // converted copy for an equivalent match).
+                        let target = if equivalent_match.is_some() {
+                            &mut eq_object
+                        } else {
+                            &mut object
+                        };
+                        if let Some(obj) = target.as_mut() {
                             for patch in &patches {
                                 apply_json_patch(obj, patch).map_err(|e| (e, None))?;
                             }
                         }
                         Ok(patches)
                     })();
+                    // Back to the request's version (`ConvertVersionedAttributes`
+                    // to the request GVK, mutating/dispatcher.go).
+                    if let (Some(_), Ok(p), Some(eqo)) =
+                        (&equivalent_match, &patch_outcome, eq_object.take())
+                    {
+                        if !p.is_empty() {
+                            let back = match self.equivalence() {
+                                Some(provider) => provider.convert(eqo, gvk).await,
+                                None => Err("no equivalence provider".to_string()),
+                            };
+                            match back {
+                                Ok(b) => object = Some(b),
+                                Err(e) => {
+                                    return Err(kubernetes_rs_common::Error::Internal(format!(
+                                        "unable to convert to {}/{}, Kind={}: {e}",
+                                        gvk.group, gvk.version, gvk.kind
+                                    )));
+                                }
+                            }
+                        }
+                    }
                     let patches = match patch_outcome {
                         Ok(p) => p,
                         Err((e, calling_webhook_code)) => {
@@ -6580,6 +6768,115 @@ mod tests {
             .is_ok());
     }
 
+    /// Test provider: `example.com/foos` is served as v1 and v2; conversion
+    /// rewrites `apiVersion`.
+    struct FoosV1V2;
+    impl equivalent::EquivalenceProvider for FoosV1V2 {
+        fn equivalents<'a>(
+            &'a self,
+            r: &'a GroupVersionResource,
+            _: &'a str,
+        ) -> equivalent::EquivFuture<
+            'a,
+            std::result::Result<Vec<(GroupVersionResource, GroupVersionKind)>, String>,
+        > {
+            let out = ["v1", "v2"]
+                .iter()
+                .filter(|v| **v != r.version)
+                .map(|v| {
+                    (
+                        GroupVersionResource {
+                            group: r.group.clone(),
+                            version: v.to_string(),
+                            resource: r.resource.clone(),
+                        },
+                        GroupVersionKind {
+                            group: r.group.clone(),
+                            version: v.to_string(),
+                            kind: "Foo".into(),
+                        },
+                    )
+                })
+                .collect();
+            Box::pin(async move { Ok(out) })
+        }
+        fn convert<'a>(
+            &'a self,
+            mut o: Value,
+            to: &'a GroupVersionKind,
+        ) -> equivalent::EquivFuture<'a, std::result::Result<Value, String>> {
+            o["apiVersion"] = json!(format!("{}/{}", to.group, to.version));
+            Box::pin(async move { Ok(o) })
+        }
+    }
+
+    /// matchPolicy Equivalent (generic/webhook.go ShouldCallHook): a v1 request
+    /// reaches a mutating webhook registered for v2; the patch is applied to the
+    /// v2 object and the result is converted back to v1.
+    #[tokio::test]
+    async fn test_mutating_webhook_matches_equivalent_version_and_converts_back() {
+        use base64::Engine;
+        let patch = json!([{"op": "add", "path": "/metadata/labels", "value": {"m": "1"}}]);
+        let resp = AdmissionReviewResponse {
+            uid: String::new(),
+            allowed: true,
+            status: None,
+            patch: Some(
+                base64::engine::general_purpose::STANDARD.encode(patch.to_string().as_bytes()),
+            ),
+            patch_type: Some("JSONPatch".to_string()),
+            audit_annotations: None,
+            warnings: None,
+        };
+        let (url, handle) = spawn_webhook_server(resp).await;
+        let storage = Arc::new(MemoryStorage::new());
+        let mut rule = cr_rule();
+        rule.rule.api_versions = vec!["v2".into()];
+        storage
+            .create(
+                "/registry/mutatingwebhookconfigurations/eq",
+                &make_mutating_config("eq", &url, rule),
+            )
+            .await
+            .unwrap();
+        let manager =
+            AdmissionWebhookManager::new(storage).with_equivalence_provider(Arc::new(FoosV1V2));
+        let gvk = GroupVersionKind {
+            group: "example.com".into(),
+            version: "v1".into(),
+            kind: "Foo".into(),
+        };
+        let gvr = GroupVersionResource {
+            group: "example.com".into(),
+            version: "v1".into(),
+            resource: "foos".into(),
+        };
+        let user = UserInfo {
+            username: "a".into(),
+            uid: "1".into(),
+            groups: vec![],
+        };
+        let obj = json!({"apiVersion": "example.com/v1", "kind": "Foo", "metadata": {"name": "f"}});
+        let (r, mutated) = manager
+            .run_mutating_webhooks(
+                &Operation::Create,
+                &gvk,
+                &gvr,
+                Some("default"),
+                "f",
+                Some(obj),
+                None,
+                &user,
+            )
+            .await
+            .unwrap();
+        handle.abort();
+        assert!(r.is_allowed());
+        let m = mutated.expect("mutated");
+        assert_eq!(m["metadata"]["labels"]["m"], "1");
+        assert_eq!(m["apiVersion"], "example.com/v1");
+    }
+
     #[tokio::test]
     async fn test_mutating_webhook_applies_json_patch_to_custom_resource() {
         use base64::Engine;
@@ -8747,6 +9044,24 @@ mod dispatcher_failure_policy_tests {
             ),
             1
         );
+    }
+
+    /// mutating/dispatcher.go:216-223 applies to the REST-client failure
+    /// (:264) too: once the parent context is done, a fail-open webhook stops
+    /// the dispatcher with a 504 Timeout instead of continuing.
+    #[tokio::test]
+    async fn mutating_unbuildable_client_ignore_stops_when_cancelled() {
+        let (canceller, ctx) = cancellation::request_cancellation();
+        canceller.cancel();
+        let r = cancellation::with_request_cancellation(
+            ctx,
+            run_mutating("fp-m-url-cancel", None, FailurePolicy::Ignore),
+        )
+        .await;
+        match r {
+            Err(kubernetes_rs_common::Error::Status(s)) => assert_eq!(s.code, Some(504)),
+            other => panic!("expected a 504 Timeout status, got {other:?}"),
+        }
     }
 
     #[tokio::test]

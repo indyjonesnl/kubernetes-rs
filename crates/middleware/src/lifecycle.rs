@@ -61,6 +61,74 @@ impl LifecycleSignal {
     }
 }
 
+/// The registry behind `GenericAPIServer.RegisterMuxAndDiscoveryCompleteSignal`
+/// / `MuxAndDiscoveryCompleteSignals()` (server/genericapiserver.go:360-373;
+/// `muxAndDiscoveryCompleteSignals` map): signals that indicate all known HTTP
+/// paths have been installed. Subsystems register theirs (the apiextensions
+/// server `CRDInformerHasNotSynced`, apiserver.go:136; the aggregator
+/// `APIServiceRegistrationControllerInitiated`, apiserver.go:231); the last
+/// server of a delegation chain aggregates its delegate's
+/// ([`Self::register_delegate_signals`], config.go:896-901) and waits for all
+/// of them ([`Self::wait`], genericapiserver.go:541-556).
+#[derive(Clone, Debug, Default)]
+pub struct MuxAndDiscoveryCompleteSignals {
+    signals: Arc<std::sync::Mutex<std::collections::BTreeMap<String, LifecycleSignal>>>,
+}
+
+impl MuxAndDiscoveryCompleteSignals {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `RegisterMuxAndDiscoveryCompleteSignal`: `Err("<name> already registered")`
+    /// for a repeated name.
+    pub fn register(&self, name: &str, signal: LifecycleSignal) -> Result<(), String> {
+        let mut m = self.signals.lock().unwrap();
+        if m.contains_key(name) {
+            return Err(format!("{name} already registered"));
+        }
+        m.insert(name.to_string(), signal);
+        Ok(())
+    }
+
+    /// `MuxAndDiscoveryCompleteSignals()`: a snapshot of the registered signals.
+    pub fn signals(&self) -> std::collections::BTreeMap<String, LifecycleSignal> {
+        self.signals.lock().unwrap().clone()
+    }
+
+    /// `// register mux signals from the delegated server` (config.go:896-901).
+    pub fn register_delegate_signals(&self, delegate: &Self) -> Result<(), String> {
+        for (k, v) in delegate.signals() {
+            self.register(&k, v)?;
+        }
+        Ok(())
+    }
+
+    /// The goroutine of `RunWithContext` (genericapiserver.go:541-556): wait on
+    /// every registered signal in turn and then signal `complete`; give up
+    /// (returning `false`) when `stop` is signaled first.
+    pub async fn wait(&self, complete: &LifecycleSignal, stop: &LifecycleSignal) -> bool {
+        for (_, signal) in self.signals() {
+            tokio::select! {
+                _ = signal.signaled() => {}
+                _ = stop.signaled() => {
+                    debug!(
+                        "haven't completed {}, stop requested",
+                        complete.name()
+                    );
+                    return false;
+                }
+            }
+        }
+        complete.signal();
+        debug!(
+            "{} has all endpoints registered and discovery information is complete",
+            complete.name()
+        );
+        true
+    }
+}
+
 /// `lifecycleSignals`: the events that transpire during the lifecycle of the
 /// apiserver.
 #[derive(Clone, Debug)]

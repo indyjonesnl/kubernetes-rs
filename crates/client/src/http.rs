@@ -1943,6 +1943,61 @@ impl ApiClient {
         self.token.as_ref()
     }
 
+    /// The server base URL this client was built for.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// GET `path` with arbitrary request headers, returning the raw status,
+    /// headers and body without failing on 304 or non-2xx. The transport
+    /// beneath the discovery `CacheRoundTripper`
+    /// (client-go/discovery/cached/disk/round_tripper.go).
+    pub async fn get_raw_with_headers(
+        &self,
+        path: &str,
+        headers: &[(String, String)],
+    ) -> anyhow::Result<RawResponse> {
+        let url = format!("{}{}", self.base_url, path);
+        self.limiter.acquire().await;
+        let mut request = self.client.get(&url);
+        for (k, v) in headers {
+            request = request.header(k.as_str(), v.as_str());
+        }
+        request = self.with_user_agent(request);
+        request = self.with_auth(request);
+        let response = self
+            .send_retrying(request)
+            .await
+            .context("Failed to send GET request")?;
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string())))
+            .collect();
+        let body = response
+            .bytes()
+            .await
+            .context("Failed to read response body")?
+            .to_vec();
+        Ok(RawResponse {
+            status,
+            headers,
+            body,
+        })
+    }
+
+    /// A copy of this client with its own token bucket (`qps`, `burst`): the
+    /// discovery client's rest config copy (`config.QPS = f.discoveryQPS`,
+    /// cli-runtime config_flags.go:299-300). Connection pools and
+    /// credentials are shared; the `User-Agent` is kept.
+    pub fn with_independent_rate_limit(&self, qps: f64, burst: f64) -> Self {
+        let mut c = self.for_controller("");
+        c.user_agent = self.user_agent.clone();
+        c.limiter = Arc::new(RateLimiter::new(qps, burst));
+        c
+    }
+
     /// GET a path with a custom `Accept` header, returning the parsed JSON.
     /// Used for aggregated API discovery (`APIGroupDiscoveryList`).
     pub async fn get_raw_with_accept(
@@ -1975,6 +2030,15 @@ impl ApiClient {
         serde_json::from_str(&text)
             .with_context(|| format!("failed to parse discovery response from {url} as JSON"))
     }
+}
+
+/// A raw HTTP response: status, headers (lower-case names, repeated names
+/// kept) and body. Returned by [`ApiClient::get_raw_with_headers`].
+#[derive(Debug, Clone, Default)]
+pub struct RawResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
 }
 
 /// `headerKeyEscape` (transport/round_trippers.go:697): %-encode every byte

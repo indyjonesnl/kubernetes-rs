@@ -1334,7 +1334,10 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         };
                         if equivalents_cache.is_none() {
                             let found = provider
-                                .equivalents(&equivalent::base_resource(gvr))
+                                .equivalents(
+                                    &equivalent::base_resource(gvr),
+                                    gvr.resource.split_once('/').map_or("", |(_, s)| s),
+                                )
                                 .await
                                 .map_err(|e| {
                                     kubernetes_rs_common::Error::Internal(format!(
@@ -2090,7 +2093,10 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         };
                         if equivalents_cache.is_none() {
                             let found = provider
-                                .equivalents(&equivalent::base_resource(gvr))
+                                .equivalents(
+                                    &equivalent::base_resource(gvr),
+                                    gvr.resource.split_once('/').map_or("", |(_, s)| s),
+                                )
                                 .await
                                 .map_err(|e| {
                                     kubernetes_rs_common::Error::Internal(format!(
@@ -6722,6 +6728,7 @@ mod tests {
         fn equivalents<'a>(
             &'a self,
             r: &'a GroupVersionResource,
+            _: &'a str,
         ) -> equivalent::EquivFuture<
             'a,
             std::result::Result<Vec<(GroupVersionResource, GroupVersionKind)>, String>,

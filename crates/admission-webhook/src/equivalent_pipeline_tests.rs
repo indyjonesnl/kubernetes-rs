@@ -44,8 +44,11 @@ impl EquivalenceProvider for Fake {
     fn equivalents<'a>(
         &'a self,
         r: &'a GroupVersionResource,
+        subresource: &'a str,
     ) -> EquivFuture<'a, Result<Vec<(GroupVersionResource, GroupVersionKind)>, String>> {
         *self.equivalents_calls.lock().unwrap() += 1;
+        // KindFor(equivalent, subresource): scale is autoscaling/v1 Scale.
+        let scale = subresource == "scale";
         let out = if self.equivalents_fail {
             Err("storage unavailable".to_string())
         } else {
@@ -59,10 +62,18 @@ impl EquivalenceProvider for Fake {
                             version: v.to_string(),
                             resource: r.resource.clone(),
                         },
-                        GroupVersionKind {
-                            group: r.group.clone(),
-                            version: v.to_string(),
-                            kind: "Widget".into(),
+                        if scale {
+                            GroupVersionKind {
+                                group: "autoscaling".into(),
+                                version: "v1".into(),
+                                kind: "Scale".into(),
+                            }
+                        } else {
+                            GroupVersionKind {
+                                group: r.group.clone(),
+                                version: v.to_string(),
+                                kind: "Widget".into(),
+                            }
                         },
                     )
                 })
@@ -81,6 +92,10 @@ impl EquivalenceProvider for Fake {
         Box::pin(async move {
             if fail {
                 return Err("conversion webhook failed".into());
+            }
+            if to.kind == "Scale" {
+                o["apiVersion"] = json!("autoscaling/v1");
+                return Ok(o);
             }
             o["apiVersion"] = json!(format!("example.com/{version}"));
             Ok(o)
@@ -174,6 +189,8 @@ struct Selectors {
     object_selector: Option<LabelSelector>,
     /// The rule's version/resource; default v2 / widgets (equivalent-only).
     rule: Option<(&'static str, &'static str)>,
+    /// The request's subresource (`widgets/<sub>`).
+    subresource: Option<&'static str>,
 }
 
 /// A namespaceSelector that needs a lookup of `default`, which the test
@@ -257,7 +274,13 @@ async fn run_with(
         .run_validating_webhooks(
             &operation,
             &gvk_v1(),
-            &gvr_v1(),
+            &{
+                let mut g = gvr_v1();
+                if let Some(sub) = sel.subresource {
+                    g.resource = format!("{}/{sub}", g.resource);
+                }
+                g
+            },
             Some("default"),
             "w",
             Some(widget("v1")),
@@ -291,6 +314,40 @@ async fn match_conditions_see_the_equivalent_version() {
     assert_eq!(seen[0]["kind"]["version"], "v2");
     assert_eq!(seen[0]["requestKind"]["version"], "v1");
     assert_eq!(seen[0]["object"]["apiVersion"], "example.com/v2");
+}
+
+/// generic/webhook.go:197 `KindFor(equivalent, attr.GetSubresource())`: a
+/// webhook matching an equivalent version's `widgets/scale` is invoked with
+/// `autoscaling/v1 Scale`, not the resource's own kind
+/// (customresource_handler.go:768).
+#[tokio::test]
+async fn equivalent_scale_subresource_uses_the_scale_kind() {
+    let (url, seen) = recording_server().await;
+    let r = run_with(
+        Fake::new(false, false),
+        &url,
+        FailurePolicy::Fail,
+        None,
+        vec![],
+        Operation::Update,
+        None,
+        Selectors {
+            rule: Some(("v2", "widgets/scale")),
+            subresource: Some("scale"),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(r, Ok(AdmissionResponse::Allow)), "{r:?}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "webhook must be called");
+    assert_eq!(seen[0]["kind"]["group"], "autoscaling");
+    assert_eq!(seen[0]["kind"]["version"], "v1");
+    assert_eq!(seen[0]["kind"]["kind"], "Scale");
+    assert_eq!(seen[0]["resource"]["version"], "v2");
+    assert_eq!(seen[0]["subResource"], "scale");
+    assert_eq!(seen[0]["requestKind"]["kind"], "Widget");
+    assert_eq!(seen[0]["object"]["apiVersion"], "autoscaling/v1");
 }
 
 #[tokio::test]
@@ -545,6 +602,7 @@ async fn namespace_error_wins_over_object_error_and_a_non_match_skips() {
             namespace_selector: failing_ns_selector(),
             object_selector: invalid_object_selector(),
             rule: Some(("v1", "widgets")),
+            ..Default::default()
         },
         None,
     )
@@ -560,6 +618,7 @@ async fn namespace_error_wins_over_object_error_and_a_non_match_skips() {
             namespace_selector: failing_ns_selector(),
             object_selector: non_matching_object_selector(),
             rule: Some(("v1", "widgets")),
+            ..Default::default()
         },
         None,
     )

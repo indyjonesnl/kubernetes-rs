@@ -7,6 +7,7 @@ members = [
     "crates/apiserver-plumbing",
     "crates/apiserver-admission",
     "crates/apiserver-endpoints",
+    "crates/apiserver-handlers-core",
     "crates/apiserver-registry",
     "crates/middleware",
     "crates/discovery",

@@ -2694,6 +2694,7 @@ dependencies = [
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-endpoints",
+ "kubernetes-rs-apiserver-handlers-admissionregistration",
  "kubernetes-rs-apiserver-handlers-core",
  "kubernetes-rs-apiserver-plumbing",
  "kubernetes-rs-apiserver-registry",
@@ -2855,6 +2856,23 @@ dependencies = [
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
  "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-handlers-admissionregistration"
+version = "0.1.0"
+dependencies = [
+ "axum 0.7.9",
+ "kubernetes-rs-apiserver-core",
+ "kubernetes-rs-apiserver-defaults",
+ "kubernetes-rs-apiserver-endpoints",
+ "kubernetes-rs-apiserver-handlers-core",
+ "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-common",
+ "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
  "serde_json",
  "tracing",
 ]

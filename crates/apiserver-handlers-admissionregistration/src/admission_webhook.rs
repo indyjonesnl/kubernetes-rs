@@ -1,19 +1,21 @@
 //! ValidatingWebhookConfiguration and MutatingWebhookConfiguration endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the strategies of
-//! [`crate::registry::admissionregistration::webhookconfiguration`] — upstream's
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the strategies of
+//! [`kubernetes_rs_apiserver_registry::admissionregistration::webhookconfiguration`] — upstream's
 //! `pkg/registry/admissionregistration/{validating,mutating}webhookconfiguration/storage`
 //! wired into `endpoints/handlers/{create,update,patch,delete}.go`. Lists and
 //! watches are still served here directly.
 
-use crate::endpoints::handlers::RequestScope;
-use crate::registry::admissionregistration::webhookconfiguration::{mutating, validating};
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Extension,
+};
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::RequestScope;
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::admissionregistration::webhookconfiguration::{
+    mutating, validating,
 };
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
@@ -21,13 +23,14 @@ use kubernetes_rs_common::{
     resources::{MutatingWebhookConfiguration, ValidatingWebhookConfiguration},
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_prefix, Storage};
 use std::sync::Arc;
 use tracing::debug;
 
 /// The six CRUD handlers of a webhook-configuration resource: the same
 /// `endpoints::handlers` calls as
-/// [`crate::handlers::validating_admission_policy::store_crud_handlers`], with
+/// [`crate::validating_admission_policy::store_crud_handlers`], with
 /// the response run through `endpoints::negotiate` (upstream's
 /// `transformResponseObject` serializer choice, `endpoints/handlers/response.go`)
 /// so `Accept: application/vnd.kubernetes.protobuf` gets a protobuf body.
@@ -50,7 +53,7 @@ macro_rules! webhook_crud_handlers {
             headers: axum::http::HeaderMap,
             body: axum::body::Bytes,
         ) -> Result<Response> {
-            let out = crate::endpoints::handlers::create_resource(
+            let out = kubernetes_rs_apiserver_endpoints::endpoints::handlers::create_resource(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
@@ -59,7 +62,10 @@ macro_rules! webhook_crud_handlers {
                 &body,
             )
             .await?;
-            Ok(crate::endpoints::handlers::negotiate(&headers, out).await)
+            Ok(
+                kubernetes_rs_apiserver_endpoints::endpoints::handlers::negotiate(&headers, out)
+                    .await,
+            )
         }
 
         pub async fn $get(
@@ -71,7 +77,7 @@ macro_rules! webhook_crud_handlers {
             >,
             headers: axum::http::HeaderMap,
         ) -> Result<Response> {
-            let out = crate::endpoints::handlers::get_resource(
+            let out = kubernetes_rs_apiserver_endpoints::endpoints::handlers::get_resource(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
@@ -80,7 +86,10 @@ macro_rules! webhook_crud_handlers {
                 &params,
             )
             .await?;
-            Ok(crate::endpoints::handlers::negotiate(&headers, out).await)
+            Ok(
+                kubernetes_rs_apiserver_endpoints::endpoints::handlers::negotiate(&headers, out)
+                    .await,
+            )
         }
 
         pub async fn $update(
@@ -93,7 +102,7 @@ macro_rules! webhook_crud_handlers {
             headers: axum::http::HeaderMap,
             body: axum::body::Bytes,
         ) -> Result<Response> {
-            let out = crate::endpoints::handlers::update_resource(
+            let out = kubernetes_rs_apiserver_endpoints::endpoints::handlers::update_resource(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
@@ -103,7 +112,10 @@ macro_rules! webhook_crud_handlers {
                 &body,
             )
             .await?;
-            Ok(crate::endpoints::handlers::negotiate(&headers, out).await)
+            Ok(
+                kubernetes_rs_apiserver_endpoints::endpoints::handlers::negotiate(&headers, out)
+                    .await,
+            )
         }
 
         pub async fn $patch(
@@ -116,18 +128,21 @@ macro_rules! webhook_crud_handlers {
             headers: axum::http::HeaderMap,
             body: axum::body::Bytes,
         ) -> Result<Response> {
-            let out = crate::endpoints::handlers::patch_resource(
+            let out = kubernetes_rs_apiserver_endpoints::endpoints::handlers::patch_resource(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
                 None,
                 &name,
                 &params,
-                crate::handlers::validating_admission_policy::patch_content_type(&headers),
+                crate::validating_admission_policy::patch_content_type(&headers),
                 &body,
             )
             .await?;
-            Ok(crate::endpoints::handlers::negotiate(&headers, out).await)
+            Ok(
+                kubernetes_rs_apiserver_endpoints::endpoints::handlers::negotiate(&headers, out)
+                    .await,
+            )
         }
 
         pub async fn $delete(
@@ -140,7 +155,7 @@ macro_rules! webhook_crud_handlers {
             headers: axum::http::HeaderMap,
             body: axum::body::Bytes,
         ) -> Result<Response> {
-            let out = crate::endpoints::handlers::delete_resource(
+            let out = kubernetes_rs_apiserver_endpoints::endpoints::handlers::delete_resource(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
@@ -150,7 +165,10 @@ macro_rules! webhook_crud_handlers {
                 &body,
             )
             .await?;
-            Ok(crate::endpoints::handlers::negotiate(&headers, out).await)
+            Ok(
+                kubernetes_rs_apiserver_endpoints::endpoints::handlers::negotiate(&headers, out)
+                    .await,
+            )
         }
 
         pub async fn $deletecollection(
@@ -162,7 +180,7 @@ macro_rules! webhook_crud_handlers {
             headers: axum::http::HeaderMap,
             body: axum::body::Bytes,
         ) -> Result<Response> {
-            let out = crate::endpoints::handlers::delete_collection(
+            let out = kubernetes_rs_apiserver_endpoints::endpoints::handlers::delete_collection(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
@@ -171,7 +189,10 @@ macro_rules! webhook_crud_handlers {
                 &body,
             )
             .await?;
-            Ok(crate::endpoints::handlers::negotiate(&headers, out).await)
+            Ok(
+                kubernetes_rs_apiserver_endpoints::endpoints::handlers::negotiate(&headers, out)
+                    .await,
+            )
         }
     };
 }
@@ -193,7 +214,9 @@ fn validating_scope(state: &ApiServerState) -> RequestScope<ValidatingWebhookCon
         },
         subresource: None,
         store: Box::new(validating::new_store(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<ValidatingWebhookConfiguration>),
+        apply: Some(
+            kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ValidatingWebhookConfiguration>,
+        ),
         convert_to_internal: Some(validating::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -216,9 +239,12 @@ pub async fn list_validating_webhooks(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<ValidatingWebhookConfiguration>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            ValidatingWebhookConfiguration,
+        >(
             state,
             auth_ctx,
             "validatingwebhookconfigurations",
@@ -243,7 +269,7 @@ pub async fn list_validating_webhooks(
 
     let prefix = build_prefix("validatingwebhookconfigurations", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut configs = state
         .storage
@@ -251,7 +277,7 @@ pub async fn list_validating_webhooks(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut configs,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -267,14 +293,20 @@ pub async fn list_validating_webhooks(
         configs,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::endpoints::handlers::negotiate(
-        &headers,
-        crate::audit::json_response(list).into_response(),
+    Ok(
+        kubernetes_rs_apiserver_endpoints::endpoints::handlers::negotiate(
+            &headers,
+            kubernetes_rs_apiserver_core::audit::json_response(list).into_response(),
+        )
+        .await,
     )
-    .await)
 }
 
 // ===== MutatingWebhookConfiguration =====
@@ -294,7 +326,9 @@ fn mutating_scope(state: &ApiServerState) -> RequestScope<MutatingWebhookConfigu
         },
         subresource: None,
         store: Box::new(mutating::new_store(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<MutatingWebhookConfiguration>),
+        apply: Some(
+            kubernetes_rs_apiserver_registry::ssa::apply_legacy::<MutatingWebhookConfiguration>,
+        ),
         convert_to_internal: Some(mutating::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -317,9 +351,12 @@ pub async fn list_mutating_webhooks(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<MutatingWebhookConfiguration>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            MutatingWebhookConfiguration,
+        >(
             state,
             auth_ctx,
             "mutatingwebhookconfigurations",
@@ -344,7 +381,7 @@ pub async fn list_mutating_webhooks(
 
     let prefix = build_prefix("mutatingwebhookconfigurations", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut configs = state
         .storage
@@ -352,7 +389,7 @@ pub async fn list_mutating_webhooks(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut configs,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -368,12 +405,18 @@ pub async fn list_mutating_webhooks(
         configs,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::endpoints::handlers::negotiate(
-        &headers,
-        crate::audit::json_response(list).into_response(),
+    Ok(
+        kubernetes_rs_apiserver_endpoints::endpoints::handlers::negotiate(
+            &headers,
+            kubernetes_rs_apiserver_core::audit::json_response(list).into_response(),
+        )
+        .await,
     )
-    .await)
 }

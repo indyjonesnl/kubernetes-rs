@@ -2,8 +2,8 @@
 //! (`admissionregistration.k8s.io/v1beta1`).
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the strategies of
-//! [`crate::registry::admissionregistration`], as the validating siblings do.
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the strategies of
+//! [`kubernetes_rs_apiserver_registry::admissionregistration`], as the validating siblings do.
 //!
 //! Served only while the `MutatingAdmissionPolicy` gate is on: upstream
 //! registers the storage only when `admissionregistration.k8s.io/v1beta1` is
@@ -13,16 +13,16 @@
 //! the gate stands in for it, as `ClusterTrustBundle` does for
 //! `certificates.k8s.io/v1beta1`; with it off every verb is a 404.
 
-use crate::endpoints::handlers::RequestScope;
-use crate::handlers::validating_admission_policy::store_crud_handlers;
-use crate::registry::admissionregistration::{
-    mutatingadmissionpolicy, mutatingadmissionpolicybinding,
-};
-use crate::{middleware::AuthContext, state::ApiServerState};
+use crate::validating_admission_policy::store_crud_handlers;
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     Extension,
+};
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::RequestScope;
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::admissionregistration::{
+    mutatingadmissionpolicy, mutatingadmissionpolicybinding,
 };
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
@@ -31,6 +31,7 @@ use kubernetes_rs_common::{
     resources::{MutatingAdmissionPolicy, MutatingAdmissionPolicyBinding},
     Error, List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::sync::Arc;
 
@@ -68,7 +69,7 @@ fn policy_scope(state: &ApiServerState) -> RequestScope<MutatingAdmissionPolicy>
             state.storage.clone(),
             state.unfiltered_authorizer.clone(),
         )),
-        apply: Some(crate::ssa::apply_legacy::<MutatingAdmissionPolicy>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<MutatingAdmissionPolicy>),
         convert_to_internal: Some(mutatingadmissionpolicy::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -92,13 +93,15 @@ pub async fn list_mutating_admission_policies(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
     gate()?;
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped::<MutatingAdmissionPolicy>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            MutatingAdmissionPolicy,
+        >(
             state,
             auth_ctx,
             "mutatingadmissionpolicies",
             GROUP,
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
         )
         .await;
     }
@@ -112,14 +115,13 @@ pub async fn list_mutating_admission_policies(
 
     let prefix = build_prefix("mutatingadmissionpolicies", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
-    let mut items = crate::handlers::list_options::list_items::<MutatingAdmissionPolicy, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
+    let mut items = kubernetes_rs_apiserver_core::list_options::list_items::<
+        MutatingAdmissionPolicy,
+        _,
+    >(&*state.storage, &prefix, &params)
     .await?;
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut items,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -135,10 +137,14 @@ pub async fn list_mutating_admission_policies(
         items,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 // ===== MutatingAdmissionPolicyBinding =====
@@ -160,7 +166,9 @@ fn binding_scope(state: &ApiServerState) -> RequestScope<MutatingAdmissionPolicy
             state.storage.clone(),
             state.unfiltered_authorizer.clone(),
         )),
-        apply: Some(crate::ssa::apply_legacy::<MutatingAdmissionPolicyBinding>),
+        apply: Some(
+            kubernetes_rs_apiserver_registry::ssa::apply_legacy::<MutatingAdmissionPolicyBinding>,
+        ),
         convert_to_internal: Some(mutatingadmissionpolicybinding::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -184,13 +192,15 @@ pub async fn list_mutating_admission_policy_bindings(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
     gate()?;
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped::<MutatingAdmissionPolicyBinding>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            MutatingAdmissionPolicyBinding,
+        >(
             state,
             auth_ctx,
             "mutatingadmissionpolicybindings",
             GROUP,
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
         )
         .await;
     }
@@ -204,14 +214,13 @@ pub async fn list_mutating_admission_policy_bindings(
 
     let prefix = build_prefix("mutatingadmissionpolicybindings", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
-    let mut items = crate::handlers::list_options::list_items::<MutatingAdmissionPolicyBinding, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
+    let mut items = kubernetes_rs_apiserver_core::list_options::list_items::<
+        MutatingAdmissionPolicyBinding,
+        _,
+    >(&*state.storage, &prefix, &params)
     .await?;
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut items,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -227,8 +236,12 @@ pub async fn list_mutating_admission_policy_bindings(
         items,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

@@ -150,19 +150,23 @@ pub async fn instrument_operation<T, E>(
 /// `run_podsandbox` operation metrics plus the per-handler duration and, on
 /// error, the per-handler error counter.
 ///
-/// Deviation: upstream writes `defer ...Observe(metrics.SinceInSeconds(startTime))`,
-/// which evaluates the elapsed time when the `defer` statement runs (about 0s)
-/// rather than when the call returns. We observe the real elapsed time, which
-/// is what the metric's help text documents.
+/// Port fidelity (`instrumented_services.go:184`): upstream writes
+/// `defer metrics.RunPodSandboxDuration.WithLabelValues(h).Observe(metrics.SinceInSeconds(startTime))`.
+/// Go evaluates deferred call arguments when the `defer` statement runs, so
+/// the observed value is the elapsed time at that point (about 0s), not the
+/// call's duration. We reproduce that: the value is computed before the call
+/// and observed after it.
 pub async fn instrument_run_pod_sandbox<T, E>(
     runtime_handler: &str,
     call: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
     let start = Instant::now();
+    // Evaluated at the `defer` statement, as in Go (see above).
+    let deferred_arg = start.elapsed().as_secs_f64();
     let out = instrument_operation("run_podsandbox", call).await;
     RUN_POD_SANDBOX_DURATION
         .with_label_values(&[runtime_handler])
-        .observe(start.elapsed().as_secs_f64());
+        .observe(deferred_arg);
     if out.is_err() {
         RUN_POD_SANDBOX_ERRORS
             .with_label_values(&[runtime_handler])
@@ -255,5 +259,20 @@ mod tests {
             RUN_POD_SANDBOX_ERRORS.with_label_values(&["h_err"]).get(),
             1
         );
+    }
+
+    /// Upstream's `defer ...Observe(SinceInSeconds(startTime))` evaluates the
+    /// argument at the `defer` statement, so a slow call still observes ~0s.
+    #[tokio::test]
+    async fn run_pod_sandbox_duration_is_evaluated_at_defer_like_upstream() {
+        let out: Result<(), ()> = instrument_run_pod_sandbox("h_slow", async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            Ok(())
+        })
+        .await;
+        assert!(out.is_ok());
+        let h = RUN_POD_SANDBOX_DURATION.with_label_values(&["h_slow"]);
+        assert_eq!(h.get_sample_count(), 1);
+        assert!(h.get_sample_sum() < 0.1, "sum {}", h.get_sample_sum());
     }
 }

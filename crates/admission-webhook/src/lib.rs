@@ -1057,6 +1057,68 @@ pub struct AdmissionWebhookManager<S: Storage> {
     /// Overrides the process-wide [`equivalent::equivalence_provider`]
     /// (test isolation).
     equivalence: Option<Arc<dyn equivalent::EquivalenceProvider>>,
+    config_cache: Arc<ConfigCache>,
+}
+
+/// Watch-backed cache of the raw webhook configurations, per storage prefix.
+///
+/// Upstream reads configurations from an informer
+/// (`configuration/validating_webhook_manager.go`,
+/// `mutating_webhook_manager.go`: `NewValidatingWebhookConfigurationManager`
+/// over `generic.NewConfigurationManager`); a request never lists the store.
+/// A watch started before the list invalidates the entry on every event; a
+/// generation counter drops a list that raced with an event, and a dead
+/// watch drops the entry so the next request re-lists and restarts it.
+#[derive(Default)]
+struct ConfigCache {
+    entries: std::sync::Mutex<std::collections::HashMap<String, CacheEntry>>,
+    /// Per-prefix watch-start reservation: held across `storage.watch().await`
+    /// so concurrent cold-cache requests share one startup (an informer is
+    /// likewise started once and shared by every reader).
+    start_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Watches successfully established (test observability).
+    #[cfg(test)]
+    watches_started: std::sync::atomic::AtomicUsize,
+    /// Make the next `storage.watch` attempt fail (test only).
+    #[cfg(test)]
+    fail_next_watch: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Default)]
+struct CacheEntry {
+    generation: u64,
+    watching: bool,
+    items: Option<Arc<Vec<Value>>>,
+}
+
+impl ConfigCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, CacheEntry>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_watching(&self, prefix: &str) -> bool {
+        self.lock().get(prefix).is_some_and(|e| e.watching)
+    }
+
+    fn start_lock(&self, prefix: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.start_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(prefix.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// An event (or the end of the watch) was seen for `prefix`.
+    fn invalidate(&self, prefix: &str, watch_ended: bool) {
+        let mut g = self.lock();
+        let e = g.entry(prefix.to_string()).or_default();
+        e.generation += 1;
+        e.items = None;
+        if watch_ended {
+            e.watching = false;
+        }
+    }
 }
 
 impl<S: Storage> AdmissionWebhookManager<S> {
@@ -1083,6 +1145,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             storage,
             client: AdmissionWebhookClient::new(),
             equivalence: None,
+            config_cache: Arc::new(ConfigCache::default()),
         }
     }
 
@@ -2848,14 +2911,92 @@ impl<S: Storage> AdmissionWebhookManager<S> {
     /// `configuration/validating_webhook_manager.go` `getConfiguration`
     /// converts per object from the informer cache, which holds only
     /// objects that decoded).
+    /// Drop every cached configuration (a write to a webhook configuration
+    /// was just made); the next request re-lists.
+    pub fn invalidate_configurations(&self) {
+        let mut g = self.config_cache.lock();
+        for e in g.values_mut() {
+            e.generation += 1;
+            e.items = None;
+        }
+    }
+
+    async fn cached_configurations(&self, prefix: &str) -> Result<Arc<Vec<Value>>> {
+        use futures::StreamExt;
+        let generation = {
+            let g = self.config_cache.lock();
+            if let Some(items) = g.get(prefix).and_then(|e| e.items.clone()) {
+                return Ok(items);
+            }
+            g.get(prefix).map_or(0, |e| e.generation)
+        };
+        // Start the watch before listing so no write is missed. The startup
+        // is reserved per prefix: only one caller awaits `storage.watch`;
+        // the others wait on the reservation and then see `watching`. A
+        // failed startup releases the reservation so the next request retries.
+        let mut watch_started = false;
+        if !self.config_cache.is_watching(prefix) {
+            let start_lock = self.config_cache.start_lock(prefix);
+            let _reservation = start_lock.lock().await;
+            if !self.config_cache.is_watching(prefix) {
+                #[cfg(test)]
+                let forced_failure = self
+                    .config_cache
+                    .fail_next_watch
+                    .swap(false, std::sync::atomic::Ordering::SeqCst);
+                #[cfg(not(test))]
+                let forced_failure = false;
+                let started = if forced_failure {
+                    None
+                } else {
+                    self.storage.watch(prefix).await.ok()
+                };
+                if let Some(mut stream) = started {
+                    watch_started = true;
+                    #[cfg(test)]
+                    self.config_cache
+                        .watches_started
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let cache = self.config_cache.clone();
+                    let key = prefix.to_string();
+                    cache.lock().entry(key.clone()).or_default().watching = true;
+                    tokio::spawn(async move {
+                        while stream.next().await.is_some() {
+                            cache.invalidate(&key, false);
+                        }
+                        cache.invalidate(&key, true);
+                    });
+                }
+            }
+        }
+        // Without a live watch there is nothing to invalidate the entry:
+        // list every time (the pre-cache behaviour).
+        let raw: Arc<Vec<Value>> = Arc::new(self.storage.list(prefix).await?);
+        if watch_started
+            || self
+                .config_cache
+                .lock()
+                .get(prefix)
+                .is_some_and(|e| e.watching)
+        {
+            let mut g = self.config_cache.lock();
+            let e = g.entry(prefix.to_string()).or_default();
+            // No event raced with the list.
+            if e.generation == generation {
+                e.items = Some(raw.clone());
+            }
+        }
+        Ok(raw)
+    }
+
     async fn list_webhook_configurations<T>(
         &self,
         prefix: &str,
         decode: impl Fn(Value) -> serde_json::Result<T>,
     ) -> Result<Vec<T>> {
-        let raw: Vec<Value> = self.storage.list(prefix).await?;
+        let raw = self.cached_configurations(prefix).await?;
         let mut out = Vec::with_capacity(raw.len());
-        for item in raw {
+        for item in raw.iter() {
             match decode(item.clone()) {
                 Ok(c) => out.push(c),
                 Err(e) => warn!(
@@ -6875,6 +7016,73 @@ mod tests {
         let m = mutated.expect("mutated");
         assert_eq!(m["metadata"]["labels"]["m"], "1");
         assert_eq!(m["apiVersion"], "example.com/v1");
+    }
+
+    async fn count_validating_configs(m: &AdmissionWebhookManager<MemoryStorage>) -> usize {
+        m.list_webhook_configurations("/registry/validatingwebhookconfigurations/", |v| {
+            serde_json::from_value::<ValidatingWebhookConfiguration>(v)
+        })
+        .await
+        .unwrap()
+        .len()
+    }
+
+    /// Configurations come from a watch-backed cache (informer, upstream
+    /// `configuration/*_webhook_manager.go`): a write is seen through the
+    /// watch event, or at once through `invalidate_configurations`.
+    #[tokio::test]
+    async fn test_webhook_configuration_cache_follows_writes() {
+        let storage = Arc::new(MemoryStorage::new());
+        let manager = AdmissionWebhookManager::new(storage.clone());
+        let prefix = "/registry/validatingwebhookconfigurations/";
+        let cfg = |n: &str| make_validating_config(n, "https://127.0.0.1:1/x", cr_rule());
+        storage
+            .create(&format!("{prefix}a"), &cfg("a"))
+            .await
+            .unwrap();
+        assert_eq!(count_validating_configs(&manager).await, 1);
+        // Served from the cache: a write the watch has not reported is not
+        // visible until the event (or an explicit invalidation).
+        storage
+            .create(&format!("{prefix}b"), &cfg("b"))
+            .await
+            .unwrap();
+        let mut seen = 0;
+        for _ in 0..100 {
+            seen = count_validating_configs(&manager).await;
+            if seen == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(seen, 2, "the watch event invalidates the cache");
+        storage.delete(&format!("{prefix}a")).await.unwrap();
+        manager.invalidate_configurations();
+        assert_eq!(count_validating_configs(&manager).await, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_webhook_configuration_cache_single_watch_and_retry() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let storage = Arc::new(MemoryStorage::new());
+        let manager = Arc::new(AdmissionWebhookManager::new(storage.clone()));
+        let prefix = "/registry/validatingwebhookconfigurations/";
+        // A failed startup releases the reservation; the next request retries.
+        manager.config_cache.fail_next_watch.store(true, SeqCst);
+        manager.cached_configurations(prefix).await.unwrap();
+        assert_eq!(manager.config_cache.watches_started.load(SeqCst), 0);
+        // Concurrent cold-cache requests start exactly one watch.
+        let mut tasks = Vec::new();
+        for _ in 0..32 {
+            let m = manager.clone();
+            tasks.push(tokio::spawn(async move {
+                m.cached_configurations(prefix).await.unwrap();
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        assert_eq!(manager.config_cache.watches_started.load(SeqCst), 1);
     }
 
     #[tokio::test]

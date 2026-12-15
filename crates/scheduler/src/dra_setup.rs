@@ -10,7 +10,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use kubernetes_rs_common::feature_gates::gate_enabled;
 use kubernetes_rs_common::resources::dra::{
     AllocationResult, DeviceClass, ResourceClaim, ResourceSlice,
 };
@@ -26,14 +25,14 @@ use crate::dra_selectors::CelCache;
 /// `AllocatorFeatures` (dynamicresources.go:577-586) from the feature gates.
 /// Consumable capacity is not ported, so it stays off.
 pub fn allocator_features() -> Features {
-    let on = |name: &str| gate_enabled(name).unwrap_or(false);
+    use kubernetes_rs_common::feature_gates::{enabled as on, Feature};
     Features {
-        admin_access: on("DRAAdminAccess"),
-        prioritized_list: on("DRAPrioritizedList"),
-        partitionable_devices: on("DRAPartitionableDevices"),
-        device_taints: on("DRADeviceTaints"),
-        device_binding_and_status: on("DRADeviceBindingConditions")
-            && on("DRAResourceClaimDeviceStatus"),
+        admin_access: on(Feature::DRAAdminAccess),
+        prioritized_list: on(Feature::DRAPrioritizedList),
+        partitionable_devices: on(Feature::DRAPartitionableDevices),
+        device_taints: on(Feature::DRADeviceTaints),
+        device_binding_and_status: on(Feature::DRADeviceBindingConditions)
+            && on(Feature::DRAResourceClaimDeviceStatus),
         consumable_capacity: false,
     }
 }

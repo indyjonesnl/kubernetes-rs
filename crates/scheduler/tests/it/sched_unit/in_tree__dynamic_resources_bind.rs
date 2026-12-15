@@ -105,6 +105,7 @@ async fn state(h: &Claims, p: &Pod) -> CycleState {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn pre_bind_records_the_pod_in_reserved_for() {
     let h = Claims::new(allocated(&["other"]));
     let p = pod("p1");
@@ -125,6 +126,7 @@ async fn pre_bind_records_the_pod_in_reserved_for() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn pre_bind_skips_a_claim_already_reserved_for_the_pod() {
     let h = Claims::new(allocated(&["p1"]));
     let p = pod("p1");
@@ -138,6 +140,7 @@ async fn pre_bind_skips_a_claim_already_reserved_for_the_pod() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn pre_bind_retries_a_conflict_with_the_latest_claim() {
     let h = Claims::new(allocated(&[])).failing(vec![ClaimWriteError::Conflict("rv".to_string())]);
     let p = pod("p1");
@@ -154,6 +157,7 @@ async fn pre_bind_retries_a_conflict_with_the_latest_claim() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn pre_bind_errors_are_wrapped_and_a_deleted_claim_is_refused() {
     let h = Claims::new(allocated(&[])).failing(vec![ClaimWriteError::Other("boom".to_string())]);
     let p = pod("p1");
@@ -174,6 +178,7 @@ async fn pre_bind_errors_are_wrapped_and_a_deleted_claim_is_refused() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn pre_flight_skips_without_claims() {
     let p = pod("p1");
     // No PreFilter state: the pod has no claims, PreFilter skipped.
@@ -191,6 +196,7 @@ async fn pre_flight_skips_without_claims() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn unreserve_removes_only_this_pod_after_a_failed_binding_cycle() {
     let h = Claims::new(allocated(&["other"]));
     let p = pod("p1");
@@ -212,6 +218,7 @@ async fn unreserve_removes_only_this_pod_after_a_failed_binding_cycle() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn unreserve_leaves_a_claim_that_never_listed_the_pod() {
     let h = Claims::new(allocated(&["other"]));
     let p = pod("p1");
@@ -224,6 +231,7 @@ async fn unreserve_leaves_a_claim_that_never_listed_the_pod() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn unreserve_retries_a_conflict() {
     let h = Claims::new(allocated(&["p1", "other"]));
     let p = pod("p1");

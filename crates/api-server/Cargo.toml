@@ -31,6 +31,7 @@ kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
 kubernetes-rs-apiserver-plumbing = { path = "../apiserver-plumbing" }
 kubernetes-rs-apiserver-admission = { path = "../apiserver-admission" }
 kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
+kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
 x509-parser.workspace = true
 rustls.workspace = true # client-cert verification for front-proxy authn (#3414)
@@ -45,7 +46,6 @@ kubernetes-rs-discovery = { path = "../discovery" }
 kubernetes-rs-protobuf = { path = "../protobuf" }
 kubernetes-rs-admission-webhook = { path = "../admission-webhook" }
 kubernetes-rs-storage = { path = "../storage" }
-kubernetes-rs-cri = { path = "../cri" }
 kubernetes-rs-streamproxy = { path = "../streamproxy" }
 tokio.workspace = true
 prometheus.workspace = true

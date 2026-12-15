@@ -160,6 +160,7 @@ mod devicetaintrule_3804_test;
 mod devicetaintrule_registry_test;
 mod discovery_etag_apply;
 mod discovery_gvk_provider_test;
+mod discovery_not_acceptable_test;
 mod dra_finalizers_test;
 mod dra_test;
 mod dynamic_ca_reload_test;

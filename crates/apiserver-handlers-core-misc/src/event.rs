@@ -1,8 +1,8 @@
 //! Event endpoints (core `v1` and `events.k8s.io/v1`, one storage).
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the Event strategy
-//! ([`crate::registry::core::event`]) -- upstream's
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the Event strategy
+//! ([`kubernetes_rs_apiserver_registry::core::event`]) -- upstream's
 //! `pkg/registry/core/event/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
@@ -13,9 +13,6 @@
 //! the served version so the strategy can pick the legacy or the strict
 //! validation (`requestGroupVersion`, strategy.go:134-139).
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::core::event;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::{Body, Bytes},
     extract::{OriginalUri, Path, Query, State},
@@ -23,6 +20,9 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::core::event;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
 use kubernetes_rs_common::dump::decode_request_body;
 use kubernetes_rs_common::{
@@ -30,6 +30,7 @@ use kubernetes_rs_common::{
     resources::{Event, EventList, EventV1, EventV1List},
     Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -72,7 +73,7 @@ fn scope(state: &ApiServerState, uri: &Uri) -> (Served, RequestScope<Event>) {
         subresource: None,
         store: Box::new(event::new_store(state.storage.clone(), state.event_ttl)),
         apply: Some(match served {
-            Served::Core => crate::ssa::apply_legacy::<Event>,
+            Served::Core => kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Event>,
             Served::EventsV1 => event::apply_events_v1,
         }),
         convert_to_internal: Some(event::convert_to_internal),
@@ -127,7 +128,8 @@ fn request_body(
     // Strictness judges the body in the versioned type, before conversion drops
     // any of its fields: staging/src/k8s.io/apiserver/pkg/endpoints/handlers/
     // create.go:116-148 decodes into the versioned object first.
-    let warnings = crate::handlers::validation::validate_strict_fields(params, body, &v1)?;
+    let warnings =
+        kubernetes_rs_apiserver_defaults::validation::validate_strict_fields(params, body, &v1)?;
     let mut core = serde_json::to_value(v1.into_core())
         .map_err(|e| kubernetes_rs_common::Error::Internal(e.to_string()))?;
     // The scope's decode checks the body's apiVersion against the served one;
@@ -143,7 +145,7 @@ fn request_body(
 /// The request's warnings as `Warning: 299` headers
 /// (endpoints/filters/warning.go).
 fn with_warnings(mut response: Response, warnings: &[String]) -> Response {
-    for value in crate::registry::rest::headers_for_warnings(warnings) {
+    for value in kubernetes_rs_apiserver_registry::rest::headers_for_warnings(warnings) {
         if let Ok(v) = header::HeaderValue::from_bytes(value.as_bytes()) {
             response.headers_mut().append(header::WARNING, v);
         }
@@ -343,13 +345,14 @@ pub async fn list(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -363,7 +366,7 @@ pub async fn list(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_namespaced::<Event>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Event>(
             state,
             auth_ctx,
             namespace,
@@ -389,26 +392,29 @@ pub async fn list(
     }
 
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let prefix = build_prefix("events", Some(&namespace));
     let mut events: Vec<Event> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut events,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Event"),
     )?;
 
-    Ok(crate::audit::json_response(EventList {
-        api_version: "v1".to_string(),
-        kind: "EventList".to_string(),
-        metadata: kubernetes_rs_common::types::ListMeta::default(),
-        items: events,
-    })
-    .into_response())
+    Ok(
+        kubernetes_rs_apiserver_core::audit::json_response(EventList {
+            api_version: "v1".to_string(),
+            kind: "EventList".to_string(),
+            metadata: kubernetes_rs_common::types::ListMeta::default(),
+            items: events,
+        })
+        .into_response(),
+    )
 }
 
 /// List all events across all namespaces
@@ -420,13 +426,14 @@ pub async fn list_all(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -440,7 +447,7 @@ pub async fn list_all(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped::<Event>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Event>(
             state,
             auth_ctx,
             "events",
@@ -463,26 +470,29 @@ pub async fn list_all(
     }
 
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let prefix = build_prefix("events", None);
     let mut events: Vec<Event> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut events,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Event"),
     )?;
 
-    Ok(crate::audit::json_response(EventList {
-        api_version: "v1".to_string(),
-        kind: "EventList".to_string(),
-        metadata: kubernetes_rs_common::types::ListMeta::default(),
-        items: events,
-    })
-    .into_response())
+    Ok(
+        kubernetes_rs_apiserver_core::audit::json_response(EventList {
+            api_version: "v1".to_string(),
+            kind: "EventList".to_string(),
+            metadata: kubernetes_rs_common::types::ListMeta::default(),
+            items: events,
+        })
+        .into_response(),
+    )
 }
 
 // ---- events.k8s.io/v1 API group handlers ----
@@ -498,13 +508,14 @@ pub async fn list_events_v1(
 ) -> Result<axum::response::Response> {
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -523,11 +534,11 @@ pub async fn list_events_v1(
         // codec does on the way out (`Convert_core_Event_To_v1_Event`,
         // `pkg/apis/events/v1/conversion.go:46-60`) and stream the v1 wire
         // type, so a watch answers with the same schema as a GET (#1926).
-        let converter: crate::handlers::watch::WatchObjectConverter =
+        let converter: kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter =
             std::sync::Arc::new(|value: serde_json::Value| {
                 Box::pin(async move { core_event_json_to_events_v1(value) })
             });
-        return crate::handlers::watch::watch_namespaced_converted::<EventV1>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<EventV1>(
             state,
             auth_ctx,
             namespace,
@@ -552,12 +563,13 @@ pub async fn list_events_v1(
     }
 
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let prefix = build_prefix("events", Some(&namespace));
     let mut events: Vec<Event> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
-    crate::handlers::filtering::apply_selectors(
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut events,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new("events.k8s.io", "v1", "Event"),
@@ -565,13 +577,15 @@ pub async fn list_events_v1(
 
     // Answer in the events.k8s.io/v1 schema, not the stored core one with a
     // rewritten `apiVersion` (#1926).
-    Ok(crate::audit::json_response(EventV1List {
-        api_version: "events.k8s.io/v1".to_string(),
-        kind: "EventList".to_string(),
-        metadata: kubernetes_rs_common::types::ListMeta::default(),
-        items: events.iter().map(Event::to_events_v1).collect(),
-    })
-    .into_response())
+    Ok(
+        kubernetes_rs_apiserver_core::audit::json_response(EventV1List {
+            api_version: "events.k8s.io/v1".to_string(),
+            kind: "EventList".to_string(),
+            metadata: kubernetes_rs_common::types::ListMeta::default(),
+            items: events.iter().map(Event::to_events_v1).collect(),
+        })
+        .into_response(),
+    )
 }
 
 /// List all events via events.k8s.io/v1 (cluster-scoped)
@@ -582,13 +596,14 @@ pub async fn list_all_events_v1(
 ) -> Result<axum::response::Response> {
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -602,7 +617,7 @@ pub async fn list_all_events_v1(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped::<Event>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Event>(
             state,
             auth_ctx,
             "events",
@@ -623,30 +638,33 @@ pub async fn list_all_events_v1(
     }
 
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let prefix = build_prefix("events", None);
     let mut events: Vec<Event> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut events,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new("events.k8s.io", "v1", "Event"),
     )?;
 
-    Ok(crate::audit::json_response(EventV1List {
-        api_version: "events.k8s.io/v1".to_string(),
-        kind: "EventList".to_string(),
-        metadata: kubernetes_rs_common::types::ListMeta::default(),
-        items: events.iter().map(Event::to_events_v1).collect(),
-    })
-    .into_response())
+    Ok(
+        kubernetes_rs_apiserver_core::audit::json_response(EventV1List {
+            api_version: "events.k8s.io/v1".to_string(),
+            kind: "EventList".to_string(),
+            metadata: kubernetes_rs_common::types::ListMeta::default(),
+            items: events.iter().map(Event::to_events_v1).collect(),
+        })
+        .into_response(),
+    )
 }
 
 /// One stored core-Event JSON object in the `events.k8s.io/v1` shape, for the
 /// watch path, which hands its converter raw JSON rather than a typed object.
 fn core_event_json_to_events_v1(value: serde_json::Value) -> serde_json::Value {
-    crate::registry::core::event::core_event_json_to_events_v1(&value)
+    kubernetes_rs_apiserver_registry::core::event::core_event_json_to_events_v1(&value)
 }

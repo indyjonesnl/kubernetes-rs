@@ -42,6 +42,7 @@ mod csi_fake;
 mod devicemanager_endpoint;
 mod devicemanager_server;
 mod dirs_unit;
+mod dra_plugin_test;
 mod ephemeral_containers_test;
 mod etc_hosts_hostaliases_test;
 mod eviction_notifier;

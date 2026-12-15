@@ -27,6 +27,10 @@ pub use kubernetes_rs_apiserver_handlers_core_misc::watches::{
     watch_resourcequotas_all, watch_secrets, watch_serviceaccounts, watch_services,
 };
 
+pub use kubernetes_rs_apiserver_handlers_storage::watches::{
+    watch_storageclasses, watch_storageversionmigrations,
+};
+
 /// Watch runtimeclasses (cluster-scoped)
 pub async fn watch_runtimeclasses(
     State(state): State<Arc<ApiServerState>>,
@@ -166,22 +170,6 @@ pub async fn watch_priorityclasses(
         auth_ctx,
         "priorityclasses",
         "scheduling.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch storageclasses (cluster-scoped)
-pub async fn watch_storageclasses(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::StorageClass>(
-        state,
-        auth_ctx,
-        "storageclasses",
-        "storage.k8s.io",
         params,
     )
     .await
@@ -356,27 +344,6 @@ pub async fn watch_mutatingadmissionpolicybindings(
         auth_ctx,
         "mutatingadmissionpolicybindings",
         "admissionregistration.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Legacy `GET /apis/storagemigration.k8s.io/v1beta1/watch/storageversionmigrations`
-/// (the deprecated `/watch/` path prefix upstream still serves for every
-/// resource; same stream as `?watch=true` on the list route).
-pub async fn watch_storageversionmigrations(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    crate::handlers::storageversionmigration::gate()?;
-    watch_cluster_scoped::<
-        kubernetes_rs_common::resources::storageversionmigration::StorageVersionMigration,
-    >(
-        state,
-        auth_ctx,
-        "storageversionmigrations",
-        "storagemigration.k8s.io",
         params,
     )
     .await

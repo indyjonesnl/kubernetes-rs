@@ -2261,6 +2261,16 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     "Failed calling webhook, failing open {}: could not get REST client",
                                     webhook.name
                                 );
+                                // dispatcher.go:200-203 runs before the
+                                // fail-open `continue`: an IfNeeded webhook is
+                                // reinvocable although its call failed.
+                                if matches!(
+                                    webhook.reinvocation_policy,
+                                    Some(ReinvocationPolicy::IfNeeded)
+                                ) {
+                                    reinvoke_ctx
+                                        .add_reinvocable_webhook_to_previously_invoked(webhook_uid);
+                                }
                                 // dispatcher.go:247 (deferred) and :396.
                                 record_mutation_annotation(
                                     round,
@@ -2275,6 +2285,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     ),
                                     webhook.name.clone(),
                                 );
+                                // `select { case <-ctx.Done(): return
+                                // NewTimeoutError(...); default: continue }`
+                                // (mutating/dispatcher.go:216-223) applies to
+                                // every fail-open ErrCallingWebhook, including
+                                // the REST-client one (:264).
+                                if current_request_cancellation().is_some_and(|c| c.is_done()) {
+                                    return Err(request_timeout_error());
+                                }
                                 continue;
                             }
                             return Err(kubernetes_rs_common::Error::Internal(format!(
@@ -8786,6 +8804,24 @@ mod dispatcher_failure_policy_tests {
             ),
             1
         );
+    }
+
+    /// mutating/dispatcher.go:216-223 applies to the REST-client failure
+    /// (:264) too: once the parent context is done, a fail-open webhook stops
+    /// the dispatcher with a 504 Timeout instead of continuing.
+    #[tokio::test]
+    async fn mutating_unbuildable_client_ignore_stops_when_cancelled() {
+        let (canceller, ctx) = cancellation::request_cancellation();
+        canceller.cancel();
+        let r = cancellation::with_request_cancellation(
+            ctx,
+            run_mutating("fp-m-url-cancel", None, FailurePolicy::Ignore),
+        )
+        .await;
+        match r {
+            Err(kubernetes_rs_common::Error::Status(s)) => assert_eq!(s.code, Some(504)),
+            other => panic!("expected a 504 Timeout status, got {other:?}"),
+        }
     }
 
     #[tokio::test]

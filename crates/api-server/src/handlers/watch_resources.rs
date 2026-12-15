@@ -15,6 +15,12 @@ use axum::{
 use kubernetes_rs_common::Result;
 use std::sync::Arc;
 
+pub use kubernetes_rs_apiserver_handlers_workloads::watches::{
+    watch_controllerrevisions, watch_cronjobs, watch_daemonsets, watch_deployments, watch_jobs,
+    watch_poddisruptionbudgets, watch_poddisruptionbudgets_all, watch_replicasets,
+    watch_statefulsets,
+};
+
 /// Watch pods in a namespace
 pub async fn watch_pods(
     State(state): State<Arc<ApiServerState>>,
@@ -57,24 +63,6 @@ pub async fn watch_all_services(
     );
     watch_cluster_scoped_converted::<kubernetes_rs_common::resources::Service>(
         state, auth_ctx, "services", "", params, converter, None,
-    )
-    .await
-}
-
-/// Watch deployments in a namespace
-pub async fn watch_deployments(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<impl IntoResponse> {
-    watch_namespaced::<kubernetes_rs_common::resources::Deployment>(
-        state,
-        auth_ctx,
-        namespace,
-        "deployments",
-        "apps",
-        params,
     )
     .await
 }
@@ -170,86 +158,6 @@ pub async fn watch_endpointslices(
         "endpointslices",
         "discovery.k8s.io",
         params,
-    )
-    .await
-}
-
-/// Watch statefulsets in a namespace
-pub async fn watch_statefulsets(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::StatefulSet>(
-        state,
-        auth_ctx,
-        namespace,
-        "statefulsets",
-        "apps",
-        params,
-    )
-    .await
-}
-
-/// Watch replicasets in a namespace
-pub async fn watch_replicasets(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::ReplicaSet>(
-        state,
-        auth_ctx,
-        namespace,
-        "replicasets",
-        "apps",
-        params,
-    )
-    .await
-}
-
-/// Watch daemonsets in a namespace
-pub async fn watch_daemonsets(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::DaemonSet>(
-        state,
-        auth_ctx,
-        namespace,
-        "daemonsets",
-        "apps",
-        params,
-    )
-    .await
-}
-
-/// Watch jobs in a namespace
-pub async fn watch_jobs(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::Job>(
-        state, auth_ctx, namespace, "jobs", "batch", params,
-    )
-    .await
-}
-
-/// Watch cronjobs in a namespace
-pub async fn watch_cronjobs(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::CronJob>(
-        state, auth_ctx, namespace, "cronjobs", "batch", params,
     )
     .await
 }
@@ -476,40 +384,6 @@ pub async fn watch_validatingadmissionpolicybindings(
         auth_ctx,
         "validatingadmissionpolicybindings",
         "admissionregistration.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch poddisruptionbudgets in a namespace
-pub async fn watch_poddisruptionbudgets(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::PodDisruptionBudget>(
-        state,
-        auth_ctx,
-        namespace,
-        "poddisruptionbudgets",
-        "policy",
-        params,
-    )
-    .await
-}
-
-/// Watch poddisruptionbudgets across all namespaces
-pub async fn watch_poddisruptionbudgets_all(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::PodDisruptionBudget>(
-        state,
-        auth_ctx,
-        "poddisruptionbudgets",
-        "policy",
         params,
     )
     .await
@@ -881,24 +755,6 @@ pub async fn watch_podtemplates(
         namespace,
         "podtemplates",
         "",
-        params,
-    )
-    .await
-}
-
-/// Watch controllerrevisions in a namespace
-pub async fn watch_controllerrevisions(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::ControllerRevision>(
-        state,
-        auth_ctx,
-        namespace,
-        "controllerrevisions",
-        "apps",
         params,
     )
     .await

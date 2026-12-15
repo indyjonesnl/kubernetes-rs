@@ -26,7 +26,7 @@
 //! `metadata.finalizers`, and a Store adapter inherits the check from
 //! `Store.Update`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Extract `(name, body)` for each `pub async fn update*` / `pub async fn
 /// patch*` in rustfmt output, where a top-level item closes with a bare `}` in
@@ -63,14 +63,7 @@ fn write_fn_bodies(src: &str) -> Vec<(String, String)> {
 }
 
 fn handler_files() -> Vec<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/handlers");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("handlers dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-        .collect();
-    files.sort();
-    files
+    crate::handler_sources::handler_source_files()
 }
 
 #[test]

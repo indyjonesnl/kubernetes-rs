@@ -570,9 +570,15 @@ async fn serves_over_unix_socket() {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let path = sock.clone();
     let task = tokio::spawn(async move {
-        listen_and_serve_pod_resources(&path, providers, PodResourcesOptions::default(), async {
-            let _ = rx.await;
-        })
+        listen_and_serve_pod_resources(
+            &path,
+            providers,
+            PodResourcesOptions::default(),
+            std::sync::Arc::new(kubernetes_rs_kubelet::podresources::PodResourcesMetrics::new()),
+            async {
+                let _ = rx.await;
+            },
+        )
         .await
         .unwrap();
     });
@@ -614,4 +620,166 @@ async fn serves_over_unix_socket() {
 
     tx.send(()).unwrap();
     task.await.unwrap();
+}
+
+/// Sum of one counter family in `registry` (all label sets).
+fn counter(registry: &prometheus::Registry, name: &str) -> f64 {
+    registry
+        .gather()
+        .iter()
+        .filter(|f| f.name() == name)
+        .flat_map(|f| f.get_metric())
+        .map(|m| m.get_counter().value())
+        .sum()
+}
+
+/// `server_v1.go` `List`, `GetAllocatableResources` and `Get` bump
+/// `PodResourcesEndpointRequestsTotalCount` plus their own request counter;
+/// both `Get` failure paths (gate off, pod not found) bump
+/// `PodResourcesEndpointErrorsGetCount` (`server_v1.go:62-63,106-107,120-131`).
+#[test]
+fn endpoint_metrics_follow_server_v1() {
+    let registry = prometheus::Registry::new();
+    let metrics = Arc::new(PodResourcesMetrics::new());
+    metrics.register(&registry, true).unwrap();
+    let f = Arc::new(Fixed::default());
+    let providers = |pods: Vec<Arc<Pod>>| PodResourcesProviders {
+        pods: Arc::new(Pods {
+            pods: pods.clone(),
+            active: pods,
+        }),
+        devices: f.clone(),
+        cpus: f.clone(),
+        memory: f.clone(),
+        dynamic_resources: f.clone(),
+    };
+    let srv = PodResourcesServer::with_metrics(
+        providers(vec![make_pod(1)]),
+        PodResourcesOptions::default(),
+        metrics.clone(),
+    );
+
+    srv.list();
+    srv.get_allocatable_resources();
+    // Not found: the pod is in namespace "pod-namespace" under another name.
+    assert!(srv.get(&get_req()).is_err());
+    let c = |n: &str| counter(&registry, &format!("kubelet_pod_resources_endpoint_{n}"));
+    assert_eq!(c("requests_total"), 3.0);
+    assert_eq!(c("requests_list"), 1.0);
+    assert_eq!(c("requests_get_allocatable"), 1.0);
+    assert_eq!(c("requests_get"), 1.0);
+    assert_eq!(c("errors_get"), 1.0);
+    assert_eq!(c("errors_list"), 0.0);
+    assert_eq!(c("errors_get_allocatable"), 0.0);
+
+    // Feature gate off: a request and an error, no pod lookup.
+    let off = PodResourcesServer::with_metrics(
+        providers(vec![]),
+        PodResourcesOptions {
+            get: false,
+            ..Default::default()
+        },
+        metrics,
+    );
+    assert!(off.get(&get_req()).is_err());
+    assert_eq!(c("requests_get"), 2.0);
+    assert_eq!(c("errors_get"), 2.0);
+}
+
+/// `register(.., get_enabled = false)` leaves the `Get` counters out
+/// (`metrics.go:1250-1253`).
+#[test]
+fn get_counters_registered_only_with_the_gate() {
+    let registry = prometheus::Registry::new();
+    let metrics = PodResourcesMetrics::new();
+    metrics.register(&registry, false).unwrap();
+    // Only counters with a child series are gathered, so touch each family.
+    let srv = PodResourcesServer::with_metrics(
+        PodResourcesProviders {
+            pods: Arc::new(Pods {
+                pods: vec![],
+                active: vec![],
+            }),
+            devices: Arc::new(EmptyProvider),
+            cpus: Arc::new(EmptyProvider),
+            memory: Arc::new(EmptyProvider),
+            dynamic_resources: Arc::new(EmptyProvider),
+        },
+        PodResourcesOptions::default(),
+        Arc::new(metrics),
+    );
+    srv.list();
+    let names: Vec<String> = registry
+        .gather()
+        .iter()
+        .map(|f| f.name().to_string())
+        .collect();
+    assert!(names.contains(&"kubelet_pod_resources_endpoint_requests_list".to_string()));
+    assert!(!names.iter().any(|n| n.ends_with("_requests_get")));
+}
+
+struct FixedPodManager(Vec<Arc<Pod>>);
+
+impl kubernetes_rs_kubelet::podcertificate::PodManager for FixedPodManager {
+    fn get_pod_by_uid(&self, uid: &str) -> Option<Arc<Pod>> {
+        self.0.iter().find(|p| p.metadata.uid == uid).cloned()
+    }
+    fn get_pods(&self) -> Vec<Arc<Pod>> {
+        self.0.clone()
+    }
+}
+
+/// `kubeletPodsProvider` (`kubelet.go:3181-3203`): `GetPods` is the node's
+/// pods, `GetActivePods` drops inactive ones, and `GetPodByName` applies
+/// the same filtering as `GetActivePods`.
+#[test]
+fn kubelet_pods_provider_filters_like_upstream() {
+    use kubernetes_rs_common::resources::pod::PodStatus;
+    use kubernetes_rs_common::types::Phase;
+    use kubernetes_rs_kubelet::kubelet::PodWorkerState;
+
+    let mk = |name: &str, uid: &str, node: &str, phase: Phase| {
+        let mut p = Pod::new(
+            name,
+            PodSpec {
+                node_name: Some(node.into()),
+                ..Default::default()
+            },
+        );
+        p.metadata.namespace = Some("ns".into());
+        p.metadata.uid = uid.into();
+        p.status = Some(PodStatus {
+            phase: Some(phase),
+            ..Default::default()
+        });
+        Arc::new(p)
+    };
+    let states =
+        std::collections::HashMap::from([("u-done".to_string(), PodWorkerState::TerminatedPod)]);
+    let provider = KubeletPodsProvider {
+        pod_manager: Arc::new(FixedPodManager(vec![
+            mk("running", "u-run", "node-a", Phase::Running),
+            mk("succeeded", "u-succ", "node-a", Phase::Succeeded),
+            mk("worker-done", "u-done", "node-a", Phase::Running),
+            mk("elsewhere", "u-else", "node-b", Phase::Running),
+        ])),
+        node_name: "node-a".into(),
+        pod_states: Arc::new(std::sync::Mutex::new(states)),
+    };
+
+    let names = |v: Vec<Arc<Pod>>| {
+        let mut n: Vec<String> = v.iter().map(|p| p.metadata.name.clone()).collect();
+        n.sort();
+        n
+    };
+    assert_eq!(
+        names(provider.get_pods()),
+        ["running", "succeeded", "worker-done"]
+    );
+    assert_eq!(names(provider.get_active_pods()), ["running"]);
+    assert!(provider.get_pod_by_name("ns", "running").is_some());
+    assert!(provider.get_pod_by_name("ns", "succeeded").is_none());
+    assert!(provider.get_pod_by_name("ns", "worker-done").is_none());
+    assert!(provider.get_pod_by_name("ns", "elsewhere").is_none());
+    assert!(provider.get_pod_by_name("other-ns", "running").is_none());
 }

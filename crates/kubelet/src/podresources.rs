@@ -6,14 +6,15 @@
 //! `staging/src/k8s.io/kubelet/pkg/apis/podresources/v1/api.proto`.
 //!
 //! Also `Get`, `GetAllocatableResources`, the tonic `PodResourcesLister`
-//! service and the unix-socket listener (`pkg/kubelet/server/server.go`
-//! `ListenAndServePodResources`). The listener is not started from the kubelet
-//! yet, and the `PodResourcesEndpoint*` metrics are not ported.
+//! service, the unix-socket listener (`pkg/kubelet/server/server.go`
+//! `ListenAndServePodResources`, started from `main.rs`) and the
+//! `PodResourcesEndpoint*` metrics (`pkg/kubelet/metrics/metrics.go`).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use prometheus::{IntCounterVec, Opts, Registry};
 use tonic::{Request, Response, Status};
 
 use kubernetes_rs_common::resources::pod::{Container, Pod};
@@ -144,20 +145,126 @@ impl Default for PodResourcesOptions {
     }
 }
 
+/// The `PodResourcesEndpoint*` counters of `pkg/kubelet/metrics/metrics.go`
+/// (`:517-598`), all `kubelet_pod_resources_endpoint_*` with the single label
+/// `server_api_version`. Upstream keeps them as package globals registered in
+/// `legacyregistry`; the kubelet's `/metrics` endpoint here serves a
+/// `prometheus::Registry`, so the counters are owned by this struct and
+/// registered through [`PodResourcesMetrics::register`].
+pub struct PodResourcesMetrics {
+    requests_total: IntCounterVec,
+    requests_list: IntCounterVec,
+    requests_get_allocatable: IntCounterVec,
+    errors_list: IntCounterVec,
+    errors_get_allocatable: IntCounterVec,
+    requests_get: IntCounterVec,
+    errors_get: IntCounterVec,
+}
+
+/// The `server_api_version` label value of the v1 server.
+const SERVER_API_VERSION_V1: &str = "v1";
+
+fn endpoint_counter(name: &str, help: &str) -> IntCounterVec {
+    IntCounterVec::new(
+        Opts::new(name, help).subsystem("kubelet"),
+        &["server_api_version"],
+    )
+    .expect("static metric opts are valid")
+}
+
+impl PodResourcesMetrics {
+    pub fn new() -> Self {
+        Self {
+            requests_total: endpoint_counter(
+                "pod_resources_endpoint_requests_total",
+                "Cumulative number of requests to the PodResource endpoint. Broken down by server api version.",
+            ),
+            requests_list: endpoint_counter(
+                "pod_resources_endpoint_requests_list",
+                "Number of requests to the PodResource List endpoint. Broken down by server api version.",
+            ),
+            requests_get_allocatable: endpoint_counter(
+                "pod_resources_endpoint_requests_get_allocatable",
+                "Number of requests to the PodResource GetAllocatableResources endpoint. Broken down by server api version.",
+            ),
+            errors_list: endpoint_counter(
+                "pod_resources_endpoint_errors_list",
+                "Number of requests to the PodResource List endpoint which returned error. Broken down by server api version.",
+            ),
+            errors_get_allocatable: endpoint_counter(
+                "pod_resources_endpoint_errors_get_allocatable",
+                "Number of requests to the PodResource GetAllocatableResources endpoint which returned error. Broken down by server api version.",
+            ),
+            requests_get: endpoint_counter(
+                "pod_resources_endpoint_requests_get",
+                "Number of requests to the PodResource Get endpoint. Broken down by server api version.",
+            ),
+            errors_get: endpoint_counter(
+                "pod_resources_endpoint_errors_get",
+                "Number of requests to the PodResource Get endpoint which returned error. Broken down by server api version.",
+            ),
+        }
+    }
+
+    /// The `legacyregistry.MustRegister` block (`metrics.go:1245-1253`): the
+    /// `Get` counters are registered only with `KubeletPodResourcesGet` on.
+    pub fn register(&self, registry: &Registry, get_enabled: bool) -> prometheus::Result<()> {
+        registry.register(Box::new(self.requests_total.clone()))?;
+        registry.register(Box::new(self.requests_list.clone()))?;
+        registry.register(Box::new(self.requests_get_allocatable.clone()))?;
+        registry.register(Box::new(self.errors_list.clone()))?;
+        registry.register(Box::new(self.errors_get_allocatable.clone()))?;
+        if get_enabled {
+            registry.register(Box::new(self.requests_get.clone()))?;
+            registry.register(Box::new(self.errors_get.clone()))?;
+        }
+        Ok(())
+    }
+}
+
+impl Default for PodResourcesMetrics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// `v1PodResourcesServer`.
 pub struct PodResourcesServer {
     providers: PodResourcesProviders,
     options: PodResourcesOptions,
+    metrics: Arc<PodResourcesMetrics>,
 }
 
 impl PodResourcesServer {
-    /// `NewV1PodResourcesServer`.
+    /// `NewV1PodResourcesServer`, with counters nobody scrapes.
     pub fn new(providers: PodResourcesProviders, options: PodResourcesOptions) -> Self {
-        Self { providers, options }
+        Self::with_metrics(providers, options, Arc::new(PodResourcesMetrics::new()))
+    }
+
+    /// `NewV1PodResourcesServer` reporting into `metrics`.
+    pub fn with_metrics(
+        providers: PodResourcesProviders,
+        options: PodResourcesOptions,
+        metrics: Arc<PodResourcesMetrics>,
+    ) -> Self {
+        Self {
+            providers,
+            options,
+            metrics,
+        }
     }
 
     /// `List`: the resources assigned to each pod on the node.
     pub fn list(&self) -> ListPodResourcesResponse {
+        self.metrics
+            .requests_total
+            .with_label_values(&[SERVER_API_VERSION_V1])
+            .inc();
+        self.metrics
+            .requests_list
+            .with_label_values(&[SERVER_API_VERSION_V1])
+            .inc();
+
         let pods = if self.options.use_active_pods {
             // GetActivePods already filters out terminal pods.
             self.providers.pods.get_active_pods()
@@ -175,6 +282,15 @@ impl PodResourcesServer {
     /// `GetAllocatableResources`: everything the server knows about, closer to
     /// capacity than to the amount currently free.
     pub fn get_allocatable_resources(&self) -> AllocatableResourcesResponse {
+        self.metrics
+            .requests_total
+            .with_label_values(&[SERVER_API_VERSION_V1])
+            .inc();
+        self.metrics
+            .requests_get_allocatable
+            .with_label_values(&[SERVER_API_VERSION_V1])
+            .inc();
+
         AllocatableResourcesResponse {
             devices: self.providers.devices.get_allocatable_devices(),
             cpu_ids: self.providers.cpus.get_allocatable_cpus(),
@@ -186,19 +302,36 @@ impl PodResourcesServer {
     /// upstream `fmt.Errorf` messages (gRPC code Unknown).
     #[allow(clippy::result_large_err)] // tonic::Status is tonic's own error type
     pub fn get(&self, req: &GetPodResourcesRequest) -> Result<GetPodResourcesResponse, Status> {
+        self.metrics
+            .requests_total
+            .with_label_values(&[SERVER_API_VERSION_V1])
+            .inc();
+        self.metrics
+            .requests_get
+            .with_label_values(&[SERVER_API_VERSION_V1])
+            .inc();
+
         if !self.options.get {
+            self.metrics
+                .errors_get
+                .with_label_values(&[SERVER_API_VERSION_V1])
+                .inc();
             return Err(Status::unknown("PodResources API Get method disabled"));
         }
-        let pod = self
+        let Some(pod) = self
             .providers
             .pods
             .get_pod_by_name(&req.pod_namespace, &req.pod_name)
-            .ok_or_else(|| {
-                Status::unknown(format!(
-                    "pod {} in namespace {} not found",
-                    req.pod_name, req.pod_namespace
-                ))
-            })?;
+        else {
+            self.metrics
+                .errors_get
+                .with_label_values(&[SERVER_API_VERSION_V1])
+                .inc();
+            return Err(Status::unknown(format!(
+                "pod {} in namespace {} not found",
+                req.pod_name, req.pod_namespace
+            )));
+        };
         Ok(GetPodResourcesResponse {
             pod_resources: Some(self.pod_resources(&pod)),
         })
@@ -325,31 +458,80 @@ fn create_listener(addr: &Path) -> std::io::Result<tokio::net::UnixListener> {
         .recursive(true)
         .mode(0o750)
         .create(dir)?;
-    // os.CreateTemp + Remove in upstream; a unique pid/time name has the same effect.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let tmp_path = dir.join(format!(".{SOCKET}-{}-{nanos}.tmp", std::process::id()));
+    // `os.CreateTemp(filepath.Dir(addr), "")` + `os.Remove`: the temp file is
+    // created exclusively (O_EXCL, random name, retried on collision) so the
+    // name is unique, then removed so the socket can be bound on it.
+    let tmp = tempfile::Builder::new().prefix("").tempfile_in(dir)?;
+    let tmp_path = tmp.path().to_path_buf();
+    tmp.close()?;
     let l = tokio::net::UnixListener::bind(&tmp_path)?;
     std::fs::rename(&tmp_path, addr)?;
     Ok(l)
 }
 
+/// `kubeletPodsProvider` (`pkg/kubelet/kubelet.go:3181-3203`) over the
+/// kubelet's pod cache (`kl.podManager`) and pod worker states
+/// (`kl.podWorkers`).
+pub struct KubeletPodsProvider {
+    pub pod_manager: Arc<dyn crate::podcertificate::PodManager>,
+    pub node_name: String,
+    pub pod_states: crate::nodeshutdown::wiring::PodStates,
+}
+
+impl KubeletPodsProvider {
+    /// `kl.podManager.GetPods()`: the cache also holds pods of other nodes,
+    /// which the kubelet's pod manager never sees.
+    fn node_pods(&self) -> Vec<Arc<Pod>> {
+        self.pod_manager
+            .get_pods()
+            .into_iter()
+            .filter(|p| {
+                p.spec.as_ref().and_then(|s| s.node_name.as_deref())
+                    == Some(self.node_name.as_str())
+            })
+            .collect()
+    }
+}
+
+impl PodsProvider for KubeletPodsProvider {
+    /// `kl.GetActivePods()` (`kubelet_pods.go:218`).
+    fn get_active_pods(&self) -> Vec<Arc<Pod>> {
+        crate::nodeshutdown::wiring::filter_out_inactive_pods(self.node_pods(), &self.pod_states)
+    }
+
+    fn get_pods(&self) -> Vec<Arc<Pod>> {
+        self.node_pods()
+    }
+
+    /// `GetPodByName` uses "the same filtering logic as GetActivePods".
+    fn get_pod_by_name(&self, namespace: &str, name: &str) -> Option<Arc<Pod>> {
+        let pod = self.node_pods().into_iter().find(|p| {
+            p.metadata.name == name
+                && p.metadata.namespace.as_deref().unwrap_or_default() == namespace
+        })?;
+        if crate::nodeshutdown::wiring::is_pod_inactive(&pod, &self.pod_states) {
+            return None;
+        }
+        Some(pod)
+    }
+}
+
 /// `server.ListenAndServePodResources`: serve the PodResources v1 service on
 /// `socket` with `DefaultQPS`/`DefaultBurstTokens` rate limiting until
-/// `shutdown` resolves. Not yet started from the kubelet.
+/// `shutdown` resolves. The kubelet starts it from `main`, as
+/// `startKubelet` does (`cmd/kubelet/app/server.go:1273`).
 #[allow(clippy::result_large_err)] // the interceptor returns tonic::Status
 pub async fn listen_and_serve_pod_resources(
     socket: &Path,
     providers: PodResourcesProviders,
     options: PodResourcesOptions,
+    metrics: Arc<PodResourcesMetrics>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let limiter = Arc::new(RateLimiter::new(DEFAULT_QPS, DEFAULT_BURST_TOKENS));
     // `LimiterUnaryServerInterceptor`: ResourceExhausted "rejected by rate limit".
     let svc = PodResourcesListerServer::with_interceptor(
-        PodResourcesServer::new(providers, options),
+        PodResourcesServer::with_metrics(providers, options, metrics),
         move |req: Request<()>| {
             if limiter.allow() {
                 Ok(req)

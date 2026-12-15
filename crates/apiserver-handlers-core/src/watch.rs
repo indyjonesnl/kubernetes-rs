@@ -1,5 +1,3 @@
-use crate::registry::rest::HasMetadata;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Body,
     http::{header, StatusCode},
@@ -7,11 +5,14 @@ use axum::{
 };
 use futures::future::BoxFuture;
 use futures::StreamExt;
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::rest::HasMetadata;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     types::{ObjectMeta, Status},
     Error, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_prefix, Storage, WatchEvent};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::sync::Arc;
@@ -283,7 +284,7 @@ async fn open_watch_stream(
     state: &ApiServerState,
     prefix: &str,
     requested_rv: Option<&str>,
-    scope: &crate::watch_cache::WatchScope,
+    scope: &kubernetes_rs_apiserver_core::watch_cache::WatchScope,
 ) -> Result<std::result::Result<kubernetes_rs_storage::WatchStream, Response>> {
     // `cacher.Watch` (storage/cacher/cacher.go:513-516) and `etcd3.store.Watch`
     // (storage/etcd3/store.go:967-970) return `ParseResourceVersion`'s
@@ -292,7 +293,9 @@ async fn open_watch_stream(
     // calls `storage/errors.InterpretWatchError`, so the endpoint renders a
     // plain error: a 500 with no reason (`Error::aggregate`), as `Get` does.
     if let Some(rv) = requested_rv {
-        if let Err(errs) = crate::registry::generic::store::parse_resource_version_str(rv) {
+        if let Err(errs) =
+            kubernetes_rs_apiserver_registry::generic::store::parse_resource_version_str(rv)
+        {
             return Err(Error::aggregate(&errs));
         }
     }
@@ -304,7 +307,9 @@ async fn open_watch_stream(
 
     let Some(since_rev) = replay_revision else {
         let rx = state.watch_cache.subscribe_scoped(prefix, scope).await;
-        return Ok(Ok(crate::watch_cache::broadcast_to_stream(rx)));
+        return Ok(Ok(
+            kubernetes_rs_apiserver_core::watch_cache::broadcast_to_stream(rx),
+        ));
     };
 
     // A compacted revision is an in-stream ERROR envelope (HTTP 200 +
@@ -347,9 +352,11 @@ async fn open_watch_stream(
                 since_rev,
                 prefix
             );
-            Ok(Ok(crate::watch_cache::broadcast_to_stream_with_history(
-                history, rx, since_rev,
-            )))
+            Ok(Ok(
+                kubernetes_rs_apiserver_core::watch_cache::broadcast_to_stream_with_history(
+                    history, rx, since_rev,
+                ),
+            ))
         }
         Err(floor) => {
             // A client-go RetryWatcher stops for good after a 410 and the
@@ -382,7 +389,7 @@ pub fn snapshot_resource_version(snapshot: &[serde_json::Value]) -> Option<u64> 
 /// (`cacher/cache_watcher.go:527`). Tells API Priority and Fairness the watch
 /// is initialized so it frees the seat the watch was admitted under.
 fn signal_watch_initialized() {
-    crate::flow_control_watch_tracker::watch_initialized();
+    kubernetes_rs_apiserver_plumbing::flow_control_watch_tracker::watch_initialized();
 }
 
 /// Cutoff for a snapshot read at `rev`: never below an item the snapshot
@@ -390,11 +397,11 @@ fn signal_watch_initialized() {
 /// revision regresses under concurrent writers (#3082, rhino#6) while its
 /// `list_at_revision` is a live read, so `rev` alone could sit under the
 /// listed items and replay already-delivered objects as ADDED. Same floor the
-/// LIST path applies via [`crate::list_revision::collection_resource_version`]
+/// LIST path applies via [`kubernetes_rs_apiserver_core::list_revision::collection_resource_version`]
 /// (#1824); upstream stamps a list with the revision of the very read that
 /// produced its items (`etcd3/store.go` GetList, `getResp.Header.Revision`).
 pub fn snapshot_cutoff(rev: i64, items: &[serde_json::Value]) -> u64 {
-    crate::list_revision::collection_resource_version(
+    kubernetes_rs_apiserver_core::list_revision::collection_resource_version(
         Some(rev),
         &snapshot_resource_version(items)
             .map(|v| v.to_string())
@@ -659,7 +666,11 @@ where
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
+        &kubernetes_rs_apiserver_core::watch_cache::WatchScope::new(
+            api_group,
+            resource_type,
+            fs_scope.as_deref(),
+        ),
     )
     .await?
     {
@@ -1060,7 +1071,9 @@ where
         if let Some(timeout_dur) = timeout_duration {
             match timeout(
                 timeout_dur,
-                crate::lifecycle::until_server_shutting_down(watch_future),
+                kubernetes_rs_apiserver_plumbing::lifecycle::until_server_shutting_down(
+                    watch_future,
+                ),
             )
             .await
             {
@@ -1093,7 +1106,8 @@ where
             }
         } else {
             // No timeout, run forever
-            crate::lifecycle::until_server_shutting_down(watch_future).await;
+            kubernetes_rs_apiserver_plumbing::lifecycle::until_server_shutting_down(watch_future)
+                .await;
         }
     });
 
@@ -1272,7 +1286,11 @@ where
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
+        &kubernetes_rs_apiserver_core::watch_cache::WatchScope::new(
+            api_group,
+            resource_type,
+            fs_scope.as_deref(),
+        ),
     )
     .await?
     {
@@ -1668,7 +1686,9 @@ where
         if let Some(timeout_dur) = timeout_duration {
             match timeout(
                 timeout_dur,
-                crate::lifecycle::until_server_shutting_down(watch_future),
+                kubernetes_rs_apiserver_plumbing::lifecycle::until_server_shutting_down(
+                    watch_future,
+                ),
             )
             .await
             {
@@ -1701,7 +1721,8 @@ where
             }
         } else {
             // No timeout, run forever
-            crate::lifecycle::until_server_shutting_down(watch_future).await;
+            kubernetes_rs_apiserver_plumbing::lifecycle::until_server_shutting_down(watch_future)
+                .await;
         }
     });
 
@@ -2419,7 +2440,11 @@ pub async fn watch_cluster_scoped_json(
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
+        &kubernetes_rs_apiserver_core::watch_cache::WatchScope::new(
+            api_group,
+            resource_type,
+            fs_scope.as_deref(),
+        ),
     )
     .await?
     {
@@ -2610,11 +2635,14 @@ pub async fn watch_cluster_scoped_json(
         if let Some(dur) = timeout_duration {
             let _ = timeout(
                 dur,
-                crate::lifecycle::until_server_shutting_down(watch_future),
+                kubernetes_rs_apiserver_plumbing::lifecycle::until_server_shutting_down(
+                    watch_future,
+                ),
             )
             .await;
         } else {
-            crate::lifecycle::until_server_shutting_down(watch_future).await;
+            kubernetes_rs_apiserver_plumbing::lifecycle::until_server_shutting_down(watch_future)
+                .await;
         }
     });
 
@@ -2667,7 +2695,11 @@ pub async fn watch_namespaced_json(
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
+        &kubernetes_rs_apiserver_core::watch_cache::WatchScope::new(
+            api_group,
+            resource_type,
+            fs_scope.as_deref(),
+        ),
     )
     .await?
     {
@@ -2858,11 +2890,14 @@ pub async fn watch_namespaced_json(
         if let Some(dur) = timeout_duration {
             let _ = timeout(
                 dur,
-                crate::lifecycle::until_server_shutting_down(watch_future),
+                kubernetes_rs_apiserver_plumbing::lifecycle::until_server_shutting_down(
+                    watch_future,
+                ),
             )
             .await;
         } else {
-            crate::lifecycle::until_server_shutting_down(watch_future).await;
+            kubernetes_rs_apiserver_plumbing::lifecycle::until_server_shutting_down(watch_future)
+                .await;
         }
     });
 

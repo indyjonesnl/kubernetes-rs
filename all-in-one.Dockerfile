@@ -105,6 +105,7 @@ COPY kubernetes-rs/crates/apiserver-defaults/Cargo.toml ./kubernetes-rs/crates/a
 COPY kubernetes-rs/crates/apiserver-plumbing/Cargo.toml ./kubernetes-rs/crates/apiserver-plumbing/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-admission/Cargo.toml ./kubernetes-rs/crates/apiserver-admission/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-endpoints/Cargo.toml ./kubernetes-rs/crates/apiserver-endpoints/Cargo.toml
+COPY kubernetes-rs/crates/apiserver-handlers-core/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-core/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-core/Cargo.toml ./kubernetes-rs/crates/apiserver-core/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-registry/Cargo.toml ./kubernetes-rs/crates/apiserver-registry/Cargo.toml
 COPY kubernetes-rs/crates/csi/Cargo.toml        ./kubernetes-rs/crates/csi/Cargo.toml
@@ -135,7 +136,7 @@ COPY kubernetes-rs/crates/kubelet/proto        ./kubernetes-rs/crates/kubelet/pr
 #                 kube-proxy, scheduler
 RUN set -eux; \
     cd /build/kubernetes-rs; \
-    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints csi test_support; do \
+    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubectl kubernetes-rs; do \
@@ -182,6 +183,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-apiserver-plumbing \
         -p kubernetes-rs-apiserver-admission \
         -p kubernetes-rs-apiserver-endpoints \
+        -p kubernetes-rs-apiserver-handlers-core \
         -p kubernetes-rs-apiserver-core \
         -p kubernetes-rs-apiserver-registry \
         -p kubernetes-rs-controller-manager \
@@ -214,6 +216,7 @@ COPY kubernetes-rs/crates/apiserver-defaults/src        ./crates/apiserver-defau
 COPY kubernetes-rs/crates/apiserver-plumbing/src        ./crates/apiserver-plumbing/src
 COPY kubernetes-rs/crates/apiserver-admission/src        ./crates/apiserver-admission/src
 COPY kubernetes-rs/crates/apiserver-endpoints/src        ./crates/apiserver-endpoints/src
+COPY kubernetes-rs/crates/apiserver-handlers-core/src        ./crates/apiserver-handlers-core/src
 COPY kubernetes-rs/crates/apiserver-core/src        ./crates/apiserver-core/src
 COPY kubernetes-rs/crates/apiserver-registry/src        ./crates/apiserver-registry/src
 COPY kubernetes-rs/crates/common/tests             ./crates/common/tests

@@ -381,6 +381,40 @@ async fn post_filter_deallocates_an_unavailable_unused_claim() {
     assert!(st.allocation.is_none() && st.devices.is_empty() && st.reserved_for.is_empty());
 }
 
+/// An allocated claim whose device is not advertised for the node must be
+/// remembered by Filter (not lost to an early return) so that PostFilter can
+/// deallocate it (dynamicresources.go:743-760, :777-830).
+#[tokio::test]
+async fn post_filter_deallocates_a_claim_whose_device_is_missing_from_the_node() {
+    use kubernetes_rs_scheduler::fwk::PostFilterPlugin;
+    let status = json!({"allocation": {
+        "devices": {"results": [{"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}]}
+    }, "devices": [{"driver": "d", "pool": "pool", "device": "dev0"}]});
+    let h = Dra {
+        claims: vec![claim("c", status)],
+        // The only slice is for n1, so n2 does not advertise dev0.
+        slices: vec![slice("n1")],
+        ..Default::default()
+    };
+    let p = pod(Some("c"));
+    let mut state = CycleState::new();
+    let dr = DynamicResources::default();
+    let (_, s) = dr.pre_filter(&mut state, &p, &[], &[], &h).await;
+    assert!(s.is_success());
+    let n = node("n2", "a");
+    let pods: Vec<Pod> = vec![];
+    let s = dr.filter(&state, &p, &NodeInfo::new(&n, &pods)).await;
+    assert_eq!(s.code(), Code::UnschedulableAndUnresolvable);
+    assert_eq!(s.reasons(), ["resourceclaim not available on the node"]);
+
+    let s = dr.post_filter(&state, &p, &h).await;
+    assert_eq!(s.code(), Code::Unschedulable);
+    assert_eq!(s.reasons(), ["deallocation of ResourceClaim completed"]);
+    let written = h.written.lock().unwrap();
+    let st = written[0].status.as_ref().unwrap();
+    assert!(st.allocation.is_none() && st.devices.is_empty() && st.reserved_for.is_empty());
+}
+
 #[tokio::test]
 async fn post_filter_leaves_a_claim_reserved_for_another_pod() {
     use kubernetes_rs_scheduler::fwk::PostFilterPlugin;

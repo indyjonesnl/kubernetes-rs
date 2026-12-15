@@ -2168,19 +2168,24 @@ impl FilterPlugin for DynamicResources {
                     continue;
                 }
             }
-            for result in &allocation.devices.results {
-                let on_node = s.slices.iter().any(|slice| {
+            // A device the allocation names that this node does not advertise
+            // makes the claim unavailable here, exactly like a node selector
+            // mismatch above. This check has no upstream counterpart (upstream
+            // relies on the allocation's node selector alone); it is recorded
+            // as unavailable rather than returning early so that the common
+            // tail (:743-760) remembers the claim and PostFilter can
+            // deallocate it.
+            let all_on_node = allocation.devices.results.iter().all(|result| {
+                s.slices.iter().any(|slice| {
                     slice.spec.driver == result.driver
                         && slice.spec.pool.name == result.pool
                         && slice.spec.node_name.as_deref() == Some(node.metadata.name.as_str())
                         && slice.spec.devices.iter().any(|d| d.name == result.device)
-                });
-                if !on_node {
-                    return Status::new(
-                        Code::UnschedulableAndUnresolvable,
-                        vec!["resourceclaim not available on the node".to_string()],
-                    );
-                }
+                })
+            });
+            if !all_on_node {
+                unavailable.push(index);
+                continue;
             }
             // The claim is allocated, check whether it is ready for binding
             // (:672-681). If the claim is not ready yet (ready false, no

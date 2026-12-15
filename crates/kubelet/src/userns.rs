@@ -137,10 +137,30 @@ pub fn get_kubelet_mappings(ids_per_pod: u32, feature_enabled: bool) -> Result<(
     parse_get_sub_ids_output(&uids)
 }
 
-/// Go's `os/user.Lookup` (cgo `lookupUser`, `cgo_lookup_unix.go`): `getpwnam_r`,
-/// which goes through NSS (files, LDAP, sssd, ...). `Ok(false)` is
-/// `UnknownUserError` (no entry, or `ENOENT`/`ESRCH`/`EBADF`/`EPERM`); any other
-/// failure is an error. `ERANGE` retries with a larger buffer, as Go does.
+/// Outcome of one `getpwnam_r` call.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LookupOutcome {
+    Found,
+    Unknown,
+    Retry,
+    Failed(i32),
+}
+
+/// Go's `lookupUser` (`os/user/cgo_lookup_unix.go:34-39`): only `ENOENT`, or
+/// success with no entry, is `UnknownUserError`; every other errno is an error.
+/// `ERANGE` grows the buffer and retries (`retryWithBuffer`).
+pub fn classify_getpwnam_result(rv: i32, found: bool) -> LookupOutcome {
+    match rv {
+        0 if found => LookupOutcome::Found,
+        0 => LookupOutcome::Unknown,
+        libc::ENOENT => LookupOutcome::Unknown,
+        libc::ERANGE => LookupOutcome::Retry,
+        e => LookupOutcome::Failed(e),
+    }
+}
+
+/// Go's `os/user.Lookup`: `getpwnam_r`, which goes through NSS (files, LDAP,
+/// sssd, ...). `Ok(false)` is `UnknownUserError`; any other failure is an error.
 pub fn lookup_user(name: &str) -> Result<bool, String> {
     let cname = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
     let mut buf_len = 1024usize;
@@ -158,11 +178,14 @@ pub fn lookup_user(name: &str) -> Result<bool, String> {
                 &mut result,
             )
         };
-        match rv {
-            0 => return Ok(!result.is_null()),
-            libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM => return Ok(false),
-            libc::ERANGE if buf_len < (1 << 20) => buf_len *= 2,
-            e => {
+        match classify_getpwnam_result(rv, !result.is_null()) {
+            LookupOutcome::Found => return Ok(true),
+            LookupOutcome::Unknown => return Ok(false),
+            LookupOutcome::Retry if buf_len < (1 << 20) => buf_len *= 2,
+            LookupOutcome::Retry => {
+                return Err(format!("user: lookup username {name}: buffer too small"))
+            }
+            LookupOutcome::Failed(e) => {
                 return Err(format!(
                     "user: lookup username {name}: {}",
                     std::io::Error::from_raw_os_error(e)

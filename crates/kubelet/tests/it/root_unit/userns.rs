@@ -6,8 +6,9 @@
 
 use kubernetes_rs_cri::v1;
 use kubernetes_rs_kubelet::userns::{
-    default_kubelet_mappings, disabled_user_namespace_mappings, lookup_user,
-    parse_get_sub_ids_output, KubeletUsernsHost, UserNsPodsManager, UsernsManager,
+    classify_getpwnam_result, default_kubelet_mappings, disabled_user_namespace_mappings,
+    lookup_user, parse_get_sub_ids_output, KubeletUsernsHost, LookupOutcome, UserNsPodsManager,
+    UsernsManager,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -522,4 +523,22 @@ fn nil_manager_validates_host_users() {
 fn lookup_user_distinguishes_unknown_user() {
     assert_eq!(lookup_user("root"), Ok(true));
     assert_eq!(lookup_user("no-such-user-kubernetes-rs-x"), Ok(false));
+}
+
+#[test]
+fn getpwnam_errno_classification_matches_go() {
+    // os/user/cgo_lookup_unix.go:34-39: only ENOENT is an unknown user.
+    assert_eq!(classify_getpwnam_result(0, true), LookupOutcome::Found);
+    assert_eq!(classify_getpwnam_result(0, false), LookupOutcome::Unknown);
+    assert_eq!(
+        classify_getpwnam_result(libc::ENOENT, false),
+        LookupOutcome::Unknown
+    );
+    assert_eq!(
+        classify_getpwnam_result(libc::ERANGE, false),
+        LookupOutcome::Retry
+    );
+    for e in [libc::ESRCH, libc::EBADF, libc::EPERM, libc::EIO] {
+        assert_eq!(classify_getpwnam_result(e, false), LookupOutcome::Failed(e));
+    }
 }

@@ -2,7 +2,121 @@
 pub mod openapi;
 
 use anyhow::Result;
+use kubernetes_rs_client::http::ApiClient;
 use std::collections::HashMap;
+
+use crate::discovery::RestMapper;
+use crate::discovery_cache::OpenApiV3Client;
+use openapi::Gvr;
+
+/// `jsonPathParse` (explain/explain.go:35-55) for plain field paths: the dotted
+/// field nodes of `in` after dropping one trailing period.
+fn field_nodes(input: &str) -> Result<Vec<String>> {
+    let nodes: Vec<String> = input
+        .strip_suffix('.')
+        .unwrap_or(input)
+        .split('.')
+        .map(str::to_string)
+        .collect();
+    if nodes.iter().any(|n| n.is_empty()) {
+        anyhow::bail!("invalid jsonpath syntax, all nodes must be field nodes");
+    }
+    Ok(nodes)
+}
+
+/// `ExplainOptions.Run` (kubectl/pkg/cmd/explain/explain.go:180-228) for the
+/// default `plaintext` output: parse the resource request through the mapper,
+/// then render from the factory's cached `OpenAPIV3Client()`
+/// (`cached.NewClient(discovery.OpenAPIV3())`, factory_client_access.go:211-218).
+pub async fn run_explain(
+    client: &ApiClient,
+    resource: &str,
+    api_version: Option<&str>,
+    recursive: bool,
+) -> Result<()> {
+    let openapi = crate::discovery_cache::global_openapi_v3();
+    match explain_with(client, &openapi, resource, api_version, recursive).await? {
+        Some(out) => {
+            print!("{out}");
+            Ok(())
+        }
+        // `o.OpenAPIV3Client.Paths()` failed: upstream falls back to the
+        // openapi v2 renderer (not ported here); keep the built-in docs.
+        None => execute(resource, api_version, recursive).await,
+    }
+}
+
+/// [`run_explain`] with an explicit OpenAPI client; `None` when the server has
+/// no OpenAPI v3 (the caller falls back to v2).
+pub async fn explain_with(
+    client: &ApiClient,
+    openapi: &OpenApiV3Client,
+    resource: &str,
+    api_version: Option<&str>,
+    recursive: bool,
+) -> Result<Option<String>> {
+    let mut mapper = RestMapper::from_server(client).await?;
+    let nodes = field_nodes(resource)?;
+    let mut miss = || anyhow::anyhow!("the server doesn't have a resource type \"{}\"", nodes[0]);
+    let (mut gvr, fields) = match api_version {
+        // SplitAndParseResourceRequest (explain.go:57-84): ResourceFor, rest are fields.
+        Some(_) => {
+            let m = mapper
+                .resolve_or_refresh(client, &nodes[0])
+                .await
+                .ok_or_else(&mut miss)?;
+            (
+                Gvr {
+                    group: m.group.clone(),
+                    version: m.version.clone(),
+                    resource: m.plural.clone(),
+                },
+                nodes[1..].to_vec(),
+            )
+        }
+        // SplitAndParseResourceRequestWithMatchingPrefix (explain.go:86-146).
+        None => {
+            let m = mapper
+                .resolve_or_refresh(client, &nodes[0])
+                .await
+                .ok_or_else(&mut miss)?;
+            let gr = if m.group.is_empty() {
+                m.plural.clone()
+            } else {
+                format!("{}.{}", m.plural, m.group)
+            };
+            let fields = match resource.strip_prefix(gr.as_str()) {
+                Some(suffix) if !suffix.is_empty() => {
+                    field_nodes(suffix)?.into_iter().skip(1).collect()
+                }
+                Some(_) => Vec::new(),
+                None => nodes[1..].to_vec(),
+            };
+            (
+                Gvr {
+                    group: m.group.clone(),
+                    version: m.version.clone(),
+                    resource: m.plural.clone(),
+                },
+                fields,
+            )
+        }
+    };
+    // `o.OpenAPIV3Client.Paths()`: no v3 => the v2 renderer.
+    let discovery = crate::discovery::discovery_client(client);
+    if openapi.paths(&discovery).await.is_err() {
+        return Ok(None);
+    }
+    if let Some(av) = api_version {
+        let (g, v) = av.rsplit_once('/').unwrap_or(("", av));
+        gvr.group = g.to_string();
+        gvr.version = v.to_string();
+    }
+    openapi::print_model_description(client, openapi, &fields, &gvr, recursive)
+        .await
+        .map(Some)
+        .map_err(anyhow::Error::msg)
+}
 
 /// Explain Kubernetes resource documentation
 pub async fn execute(resource: &str, api_version: Option<&str>, recursive: bool) -> Result<()> {

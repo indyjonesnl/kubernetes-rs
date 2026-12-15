@@ -286,6 +286,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_cached_is_atomic_and_leaves_no_temp_files() {
         use std::os::unix::fs::PermissionsExt;
@@ -472,6 +473,7 @@ mod tests {
     }
 
     /// TestNewCachedDiscoveryClient_PathPerm + TestCacheRoundTripperPathPerm.
+    #[cfg(unix)]
     #[tokio::test]
     async fn cache_dirs_and_files_have_0750_0660() {
         use std::os::unix::fs::PermissionsExt;
@@ -907,5 +909,92 @@ mod tests {
         assert_eq!(d.burst(), 300.0);
         assert!(!d.shares_limiter_with(&client));
         assert_eq!(client.qps(), 5.0, "the command's client is untouched");
+    }
+
+    /// The real `kubectl explain` path (`explain::explain_with`, called by
+    /// `run_explain` from `Commands::Explain`): the resource request goes
+    /// through the mapper, the schema through the cached OpenAPI v3 client
+    /// (explain.go:180-228, factory_client_access.go:211-218).
+    #[tokio::test]
+    async fn explain_command_uses_the_cached_openapi_client() {
+        use kubernetes_rs_kubectl::commands::explain::explain_with;
+        let dir = tempfile::tempdir().unwrap();
+        let gv = "/openapi/v3/apis/batch/v1?hash=H";
+        let index =
+            format!("{{\"paths\":{{\"apis/batch/v1\":{{\"serverRelativeURL\":\"{gv}\"}}}}}}");
+        let disco = serde_json::json!({"items": [{
+            "metadata": {"name": "batch"},
+            "versions": [{"version": "v1", "resources": [{
+                "resource": "jobs", "scope": "Namespaced",
+                "responseKind": {"kind": "Job"}, "verbs": ["get", "list"]
+            }]}]
+        }]})
+        .to_string();
+        let srv = route_server(vec![
+            ("/api", route("{\"items\":[]}", &[], false)),
+            ("/apis", route(&disco, &[], false)),
+            ("/openapi/v3", route(&index, &[], true)),
+            (
+                gv,
+                route(
+                    include_str!("../testdata/batch.k8s.io_v1.json"),
+                    &[
+                        ("Cache-Control", "public, immutable, max-age=31536000"),
+                        ("Vary", "Accept"),
+                    ],
+                    true,
+                ),
+            ),
+        ])
+        .await;
+        let client = ApiClient::new(&srv.url, false, None).unwrap();
+        let cache = cache_at(dir.path(), DISCOVERY_CACHE_TTL);
+
+        let oa = cache.openapi_v3();
+        let out = explain_with(&client, &oa, "jobs", None, false)
+            .await
+            .unwrap()
+            .expect("server has OpenAPI v3");
+        assert!(out.contains("KIND:       Job"), "{out}");
+        // `jobs.spec` splits into the resource and a field path
+        let spec = explain_with(&client, &oa, "jobs.spec", None, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            spec.contains("FIELD: spec") || spec.contains("spec"),
+            "{spec}"
+        );
+        // `--api-version batch/v1` (SplitAndParseResourceRequest)
+        explain_with(&client, &oa, "jobs", Some("batch/v1"), false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            srv.count("/openapi/v3"),
+            1,
+            "Paths() memoized across commands"
+        );
+        assert_eq!(srv.count(gv), 1, "Schema() memoized");
+
+        // Invalidate() drops the client; the schema still comes from disk.
+        cache.invalidate();
+        let oa2 = cache.openapi_v3();
+        explain_with(&client, &oa2, "jobs", None, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(srv.count("/openapi/v3"), 2);
+        assert_eq!(srv.count(gv), 1);
+
+        // an unknown resource is the mapper's error
+        let err = explain_with(&client, &oa2, "nope", None, false)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("the server doesn't have a resource type"),
+            "{err}"
+        );
     }
 }

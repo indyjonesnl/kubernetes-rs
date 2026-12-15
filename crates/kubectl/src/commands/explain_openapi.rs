@@ -10,8 +10,8 @@
 //!
 //! Not in this slice (backlog kubectl-P2-29b): resource/field-path parsing
 //! through the RESTMapper (`explain.SplitAndParseResourceRequest*`), the
-//! `--output`/`--api-version` flags and the openapi v2 fallback, and wiring
-//! into `main.rs`.
+//! `--output` flag and the openapi v2 fallback (`explain::run_explain` wires
+//! the rest into `main.rs`).
 
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::{Map, Value};
@@ -652,6 +652,7 @@ pub fn render_plaintext(
 /// document from `/openapi/v3` and render it.
 pub async fn print_model_description(
     client: &ApiClient,
+    openapi: &crate::discovery_cache::OpenApiV3Client,
     field_path: &[String],
     gvr: &Gvr,
     recursive: bool,
@@ -659,7 +660,6 @@ pub async fn print_model_description(
     // `client.OpenAPIV3()` of the factory's cached discovery client
     // (cached_discovery.go:230-243): memoized, behind the http cache.
     let discovery = crate::discovery::discovery_client(client);
-    let openapi = crate::discovery_cache::global_openapi_v3();
     let paths = openapi
         .paths(&discovery)
         .await

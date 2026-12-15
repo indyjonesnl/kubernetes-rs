@@ -64,18 +64,39 @@ pub fn read_cached(dir: &Path, name: &str, ttl: Duration) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
+/// `os.MkdirAll(dir, 0750)`; the mode is Unix-only, as in Go (Windows ignores it).
+#[cfg(unix)]
+fn mkdir_all_0750(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o750)
+        .create(dir)
+}
+
+#[cfg(not(unix))]
+fn mkdir_all_0750(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+/// `os.Chmod(name, 0660)`; a no-op where there are no Unix modes.
+#[cfg(unix)]
+fn chmod_0660(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))
+}
+
+#[cfg(not(unix))]
+fn chmod_0660(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Atomic file write shared by both caches: create `dir` 0750, write a temp
 /// file in it chmod'ed 0660, then rename (`writeCachedFile`,
 /// cached_discovery.go:164-198). Returns whether the file was written.
 pub(crate) fn write_file_atomic(dir: &Path, name: &str, bytes: &[u8]) -> bool {
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    if std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o750)
-        .create(dir)
-        .is_err()
-    {
+    if mkdir_all_0750(dir).is_err() {
         return false;
     }
     // `os.CreateTemp(dir, base+".")`.
@@ -90,7 +111,7 @@ pub(crate) fn write_file_atomic(dir: &Path, name: &str, bytes: &[u8]) -> bool {
             .create_new(true)
             .open(&tmp)?;
         f.write_all(bytes)?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o660))?;
+        chmod_0660(&tmp)?;
         drop(f);
         std::fs::rename(&tmp, dir.join(name))
     })();

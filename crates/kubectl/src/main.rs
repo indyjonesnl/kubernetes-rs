@@ -2192,7 +2192,8 @@ async fn main() -> Result<()> {
             api_version,
             recursive,
         } => {
-            commands::explain::execute(&resource, api_version.as_deref(), recursive).await?;
+            commands::explain::run_explain(&client, &resource, api_version.as_deref(), recursive)
+                .await?;
         }
         Commands::Wait {
             resource,

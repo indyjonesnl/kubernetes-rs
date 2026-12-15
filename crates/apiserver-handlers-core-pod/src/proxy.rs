@@ -1,3 +1,15 @@
+use axum::{
+    body::Body,
+    extract::{OriginalUri, Path, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+    response::Response,
+    Extension,
+};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_common::{
+    authz::{Decision, RequestAttributes},
+    Result,
+};
 /// HTTP proxy handlers for nodes, services, and pods
 ///
 /// These handlers proxy HTTP requests to the target resource for debugging and monitoring.
@@ -6,18 +18,7 @@
 /// - `/api/v1/nodes/{name}/proxy/{path}` - Proxy to node
 /// - `/api/v1/namespaces/{ns}/services/{name}/proxy/{path}` - Proxy to service
 /// - `/api/v1/namespaces/{ns}/pods/{name}/proxy/{path}` - Proxy to pod
-use crate::{middleware::AuthContext, state::ApiServerState};
-use axum::{
-    body::Body,
-    extract::{OriginalUri, Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
-    response::Response,
-    Extension,
-};
-use kubernetes_rs_common::{
-    authz::{Decision, RequestAttributes},
-    Result,
-};
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::Storage;
 use std::sync::Arc;
 use tracing::{debug, info, warn};
@@ -173,7 +174,7 @@ pub async fn proxy_node(
     } else {
         port_str.parse::<u16>().ok()
     };
-    let conn = super::node_conn::node_conn(&node, port_override)?;
+    let conn = crate::node_conn::node_conn(&node, port_override)?;
     let target_url = format!("{}://{}:{}/{}", conn.scheme, conn.host, conn.port, suffix);
 
     // `ResourceLocation` (pkg/registry/core/node/strategy.go:260-274): no port,
@@ -181,7 +182,7 @@ pub async fn proxy_node(
     // (`info.Transport`: serving cert verified against
     // `--kubelet-certificate-authority`, the api-server's kubelet client
     // cert presented); any other port the generic `proxyTransport`.
-    let kubelet_port = super::node_conn::node_conn(&node, None)?.port;
+    let kubelet_port = crate::node_conn::node_conn(&node, None)?.port;
     let transport = if port_override.is_none_or(|p| p == kubelet_port) {
         Transport::Kubelet
     } else {
@@ -189,8 +190,8 @@ pub async fn proxy_node(
     };
 
     // Forward the request to the kubelet, including the original query string.
-    let dialer = crate::egress_selector::egress_selector()
-        .and_then(|s| s.lookup(crate::egress_selector::EgressType::Cluster));
+    let dialer = kubernetes_rs_apiserver_core::egress_selector::egress_selector()
+        .and_then(|s| s.lookup(kubernetes_rs_apiserver_core::egress_selector::EgressType::Cluster));
     proxy_request_via(
         target_url,
         &original_uri,
@@ -715,8 +716,8 @@ async fn proxy_request_with_rewrite(
     // `Lookup(Cluster)` is the `DialContext` of the `ProxyTransport` used by
     // the node, pod and service "proxy" subresources. No selector, or none
     // for `Cluster`, keeps the default dial.
-    let dialer = crate::egress_selector::egress_selector()
-        .and_then(|s| s.lookup(crate::egress_selector::EgressType::Cluster));
+    let dialer = kubernetes_rs_apiserver_core::egress_selector::egress_selector()
+        .and_then(|s| s.lookup(kubernetes_rs_apiserver_core::egress_selector::EgressType::Cluster));
     proxy_request_with_dialer(
         target_url,
         original_uri,
@@ -738,7 +739,7 @@ pub async fn proxy_request_with_dialer(
     headers: HeaderMap,
     body: Body,
     proxy_base_path: Option<String>,
-    dialer: Option<crate::egress_selector::Dialer>,
+    dialer: Option<kubernetes_rs_apiserver_core::egress_selector::Dialer>,
 ) -> Result<Response> {
     proxy_request_via(
         target_url,
@@ -762,7 +763,7 @@ async fn proxy_request_via(
     headers: HeaderMap,
     body: Body,
     proxy_base_path: Option<String>,
-    dialer: Option<crate::egress_selector::Dialer>,
+    dialer: Option<kubernetes_rs_apiserver_core::egress_selector::Dialer>,
     transport: Transport,
 ) -> Result<Response> {
     // Forward the original query string verbatim. Re-encoding a HashMap
@@ -985,24 +986,28 @@ enum Upstream {
 /// with the default client; the kubelet transport uses the kubelet client TLS
 /// config.
 fn egress_client_for(
-    dialer: crate::egress_selector::Dialer,
+    dialer: kubernetes_rs_apiserver_core::egress_selector::Dialer,
     transport: Transport,
-) -> anyhow::Result<crate::egress_http::EgressHttpClient> {
+) -> anyhow::Result<kubernetes_rs_apiserver_core::egress_http::EgressHttpClient> {
     let tls = match transport {
-        Transport::Proxy => crate::egress_http::tls_client_config(None, true, None)?,
+        Transport::Proxy => {
+            kubernetes_rs_apiserver_core::egress_http::tls_client_config(None, true, None)?
+        }
         Transport::Kubelet => {
             kubernetes_rs_streamproxy::kubelet_tls_config(false).map_err(|e| anyhow::anyhow!(e))?
         }
     };
-    Ok(crate::egress_http::EgressHttpClient::new(
-        dialer,
-        tls,
-        std::time::Duration::from_secs(30),
-    ))
+    Ok(
+        kubernetes_rs_apiserver_core::egress_http::EgressHttpClient::new(
+            dialer,
+            tls,
+            std::time::Duration::from_secs(30),
+        ),
+    )
 }
 
 async fn send_via_dialer(
-    client: &crate::egress_http::EgressHttpClient,
+    client: &kubernetes_rs_apiserver_core::egress_http::EgressHttpClient,
     method: &Method,
     url: &str,
     headers: &[(String, String)],

@@ -21,18 +21,7 @@ pub use kubernetes_rs_apiserver_handlers_workloads::watches::{
     watch_statefulsets,
 };
 
-/// Watch pods in a namespace
-pub async fn watch_pods(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<impl IntoResponse> {
-    watch_namespaced::<kubernetes_rs_common::resources::Pod>(
-        state, auth_ctx, namespace, "pods", "", params,
-    )
-    .await
-}
+pub use kubernetes_rs_apiserver_handlers_core_pod::watches::{watch_nodes, watch_pods};
 
 /// Watch services in a namespace
 pub async fn watch_services(
@@ -94,18 +83,6 @@ pub async fn watch_secrets(
 ) -> Result<impl IntoResponse> {
     watch_namespaced::<kubernetes_rs_common::resources::Secret>(
         state, auth_ctx, namespace, "secrets", "", params,
-    )
-    .await
-}
-
-/// Watch nodes (cluster-scoped)
-pub async fn watch_nodes(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<impl IntoResponse> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::Node>(
-        state, auth_ctx, "nodes", "", params,
     )
     .await
 }

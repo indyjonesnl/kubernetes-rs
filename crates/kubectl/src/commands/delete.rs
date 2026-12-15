@@ -223,13 +223,16 @@ pub async fn execute_with_selector(
     namespace: &str,
     opts: &DeleteOptions,
 ) -> Result<()> {
-    let mapper = crate::discovery::RestMapper::from_server(client).await?;
-    let mapping = mapper.resolve(resource_type).ok_or_else(|| {
-        anyhow::anyhow!(
-            "error: the server doesn't have a resource type \"{}\"",
-            resource_type
-        )
-    })?;
+    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mapping = mapper
+        .resolve_or_refresh(client, resource_type)
+        .await
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "error: the server doesn't have a resource type \"{}\"",
+                resource_type
+            )
+        })?;
 
     let selector_query = format!("?labelSelector={}", urlencoding::encode(selector));
     let items =
@@ -261,13 +264,16 @@ pub async fn execute_delete_all(
     namespace: &str,
     opts: &DeleteOptions,
 ) -> Result<()> {
-    let mapper = crate::discovery::RestMapper::from_server(client).await?;
-    let mapping = mapper.resolve(resource_type).ok_or_else(|| {
-        anyhow::anyhow!(
-            "error: the server doesn't have a resource type \"{}\"",
-            resource_type
-        )
-    })?;
+    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mapping = mapper
+        .resolve_or_refresh(client, resource_type)
+        .await
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "error: the server doesn't have a resource type \"{}\"",
+                resource_type
+            )
+        })?;
 
     // List all resources first so we can print their names
     let items = crate::ops::list_value(client, mapping, Some(namespace), false, "").await?;
@@ -362,13 +368,16 @@ pub async fn delete_single_resource(
     namespace: Option<&str>,
     opts: &DeleteOptions,
 ) -> Result<()> {
-    let mapper = crate::discovery::RestMapper::from_server(client).await?;
-    let mapping = mapper.resolve(resource_type).ok_or_else(|| {
-        anyhow::anyhow!(
-            "error: the server doesn't have a resource type \"{}\"",
-            resource_type
-        )
-    })?;
+    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mapping = mapper
+        .resolve_or_refresh(client, resource_type)
+        .await
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "error: the server doesn't have a resource type \"{}\"",
+                resource_type
+            )
+        })?;
     delete_single_resource_with_mapping(client, mapping, name, namespace, opts).await
 }
 
@@ -515,7 +524,7 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
     opts.ignore_not_found = effective_ignore_not_found(a);
 
     validate_inputs(a)?;
-    let mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
     let selector_given = a.selector.as_deref().is_some_and(|s| !s.is_empty())
         || a.field_selector.as_deref().is_some_and(|s| !s.is_empty());
     let mut targets: Vec<(crate::discovery::ResourceMapping, Option<String>, String)> = Vec::new();
@@ -528,9 +537,12 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
             let (kind, name, ns) = document_target(&value)?;
             let ns = ns.unwrap_or_else(|| a.namespace.clone());
             let kind = kind.as_str();
-            let m = mapper.resolve(kind).ok_or_else(|| {
-                anyhow::anyhow!("the server doesn't have a resource type \"{kind}\"")
-            })?;
+            let m = mapper
+                .resolve_or_refresh(client, kind)
+                .await
+                .ok_or_else(|| {
+                    anyhow::anyhow!("the server doesn't have a resource type \"{kind}\"")
+                })?;
             targets.push((m.clone(), Some(ns), name));
         }
     }
@@ -541,7 +553,8 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
     };
     for (t, name) in type_args {
         let m = mapper
-            .resolve(&t)
+            .resolve_or_refresh(client, &t)
+            .await
             .ok_or_else(|| anyhow::anyhow!("the server doesn't have a resource type \"{t}\""))?;
         match name {
             Some(n) => {

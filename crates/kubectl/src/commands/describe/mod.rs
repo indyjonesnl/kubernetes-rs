@@ -60,10 +60,13 @@ pub async fn execute_enhanced_with_settings(
     // describe each (upstream `kubectl describe` lists via the label selector /
     // across namespaces and describes every match).
     if selector.is_some() || all_namespaces {
-        let mapper = crate::discovery::RestMapper::from_server(client).await?;
-        let mapping = mapper.resolve(resource_type).ok_or_else(|| {
-            anyhow::anyhow!("the server doesn't have a resource type \"{resource_type}\"")
-        })?;
+        let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
+        let mapping = mapper
+            .resolve_or_refresh(client, resource_type)
+            .await
+            .ok_or_else(|| {
+                anyhow::anyhow!("the server doesn't have a resource type \"{resource_type}\"")
+            })?;
         let query = crate::ops::label_selector_query(selector);
         let ns_opt = if all_namespaces {
             None
@@ -532,10 +535,13 @@ pub async fn describe_generic_to_string(
     namespace: Option<&str>,
     settings: DescriberSettings,
 ) -> Result<String> {
-    let mapper = crate::discovery::RestMapper::from_server(client).await?;
-    let mapping = mapper.resolve(resource_type).ok_or_else(|| {
-        anyhow::anyhow!("the server doesn't have a resource type \"{resource_type}\"")
-    })?;
+    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mapping = mapper
+        .resolve_or_refresh(client, resource_type)
+        .await
+        .ok_or_else(|| {
+            anyhow::anyhow!("the server doesn't have a resource type \"{resource_type}\"")
+        })?;
     let obj = crate::ops::get_value(client, mapping, namespace, name).await?;
     let evs = if settings.show_events {
         events::search_events(client, &obj, settings.chunk_size)

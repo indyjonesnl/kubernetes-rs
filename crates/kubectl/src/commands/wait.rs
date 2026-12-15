@@ -269,7 +269,7 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
     let timeout = parse_duration(args.timeout)?;
     let deadline = Instant::now() + timeout;
     let overall_deadline = deadline;
-    let mapper = RestMapper::from_server(client).await?;
+    let mut mapper = RestMapper::from_server(client).await?;
     let (want_type, names) = split_args(args.resources)?;
     // `LabelSelectorParam` trims and ignores an empty selector (builder.go:494-497).
     let selector = args.selector.map(str::trim).filter(|s| !s.is_empty());
@@ -288,9 +288,12 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
         targets.clear();
         let mut polled_collection = false;
         for (rtype, name) in want_type_names(&want_type, &names) {
-            let m = mapper.resolve(&rtype).ok_or_else(|| {
-                anyhow::anyhow!("the server doesn't have a resource type \"{rtype}\"")
-            })?;
+            let m = mapper
+                .resolve_or_refresh(client, &rtype)
+                .await
+                .ok_or_else(|| {
+                    anyhow::anyhow!("the server doesn't have a resource type \"{rtype}\"")
+                })?;
             let ns = if args.all_namespaces {
                 None
             } else {

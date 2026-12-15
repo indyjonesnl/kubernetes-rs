@@ -413,7 +413,7 @@ pub struct Target<'a> {
 /// `Builder...Do().Object()` followed by `AttachablePodForObjectFn`.
 /// `verb` is "exec" or "attach" (used in the multiple-objects error).
 pub async fn resolve_pod(client: &ApiClient, t: &Target<'_>, verb: &str) -> Result<Value> {
-    let mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
     let obj: Value;
     let mut ns = t.namespace.to_string();
     if !t.filenames.is_empty() {
@@ -442,7 +442,8 @@ pub async fn resolve_pod(client: &ApiClient, t: &Target<'_>, verb: &str) -> Resu
             None => ("pods", r),
         };
         let mapping = mapper
-            .resolve(rtype)
+            .resolve_or_refresh(client, rtype)
+            .await
             .ok_or_else(|| anyhow!("the server doesn't have a resource type \"{rtype}\""))?;
         obj = crate::ops::get_value(client, mapping, Some(t.namespace), name).await?;
     } else {

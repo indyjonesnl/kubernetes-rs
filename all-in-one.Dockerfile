@@ -33,14 +33,6 @@
 #   middleware, protobuf, kubernetes-rs, scheduler, storage,
 #   test_support
 
-# Stage 1: Build the console SPA
-FROM node:24-slim AS console-builder
-WORKDIR /console
-COPY kubernetes-rs/console/package.json kubernetes-rs/console/package-lock.json* ./
-RUN npm ci --ignore-scripts
-COPY kubernetes-rs/console/ ./
-RUN npm run build
-
 # Stage 2: Build the Rust binary.
 #
 # Pin the toolchain — keep in lock-step with `services.Dockerfile` so
@@ -109,16 +101,22 @@ COPY kubernetes-rs/crates/scheduler/Cargo.toml          ./kubernetes-rs/crates/s
 COPY kubernetes-rs/crates/storage/Cargo.toml            ./kubernetes-rs/crates/storage/Cargo.toml
 COPY kubernetes-rs/crates/streamproxy/Cargo.toml        ./kubernetes-rs/crates/streamproxy/Cargo.toml
 COPY kubernetes-rs/crates/cel-checker/Cargo.toml        ./kubernetes-rs/crates/cel-checker/Cargo.toml
+COPY kubernetes-rs/crates/apiserver-defaults/Cargo.toml ./kubernetes-rs/crates/apiserver-defaults/Cargo.toml
+COPY kubernetes-rs/crates/apiserver-plumbing/Cargo.toml ./kubernetes-rs/crates/apiserver-plumbing/Cargo.toml
+COPY kubernetes-rs/crates/apiserver-admission/Cargo.toml ./kubernetes-rs/crates/apiserver-admission/Cargo.toml
+COPY kubernetes-rs/crates/apiserver-endpoints/Cargo.toml ./kubernetes-rs/crates/apiserver-endpoints/Cargo.toml
+COPY kubernetes-rs/crates/apiserver-core/Cargo.toml ./kubernetes-rs/crates/apiserver-core/Cargo.toml
+COPY kubernetes-rs/crates/apiserver-registry/Cargo.toml ./kubernetes-rs/crates/apiserver-registry/Cargo.toml
 COPY kubernetes-rs/crates/csi/Cargo.toml        ./kubernetes-rs/crates/csi/Cargo.toml
 COPY kubernetes-rs/crates/test_support/Cargo.toml       ./kubernetes-rs/crates/test_support/Cargo.toml
 
-# build.rs + proto/. api-server has both; common has a build.rs that stamps
+# build.rs + proto/. apiserver-plumbing has both; common has a build.rs that stamps
 # the git SHA / build time into the version banner (see build_info.rs).
 # crates/cri/build.rs runs tonic-build over the vendored CRI proto (needs
 # protobuf-compiler, installed in the builder above) — cri is in the
 # all-in-one dep graph via kubelet.
-COPY kubernetes-rs/crates/api-server/build.rs ./kubernetes-rs/crates/api-server/build.rs
-COPY kubernetes-rs/crates/api-server/proto    ./kubernetes-rs/crates/api-server/proto
+COPY kubernetes-rs/crates/apiserver-plumbing/build.rs ./kubernetes-rs/crates/apiserver-plumbing/build.rs
+COPY kubernetes-rs/crates/apiserver-plumbing/proto    ./kubernetes-rs/crates/apiserver-plumbing/proto
 COPY kubernetes-rs/crates/common/build.rs     ./kubernetes-rs/crates/common/build.rs
 COPY kubernetes-rs/crates/cri/build.rs        ./kubernetes-rs/crates/cri/build.rs
 COPY kubernetes-rs/crates/cri/proto           ./kubernetes-rs/crates/cri/proto
@@ -137,7 +135,7 @@ COPY kubernetes-rs/crates/kubelet/proto        ./kubernetes-rs/crates/kubelet/pr
 #                 kube-proxy, scheduler
 RUN set -eux; \
     cd /build/kubernetes-rs; \
-    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker csi test_support; do \
+    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubectl kubernetes-rs; do \
@@ -180,6 +178,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-client \
         -p kubernetes-rs-common \
         -p kubernetes-rs-cel-checker \
+        -p kubernetes-rs-apiserver-defaults \
+        -p kubernetes-rs-apiserver-plumbing \
+        -p kubernetes-rs-apiserver-admission \
+        -p kubernetes-rs-apiserver-endpoints \
+        -p kubernetes-rs-apiserver-core \
+        -p kubernetes-rs-apiserver-registry \
         -p kubernetes-rs-controller-manager \
         -p kubernetes-rs-cri \
         -p kubernetes-rs-discovery \
@@ -206,6 +210,12 @@ COPY kubernetes-rs/crates/api-server/tests         ./crates/api-server/tests
 COPY kubernetes-rs/crates/client/src               ./crates/client/src
 COPY kubernetes-rs/crates/common/src               ./crates/common/src
 COPY kubernetes-rs/crates/cel-checker/src               ./crates/cel-checker/src
+COPY kubernetes-rs/crates/apiserver-defaults/src        ./crates/apiserver-defaults/src
+COPY kubernetes-rs/crates/apiserver-plumbing/src        ./crates/apiserver-plumbing/src
+COPY kubernetes-rs/crates/apiserver-admission/src        ./crates/apiserver-admission/src
+COPY kubernetes-rs/crates/apiserver-endpoints/src        ./crates/apiserver-endpoints/src
+COPY kubernetes-rs/crates/apiserver-core/src        ./crates/apiserver-core/src
+COPY kubernetes-rs/crates/apiserver-registry/src        ./crates/apiserver-registry/src
 COPY kubernetes-rs/crates/common/tests             ./crates/common/tests
 COPY kubernetes-rs/crates/controller-core/src      ./crates/controller-core/src
 COPY kubernetes-rs/crates/controller-manager/src   ./crates/controller-manager/src
@@ -268,9 +278,8 @@ RUN apt-get update && apt-get install -y \
 WORKDIR /app
 
 COPY --from=builder /out/kubernetes-rs /app/kubernetes-rs
-COPY --from=console-builder /console/dist /app/console
 
 EXPOSE 6443 10250
 
 ENTRYPOINT ["/app/kubernetes-rs"]
-CMD ["--storage-backend", "sqlite", "--tls", "--console-dir", "/app/console"]
+CMD ["--storage-backend", "sqlite", "--tls"]

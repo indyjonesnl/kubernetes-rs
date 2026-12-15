@@ -93,8 +93,6 @@ services:
       #   - "hostpath.csi.k8s.io=/var/lib/kubelet/plugins/csi-hostpath/csi.sock"
       #   - "--attach-detach-controller"
       - "--disable-proxy"
-      - "--console-dir"
-      - "/app/console"
       - "--cluster-dns"
       - "10.96.0.10"
       - "--volume-dir"

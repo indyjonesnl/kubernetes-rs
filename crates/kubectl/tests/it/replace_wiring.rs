@@ -190,8 +190,8 @@ async fn plain_replace_puts_each_object() {
     assert_eq!(
         m.calls(),
         [
-            "PUT /api/v1/namespaces/default/pods/p",
-            "PUT /api/v1/namespaces/default/pods/q"
+            "PUT /api/v1/namespaces/default/pods/p?fieldManager=kubectl-replace",
+            "PUT /api/v1/namespaces/default/pods/q?fieldManager=kubectl-replace"
         ]
     );
     assert_eq!(out, ["pod/p replaced", "pod/q replaced"]);
@@ -241,7 +241,7 @@ async fn server_dry_run_puts_with_dry_run_all() {
     r.unwrap();
     assert_eq!(
         m.calls(),
-        ["PUT /api/v1/namespaces/default/pods/p?dryRun=All"]
+        ["PUT /api/v1/namespaces/default/pods/p?fieldManager=kubectl-replace&dryRun=All"]
     );
     assert_eq!(out, ["pod/p replaced (server dry run)"]);
 }
@@ -289,7 +289,10 @@ async fn default_namespace_applies_when_object_has_none() {
     };
     let (r, _) = run(&m, POD_Q, &o).await;
     r.unwrap();
-    assert_eq!(m.calls(), ["PUT /api/v1/namespaces/team/pods/q"]);
+    assert_eq!(
+        m.calls(),
+        ["PUT /api/v1/namespaces/team/pods/q?fieldManager=kubectl-replace"]
+    );
 }
 
 #[tokio::test]
@@ -311,7 +314,7 @@ async fn force_existing_deletes_waits_then_creates() {
         .all(|c| c == &format!("GET {p}")));
     assert_eq!(
         calls.last().unwrap(),
-        "POST /api/v1/namespaces/default/pods"
+        "POST /api/v1/namespaces/default/pods?fieldManager=kubectl-replace"
     );
     // Three GETs reach NotFound in the wait phase (2 alive, then gone) and
     // one more in the poll phase.
@@ -334,7 +337,7 @@ async fn force_nonexistent_continues_to_create() {
         [
             "DELETE /api/v1/namespaces/default/pods/p?gracePeriodSeconds=1",
             "GET /api/v1/namespaces/default/pods/p",
-            "POST /api/v1/namespaces/default/pods"
+            "POST /api/v1/namespaces/default/pods?fieldManager=kubectl-replace"
         ]
     );
     assert_eq!(out, ["No resources found", "pod/p replaced"]);
@@ -421,8 +424,8 @@ async fn force_flattens_kind_list() {
     assert_eq!(
         posts,
         [
-            "POST /api/v1/namespaces/default/pods",
-            "POST /api/v1/namespaces/default/configmaps"
+            "POST /api/v1/namespaces/default/pods?fieldManager=kubectl-replace",
+            "POST /api/v1/namespaces/default/configmaps?fieldManager=kubectl-replace"
         ]
     );
     assert!(out.contains(&"pod/a replaced".to_string()), "{out:?}");
@@ -439,8 +442,8 @@ async fn plain_replace_flattens_kind_list() {
     assert_eq!(
         m.calls(),
         [
-            "PUT /api/v1/namespaces/default/pods/a",
-            "PUT /api/v1/namespaces/default/pods/b"
+            "PUT /api/v1/namespaces/default/pods/a?fieldManager=kubectl-replace",
+            "PUT /api/v1/namespaces/default/pods/b?fieldManager=kubectl-replace"
         ]
     );
     assert_eq!(out.len(), 2);
@@ -503,4 +506,83 @@ async fn unserved_version_is_a_no_match_and_sends_nothing() {
         assert!(out.is_empty());
     }
     assert!(m.calls().is_empty(), "{:?}", m.calls());
+}
+
+const ANN: &str = "kubectl.kubernetes.io/last-applied-configuration";
+const POD_ANN: &str = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n  namespace: default\n  labels:\n    a: b\n  annotations:\n    kubectl.kubernetes.io/last-applied-configuration: stale\n";
+
+fn annotation(v: &Value) -> Option<String> {
+    v.pointer("/metadata/annotations")
+        .and_then(|a| a.get(ANN))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// `util.CreateOrUpdateAnnotation` (kubectl/pkg/util/apply.go:141-146).
+#[tokio::test]
+async fn replace_refreshes_existing_last_applied_without_save_config() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let (r, _) = run(&m, POD_ANN, &opts()).await;
+    r.unwrap();
+    let a = annotation(&m.bodies("PUT")[0]).unwrap();
+    assert_ne!(a, "stale");
+    assert!(a.contains("\"labels\""), "{a}");
+    assert!(!a.contains(ANN), "{a}");
+}
+
+#[tokio::test]
+async fn replace_leaves_last_applied_absent_without_save_config() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let (r, _) = run(&m, POD, &opts()).await;
+    r.unwrap();
+    assert_eq!(annotation(&m.bodies("PUT")[0]), None);
+}
+
+#[tokio::test]
+async fn replace_save_config_creates_last_applied() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let o = ReplaceOptions {
+        save_config: true,
+        ..opts()
+    };
+    let (r, _) = run(&m, POD, &o).await;
+    r.unwrap();
+    assert!(annotation(&m.bodies("PUT")[0]).is_some());
+}
+
+#[tokio::test]
+async fn force_replace_annotation_semantics() {
+    for (yaml, save, want_some) in [
+        (POD_ANN, false, true),
+        (POD, false, false),
+        (POD, true, true),
+    ] {
+        let m = start(stateful(&[], 0)).await;
+        let o = ReplaceOptions {
+            force: true,
+            timeout: Duration::from_secs(20),
+            save_config: save,
+            ..opts()
+        };
+        let (r, _) = run(&m, yaml, &o).await;
+        r.unwrap();
+        let a = annotation(&m.bodies("POST")[0]);
+        assert_eq!(a.is_some(), want_some, "{yaml} save={save}");
+        assert_ne!(a.as_deref(), Some("stale"));
+    }
+}
+
+#[tokio::test]
+async fn field_manager_reserved_characters_are_url_encoded() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let o = ReplaceOptions {
+        field_manager: "a&b=c+d e".into(),
+        ..opts()
+    };
+    let (r, _) = run(&m, POD, &o).await;
+    r.unwrap();
+    assert_eq!(
+        m.calls(),
+        ["PUT /api/v1/namespaces/default/pods/p?fieldManager=a%26b%3Dc%2Bd+e"]
+    );
 }

@@ -144,3 +144,49 @@ async fn local_detector_wiring_marks_masq_for_non_local_sources() {
         .await;
     assert!(!rules.contains("-A KUBERNETES_RS-SERVICES"), "{rules}");
 }
+
+/// proxier.go:1131-1155: `--masquerade-all` marks all traffic to a cluster IP
+/// for SNAT (in the service's internal traffic chain, only when it has
+/// endpoints) and takes precedence over the local detector's `IfNotLocal` arm.
+#[tokio::test]
+async fn masquerade_all_marks_every_cluster_ip_packet() {
+    let tail = "-m tcp -p tcp -d 10.96.0.50 --dport 80 -j KUBE-MARK-MASQ";
+    let eps: HashMap<String, Vec<(String, Option<String>, u16)>> = HashMap::from([(
+        "default/web".to_string(),
+        vec![("10.244.1.1".to_string(), Some("http".to_string()), 8080)],
+    )]);
+    let has_all = |rules: &str| {
+        rules
+            .lines()
+            .any(|l| l.starts_with("-A KUBE-SVC-") && l.ends_with(tail))
+    };
+
+    let rules = IptablesManager::for_testing(true)
+        .with_masquerade_all(true)
+        .build_nat_rules(&[svc()], &eps, &[], "n")
+        .await;
+    assert!(has_all(&rules), "{rules}");
+
+    // Without the flag and without a detector there is no masquerade rule.
+    let rules = IptablesManager::for_testing(true)
+        .build_nat_rules(&[svc()], &eps, &[], "n")
+        .await;
+    assert!(!has_all(&rules), "{rules}");
+
+    // With a local detector the flag still wins: no `! -s` arm.
+    let (v4, _) = get_local_detectors("ClusterCIDR", &s(&["10.244.0.0/16"]), &[], "", "");
+    let rules = IptablesManager::for_testing(true)
+        .with_local_detector(v4)
+        .with_masquerade_all(true)
+        .build_nat_rules(&[svc()], &eps, &[], "n")
+        .await;
+    assert!(has_all(&rules), "{rules}");
+    assert!(!rules.contains("! -s 10.244.0.0/16"), "{rules}");
+
+    // No endpoints: no cluster IP capture at all.
+    let rules = IptablesManager::for_testing(true)
+        .with_masquerade_all(true)
+        .build_nat_rules(&[svc()], &HashMap::new(), &[], "n")
+        .await;
+    assert!(!has_all(&rules), "{rules}");
+}

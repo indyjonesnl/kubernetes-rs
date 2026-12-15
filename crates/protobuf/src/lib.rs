@@ -34,6 +34,7 @@ const WIRE_32BIT: u8 = 5;
 // Fields whose tag lacks `omitempty` (containerPort, exitCode, ...) are always
 // present in JSON, so they stay. Plain strings need no table: the string
 // decoder drops an empty one, except pointer strings (POINTER_STRINGS, #2952).
+pub mod envelope;
 pub mod plain_zero_scalars;
 mod versioned_schemas;
 use plain_zero_scalars::{ALWAYS_WRITTEN_SCALARS, PLAIN_ZERO_SCALARS, POINTER_STRINGS};
@@ -215,7 +216,7 @@ impl DecodeError {
     }
     /// `fmt.Errorf("proto: %s: illegal tag %d (wire type %d)", msg, fieldNum, wire)`;
     /// upstream prints the whole tag varint (`wire`) as the "wire type".
-    fn illegal_tag(msg_type: &str, field: u32, tag: u64) -> Self {
+    fn illegal_tag(msg_type: &str, field: i32, tag: u64) -> Self {
         Self(format!(
             "proto: {msg_type}: illegal tag {field} (wire type {tag})"
         ))
@@ -8220,8 +8221,9 @@ impl ProtoRegistry {
             if wire_type == WIRE_END_GROUP {
                 return Err(DecodeError::end_group_for_non_group(msg_type));
             }
-            if field_num == 0 {
-                return Err(DecodeError::illegal_tag(msg_type, field_num, tag));
+            // `fieldNum := int32(wire >> 3); if fieldNum <= 0`.
+            if (tag >> 3) as i32 <= 0 {
+                return Err(DecodeError::illegal_tag(msg_type, (tag >> 3) as i32, tag));
             }
             let Some((name, field_type)) = schema.fields.get(&field_num) else {
                 // Unknown field: `default:` arm of the generated Unmarshal ->
@@ -9421,8 +9423,8 @@ fn walk_known_fields<'a>(
             return Err(DecodeError::end_group_for_non_group(msg));
         }
         // `fieldNum := int32(wire >> 3); if fieldNum <= 0`.
-        if field_num == 0 || (tag >> 3) as i32 <= 0 {
-            return Err(DecodeError::illegal_tag(msg, field_num, tag));
+        if (tag >> 3) as i32 <= 0 {
+            return Err(DecodeError::illegal_tag(msg, (tag >> 3) as i32, tag));
         }
         let Some(&(_, want, name)) = known.iter().find(|k| k.0 == field_num) else {
             pos = skip_field(data, tag_start, data.len())?;
@@ -9505,6 +9507,16 @@ fn decode_string_list_map_entry(
     Ok((key, items))
 }
 
+/// `ExtraValue.Unmarshal` (authentication/v1 generated.pb.go) for the
+/// differential oracle test; the items are lossy UTF-8.
+#[doc(hidden)]
+pub fn decode_extra_value_for_oracle(data: &[u8]) -> Result<Vec<String>, DecodeError> {
+    Ok(decode_extra_value_items(data)?
+        .into_iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect())
+}
+
 /// Decode `ExtraValue { repeated string items = 1; }` to its strings.
 fn decode_extra_value_items(data: &[u8]) -> Result<Vec<Value>, DecodeError> {
     // ExtraValue is `type ExtraValue []string`; its generated Unmarshal
@@ -9520,10 +9532,15 @@ fn decode_extra_value_items(data: &[u8]) -> Result<Vec<Value>, DecodeError> {
         if wire_type == WIRE_END_GROUP {
             return Err(DecodeError::end_group_for_non_group("ExtraValue"));
         }
-        if tag >> 3 == 0 {
-            return Err(DecodeError::illegal_tag("ExtraValue", 0, tag));
+        if (tag >> 3) as i32 <= 0 {
+            return Err(DecodeError::illegal_tag(
+                "ExtraValue",
+                (tag >> 3) as i32,
+                tag,
+            ));
         }
-        if tag >> 3 == 1 {
+        // `switch fieldNum` on the int32 (`0x1_0000_0001` wraps to 1).
+        if (tag >> 3) as i32 == 1 {
             if wire_type != WIRE_LENGTH_DELIMITED {
                 return Err(DecodeError::wrong_wire_type(wire_type, "Items"));
             }

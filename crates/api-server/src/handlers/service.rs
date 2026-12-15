@@ -315,7 +315,7 @@ pub async fn list(
     // Check if this is a watch request
     if params.watch.unwrap_or(false) {
         debug!("Watch request for services in namespace: {}", namespace);
-        return crate::handlers::watch::watch_services(
+        return crate::handlers::watch_resources::watch_services(
             State(state),
             Extension(auth_ctx),
             Path(namespace),

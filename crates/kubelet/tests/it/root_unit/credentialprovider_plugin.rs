@@ -384,7 +384,12 @@ mod provide {
 
     #[async_trait::async_trait]
     impl Plugin for Fake {
-        async fn exec_plugin(&self, _image: &str) -> Result<CredentialProviderResponse, String> {
+        async fn exec_plugin(
+            &self,
+            _image: &str,
+            _token: &str,
+            _annotations: &BTreeMap<String, String>,
+        ) -> Result<CredentialProviderResponse, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(self.delay).await;
             self.resp.clone()
@@ -431,6 +436,11 @@ mod provide {
 
     const MIN: i64 = 60_000_000_000;
 
+    /// A cache key without a service account (`generateCacheKey(key, "")`).
+    fn base_key(key: &str) -> Vec<u8> {
+        generate_cache_key(key.as_bytes(), b"").unwrap()
+    }
+
     fn user() -> Vec<(String, AuthConfig)> {
         vec![(
             "*.registry.io".to_string(),
@@ -455,7 +465,7 @@ mod provide {
                 0,
             );
             assert_eq!(p.provide("test.registry.io/foo/bar").await.unwrap(), user());
-            assert_eq!(p.cache_keys(), vec![want.to_string()], "{key_type}");
+            assert_eq!(p.cache_keys(), vec![base_key(want)], "{key_type}");
             // Second call is served from the cache.
             assert_eq!(p.provide("test.registry.io/foo/bar").await.unwrap(), user());
             assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -495,7 +505,7 @@ mod provide {
             MIN,
         );
         p.provide("test.registry.io/x").await.unwrap();
-        assert_eq!(p.cache_keys(), vec!["test.registry.io".to_string()]);
+        assert_eq!(p.cache_keys(), vec![base_key("test.registry.io")]);
         let (p, _) = provider(
             Ok(response("Registry", None, "*.registry.io")),
             &["*.registry.io"],
@@ -551,7 +561,7 @@ mod provide {
         assert_eq!(p.cache_keys().len(), 2);
         *offset.lock().unwrap() = Duration::from_secs(61 + 16 * 60);
         p.provide("a.registry.io/x").await.unwrap();
-        assert_eq!(p.cache_keys(), vec!["a.registry.io/x".to_string()]);
+        assert_eq!(p.cache_keys(), vec![base_key("a.registry.io/x")]);
     }
 
     #[tokio::test]
@@ -644,7 +654,10 @@ echo "{\"kind\":\"CredentialProviderResponse\",\"apiVersion\":\"credentialprovid
             name: "FOO".into(),
             value: "bar".into(),
         }];
-        let r = e.exec_plugin("reg.io/a").await.unwrap();
+        let r = e
+            .exec_plugin("reg.io/a", "", &BTreeMap::new())
+            .await
+            .unwrap();
         assert_eq!(r.cache_key_type, "Registry");
         assert_eq!(r.cache_duration, Some(3_600_000_000_000));
         assert_eq!(r.auth["reg.io/a"], ("u".to_string(), "bar".to_string()));
@@ -663,7 +676,7 @@ echo "{\"kind\":\"CredentialProviderResponse\",\"apiVersion\":\"credentialprovid
             name: "PATH".into(),
             value: "/usr/bin:/bin".into(),
         }];
-        let r = e.exec_plugin("x").await.unwrap();
+        let r = e.exec_plugin("x", "", &BTreeMap::new()).await.unwrap();
         assert_eq!(r.auth["x"].1, "/usr/bin:/bin");
     }
 
@@ -671,7 +684,10 @@ echo "{\"kind\":\"CredentialProviderResponse\",\"apiVersion\":\"credentialprovid
     async fn exec_error_cases_match_upstream_messages() {
         let d = tempfile::tempdir().unwrap();
         script(d.path(), "plug", "echo oops >&2; exit 2");
-        let err = exec(d.path(), V1).exec_plugin("img").await.unwrap_err();
+        let err = exec(d.path(), V1)
+            .exec_plugin("img", "", &BTreeMap::new())
+            .await
+            .unwrap_err();
         assert_eq!(
             err,
             "error execing credential provider plugin plug for image img: exit status 2: oops\n"
@@ -682,7 +698,10 @@ echo "{\"kind\":\"CredentialProviderResponse\",\"apiVersion\":\"credentialprovid
             "plug",
             r#"echo '{"kind":"CredentialProviderResponse","apiVersion":"credentialprovider.kubelet.k8s.io/v1beta1","cacheKeyType":"Global"}'"#,
         );
-        let err = exec(d.path(), V1).exec_plugin("img").await.unwrap_err();
+        let err = exec(d.path(), V1)
+            .exec_plugin("img", "", &BTreeMap::new())
+            .await
+            .unwrap_err();
         assert_eq!(err, "apiVersion from credential plugin response did not match expected apiVersion:credentialprovider.kubelet.k8s.io/v1, actual apiVersion:credentialprovider.kubelet.k8s.io/v1beta1");
 
         script(
@@ -690,14 +709,20 @@ echo "{\"kind\":\"CredentialProviderResponse\",\"apiVersion\":\"credentialprovid
             "plug",
             r#"echo '{"kind":"WrongKind","apiVersion":"credentialprovider.kubelet.k8s.io/v1"}'"#,
         );
-        let err = exec(d.path(), V1).exec_plugin("img").await.unwrap_err();
+        let err = exec(d.path(), V1)
+            .exec_plugin("img", "", &BTreeMap::new())
+            .await
+            .unwrap_err();
         assert_eq!(
             err,
             "error decoding credential provider plugin response from stdout"
         );
 
         script(d.path(), "plug", "echo not json");
-        let err = exec(d.path(), V1).exec_plugin("img").await.unwrap_err();
+        let err = exec(d.path(), V1)
+            .exec_plugin("img", "", &BTreeMap::new())
+            .await
+            .unwrap_err();
         assert!(err.starts_with("error reading GVK from response"), "{err}");
     }
 
@@ -707,7 +732,10 @@ echo "{\"kind\":\"CredentialProviderResponse\",\"apiVersion\":\"credentialprovid
         script(d.path(), "plug", "sleep 30");
         let mut e = exec(d.path(), V1);
         e.timeout = Duration::from_millis(200);
-        let err = e.exec_plugin("img").await.unwrap_err();
+        let err = e
+            .exec_plugin("img", "", &BTreeMap::new())
+            .await
+            .unwrap_err();
         assert!(err.contains("context deadline exceeded"), "{err}");
     }
 }

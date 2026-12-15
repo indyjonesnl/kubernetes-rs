@@ -22,13 +22,23 @@
 //! `generateSingleFlightKey`, `getHashIfNotEmpty` and the annotation
 //! collection of `serviceAccountProvider.getServiceAccountData`.
 //!
-//! Not ported yet: the `TokenRequest` call (`getServiceAccountToken`), wiring
-//! these keys into `PluginProvider` (`perPodPluginProvider`,
-//! `pluginProvider.provide`) and the plugin duration/error and config-hash
-//! metrics (`metrics.go`).
+//! The service account token mode of `pluginProvider.provide` is wired in too:
+//! `serviceAccountProvider` (`newServiceAccountProvider`,
+//! `getServiceAccountData`, `getServiceAccountToken`), `perPodPluginProvider`,
+//! the `requireServiceAccount` / required-annotation gates, the echoed-token
+//! check, and the service account cache and single-flight keys. The token comes
+//! from a [`GetServiceAccountTokenFn`] (the kubelet's `token_manager::Manager`,
+//! see [`token_manager_source`]); the service account from a
+//! [`GetServiceAccountFn`].
+//!
+//! Not ported yet: the keyring's per-pod arguments
+//! (`NewExternalCredentialProviderDockerKeyring(podNamespace, ...)`) and the
+//! plugin duration/error and config-hash metrics (`metrics.go`).
 
-use crate::credentialprovider::{AuthConfig, DockerConfig};
+use crate::credentialprovider::{AuthConfig, DockerConfig, ServiceAccountCoordinates};
+use crate::token_manager::{BoundObjectReference, Manager, TokenRequest, TokenRequestSpec};
 use anyhow::{anyhow, Result};
+use futures::future::BoxFuture;
 use kubernetes_rs_common::go_duration::{format_go_duration, parse_go_duration};
 use kubernetes_rs_common::validation::metav1::is_qualified_name;
 use serde::Deserialize;
@@ -501,7 +511,12 @@ pub struct CredentialProviderResponse {
 /// `Plugin` (`plugin.go`): the seam between `provide` and the exec.
 #[async_trait::async_trait]
 pub trait Plugin: Send + Sync {
-    async fn exec_plugin(&self, image: &str) -> Result<CredentialProviderResponse, String>;
+    async fn exec_plugin(
+        &self,
+        image: &str,
+        service_account_token: &str,
+        service_account_annotations: &BTreeMap<String, String>,
+    ) -> Result<CredentialProviderResponse, String>;
 }
 
 /// `execPlugin`'s timeout (`plugin.go`: `context.WithTimeout(ctx, 1*time.Minute)`).
@@ -530,14 +545,31 @@ impl ExecPlugin {
     }
 
     /// `encodeRequest`: `CredentialProviderRequest` at the provider's version.
-    fn encode_request(&self, image: &str) -> Vec<u8> {
-        serde_json::json!({
+    ///
+    /// `serviceAccountToken` / `serviceAccountAnnotations` exist only in `v1`
+    /// (the v1alpha1/v1beta1 conversions drop them,
+    /// `v1alpha1/zz_generated.conversion.go`) and are omitted when empty
+    /// (`omitempty`).
+    fn encode_request(
+        &self,
+        image: &str,
+        service_account_token: &str,
+        service_account_annotations: &BTreeMap<String, String>,
+    ) -> Vec<u8> {
+        let mut req = serde_json::json!({
             "kind": "CredentialProviderRequest",
             "apiVersion": self.api_version,
             "image": image,
-        })
-        .to_string()
-        .into_bytes()
+        });
+        if self.api_version == CREDENTIAL_PROVIDER_API_V1 {
+            if !service_account_token.is_empty() {
+                req["serviceAccountToken"] = service_account_token.into();
+            }
+            if !service_account_annotations.is_empty() {
+                req["serviceAccountAnnotations"] = serde_json::json!(service_account_annotations);
+            }
+        }
+        req.to_string().into_bytes()
     }
 }
 
@@ -605,9 +637,14 @@ fn decode_response(data: &[u8]) -> Result<CredentialProviderResponse> {
 #[async_trait::async_trait]
 impl Plugin for ExecPlugin {
     /// `execPlugin.ExecPlugin` + `runPlugin`.
-    async fn exec_plugin(&self, image: &str) -> Result<CredentialProviderResponse, String> {
+    async fn exec_plugin(
+        &self,
+        image: &str,
+        service_account_token: &str,
+        service_account_annotations: &BTreeMap<String, String>,
+    ) -> Result<CredentialProviderResponse, String> {
         use tokio::io::AsyncWriteExt;
-        let data = self.encode_request(image);
+        let data = self.encode_request(image, service_account_token, service_account_annotations);
         let mut cmd = tokio::process::Command::new(self.plugin_bin_dir.join(&self.name));
         cmd.args(&self.args)
             .stdin(std::process::Stdio::piped())
@@ -692,18 +729,192 @@ struct CacheEntry {
 
 type InFlight = Arc<tokio::sync::OnceCell<Result<CredentialProviderResponse, String>>>;
 
+/// The fields of `v1.ServiceAccount` that `getServiceAccountData` reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServiceAccountData {
+    pub uid: String,
+    pub annotations: BTreeMap<String, String>,
+}
+
+/// `GetServiceAccountFunc`: `(namespace, name) -> service account`.
+pub type GetServiceAccountFn =
+    Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<ServiceAccountData>> + Send + Sync>;
+
+/// `getServiceAccountTokenFunc`: `(namespace, name, tokenRequest) -> tokenRequest`.
+pub type GetServiceAccountTokenFn = Arc<
+    dyn Fn(String, String, TokenRequest) -> BoxFuture<'static, Result<TokenRequest>> + Send + Sync,
+>;
+
+/// The kubelet wiring of `getServiceAccountTokenFunc`
+/// (`tokenManager.GetServiceAccountToken`, `kuberuntime_manager.go`).
+pub fn token_manager_source(manager: Arc<Manager>) -> GetServiceAccountTokenFn {
+    Arc::new(move |namespace, name, tr| {
+        let manager = manager.clone();
+        Box::pin(async move {
+            manager
+                .get_service_account_token(&namespace, &name, tr)
+                .await
+        })
+    })
+}
+
+/// `serviceAccountProvider`.
+pub struct ServiceAccountProvider {
+    pub audience: String,
+    pub require_service_account: bool,
+    pub get_service_account: GetServiceAccountFn,
+    pub get_service_account_token: GetServiceAccountTokenFn,
+    pub required_service_account_annotation_keys: Vec<String>,
+    pub optional_service_account_annotation_keys: Vec<String>,
+    /// `kubeletconfig.ServiceAccountTokenCacheType`.
+    pub cache_type: String,
+}
+
+/// `newServiceAccountProvider`: `None` unless the
+/// `KubeletServiceAccountTokenForCredentialProviders` gate is on and the
+/// provider sets a token audience. `requireServiceAccount` is defaulted and
+/// validated upstream, so an unset value reads as false here.
+pub fn new_service_account_provider(
+    provider: &CredentialProvider,
+    feature_gate_enabled: bool,
+    get_service_account: GetServiceAccountFn,
+    get_service_account_token: GetServiceAccountTokenFn,
+) -> Option<ServiceAccountProvider> {
+    let attrs = provider.token_attributes.as_ref()?;
+    if !feature_gate_enabled || attrs.service_account_token_audience.is_empty() {
+        return None;
+    }
+    Some(ServiceAccountProvider {
+        audience: attrs.service_account_token_audience.clone(),
+        require_service_account: attrs.require_service_account.unwrap_or(false),
+        get_service_account,
+        get_service_account_token,
+        required_service_account_annotation_keys: attrs
+            .required_service_account_annotation_keys
+            .clone(),
+        optional_service_account_annotation_keys: attrs
+            .optional_service_account_annotation_keys
+            .clone(),
+        cache_type: attrs.cache_type.clone(),
+    })
+}
+
+impl ServiceAccountProvider {
+    /// `getServiceAccountData`: the service account UID and the annotations the
+    /// plugin asked for; a missing required annotation is
+    /// [`RequiredAnnotationNotFound`].
+    async fn get_service_account_data(
+        &self,
+        namespace: &str,
+        name: &str,
+    ) -> Result<(String, BTreeMap<String, String>)> {
+        let sa = (self.get_service_account)(namespace.to_string(), name.to_string()).await?;
+        let annotations = collect_service_account_annotations(
+            &sa.annotations,
+            &self.required_service_account_annotation_keys,
+            &self.optional_service_account_annotation_keys,
+        )?;
+        Ok((sa.uid, annotations))
+    }
+
+    /// `getServiceAccountToken`: a token for `audience` bound to the pod, with
+    /// the service account UID as a precondition. `expirationSeconds` is left
+    /// unset, as upstream does (the `TokenRequestSpec` default applies).
+    async fn get_service_account_token(
+        &self,
+        pod_namespace: &str,
+        pod_name: &str,
+        service_account_name: &str,
+        service_account_uid: &str,
+        pod_uid: &str,
+    ) -> Result<String> {
+        let tr = (self.get_service_account_token)(
+            pod_namespace.to_string(),
+            service_account_name.to_string(),
+            TokenRequest {
+                uid: service_account_uid.to_string(),
+                spec: TokenRequestSpec {
+                    audiences: vec![self.audience.clone()],
+                    expiration_seconds: None,
+                    bound_object_ref: Some(BoundObjectReference {
+                        api_version: "v1".to_string(),
+                        kind: "Pod".to_string(),
+                        name: pod_name.to_string(),
+                        uid: pod_uid.to_string(),
+                    }),
+                },
+                ..Default::default()
+            },
+        )
+        .await?;
+        Ok(tr.status.token)
+    }
+}
+
 /// `pluginProvider`.
 pub struct PluginProvider {
     pub name: String,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     match_images: Vec<String>,
-    /// `cache.NewExpirationStore` keyed by cache key.
-    cache: Mutex<HashMap<String, CacheEntry>>,
+    /// `cache.NewExpirationStore` keyed by the (binary) cache key.
+    cache: Mutex<HashMap<Vec<u8>, CacheEntry>>,
     default_cache_duration: Duration,
     last_cache_purge: Mutex<Instant>,
     plugin: Box<dyn Plugin>,
-    /// `singleflight.Group`, keyed by image.
-    in_flight: Mutex<HashMap<String, InFlight>>,
+    /// `singleflight.Group`, keyed by image or the service account variant.
+    in_flight: Mutex<HashMap<Vec<u8>, InFlight>>,
+    /// `serviceAccountProvider`; `None` outside service account token mode.
+    service_account_provider: Option<ServiceAccountProvider>,
+}
+
+/// The per-request half of `perPodPluginProvider`.
+#[derive(Debug, Clone, Default)]
+pub struct PodInfo {
+    pub namespace: String,
+    pub name: String,
+    pub uid: String,
+    pub service_account_name: String,
+}
+
+/// `perPodPluginProvider`: the shared provider plus the pod it serves.
+pub struct PerPodPluginProvider {
+    pub provider: Arc<PluginProvider>,
+    pub pod: PodInfo,
+}
+
+impl PerPodPluginProvider {
+    /// `provideWithCoordinates`: errors are logged and yield an empty config.
+    pub async fn provide_with_coordinates(
+        &self,
+        image: &str,
+    ) -> (DockerConfig, Option<ServiceAccountCoordinates>) {
+        match self
+            .provider
+            .provide_with_coordinates(image, &self.pod)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                if self.provider.service_account_provider.is_some() {
+                    tracing::error!(
+                        "Failed to provide credentials for image: {e} (provider {}, image {image}, pod {}/{}, podUID {}, serviceAccount {}/{})",
+                        self.provider.name,
+                        self.pod.namespace,
+                        self.pod.name,
+                        self.pod.uid,
+                        self.pod.namespace,
+                        self.pod.service_account_name
+                    );
+                } else {
+                    tracing::error!(
+                        "Failed to provide credentials for image: {e} (provider {}, image {image})",
+                        self.provider.name
+                    );
+                }
+                (Vec::new(), None)
+            }
+        }
+    }
 }
 
 impl PluginProvider {
@@ -733,12 +944,21 @@ impl PluginProvider {
             last_cache_purge: Mutex::new(now),
             plugin,
             in_flight: Mutex::new(HashMap::new()),
+            service_account_provider: None,
         }
     }
 
-    /// The keys of the response cache (`cache.ListKeys`), sorted.
-    pub fn cache_keys(&self) -> Vec<String> {
-        let mut k: Vec<String> = self.cache.lock().unwrap().keys().cloned().collect();
+    /// Enable service account token mode (the `serviceAccountProvider` argument
+    /// of `newPluginProvider`).
+    pub fn with_service_account_provider(mut self, p: Option<ServiceAccountProvider>) -> Self {
+        self.service_account_provider = p;
+        self
+    }
+
+    /// The keys of the response cache (`cache.ListKeys`), sorted. They are the
+    /// binary keys of [`generate_cache_key`].
+    pub fn cache_keys(&self) -> Vec<Vec<u8>> {
+        let mut k: Vec<Vec<u8>> = self.cache.lock().unwrap().keys().cloned().collect();
         k.sort();
         k
     }
@@ -751,8 +971,13 @@ impl PluginProvider {
     }
 
     /// `getCachedCredentials` (+ `lookupCredentialsInCache`): image, registry,
-    /// then global key; an expired entry is a miss.
-    fn get_cached_credentials(&self, image: &str) -> Option<DockerConfig> {
+    /// then global key, each combined with the service account cache key; an
+    /// expired entry is a miss.
+    fn get_cached_credentials(
+        &self,
+        image: &str,
+        service_account_cache_key: &[u8],
+    ) -> Result<Option<DockerConfig>, String> {
         let now = (self.clock)();
         {
             let mut last = self.last_cache_purge.lock().unwrap();
@@ -766,41 +991,153 @@ impl PluginProvider {
             }
         }
         let cache = self.cache.lock().unwrap();
-        [image, parse_registry(image), GLOBAL_CACHE_KEY]
-            .iter()
-            .find_map(|k| {
-                cache
-                    .get(*k)
-                    .filter(|e| now <= e.expires_at)
-                    .map(|e| e.credentials.clone())
-            })
+        for base in [image, parse_registry(image), GLOBAL_CACHE_KEY] {
+            let key = generate_cache_key(base.as_bytes(), service_account_cache_key)
+                .map_err(|e| format!("error generating cache key: {e}"))?;
+            if let Some(e) = cache.get(&key).filter(|e| now <= e.expires_at) {
+                return Ok(Some(e.credentials.clone()));
+            }
+        }
+        Ok(None)
     }
 
-    /// `pluginProvider.provide` without service accounts.
+    /// `pluginProvider.provide` for a pod-less caller (no service account).
     pub async fn provide(&self, image: &str) -> Result<DockerConfig, String> {
+        Ok(self
+            .provide_with_coordinates(image, &PodInfo::default())
+            .await?
+            .0)
+    }
+
+    /// `pluginProvider.provide`: the credentials and, in service account token
+    /// mode with a service account, the coordinates they were resolved for.
+    pub async fn provide_with_coordinates(
+        &self,
+        image: &str,
+        pod: &PodInfo,
+    ) -> Result<(DockerConfig, Option<ServiceAccountCoordinates>), String> {
         if !self.is_image_allowed(image) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
-        if let Some(c) = self.get_cached_credentials(image) {
-            return Ok(c);
+
+        let mut service_account_token = String::new();
+        let mut sa_annotations = BTreeMap::new();
+        let mut service_account_cache_key = Vec::new();
+        let mut service_account_token_hash = String::new();
+        let mut coordinates = None;
+
+        if let Some(sap) = &self.service_account_provider {
+            if pod.service_account_name.is_empty() && sap.require_service_account {
+                tracing::trace!(
+                    "Service account name is empty (provider {}, image {image}, pod {}/{}, podUID {})",
+                    self.name, pod.namespace, pod.name, pod.uid
+                );
+                return Ok((Vec::new(), None));
+            }
+
+            // An empty service account name with requireServiceAccount unset
+            // invokes the plugin without a token (e.g. static pods).
+            if !pod.service_account_name.is_empty() {
+                let (uid, annotations) = match sap
+                    .get_service_account_data(&pod.namespace, &pod.service_account_name)
+                    .await
+                {
+                    Ok(d) => d,
+                    Err(e) if is_required_annotation_not_found_error(&e) => {
+                        // A missing required annotation is a workload opt-out:
+                        // the plugin is not invoked.
+                        tracing::trace!(
+                            "Failed to get service account data: {e} (provider {}, image {image}, pod {}/{}, podUID {}, serviceAccount {}/{})",
+                            self.name, pod.namespace, pod.name, pod.uid, pod.namespace, pod.service_account_name
+                        );
+                        return Ok((Vec::new(), None));
+                    }
+                    Err(e) => return Err(format!("failed to get service account: {e}")),
+                };
+                sa_annotations = annotations;
+
+                service_account_token = sap
+                    .get_service_account_token(
+                        &pod.namespace,
+                        &pod.name,
+                        &pod.service_account_name,
+                        &uid,
+                        &pod.uid,
+                    )
+                    .await
+                    .map_err(|e| format!("failed to get service account token: {e}"))?;
+                service_account_token_hash = get_hash_if_not_empty(&service_account_token);
+
+                service_account_cache_key = generate_service_account_cache_key(&CacheKeyParams {
+                    namespace: pod.namespace.clone(),
+                    service_account_name: pod.service_account_name.clone(),
+                    service_account_uid: uid.clone(),
+                    sa_annotations: sa_annotations.clone(),
+                    pod_name: pod.name.clone(),
+                    pod_uid: pod.uid.clone(),
+                    sa_token_hash: service_account_token_hash.clone(),
+                    cache_type: sap.cache_type.clone(),
+                })
+                .map_err(|e| format!("error generating service account cache key: {e}"))?;
+
+                coordinates = Some(ServiceAccountCoordinates {
+                    uid,
+                    namespace: pod.namespace.clone(),
+                    name: pod.service_account_name.clone(),
+                });
+            }
         }
-        // `p.group.Do(image, ExecPlugin)`: concurrent callers for one image
-        // share a single exec.
+
+        if let Some(c) = self.get_cached_credentials(image, &service_account_cache_key)? {
+            return Ok((c, coordinates));
+        }
+
+        // `p.group.Do(singleFlightKey, ExecPlugin)`: concurrent callers for one
+        // key share a single exec. In service account token mode the key is the
+        // image plus token hash and annotations, so it differs per pod.
+        let single_flight_key =
+            if self.service_account_provider.is_some() && !pod.service_account_name.is_empty() {
+                generate_single_flight_key(image, &service_account_token_hash, &sa_annotations)
+                    .map_err(|e| format!("error generating singleflight key: {e}"))?
+            } else {
+                image.as_bytes().to_vec()
+            };
         let cell: InFlight = self
             .in_flight
             .lock()
             .unwrap()
-            .entry(image.to_string())
+            .entry(single_flight_key.clone())
             .or_default()
             .clone();
         let res = cell
-            .get_or_init(|| async { self.plugin.exec_plugin(image).await })
+            .get_or_init(|| async {
+                self.plugin
+                    .exec_plugin(image, &service_account_token, &sa_annotations)
+                    .await
+            })
             .await
             .clone();
-        self.in_flight.lock().unwrap().remove(image);
+        self.in_flight.lock().unwrap().remove(&single_flight_key);
         let response = res.map_err(|e| {
             format!("failed to get credential from external registry credential provider: {e}")
         })?;
+
+        if !service_account_token.is_empty() {
+            // `len(serviceAccountToken) > 0` implies a service account provider.
+            let token_cache = self
+                .service_account_provider
+                .as_ref()
+                .is_some_and(|p| p.cache_type == "Token");
+            // Only the Token cache type may return the token as the credential.
+            if !token_cache
+                && response
+                    .auth
+                    .values()
+                    .any(|(_, password)| *password == service_account_token)
+            {
+                return Err("credential provider plugin returned the service account token as the password which is not allowed when service account cache type is not set to 'Token'".to_string());
+            }
+        }
 
         let cache_key = match response.cache_key_type.as_str() {
             "Image" => image.to_string(),
@@ -830,11 +1167,15 @@ impl PluginProvider {
         // A zero response duration means "do not cache"; an unset one uses the
         // provider default, where zero also means do not cache.
         let ttl = match response.cache_duration {
-            Some(0) => return Ok(docker_config),
+            Some(0) => return Ok((docker_config, coordinates)),
             Some(d) => Duration::from_nanos(d.max(0) as u64),
-            None if self.default_cache_duration.is_zero() => return Ok(docker_config),
+            None if self.default_cache_duration.is_zero() => {
+                return Ok((docker_config, coordinates))
+            }
             None => self.default_cache_duration,
         };
+        let cache_key = generate_cache_key(cache_key.as_bytes(), &service_account_cache_key)
+            .map_err(|e| format!("error generating cache key: {e}"))?;
         self.cache.lock().unwrap().insert(
             cache_key,
             CacheEntry {
@@ -842,11 +1183,11 @@ impl PluginProvider {
                 expires_at: (self.clock)() + ttl,
             },
         );
-        Ok(docker_config)
+        Ok((docker_config, coordinates))
     }
 
-    /// `perPodPluginProvider.provideWithCoordinates`: errors are logged and
-    /// yield an empty config.
+    /// `perPodPluginProvider.provideWithCoordinates` for a pod-less caller:
+    /// errors are logged and yield an empty config.
     async fn provide_or_empty(&self, image: &str) -> DockerConfig {
         match self.provide(image).await {
             Ok(c) => c,

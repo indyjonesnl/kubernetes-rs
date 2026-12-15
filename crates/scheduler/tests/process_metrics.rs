@@ -1,5 +1,9 @@
 //! Exact assertions on process-wide scheduler metrics.
 //!
+//! SEPARATE-TEST-BINARY: it asserts exact values of process-wide Prometheus
+//! metrics (`metrics()` is one registry per process), so it needs a process of
+//! its own; in the shared `it` binary concurrent tests would race those series.
+//!
 //! `metrics()` is one process-wide registry (as upstream's package-level
 //! collectors), and the unlabelled / shared-label series below are written by
 //! every test that runs a queue or a framework. In the shared `it` binary those

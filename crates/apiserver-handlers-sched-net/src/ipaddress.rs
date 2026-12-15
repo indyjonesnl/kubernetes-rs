@@ -3,8 +3,6 @@
 //! The service IP allocator (`registry::core::service::ipallocator`) writes
 //! IPAddress objects through `endpoints::ipaddress_loopback::Loopback`,
 //! the Store plus admission, as upstream's loopback client does.
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -12,19 +10,23 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::IPAddress,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
 fn scope(state: &ApiServerState) -> RequestScope<IPAddress> {
-    let store = crate::registry::networking::ipaddress::new_store(state.storage.clone());
+    let store =
+        kubernetes_rs_apiserver_registry::networking::ipaddress::new_store(state.storage.clone());
     RequestScope {
         kind: GroupVersionKind {
             group: "networking.k8s.io".to_string(),
@@ -38,7 +40,7 @@ fn scope(state: &ApiServerState) -> RequestScope<IPAddress> {
         },
         subresource: None,
         store: Box::new(store),
-        apply: Some(crate::ssa::apply_legacy::<IPAddress>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<IPAddress>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -147,13 +149,14 @@ pub async fn list_ipaddresses(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -167,7 +170,7 @@ pub async fn list_ipaddresses(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped::<IPAddress>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<IPAddress>(
             state,
             auth_ctx,
             "ipaddresses",
@@ -192,9 +195,9 @@ pub async fn list_ipaddresses(
 
     let prefix = build_prefix("ipaddresses", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut ipaddresses = crate::handlers::list_options::list_items::<IPAddress, _>(
+    let mut ipaddresses = kubernetes_rs_apiserver_core::list_options::list_items::<IPAddress, _>(
         &*state.storage,
         &prefix,
         &params,
@@ -202,7 +205,7 @@ pub async fn list_ipaddresses(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut ipaddresses,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -214,8 +217,12 @@ pub async fn list_ipaddresses(
 
     let mut list = List::new("IPAddressList", "networking.k8s.io/v1", ipaddresses);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

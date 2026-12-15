@@ -108,6 +108,7 @@ COPY kubernetes-rs/crates/apiserver-endpoints/Cargo.toml ./kubernetes-rs/crates/
 COPY kubernetes-rs/crates/apiserver-handlers-core/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-core/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-handlers-admissionregistration/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-admissionregistration/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-handlers-core-misc/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-core-misc/Cargo.toml
+COPY kubernetes-rs/crates/apiserver-handlers-sched-net/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-sched-net/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-handlers-auth/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-auth/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-handlers-storage/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-storage/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-handlers-core-pod/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-core-pod/Cargo.toml
@@ -142,7 +143,7 @@ COPY kubernetes-rs/crates/kubelet/proto        ./kubernetes-rs/crates/kubelet/pr
 #                 kube-proxy, scheduler
 RUN set -eux; \
     cd /build/kubernetes-rs; \
-    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
+    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubectl kubernetes-rs; do \
@@ -192,6 +193,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-apiserver-handlers-core \
         -p kubernetes-rs-apiserver-handlers-admissionregistration \
         -p kubernetes-rs-apiserver-handlers-core-misc \
+        -p kubernetes-rs-apiserver-handlers-sched-net \
         -p kubernetes-rs-apiserver-handlers-auth \
         -p kubernetes-rs-apiserver-handlers-storage \
         -p kubernetes-rs-apiserver-handlers-core-pod \
@@ -231,6 +233,7 @@ COPY kubernetes-rs/crates/apiserver-endpoints/src        ./crates/apiserver-endp
 COPY kubernetes-rs/crates/apiserver-handlers-core/src        ./crates/apiserver-handlers-core/src
 COPY kubernetes-rs/crates/apiserver-handlers-admissionregistration/src        ./crates/apiserver-handlers-admissionregistration/src
 COPY kubernetes-rs/crates/apiserver-handlers-core-misc/src        ./crates/apiserver-handlers-core-misc/src
+COPY kubernetes-rs/crates/apiserver-handlers-sched-net/src        ./crates/apiserver-handlers-sched-net/src
 COPY kubernetes-rs/crates/apiserver-handlers-auth/src        ./crates/apiserver-handlers-auth/src
 COPY kubernetes-rs/crates/apiserver-handlers-storage/src        ./crates/apiserver-handlers-storage/src
 COPY kubernetes-rs/crates/apiserver-handlers-core-pod/src        ./crates/apiserver-handlers-core-pod/src

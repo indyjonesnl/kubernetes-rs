@@ -1,8 +1,8 @@
 //! `coordination.k8s.io/v1beta1` LeaseCandidate endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the LeaseCandidate strategy
-//! ([`crate::registry::coordination::leasecandidate`]), upstream's
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the LeaseCandidate strategy
+//! ([`kubernetes_rs_apiserver_registry::coordination::leasecandidate`]), upstream's
 //! `pkg/registry/coordination/leasecandidate/storage`.
 //!
 //! The API is served only under the `CoordinatedLeaderElection` feature gate
@@ -10,9 +10,6 @@
 //! it off every verb is a 404, as for a resource that was never installed.
 //! Only `v1beta1` is routed here; `v1alpha2` follows in a separate slice.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::coordination::leasecandidate;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -20,6 +17,9 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::coordination::leasecandidate;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
@@ -27,6 +27,7 @@ use kubernetes_rs_common::{
     resources::LeaseCandidate,
     Error, List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,7 +61,7 @@ fn scope(state: &ApiServerState) -> RequestScope<LeaseCandidate> {
         },
         subresource: None,
         store: Box::new(leasecandidate::new_store(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<LeaseCandidate>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<LeaseCandidate>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -205,17 +206,18 @@ pub async fn list(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
         // ValidateListOptions: sendInitialEvents needs resourceVersionMatch=NotOlderThan,
         // an unsupported resourceVersionMatch is a 422 (apimachinery
         // meta/internalversion/validation/validation.go:28-76).
-        crate::handlers::validate_synthesized_list_options(&params)?;
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(&params)?;
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -229,7 +231,7 @@ pub async fn list(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_namespaced::<LeaseCandidate>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<LeaseCandidate>(
             state,
             auth_ctx,
             namespace,
@@ -255,13 +257,14 @@ pub async fn list(
 
     let prefix = build_prefix("leasecandidates", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut leasecandidates: Vec<LeaseCandidate> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut leasecandidates,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -277,10 +280,14 @@ pub async fn list(
         leasecandidates,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// List all leasecandidates across all namespaces
@@ -293,17 +300,18 @@ pub async fn list_all_leasecandidates(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
         // ValidateListOptions: sendInitialEvents needs resourceVersionMatch=NotOlderThan,
         // an unsupported resourceVersionMatch is a 422 (apimachinery
         // meta/internalversion/validation/validation.go:28-76).
-        crate::handlers::validate_synthesized_list_options(&params)?;
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(&params)?;
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -317,7 +325,7 @@ pub async fn list_all_leasecandidates(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped::<LeaseCandidate>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<LeaseCandidate>(
             state,
             auth_ctx,
             "leasecandidates",
@@ -342,17 +350,16 @@ pub async fn list_all_leasecandidates(
 
     let prefix = build_prefix("leasecandidates", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut leasecandidates = crate::handlers::list_options::list_items::<LeaseCandidate, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
+    let mut leasecandidates = kubernetes_rs_apiserver_core::list_options::list_items::<
+        LeaseCandidate,
+        _,
+    >(&*state.storage, &prefix, &params)
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut leasecandidates,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -368,10 +375,14 @@ pub async fn list_all_leasecandidates(
         leasecandidates,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// Watch leasecandidates in a namespace.
@@ -379,15 +390,15 @@ pub async fn watch_leasecandidates(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
-    Query(params): Query<crate::handlers::watch::WatchParams>,
+    Query(params): Query<kubernetes_rs_apiserver_handlers_core::watch::WatchParams>,
     Query(list_options): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
     gate()?;
     // WatchOptions are validated like a list with watch=true.
     let mut opts = list_options;
     opts.insert("watch".to_string(), "true".to_string());
-    crate::handlers::validate_synthesized_list_options(&opts)?;
-    crate::handlers::watch::watch_namespaced::<LeaseCandidate>(
+    kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(&opts)?;
+    kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<LeaseCandidate>(
         state,
         auth_ctx,
         namespace,
@@ -402,15 +413,15 @@ pub async fn watch_leasecandidates(
 pub async fn watch_all_leasecandidates(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<crate::handlers::watch::WatchParams>,
+    Query(params): Query<kubernetes_rs_apiserver_handlers_core::watch::WatchParams>,
     Query(list_options): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
     gate()?;
     // WatchOptions are validated like a list with watch=true.
     let mut opts = list_options;
     opts.insert("watch".to_string(), "true".to_string());
-    crate::handlers::validate_synthesized_list_options(&opts)?;
-    crate::handlers::watch::watch_cluster_scoped::<LeaseCandidate>(
+    kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(&opts)?;
+    kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<LeaseCandidate>(
         state,
         auth_ctx,
         "leasecandidates",

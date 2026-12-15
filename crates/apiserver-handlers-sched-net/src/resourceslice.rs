@@ -1,15 +1,12 @@
-//! DeviceClass endpoints.
+//! ResourceSlice endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the DeviceClass strategy
-//! ([`crate::registry::resource::deviceclass`]) — upstream's
-//! `pkg/registry/resource/deviceclass/storage` wired into
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the ResourceSlice strategy
+//! ([`kubernetes_rs_apiserver_registry::resource::resourceslice`]) — upstream's
+//! `pkg/registry/resource/resourceslice/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::resource::deviceclass;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,34 +14,38 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::resource::resourceslice;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::DeviceClass,
+    resources::ResourceSlice,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info};
 
-/// The DeviceClass `RequestScope`: `resource.k8s.io/v1` `DeviceClass` served as
-/// `deviceclasses`, backed by `deviceclass.NewREST`.
-fn scope(state: &ApiServerState) -> RequestScope<DeviceClass> {
+/// The ResourceSlice `RequestScope`: `resource.k8s.io/v1` `ResourceSlice` served as
+/// `resourceslices`, backed by `resourceslice.NewREST`.
+fn scope(state: &ApiServerState) -> RequestScope<ResourceSlice> {
     RequestScope {
         kind: GroupVersionKind {
             group: "resource.k8s.io".to_string(),
             version: "v1".to_string(),
-            kind: "DeviceClass".to_string(),
+            kind: "ResourceSlice".to_string(),
         },
         resource: GroupVersionResource {
             group: "resource.k8s.io".to_string(),
             version: "v1".to_string(),
-            resource: "deviceclasses".to_string(),
+            resource: "resourceslices".to_string(),
         },
         subresource: None,
-        store: Box::new(deviceclass::new_store(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<DeviceClass>),
+        store: Box::new(resourceslice::new_store(state.storage.clone())),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ResourceSlice>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -61,7 +62,7 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create_deviceclass(
+pub async fn create_resourceslice(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
@@ -70,7 +71,7 @@ pub async fn create_deviceclass(
     endpoints::create_resource(&state, &scope(&state), &auth_ctx.user, None, &params, &body).await
 }
 
-pub async fn get_deviceclass(
+pub async fn get_resourceslice(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -79,22 +80,23 @@ pub async fn get_deviceclass(
     endpoints::get_resource(&state, &scope(&state), &auth_ctx.user, None, &name, &params).await
 }
 
-pub async fn list_deviceclasses(
+pub async fn list_resourceslices(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    // Intercept watch requests
+    // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        info!("Starting watch for deviceclasses");
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        info!("Starting watch for resourceslices");
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -108,19 +110,19 @@ pub async fn list_deviceclasses(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped_json(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_json(
             state,
             auth_ctx,
-            "deviceclasses",
+            "resourceslices",
             "resource.k8s.io",
             watch_params,
         )
         .await;
     }
 
-    debug!("Listing all DeviceClasses");
+    debug!("Listing all ResourceSlices");
 
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "deviceclasses")
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "resourceslices")
         .with_api_group("resource.k8s.io");
 
     match state.authorizer.authorize(&attrs).await? {
@@ -130,33 +132,38 @@ pub async fn list_deviceclasses(
         }
     }
 
-    let prefix = build_prefix("deviceclasses", None);
+    let prefix = build_prefix("resourceslices", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut dcs: Vec<DeviceClass> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+    let mut slices: Vec<ResourceSlice> =
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut dcs,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut slices,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
             "resource.k8s.io",
             "v1",
-            "DeviceClass",
+            "ResourceSlice",
         ),
     )?;
 
-    let mut list = List::new("DeviceClassList", "resource.k8s.io/v1", dcs);
+    let mut list = List::new("ResourceSliceList", "resource.k8s.io/v1", slices);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
-pub async fn update_deviceclass(
+pub async fn update_resourceslice(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -175,7 +182,7 @@ pub async fn update_deviceclass(
     .await
 }
 
-pub async fn patch_deviceclass(
+pub async fn patch_resourceslice(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -196,7 +203,7 @@ pub async fn patch_deviceclass(
     .await
 }
 
-pub async fn delete_deviceclass(
+pub async fn delete_resourceslice(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -215,7 +222,7 @@ pub async fn delete_deviceclass(
     .await
 }
 
-pub async fn deletecollection_deviceclasses(
+pub async fn deletecollection_resourceslices(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,

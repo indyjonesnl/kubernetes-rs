@@ -8,8 +8,6 @@
 //! in the range. The server runs no extra delete check
 //! (servicecidr/strategy.go has no `CheckGracefulDelete`), so the counterpart
 //! is `crates/controller-manager/src/controllers/servicecidr.rs`.
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,26 +15,34 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::ServiceCIDR,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
 fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestScope<ServiceCIDR> {
-    let store: Box<dyn crate::registry::rest::RestStorage<ServiceCIDR>> = match subresource {
-        Some(_) => Box::new(crate::registry::networking::servicecidr::new_status_store(
-            state.storage.clone(),
-        )),
-        None => Box::new(crate::registry::networking::servicecidr::new_store(
-            state.storage.clone(),
-        )),
-    };
+    let store: Box<dyn kubernetes_rs_apiserver_registry::rest::RestStorage<ServiceCIDR>> =
+        match subresource {
+            Some(_) => Box::new(
+                kubernetes_rs_apiserver_registry::networking::servicecidr::new_status_store(
+                    state.storage.clone(),
+                ),
+            ),
+            None => Box::new(
+                kubernetes_rs_apiserver_registry::networking::servicecidr::new_store(
+                    state.storage.clone(),
+                ),
+            ),
+        };
     RequestScope {
         kind: GroupVersionKind {
             group: "networking.k8s.io".to_string(),
@@ -50,7 +56,7 @@ fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestSc
         },
         subresource,
         store,
-        apply: Some(crate::ssa::apply_legacy::<ServiceCIDR>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ServiceCIDR>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -243,13 +249,13 @@ pub async fn list_servicecidrs(
     debug!("Listing ServiceCIDRs");
 
     // Honor `?watch=true` on the collection endpoint (informer/Lens path).
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped::<ServiceCIDR>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<ServiceCIDR>(
             state,
             auth_ctx,
             "servicecidrs",
             "networking.k8s.io",
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
         )
         .await;
     }
@@ -267,9 +273,9 @@ pub async fn list_servicecidrs(
 
     let prefix = build_prefix("servicecidrs", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let servicecidrs = crate::handlers::list_options::list_items::<ServiceCIDR, _>(
+    let servicecidrs = kubernetes_rs_apiserver_core::list_options::list_items::<ServiceCIDR, _>(
         &*state.storage,
         &prefix,
         &params,
@@ -278,8 +284,12 @@ pub async fn list_servicecidrs(
 
     let mut list = List::new("ServiceCIDRList", "networking.k8s.io/v1", servicecidrs);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

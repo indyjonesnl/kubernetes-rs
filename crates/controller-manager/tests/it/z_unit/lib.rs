@@ -162,6 +162,8 @@ mod per_controller_client_tests {
                 token_cleaner_controller: false,
                 service_cluster_ip_range: String::new(),
                 service_account_private_key_file: None,
+                csr_sar_reviewer: None,
+                csr_signing: Default::default(),
             },
         );
         for h in &handles {
@@ -222,6 +224,8 @@ mod csi_attach_wiring_tests {
                 token_cleaner_controller: false,
                 service_cluster_ip_range: String::new(),
                 service_account_private_key_file: None,
+                csr_sar_reviewer: None,
+                csr_signing: Default::default(),
             },
         );
         for h in &handles {

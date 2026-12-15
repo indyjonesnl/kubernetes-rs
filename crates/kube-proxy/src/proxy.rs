@@ -159,6 +159,12 @@ impl<S: Storage> KubeProxy<S> {
         self
     }
 
+    /// `--masquerade-all` for this proxier.
+    pub fn with_masquerade_all(mut self, masquerade_all: bool) -> Self {
+        self.iptables.set_masquerade_all(masquerade_all);
+        self
+    }
+
     /// Replace the conntrack interface (`proxier.conntrack`), e.g. with a fake.
     pub fn set_conntrack(&mut self, ct: Box<dyn ConntrackInterface + Send>) {
         self.conntrack = Some(Arc::new(std::sync::Mutex::new(ct)));

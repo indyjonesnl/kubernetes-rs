@@ -88,7 +88,7 @@ are published only from pushes to `main` / dispatches, so a fork cannot write in
 |---|---|
 | `publish-images.yml` `binaries` | the canonical production build (above) |
 | `clippy` / `nextest` (`test.yml`) | test harnesses: dev profile, `--all-targets`, sqlite feature; not interchangeable with release binaries |
-| `all-in-one.Dockerfile` | different feature set (`sqlite`/`redis`, console bundled); building it in the `binaries` invocation would unify features into the service binaries |
+| `all-in-one.Dockerfile` | different feature set (`sqlite`/`redis`); building it in the `binaries` invocation would unify features into the service binaries |
 | `all-in-one-musl.Dockerfile`, `release-binaries.Dockerfile` | shipped `release` profile on musl with `mimalloc` (different target and profile) |
 | `rhino.Dockerfile` | builds the pinned external rhino repo, not this workspace |
 
@@ -145,7 +145,7 @@ First matching rule per file; any file that selects "full" wins over scoping:
 | `tests/**`, `manifests/**`, `deploy/**`, `bootstrap-cluster.yaml`, `scripts/wire-format-coverage.sh`, `scripts/gen-protobuf*` | full (read by crate tests from outside their own directory) |
 | `crates/<member>/**` | that crate plus all workspace crates that depend on it |
 | a path under `crates/` that is not a workspace member | full |
-| `*.md`, `docs/**`, Dockerfiles, compose files, `.github/**` (other workflows), other `scripts/**`, `examples/**`, `console/**`, `tools/**`, `indy/**` | no Rust (fmt only) |
+| `*.md`, `docs/**`, Dockerfiles, compose files, `.github/**` (other workflows), other `scripts/**`, `examples/**`, `tools/**`, `indy/**` | no Rust (fmt only) |
 | anything else | full (fail safe) |
 
 `kubernetes-rs-api-server/sqlite` is only passed to nextest when the api-server

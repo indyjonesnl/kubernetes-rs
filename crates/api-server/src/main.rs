@@ -203,10 +203,6 @@ struct Args {
     #[arg(long)]
     prometheus_url: Option<String>,
 
-    /// Path to the console SPA build directory (enables web console at /console/)
-    #[arg(long)]
-    console_dir: Option<String>,
-
     /// ClusterIP range(s) for Services: one CIDR, or two of different IP
     /// families (dual-stack), comma-separated (`--service-cluster-ip-range`).
     #[arg(long, default_value = "10.96.0.0/12")]
@@ -975,14 +971,34 @@ async fn main() -> Result<()> {
     }
     // `--encryption-provider-config` (LoadEncryptionConfig,
     // encryptionconfig/config.go:226): a bad file stops startup, as upstream.
+    // The server's "Stop" lifecycle signal (`ctx` of `RunWithContext`), created
+    // early so the reload controller's `Run(ctx)` ends with the server.
+    let stop = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop");
     let transformers = match &args.upstream.encryption_provider_config {
         Some(path) => {
-            let set = kubernetes_rs_api_server::encryption_config::load_encryption_config(path)
-                .map_err(|e| anyhow::anyhow!("--encryption-provider-config: {e}"))?;
+            let (set, hash) =
+                kubernetes_rs_api_server::encryption_config::load_encryption_config_with_hash(path)
+                    .map_err(|e| anyhow::anyhow!("--encryption-provider-config: {e}"))?;
             info!("Encryption at rest configured from {path}");
-            Some(kubernetes_rs_storage::transform::TransformerHandle::new(
-                Arc::new(set),
-            ))
+            let handle = kubernetes_rs_storage::transform::TransformerHandle::new(Arc::new(set));
+            // etcd.go:304 `start-encryption-provider-config-automatic-reload`.
+            if args.upstream.encryption_provider_config_automatic_reload == Some(true) {
+                use kubernetes_rs_api_server::encryption_reload as er;
+                let api_server_id = std::env::var("HOSTNAME").unwrap_or_default();
+                kubernetes_rs_api_server::encryption_config_metrics::record_encryption_config_last_config_info(
+                    &api_server_id,
+                    &hash,
+                );
+                let controller = er::DynamicEncryptionConfigContent::new(
+                    "encryption-provider-config-automatic-reload-controller",
+                    path,
+                    handle.clone(),
+                    &hash,
+                    &api_server_id,
+                );
+                tokio::spawn(controller.run(er::FILE_CHANGE_POLL_DURATION, stop.clone()));
+            }
+            Some(handle)
         }
         None => None,
     };
@@ -1232,7 +1248,6 @@ async fn main() -> Result<()> {
     bootstrap::start_service_ip_repair_controllers(&state).await?;
 
     // Build router
-    let console_path = args.console_dir.as_ref().map(std::path::PathBuf::from);
     // `Config.ShutdownSendRetryAfter` / `ShutdownWatchTerminationGracePeriod`
     // gate the retry-after / watch-termination filters in
     // `DefaultBuildHandlerChain` (config.go:1072-1082); set before the chain
@@ -1241,7 +1256,7 @@ async fn main() -> Result<()> {
         args.shutdown_send_retry_after,
         std::time::Duration::from_nanos(args.shutdown_watch_termination_grace_period.max(0) as u64),
     );
-    let app = router::build_router(state, console_path.as_deref());
+    let app = router::build_router(state);
     // server/config.go:1075:
     //   `c.SecureServing != nil && !c.SecureServing.DisableHTTP2 && c.GoawayChance > 0`
     // mounts WithProbabilisticGoaway. The filter marks the response; the
@@ -1286,7 +1301,6 @@ async fn main() -> Result<()> {
         args.shutdown_watch_termination_grace_period,
         args.request_timeout,
     );
-    let stop = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop");
     let listener_stopped =
         kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("ListenerStopped");
     let lifecycle = kubernetes_rs_api_server::lifecycle::lifecycle();
@@ -1298,6 +1312,9 @@ async fn main() -> Result<()> {
         drained.signaled().await;
         flush_audit_backends(&audit_buffered).await;
     });
+    // The `MuxAndDiscoveryComplete` goroutine of `RunWithContext`
+    // (genericapiserver.go:541-556).
+    kubernetes_rs_api_server::lifecycle::watch_mux_and_discovery_complete(stop.clone());
     spawn_stop_signal_handler(stop);
     let http_server_shutdown_timeout = shutdown_cfg.http_server_shutdown_timeout();
     // `stopHTTPServerCtx`: the HTTP server stops listening (and drains

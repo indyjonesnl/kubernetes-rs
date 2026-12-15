@@ -19,6 +19,7 @@ mod go_zero_field_emission;
 mod ingress_inline_and_apigroup;
 mod list_kinds_registered;
 mod objectmeta_self_link;
+mod oracle_protoenvelope;
 mod plain_zero_scalars;
 mod plain_zero_scalars_models;
 mod plain_zero_scalars_table;

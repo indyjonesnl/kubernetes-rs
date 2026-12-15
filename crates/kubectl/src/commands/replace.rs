@@ -193,6 +193,49 @@ pub struct ReplaceOptions {
     pub namespace: String,
     /// `o.EnforceNamespace`: true when `-n` was passed explicitly.
     pub enforce_namespace: bool,
+    /// `--save-config` (`o.createAnnotation`): write the object's configuration
+    /// into the `last-applied-configuration` annotation
+    /// (`util.CreateOrUpdateAnnotation`, replace.go:286, :396).
+    pub save_config: bool,
+    /// `--field-manager` (replace.go:99, :136; default `kubectl-replace`).
+    pub field_manager: String,
+}
+
+/// `cmdutil.AddFieldManagerFlagVar(cmd, &o.fieldManager, "kubectl-replace")`.
+pub const DEFAULT_FIELD_MANAGER: &str = "kubectl-replace";
+
+/// Query string of the replace/create write options: `fieldManager`
+/// (`Helper.WithFieldManager`) and, for a server dry run, `dryRun=All`.
+pub fn replace_query(opts: &ReplaceOptions) -> String {
+    let fm = if opts.field_manager.is_empty() {
+        DEFAULT_FIELD_MANAGER
+    } else {
+        opts.field_manager.as_str()
+    };
+    // Query parameters are URL-encoded like client-go's `url.Values.Encode()`
+    // (`Helper.WithFieldManager` -> `VersionedParams`), so reserved characters
+    // in the field manager survive.
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    ser.append_pair("fieldManager", fm);
+    if opts.dry_run == "server" {
+        ser.append_pair("dryRun", "All");
+    }
+    format!("?{}", ser.finish())
+}
+
+/// `util.CreateOrUpdateAnnotation(o.createAnnotation, obj, ..)`
+/// (kubectl/pkg/util/apply.go:141-146): with `--save-config` create the
+/// annotation; otherwise `updateApplyAnnotation` (:121-126) refreshes it only
+/// when the object already carries a non-empty one.
+fn create_or_update_annotation(opts: &ReplaceOptions, object: &mut Value) {
+    let has_original = object
+        .pointer("/metadata/annotations")
+        .and_then(|a| a.get(crate::commands::apply::LAST_APPLIED_ANNOTATION))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    if opts.save_config || has_original {
+        crate::commands::apply::set_last_applied_annotation(object);
+    }
 }
 
 /// `ReplaceOptions.Validate` (replace.go:218-230), minus `--raw` and the
@@ -391,21 +434,16 @@ async fn run_replace(
 ) -> Result<()> {
     let (infos, mut errs) = build_infos(mapper, objects, source, opts, true, true);
     let client_dry_run = opts.dry_run == "client";
-    let server_dry_run = opts.dry_run == "server";
     let suffix = match opts.dry_run.as_str() {
         "client" => " (dry run)",
         "server" => " (server dry run)",
         _ => "",
     };
-    for info in infos {
+    for mut info in infos {
+        create_or_update_annotation(opts, &mut info.object);
         // `if o.DryRunStrategy == DryRunClient { return o.PrintObj(..) }`
         if !client_dry_run {
-            let path = info.path();
-            let path = if server_dry_run {
-                format!("{path}?dryRun=All")
-            } else {
-                path
-            };
+            let path = format!("{}{}", info.path(), replace_query(opts));
             // `Helper.Replace(ns, name, true, obj)`: PUT.
             if let Err(e) = client.put::<_, Value>(&path, &info.object).await {
                 errs.push(with_source("replacing", source, e));
@@ -519,8 +557,13 @@ async fn force_replace(
     // Second builder: with Schema; `Create` accepts generateName.
     let (infos, mut errs) = build_infos(mapper, objects, source, opts, true, false);
     let mut count = 0;
-    for info in &infos {
-        let collection = crate::ops::build_path(&info.mapping, info.namespace.as_deref(), None);
+    for mut info in infos {
+        create_or_update_annotation(opts, &mut info.object);
+        let collection = format!(
+            "{}{}",
+            crate::ops::build_path(&info.mapping, info.namespace.as_deref(), None),
+            replace_query(opts)
+        );
         match client.post::<_, Value>(&collection, &info.object).await {
             Ok(resp) => {
                 count += 1;

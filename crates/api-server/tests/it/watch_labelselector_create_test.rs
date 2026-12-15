@@ -126,7 +126,7 @@ const LS: &str = "app.kubernetes.io%2Fmanaged-by%3Dcert-manager";
 #[tokio::test]
 async fn label_selected_secret_watch_delivers_create_after_list_rv() {
     let (state, db_path) = make_sqlite_state().await;
-    let router = build_router(state.clone(), None);
+    let router = build_router(state.clone());
 
     // Namespace the webhook secret lives in.
     let _ = state

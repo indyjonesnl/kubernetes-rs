@@ -9,25 +9,20 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use serde::de::DeserializeOwned;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::api_status::{is_expired_error, is_too_large_resource_version, is_too_many_requests};
 use crate::http::{ApiClient, GetError, KubernetesList};
+use crate::index::{IndexFunc, IndexedStore};
 use crate::pager::{ListOptions, ListPage, ListPager};
 use crate::watch::{watch_stream, WatchEvent};
-
-/// `wait.NewExponentialBackoffManager(800*time.Millisecond, 30*time.Second,
-/// 2*time.Minute, 2.0, 1.0, ...)` (reflector.go:282).
-const WATCH_BACKOFF_INITIAL: Duration = Duration::from_millis(800);
-const WATCH_BACKOFF_MAX: Duration = Duration::from_secs(30);
-const WATCH_BACKOFF_RESET: Duration = Duration::from_secs(120);
 
 /// One watch event paired with the resourceVersion observed on its object
 /// (`None` for an event whose object carries no `metadata.resourceVersion`).
@@ -70,7 +65,13 @@ pub trait ListWatch<T>: Send + Sync {
 #[derive(Clone, Debug)]
 pub enum StoreEvent<T> {
     Added(T),
-    Modified(T),
+    /// `OnUpdate(oldObj, newObj)` (controller.go `ResourceEventHandlerFuncs`):
+    /// `old` is the object the store held before this event, `None` when the
+    /// store had no entry for the key.
+    Modified {
+        old: Option<T>,
+        new: T,
+    },
     Deleted(T),
     /// `OnDelete(cache.DeletedFinalStateUnknown{Key, Obj})`
     /// (delta_fifo.go:597): a re-list found the object gone, so the delete
@@ -90,34 +91,108 @@ fn is_watch_error_retriable(err: &anyhow::Error) -> bool {
         })
 }
 
+/// A handler registration from [`Reflector::subscribe_tracked`].
+///
+/// The consumer must call [`processed`](Self::processed) once for every item
+/// of [`items`](Self::items) and once for every event received from
+/// [`initial`](Self::initial): those are the `isInInitialList` notifications
+/// that `processorListener.add` counts with `syncTracker.Start()`
+/// (shared_informer.go:1015-1018) and `run` releases with `Finished()` after
+/// `OnAdd` (:1074-1077).
+pub struct TrackedSubscription<T> {
+    /// The store contents at registration time, to be handled as adds
+    /// (`AddEventHandlerWithOptions` replay, shared_informer.go:700-712).
+    pub items: Vec<T>,
+    /// The initial list, delivered as adds, for a registration made before
+    /// the reflector's first list completed. Empty (and closed once the
+    /// reflector is gone) otherwise.
+    pub initial: mpsc::UnboundedReceiver<StoreEvent<T>>,
+    /// Store mutations from registration on.
+    pub rx: broadcast::Receiver<StoreEvent<T>>,
+    tracker: Arc<crate::synctrack::SingleFileTracker>,
+}
+
+/// A tracked registration waiting for the initial list.
+struct InitialListSink<T> {
+    tracker: Weak<crate::synctrack::SingleFileTracker>,
+    tx: mpsc::UnboundedSender<StoreEvent<T>>,
+}
+
+impl<T> TrackedSubscription<T> {
+    /// One initial-list notification has been handled
+    /// (`SingleFileTracker.Finished`).
+    pub fn processed(&self) {
+        self.tracker.finished();
+    }
+
+    /// `ResourceEventHandlerRegistration.HasSynced`: the reflector has listed
+    /// and every initial-list notification was marked
+    /// [`processed`](Self::processed).
+    pub fn has_synced(&self) -> bool {
+        self.tracker.has_synced()
+    }
+}
+
 /// Read view over the reflector's keyed store. `get` clones.
 pub struct Store<T> {
-    inner: Arc<RwLock<HashMap<String, T>>>,
+    inner: Arc<IndexedStore<T>>,
+}
+
+impl<T> Store<T> {
+    /// `GetByKey` without cloning the object (the store holds `Arc<T>`).
+    pub fn get_arc(&self, key: &str) -> Option<Arc<T>> {
+        self.inner.get_arc(key)
+    }
+
+    /// `List` without cloning the objects.
+    pub fn items_arc(&self) -> Vec<Arc<T>> {
+        self.inner.items_arc()
+    }
+
+    /// `ByIndex` without cloning the objects.
+    pub fn by_index_arc(&self, index_name: &str, value: &str) -> Result<Vec<Arc<T>>, String> {
+        self.inner.by_index_arc(index_name, value)
+    }
+
+    /// `Index` without cloning the objects.
+    pub fn index_arc(&self, index_name: &str, obj: &T) -> Result<Vec<Arc<T>>, String> {
+        self.inner.index_arc(index_name, obj)
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    /// `IndexKeys`.
+    pub fn index_keys(&self, index_name: &str, value: &str) -> Result<Vec<String>, String> {
+        self.inner.index_keys(index_name, value)
+    }
 }
 
 impl<T: Clone> Store<T> {
     pub fn get(&self, key: &str) -> Option<T> {
-        self.inner.read().unwrap().get(key).cloned()
-    }
-
-    pub fn len(&self) -> usize {
-        self.inner.read().unwrap().len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.inner.read().unwrap().is_empty()
+        self.inner.get(key)
     }
 
     /// Snapshot of all items.
     pub fn items(&self) -> Vec<T> {
-        self.inner.read().unwrap().values().cloned().collect()
+        self.inner.items()
+    }
+
+    /// `ByIndex`: the objects whose `index_name` indexer yields `value`.
+    pub fn by_index(&self, index_name: &str, value: &str) -> Result<Vec<T>, String> {
+        self.inner.by_index(index_name, value)
     }
 }
 
 pub struct Reflector<T, K: Fn(&T) -> String> {
     lw: Arc<dyn ListWatch<T>>,
     key_fn: K,
-    store: Arc<RwLock<HashMap<String, T>>>,
+    store: Arc<IndexedStore<T>>,
     tx: broadcast::Sender<StoreEvent<T>>,
     last_rv: RwLock<Option<String>>,
     /// Set once the initial list has populated the store
@@ -133,14 +208,17 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     /// `SetTransform` (shared_informer.go:513): applied to every listed and
     /// watched object before it reaches the store and subscribers.
     transform: Option<Transform<T>>,
-    /// `backoffManager` state for 429 / connection-refused watches: the next
-    /// delay and `lastBackoffStart` (`exponentialBackoffManagerImpl`,
-    /// wait/backoff.go:390).
-    backoff: RwLock<(Duration, tokio::time::Instant)>,
+    /// `r.backoffManager` (reflector.go:282): ONE jittered manager shared by
+    /// `run` (`BackoffUntil`, :368-372), the watch-establish / 429 paths of
+    /// `watch` (:544, :571) and `watchList` (:725).
+    backoff: std::sync::Mutex<crate::backoff::ExponentialBackoffManager>,
     /// Emit the first list as `Added` events (an informer's `OnAdd`s). Off by
     /// default: existing consumers build their state from the store after
     /// `wait_for_cache_sync` and would count those objects twice.
     announce_initial_list: AtomicBool,
+    /// Tracked registrations made before the first list completed; they get
+    /// the initial list regardless of `announce_initial_list`.
+    initial_sinks: Mutex<Vec<InitialListSink<T>>>,
 }
 
 /// `cache.TransformFunc`: rewrites an object before it is stored.
@@ -165,11 +243,20 @@ where
     K: Fn(&T) -> String,
 {
     pub fn new(lw: Arc<dyn ListWatch<T>>, key_fn: K) -> Self {
+        Self::with_indexers(lw, key_fn, HashMap::new())
+    }
+
+    /// A reflector whose store maintains `indexers` (`NewIndexerInformer`).
+    pub fn with_indexers(
+        lw: Arc<dyn ListWatch<T>>,
+        key_fn: K,
+        indexers: HashMap<String, IndexFunc<T>>,
+    ) -> Self {
         let (tx, _) = broadcast::channel(256);
         Self {
             lw,
             key_fn,
-            store: Arc::new(RwLock::new(HashMap::new())),
+            store: Arc::new(IndexedStore::new(indexers)),
             tx,
             last_rv: RwLock::new(None),
             synced: AtomicBool::new(false),
@@ -177,8 +264,11 @@ where
             last_sync_rv_unavailable: AtomicBool::new(false),
             paginated_result: AtomicBool::new(false),
             transform: None,
-            backoff: RwLock::new((WATCH_BACKOFF_INITIAL, tokio::time::Instant::now())),
+            backoff: std::sync::Mutex::new(
+                crate::backoff::ExponentialBackoffManager::for_reflector(),
+            ),
             announce_initial_list: AtomicBool::new(false),
+            initial_sinks: Mutex::new(Vec::new()),
         }
     }
 
@@ -301,11 +391,59 @@ where
     /// emitted just after its store write may appear both in the snapshot and
     /// on the receiver; handle events idempotently, as informer handlers must.
     pub fn subscribe_with_replay(&self) -> (Vec<T>, broadcast::Receiver<StoreEvent<T>>) {
-        let guard = self.store.read().unwrap();
-        let rx = self.tx.subscribe();
-        let items = guard.values().cloned().collect();
-        drop(guard);
-        (items, rx)
+        self.store
+            .items_locked(|items| (items, self.tx.subscribe()))
+    }
+
+    /// [`Reflector::subscribe_with_replay`] plus per-handler `HasSynced`
+    /// tracking (`sharedIndexInformer.AddEventHandlerWithOptions` returning a
+    /// `ResourceEventHandlerRegistration`, shared_informer.go:645-724, whose
+    /// `HasSynced` is a `synctrack.SingleFileTracker`).
+    ///
+    /// Every initial-list notification is `start`ed on the tracker as it is
+    /// queued for this registration, and the consumer calls
+    /// [`TrackedSubscription::processed`] once per notification it has
+    /// handled, so the registration reports synced only after the initial
+    /// state was *processed*, not merely listed:
+    /// - registered after the first list: the store snapshot is the replay
+    ///   (`items`), one `start` each (shared_informer.go:700-712);
+    /// - registered before it: the first list's adds arrive on `initial`
+    ///   (`distribute(addNotification{isInInitialList: true})`, :733-737),
+    ///   `start`ed in `replace`, before the reflector reports synced.
+    ///
+    /// An add queued between the snapshot and the first list's fan-out can
+    /// appear in both `items` and `initial`; both are counted, and handlers
+    /// must be idempotent as for [`Reflector::subscribe_with_replay`].
+    pub fn subscribe_tracked(self: &Arc<Self>) -> TrackedSubscription<T>
+    where
+        K: Send + Sync + 'static,
+    {
+        let upstream = Arc::clone(self);
+        let tracker = Arc::new(crate::synctrack::SingleFileTracker::new(move || {
+            upstream.has_synced()
+        }));
+        let (tx, initial) = mpsc::unbounded_channel();
+        // Under the store read lock, like `subscribe_with_replay`: either the
+        // list's store write is visible in the snapshot, or the registration
+        // precedes it and is fanned out to by `replace`.
+        let (items, rx) = self.store.items_locked(|items| {
+            if !self.has_synced() {
+                self.initial_sinks.lock().unwrap().push(InitialListSink {
+                    tracker: Arc::downgrade(&tracker),
+                    tx,
+                });
+            }
+            (items, self.tx.subscribe())
+        });
+        for _ in &items {
+            tracker.start();
+        }
+        TrackedSubscription {
+            items,
+            initial,
+            rx,
+            tracker,
+        }
     }
 
     /// `Reflector.list` (reflector.go:587-): list at `relistResourceVersion`
@@ -346,6 +484,8 @@ where
             self.set_last_sync_resource_version(&rv);
             *self.last_rv.write().unwrap() = Some(rv);
             self.synced.store(true, Ordering::SeqCst);
+            // Registrations from here on replay from the store.
+            self.initial_sinks.lock().unwrap().clear();
         }
 
         // reflector.go watch() (:500-590): re-watch from `LastSyncResourceVersion`
@@ -397,22 +537,10 @@ where
         }
     }
 
-    /// `wait.NewExponentialBackoffManager(800ms, 30s, 2m, 2.0, 1.0)`
-    /// (reflector.go:282), without jitter. `getNextBackoff`
-    /// (wait/backoff.go:390-397): a `Backoff()` more than the 2m reset
-    /// duration after the previous one starts again from the initial 800ms.
+    /// `<-r.backoffManager.Backoff().C()`: sleep for the next delay of the
+    /// shared jittered manager (see the `backoff` field).
     async fn watch_backoff(&self) {
-        let d = {
-            let mut b = self.backoff.write().unwrap();
-            let now = tokio::time::Instant::now();
-            if now.duration_since(b.1) > WATCH_BACKOFF_RESET {
-                b.0 = WATCH_BACKOFF_INITIAL;
-            }
-            b.1 = now;
-            let cur = b.0;
-            b.0 = (cur * 2).min(WATCH_BACKOFF_MAX);
-            cur
-        };
+        let d = self.backoff.lock().unwrap().next_backoff();
         tokio::time::sleep(d).await;
     }
 
@@ -429,33 +557,41 @@ where
             .into_iter()
             .map(|item| self.apply_transform(item))
             .collect::<Result<Vec<_>>>()?;
-        let mut events = Vec::new();
-        {
-            let mut store = self.store.write().unwrap();
-            let mut seen = std::collections::HashSet::new();
-            for (key, item) in items {
-                seen.insert(key.clone());
-                let existed = store.insert(key, item.clone()).is_some();
-                events.push(if existed {
-                    StoreEvent::Modified(item)
-                } else {
-                    StoreEvent::Added(item)
-                });
-            }
-            let mut gone: Vec<String> = store
-                .keys()
-                .filter(|k| !seen.contains(*k))
-                .cloned()
-                .collect();
-            gone.sort();
-            for key in gone {
-                let obj = store.remove(&key);
-                events.push(StoreEvent::DeletedFinalStateUnknown { key, obj });
-            }
+        // One write lock for the whole replacement (thread_safe_store.go
+        // `Replace`): readers never observe a partially applied list.
+        let (changes, gone) = self.store.replace_with_diff(items);
+        let mut events = Vec::with_capacity(changes.len() + gone.len());
+        for (item, old) in changes {
+            events.push(match old {
+                Some(old) => StoreEvent::Modified {
+                    old: Some(old),
+                    new: item,
+                },
+                None => StoreEvent::Added(item),
+            });
         }
-        if !self.synced.load(Ordering::SeqCst) && !self.announce_initial_list.load(Ordering::SeqCst)
-        {
-            return Ok(());
+        for (key, obj) in gone {
+            events.push(StoreEvent::DeletedFinalStateUnknown {
+                key,
+                obj: Some(obj),
+            });
+        }
+        if !self.synced.load(Ordering::SeqCst) {
+            // The initial list: `isInInitialList` adds go to tracked
+            // registrations (`processorListener.add` starts the tracker).
+            let mut sinks = self.initial_sinks.lock().unwrap();
+            for sink in sinks.drain(..) {
+                let Some(tracker) = sink.tracker.upgrade() else {
+                    continue;
+                };
+                for e in &events {
+                    tracker.start();
+                    let _ = sink.tx.send(e.clone());
+                }
+            }
+            if !self.announce_initial_list.load(Ordering::SeqCst) {
+                return Ok(());
+            }
         }
         for e in events {
             let _ = self.tx.send(e);
@@ -475,21 +611,18 @@ where
         match event {
             WatchEvent::Added(o) | WatchEvent::Modified(o) => {
                 let (key, obj) = self.apply_transform(o)?;
-                let existed = self
-                    .store
-                    .write()
-                    .unwrap()
-                    .insert(key, obj.clone())
-                    .is_some();
-                let _ = self.tx.send(if existed {
-                    StoreEvent::Modified(obj)
-                } else {
-                    StoreEvent::Added(obj)
+                let old = self.store.insert(&key, obj.clone());
+                let _ = self.tx.send(match old {
+                    Some(old) => StoreEvent::Modified {
+                        old: Some(old),
+                        new: obj,
+                    },
+                    None => StoreEvent::Added(obj),
                 });
             }
             WatchEvent::Deleted(o) => {
                 let (key, obj) = self.apply_transform(o)?;
-                let known = self.store.write().unwrap().remove(&key).is_some();
+                let known = self.store.remove(&key).is_some();
                 if known {
                     let _ = self.tx.send(StoreEvent::Deleted(obj));
                 }
@@ -507,8 +640,8 @@ where
         *self.last_rv.write().unwrap() = None;
     }
 
-    /// Run forever: list+watch with exponential backoff (1s → 30s, reset on
-    /// success). ANY error clears the held rv so the next cycle RE-LISTS, which
+    /// Run forever: list+watch with jittered exponential backoff (800ms → 30s,
+    /// `wait.NewExponentialBackoffManager`). ANY error clears the held rv so the next cycle RE-LISTS, which
     /// mirrors upstream client-go (`ListAndWatch` always begins with a fresh
     /// list after it returns). A graceful watch close returns `Ok` and keeps
     /// the rv, so the efficient resume-from-rv path still applies to the normal
@@ -523,12 +656,9 @@ where
     /// scheduler, which schedules off the reflector store — then never observed
     /// objects created after that point.
     pub async fn run(&self) {
-        let mut backoff = Duration::from_secs(1);
         loop {
             match self.sync_once().await {
-                Ok(()) => {
-                    backoff = Duration::from_secs(1);
-                }
+                Ok(()) => {}
                 Err(e) => {
                     let text = format!("{e:#}");
                     // `isExpiredError` / `isTooLargeResourceVersionError`
@@ -543,8 +673,7 @@ where
                     // the store, rather than resuming a watch that may never
                     // deliver the objects created since the last good list.
                     self.reset_for_relist();
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    self.watch_backoff().await;
                 }
             }
         }

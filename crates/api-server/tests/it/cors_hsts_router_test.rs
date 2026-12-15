@@ -31,7 +31,7 @@ fn router(origins: &[&str], hsts: &[&str]) -> axum::Router {
     )
     .with_cors(Cors::new(&origins, None, None, None, "true").unwrap())
     .with_hsts(kubernetes_rs_middleware::hsts::hsts_header_value(&hsts));
-    build_router(Arc::new(state), None)
+    build_router(Arc::new(state))
 }
 
 async fn get(

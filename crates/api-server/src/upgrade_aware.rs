@@ -39,8 +39,8 @@
 //!   Every api-server listener provides it through
 //!   `kubernetes_rs_api_server::serve_service`.
 
+use crate::aggregator::AggregatorTarget;
 use crate::egress_selector::Dialer;
-use crate::handlers::aggregator::AggregatorTarget;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -147,7 +147,7 @@ pub fn set_auth_proxy_headers(headers: &mut HeaderMap, user: &UserInfo) {
     for (key, values) in extras {
         let name = format!(
             "x-remote-extra-{}",
-            crate::handlers::aggregator::header_key_escape(key).to_lowercase()
+            crate::aggregator::header_key_escape(key).to_lowercase()
         );
         let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
             continue;
@@ -503,7 +503,7 @@ fn pooled_client(
     target: &AggregatorTarget,
     dialer: Option<Dialer>,
 ) -> Result<PooledClient, String> {
-    let identity = crate::handlers::aggregator::current_proxy_client_identity_pem();
+    let identity = crate::aggregator::current_proxy_client_identity_pem();
     let key = TransportKey {
         server_name: target.server_name.clone(),
         insecure: target.insecure_skip_tls_verify,
@@ -518,7 +518,7 @@ fn pooled_client(
     if let Some(c) = cache.get(&key) {
         return Ok(c.clone());
     }
-    let tls = crate::handlers::aggregator::proxy_tls_config(target).map_err(|e| e.to_string())?;
+    let tls = crate::aggregator::proxy_tls_config(target).map_err(|e| e.to_string())?;
     let connector = TimedConnector(crate::egress_http::EgressConnector::new(
         dialer.unwrap_or(Dialer::Direct),
         tls,
@@ -638,7 +638,7 @@ async fn try_upgrade(
     // A transport that cannot be built (`transportBuildingError`) is reported
     // by `proxyHandler.ServeHTTP` as a 500 before any dial
     // (handler_proxy.go:127-130), not as an unreachable backend.
-    let tls = match crate::handlers::aggregator::proxy_tls_config(target) {
+    let tls = match crate::aggregator::proxy_tls_config(target) {
         Ok(t) => t,
         Err(e) => return transport_building_error(&e),
     };

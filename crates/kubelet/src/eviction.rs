@@ -396,7 +396,6 @@ impl EvictionManager {
 
         // Phase 3: compute the *reported* active set with transition gating.
         let mut active: HashSet<EvictionSignal> = HashSet::new();
-        let mut hard_active: HashSet<EvictionSignal> = HashSet::new();
 
         // (a) Newly exceeded signals: include if observation window elapsed
         //     OR if already in the previous active set.
@@ -406,7 +405,6 @@ impl EvictionManager {
                 now.saturating_duration_since(first_seen) >= HARD_MIN_OBSERVATION;
             if observed_long_enough || self.last_pressure_signals.contains(signal) {
                 active.insert(*signal);
-                hard_active.insert(*signal);
             }
         }
 
@@ -421,7 +419,6 @@ impl EvictionManager {
                     let elapsed_since_last_seen = now.saturating_duration_since(last_seen);
                     if elapsed_since_last_seen < self.transition_period {
                         active.insert(*signal);
-                        hard_active.insert(*signal);
                     }
                 }
             }
@@ -442,12 +439,13 @@ impl EvictionManager {
             }
         }
 
-        // Upstream classifies the kill grace period by the threshold itself
-        // (`isHardEvictionThreshold(thresholdToReclaim)`, eviction_manager.go:424,
-        // helpers.go), never by an observation window, so a hard threshold
-        // that is currently exceeded is hard even before HARD_MIN_OBSERVATION.
-        hard_active.extend(hard_currently_exceeded.iter().copied());
-        self.hard_pressure_signals = hard_active;
+        // Upstream classifies the kill grace period by the currently met
+        // threshold (`isHardEvictionThreshold(thresholdToReclaim)`,
+        // eviction_manager.go:423-427; `thresholds` there come from
+        // `thresholdsMetGracePeriod`, helpers.go:1031). The transition period
+        // only affects node conditions (`nodeConditionsObservedSince`), so
+        // neither it nor HARD_MIN_OBSERVATION may make a signal "hard".
+        self.hard_pressure_signals = hard_currently_exceeded.clone();
 
         // Phase 4: detect transitions and log accordingly.
         if active != self.last_pressure_signals {

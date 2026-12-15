@@ -35,12 +35,12 @@ pub struct KubeProxyConfig {
     pub init_only: bool,
     pub node_name: String,
     pub sync_interval: u64,
-    /// `iptables.minSyncPeriod` in milliseconds (defaults.go:227, 1s): the
+    /// `iptables.minSyncPeriod` in nanoseconds (`time.Duration`, defaults.go:227, 1s): the
     /// minimum time between two proxier syncs (`BoundedFrequencyRunner`).
-    pub min_sync_period_ms: u64,
-    /// `iptables.syncPeriod` in milliseconds (defaults.go:226, 30s): how soon
+    pub min_sync_period_ns: u64,
+    /// `iptables.syncPeriod` in nanoseconds (`time.Duration`, defaults.go:226, 30s): how soon
     /// a failed sync is retried (`NewBoundedFrequencyRunner`'s retry interval).
-    pub sync_period_ms: u64,
+    pub sync_period_ns: u64,
     /// ClusterIP CIDR — must match the apiserver's
     /// `--service-cluster-ip-range`. Defaults to k8s' `10.96.0.0/12`.
     /// Used to scope POSTROUTING MASQUERADE so it doesn't fire on
@@ -88,8 +88,8 @@ impl Default for KubeProxyConfig {
             init_only: false,
             node_name: String::new(),
             sync_interval: 1,
-            min_sync_period_ms: 1_000,
-            sync_period_ms: 30_000,
+            min_sync_period_ns: 1_000_000_000,
+            sync_period_ns: 30_000_000_000,
             cluster_cidr: iptables::DEFAULT_CLUSTER_CIDR.to_string(),
             nodeport_range: iptables::DEFAULT_NODEPORT_RANGE.to_string(),
             node_net: None,
@@ -308,8 +308,8 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     let sync_runner = {
         let proxy = Arc::clone(&kube_proxy);
         let health = health.clone();
-        let min = std::time::Duration::from_millis(config.min_sync_period_ms);
-        let retry = std::time::Duration::from_millis(config.sync_period_ms);
+        let min = std::time::Duration::from_nanos(config.min_sync_period_ns);
+        let retry = std::time::Duration::from_nanos(config.sync_period_ns);
         Arc::new(runner::BoundedFrequencyRunner::new(
             "sync-runner",
             move || {
@@ -361,7 +361,7 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         canary::spawn_monitor(
             ops,
             reload,
-            std::time::Duration::from_millis(config.sync_period_ms),
+            std::time::Duration::from_nanos(config.sync_period_ns),
         )
     };
 

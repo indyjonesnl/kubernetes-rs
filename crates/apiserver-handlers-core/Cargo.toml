@@ -1,0 +1,29 @@
+[package]
+name = "kubernetes-rs-apiserver-handlers-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Generic watch core shared by the kubernetes-rs api-server resource handlers"
+
+[lib]
+name = "kubernetes_rs_apiserver_handlers_core"
+path = "src/lib.rs"
+test = false
+
+[dependencies]
+kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
+kubernetes-rs-apiserver-plumbing = { path = "../apiserver-plumbing" }
+kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-middleware = { path = "../middleware" }
+kubernetes-rs-storage = { path = "../storage" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+axum = { workspace = true, features = ["ws"] }
+futures.workspace = true
+tokio-stream = "0.1"

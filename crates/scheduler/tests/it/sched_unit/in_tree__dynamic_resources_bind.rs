@@ -362,7 +362,15 @@ async fn pre_bind_times_out_waiting_for_the_device() {
     let h = Claims::new(with_binding(&[], None));
     let p = pod("p1");
     let st = state(&h, &p).await;
-    let s = quick(40).pre_bind(&st, &p, "n1", &h).await;
+    // The poll interval is longer than the timeout, as upstream's 5s is, so
+    // the overall timeout is what ends the wait. With a short interval the
+    // claim's own timeout (isClaimTimeout, :1318-1337) can be seen first, a
+    // race that exists upstream too.
+    let pl = DynamicResources {
+        binding_poll: std::time::Duration::from_secs(10),
+        ..quick(40)
+    };
+    let s = pl.pre_bind(&st, &p, "n1", &h).await;
     assert_eq!(s.code(), Code::Error);
     assert_eq!(s.message(), "device binding timeout");
 }

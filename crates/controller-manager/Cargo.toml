@@ -60,6 +60,8 @@ reqwest = { workspace = true }
 rustls = { workspace = true }
 # CSR cleaner `isExpired` parses status.certificate's NotAfter.
 x509-parser = { workspace = true }
+# CA file reload (DynamicCertKeyPairContent.watchCertKeyFile uses fsnotify upstream).
+inotify = "0.11"
 
 [dev-dependencies]
 # Paused-clock tests (CSI capacity rate limiter / worker concurrency).

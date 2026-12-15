@@ -361,6 +361,26 @@ pub fn set_token_file_authenticator(a: Arc<tokenfile::TokenFileAuthenticator>) {
     let _ = TOKEN_FILE_AUTHENTICATOR.set(a);
 }
 
+static LOOPBACK_TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Install the loopback client's bearer token (set once at startup).
+/// `AuthorizeClientBearerToken` (staging/src/k8s.io/apiserver/pkg/server/config.go)
+/// authenticates it as `system:apiserver` in `system:masters`, appended to the
+/// authenticator union (a miss on the real chain falls to it).
+pub fn set_loopback_token(token: String) {
+    let _ = LOOPBACK_TOKEN.set(token);
+}
+
+fn authenticate_loopback_token(token: &str) -> Option<UserInfo> {
+    let t = LOOPBACK_TOKEN.get()?;
+    (!t.is_empty() && t == token).then(|| UserInfo {
+        username: "system:apiserver".to_string(),
+        uid: String::new(),
+        groups: vec!["system:masters".to_string()],
+        extra: Default::default(),
+    })
+}
+
 async fn authenticate_bootstrap_token(storage: &StorageBackend, token: &str) -> Option<UserInfo> {
     let a = BOOTSTRAP_TOKEN_AUTHENTICATOR.get()?;
     match a.authenticate_token(storage, token).await {
@@ -1331,7 +1351,8 @@ pub async fn auth_middleware(
         // authenticated-group adder like the rest of the chain.
         let file_user = TOKEN_FILE_AUTHENTICATOR
             .get()
-            .and_then(|a| a.authenticate_token(token));
+            .and_then(|a| a.authenticate_token(token))
+            .or_else(|| authenticate_loopback_token(token));
 
         // A token-file hit ends the chain (union.New returns on the first ok);
         // only a miss falls through to the service account authenticator.

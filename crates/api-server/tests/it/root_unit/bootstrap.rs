@@ -1051,6 +1051,7 @@ mod post_start_hook_registration_tests {
         );
         kubernetes_rs_api_server::registry::apiextensions::customresourcedefinition::spawn_crd_informer_synced_hook(
             storage.clone(),
+            kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("CRDInformerHasNotSynced"),
         );
         spawn_cluster_authentication_trust_controller(
             storage.clone(),

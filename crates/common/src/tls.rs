@@ -103,6 +103,17 @@ pub struct TlsConfig {
 impl TlsConfig {
     /// Generate a self-signed certificate for development/testing
     pub fn generate_self_signed(common_name: &str, subject_alt_names: Vec<String>) -> Result<Self> {
+        Self::generate_self_signed_with(common_name, subject_alt_names, true)
+    }
+
+    /// [`Self::generate_self_signed`]; `is_ca` false makes a plain end-entity
+    /// certificate (webpki refuses a CA certificate used as the server's end
+    /// entity, `CaUsedAsEndEntity`).
+    pub fn generate_self_signed_with(
+        common_name: &str,
+        subject_alt_names: Vec<String>,
+        is_ca: bool,
+    ) -> Result<Self> {
         ensure_crypto_provider();
         let mut params = CertificateParams::default();
 
@@ -112,7 +123,9 @@ impl TlsConfig {
         params.not_after = rcgen::date_time_ymd(2034, 12, 31);
 
         // Mark this as a CA certificate so it can be trusted as a root CA
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        if is_ca {
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        }
 
         // Set distinguished name
         let mut dn = DistinguishedName::new();
@@ -182,8 +195,7 @@ impl TlsConfig {
         ensure_crypto_provider();
         let mut config = server_builder(SERVING_POLICY.get())?
             .with_no_client_auth()
-            .with_single_cert(self.cert, self.key)
-            .context("Failed to create server config")?;
+            .with_cert_resolver(loopback_aware_single_cert(self.cert, self.key)?);
 
         // Enable HTTP/2 via ALPN negotiation.
         // K8s API server advertises h2 and http/1.1.
@@ -205,8 +217,7 @@ impl TlsConfig {
         ensure_crypto_provider();
         let mut config = server_builder(Some(policy))?
             .with_no_client_auth()
-            .with_single_cert(self.cert, self.key)
-            .context("Failed to create server config")?;
+            .with_cert_resolver(loopback_aware_single_cert(self.cert, self.key)?);
         config.alpn_protocols = serving_alpn();
         Ok(Arc::new(config))
     }
@@ -275,8 +286,7 @@ impl TlsConfig {
 
         let mut config = server_builder(SERVING_POLICY.get())?
             .with_client_cert_verifier(client_cert_verifier)
-            .with_single_cert(self.cert, self.key)
-            .context("Failed to create mTLS server config")?;
+            .with_cert_resolver(loopback_aware_single_cert(self.cert, self.key)?);
 
         // Match into_server_config: advertise h2 + http/1.1 so client-go uses
         // HTTP/2 for watch multiplexing (see the note there).
@@ -481,4 +491,92 @@ pub fn x509_key_pair(cert_pem: &[u8], key_pem: &[u8]) -> std::result::Result<(),
     certified
         .keys_match()
         .map_err(|_| "tls: private key does not match public key".to_string())
+}
+
+/// `LoopbackClientServerNameOverride` (apiserver/pkg/server/config_selfclient.go):
+/// the SNI name the loopback client sends so the server selects the loopback
+/// certificate; the client also verifies the server certificate against it.
+pub const LOOPBACK_CLIENT_SERVER_NAME: &str = "apiserver-loopback-client";
+
+static LOOPBACK_CERT: std::sync::OnceLock<Arc<rustls::sign::CertifiedKey>> =
+    std::sync::OnceLock::new();
+
+/// Generates the self-signed loopback serving certificate (the `loopbackCert`
+/// of `SecureServingInfo.NewLoopbackClientConfig`; server/options/serving_with_loopback.go
+/// `GenerateSelfSignedCertKeyWithFixtures(LoopbackClientServerNameOverride, ...)`),
+/// installs it so every serving config built afterwards serves it for SNI
+/// [`LOOPBACK_CLIENT_SERVER_NAME`], and returns its PEM (the loopback client's
+/// CA). A second call returns the first certificate's PEM.
+pub fn install_loopback_cert() -> Result<String> {
+    static PEM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(p) = PEM.get() {
+        return Ok(p.clone());
+    }
+    let t = TlsConfig::generate_self_signed_with(
+        LOOPBACK_CLIENT_SERVER_NAME,
+        vec![LOOPBACK_CLIENT_SERVER_NAME.to_string()],
+        false,
+    )?;
+    let pem = t.cert_pem.clone().unwrap_or_default();
+    let certified = certified_key(t.cert, t.key)?;
+    let _ = LOOPBACK_CERT.set(Arc::new(certified));
+    Ok(PEM.get_or_init(|| pem).clone())
+}
+
+fn certified_key(
+    cert: Vec<rustls::pki_types::CertificateDer<'static>>,
+    key: rustls::pki_types::PrivateKeyDer<'static>,
+) -> Result<rustls::sign::CertifiedKey> {
+    ensure_crypto_provider();
+    rustls::sign::CertifiedKey::from_der(cert, key, &rustls::crypto::aws_lc_rs::default_provider())
+        .context("invalid serving certificate")
+}
+
+/// Serves `inner`'s certificate, except the loopback certificate for SNI
+/// [`LOOPBACK_CLIENT_SERVER_NAME`] once [`install_loopback_cert`] has run.
+#[derive(Debug)]
+pub struct LoopbackAwareResolver {
+    inner: Arc<dyn rustls::server::ResolvesServerCert>,
+}
+
+impl LoopbackAwareResolver {
+    pub fn new(inner: Arc<dyn rustls::server::ResolvesServerCert>) -> Self {
+        Self { inner }
+    }
+}
+
+impl rustls::server::ResolvesServerCert for LoopbackAwareResolver {
+    fn resolve(
+        &self,
+        hello: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        if hello.server_name() == Some(LOOPBACK_CLIENT_SERVER_NAME) {
+            if let Some(c) = LOOPBACK_CERT.get() {
+                return Some(c.clone());
+            }
+        }
+        self.inner.resolve(hello)
+    }
+}
+
+/// A resolver that always answers with one certificate.
+#[derive(Debug)]
+pub struct FixedCertResolver(pub Arc<rustls::sign::CertifiedKey>);
+
+impl rustls::server::ResolvesServerCert for FixedCertResolver {
+    fn resolve(
+        &self,
+        _: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(self.0.clone())
+    }
+}
+
+/// `with_single_cert` plus the loopback SNI certificate.
+pub fn loopback_aware_single_cert(
+    cert: Vec<rustls::pki_types::CertificateDer<'static>>,
+    key: rustls::pki_types::PrivateKeyDer<'static>,
+) -> Result<Arc<dyn rustls::server::ResolvesServerCert>> {
+    let fixed = FixedCertResolver(Arc::new(certified_key(cert, key)?));
+    Ok(Arc::new(LoopbackAwareResolver::new(Arc::new(fixed))))
 }

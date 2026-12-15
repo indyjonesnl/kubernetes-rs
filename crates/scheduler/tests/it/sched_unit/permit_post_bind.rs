@@ -632,22 +632,16 @@ async fn wait_on_permit_scheduler_metrics_permit_wait_duration() {
             }
         });
         f.wait_on_permit(&pod).await;
-        assert_eq!(count(label), before + 1, "{label}");
+        // The series is process-wide and other permit tests run concurrently:
+        // at least our own wait was recorded.
+        assert!(count(label) > before, "{label}");
     }
-    // A pod that is not waiting records nothing.
-    let before = m
-        .permit_wait_duration
-        .with_label_values(&["Success"])
-        .get_sample_count();
-    Framework::default()
+    // A pod that is not waiting returns without waiting; that it records
+    // nothing is asserted in `tests/process_metrics.rs` (own process).
+    assert!(Framework::default()
         .wait_on_permit(&pod_named("p", "p"))
-        .await;
-    assert_eq!(
-        m.permit_wait_duration
-            .with_label_values(&["Success"])
-            .get_sample_count(),
-        before
-    );
+        .await
+        .is_success());
 }
 
 /// `FrameworkExtensionPointDuration{extension_point,status,profile}` is

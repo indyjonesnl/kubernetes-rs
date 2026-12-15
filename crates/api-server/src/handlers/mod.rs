@@ -82,6 +82,7 @@ pub mod volumesnapshot;
 pub mod volumesnapshotclass;
 pub mod volumesnapshotcontent;
 pub mod watch;
+pub mod watch_resources;
 
 pub use crate::list_revision::{
     collection_resource_version, list_collection_resource_version, list_resource_version,

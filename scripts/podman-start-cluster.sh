@@ -81,7 +81,6 @@ podman run -d \
   --requestheader-group-headers X-Remote-Group \
   --requestheader-extra-headers-prefix X-Remote-Extra- \
   --skip-auth \
-  --console-dir /app/console \
   --log-level info
 
 # Wait for api-server to start
@@ -124,6 +123,7 @@ podman run -d \
   -e KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH} \
   localhost/kubernetes_rs_kubelet \
   --hostname-override node-1 \
+  --fail-swap-on=false \
   --etcd-servers http://etcd:2379 \
   --cluster-dns 10.96.0.10 \
   --metrics-port 10250 \
@@ -143,6 +143,7 @@ podman run -d \
   -e KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH} \
   localhost/kubernetes_rs_kubelet \
   --hostname-override node-2 \
+  --fail-swap-on=false \
   --etcd-servers http://etcd:2379 \
   --cluster-dns 10.96.0.10 \
   --metrics-port 10250 \

@@ -42,6 +42,7 @@ async fn manager(spec: Value) -> AdmissionWebhookManager<MemoryStorage> {
     let storage = Arc::new(MemoryStorage::new());
     let mut spec = spec;
     spec["failurePolicy"] = json!("Fail");
+    spec["matchConstraints"] = json!({});
     storage
         .create::<Value>(
             "/registry/validatingadmissionpolicies/p",

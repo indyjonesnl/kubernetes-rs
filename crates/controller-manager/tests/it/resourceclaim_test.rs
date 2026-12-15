@@ -984,12 +984,19 @@ async fn test_resource_claim_event_handler() {
         BTreeMap::from([(key("false", "false", ""), 1)])
     );
     // modify claim
-    c.on_claim_event(&StoreEvent::Modified(claim.clone())).await;
+    c.on_claim_event(&StoreEvent::Modified {
+        old: None,
+        new: claim.clone(),
+    })
+    .await;
     assert_eq!(drain(&c).await, vec![claim_key_s.clone()]);
     // allocate claim
     let allocated = allocate(claim.clone());
-    c.on_claim_event(&StoreEvent::Modified(allocated.clone()))
-        .await;
+    c.on_claim_event(&StoreEvent::Modified {
+        old: None,
+        new: allocated.clone(),
+    })
+    .await;
     assert_eq!(drain(&c).await, vec![claim_key_s.clone()]);
     assert_eq!(
         count_claims(std::slice::from_ref(&allocated)),
@@ -1026,8 +1033,11 @@ async fn claim_event_enqueues_pods_using_it() {
     assert!(drain(&c).await.is_empty());
 
     // The store holds the unallocated claim: the pod has nothing to reserve yet.
-    c.on_claim_event(&StoreEvent::Modified(templated.clone()))
-        .await;
+    c.on_claim_event(&StoreEvent::Modified {
+        old: None,
+        new: templated.clone(),
+    })
+    .await;
     let keys = drain(&c).await;
     assert_eq!(keys, vec![claim_key(&templated)]);
 }

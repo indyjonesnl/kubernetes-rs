@@ -37,8 +37,6 @@ matched by nesting the flat field set into JSON (`metadata.name` ->
 None (`known-divergences.json` is empty).
 
 ## Not covered by this oracle
-The mapping from a resource to its selectable field set (per-resource
-`ToSelectableFields`, and the "field label not supported" rejection) is not
-exercised here: this oracle feeds flat sets. A follow-up oracle should run the
-real `ToSelectableFields` for pods, nodes, events, jobs, replicasets and
-replicationcontrollers over generated objects and compare against Rust.
+The mapping from a resource to its selectable field set and the "field label
+not supported" rejection are covered by the `selectable-fields` oracle; this
+one feeds flat sets.

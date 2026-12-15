@@ -1,0 +1,4258 @@
+[
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "plain",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "machine-error",
+  "kube_reserved": null,
+  "machine_error": true,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "hard-memory-quantity",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "hard-memory-percent",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 10,
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "hard-nodefs-percent",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 10,
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "hard-both",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "memory.available"
+   },
+   {
+    "percent": 10,
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "hard-ignored-signals",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 15,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 15,
+    "signal": "imagefs.available"
+   },
+   {
+    "percent": 15,
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 15,
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "hard-repeat-signal-last-wins",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "quantity": "1Gi",
+    "signal": "memory.available"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "hard-zero-overrides",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "quantity": "1Gi",
+    "signal": "memory.available"
+   },
+   {
+    "quantity": "0",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "kube-reserved",
+  "kube_reserved": {
+   "cpu": "200m",
+   "memory": "512Mi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "system-reserved",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "1Gi",
+   "memory": "256Mi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "kube-system-eviction-sum",
+  "kube_reserved": {
+   "memory": "512Mi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "memory": "256Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "reserved-pods",
+  "kube_reserved": {
+   "pods": "10"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "reserved-unknown-resource",
+  "kube_reserved": {
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "reserved-exceeds-capacity",
+  "kube_reserved": {
+   "cpu": "8",
+   "memory": "16Gi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 512,
+    "page_size": 2048
+   },
+   {
+    "num_pages": 2,
+    "page_size": 1048576
+   }
+  ],
+  "id": "hugepages",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 1024,
+    "page_size": 2048
+   }
+  ],
+  "id": "hugepages-exceed-memory",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 1073741824,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 1024,
+    "page_size": 2048
+   }
+  ],
+  "id": "hugepages-with-reservation",
+  "kube_reserved": {
+   "memory": "1Gi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "pods-per-core",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "pods-per-core-above-max",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "no-ephemeral",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "stale-extended-dropped",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": {
+   "cpu": "1",
+   "example.com/gpu": "2"
+  },
+  "old_capacity": {},
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "extended-kept",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": {
+   "example.com/gpu": "2"
+  },
+  "old_capacity": {
+   "example.com/gpu": "4"
+  },
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "extended-reserved",
+  "kube_reserved": {
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "4"
+  },
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "hard-percent-0.05",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 0.05,
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "hard-percent-33.3",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 33.3,
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "hard-quantity-huge",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 8589934592,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "quantity": "9223372036854775807",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "odd-memory",
+  "kube_reserved": {
+   "memory": "1500m"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 7516192769,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-0",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 7516192769,
+  "num_cores": 8,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "cpu": "1",
+   "example.com/gpu": "1",
+   "pods": "20"
+  },
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "memory.available"
+   },
+   {
+    "percent": 50,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-1",
+  "kube_reserved": {
+   "ephemeral-storage": "10G",
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 536870912,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "quantity": "10Gi",
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-2",
+  "kube_reserved": {
+   "cpu": "100m",
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": {
+   "cpu": "1",
+   "pods": "5",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "quantity": "1Gi",
+    "signal": "imagefs.available"
+   },
+   {
+    "quantity": "5G",
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 128,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-3",
+  "kube_reserved": {
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 536870912,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "example.com/gpu": "1",
+   "memory": "64Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "10Gi",
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-4",
+  "kube_reserved": {
+   "ephemeral-storage": "1Gi",
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 64,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "example.com/gpu": "1",
+   "memory": "128Mi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-5",
+  "kube_reserved": {
+   "memory": "1500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "100m",
+   "example.com/gpu": "1",
+   "memory": "3G",
+   "pods": "5"
+  },
+  "thresholds": [
+   {
+    "quantity": "50Mi",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 1,
+    "signal": "imagefs.available"
+   },
+   {
+    "quantity": "0",
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 0,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-6",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 536870912,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "example.com/gpu": "1",
+   "memory": "1500Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 12.5,
+    "signal": "nodefs.available"
+   },
+   {
+    "percent": 12.5,
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 1024,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-7",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 1073741824,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "2",
+   "pods": "20"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-8",
+  "kube_reserved": {
+   "cpu": "250m",
+   "ephemeral-storage": "1Gi",
+   "example.com/gpu": "1",
+   "memory": "128Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 7516192769,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "250m",
+   "memory": "128Mi",
+   "pods": "20"
+  },
+  "thresholds": [
+   {
+    "percent": 0,
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-9",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 7516192769,
+  "num_cores": 64,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "100m",
+   "example.com/gpu": "1",
+   "pods": "5"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-10",
+  "kube_reserved": {
+   "ephemeral-storage": "1Gi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 1073741824,
+  "num_cores": 64,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "ephemeral-storage": "500Mi",
+   "pods": "5"
+  },
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "memory.available"
+   },
+   {
+    "percent": 12.5,
+    "signal": "memory.available"
+   },
+   {
+    "percent": 5,
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-11",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "example.com/gpu": "1",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 4294967296,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "100m",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 0,
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 33.3,
+    "signal": "memory.available"
+   },
+   {
+    "percent": 10,
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [
+   {
+    "num_pages": 128,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-12",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 10,
+  "system_reserved": {
+   "cpu": "250m"
+  },
+  "thresholds": [
+   {
+    "percent": 10,
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 5,
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-13",
+  "kube_reserved": {
+   "ephemeral-storage": "1Gi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 1,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "2"
+  },
+  "thresholds": [
+   {
+    "quantity": "1Gi",
+    "signal": "pid.available"
+   },
+   {
+    "percent": 1,
+    "signal": "nodefs.available"
+   },
+   {
+    "quantity": "1Gi",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-14",
+  "kube_reserved": {
+   "cpu": "1",
+   "memory": "128Mi",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 1073741824,
+  "num_cores": 8,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "100m",
+   "pods": "5"
+  },
+  "thresholds": [
+   {
+    "percent": 5,
+    "signal": "imagefs.available"
+   },
+   {
+    "percent": 1,
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-15",
+  "kube_reserved": {
+   "pods": "5",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "memory.available"
+   },
+   {
+    "percent": 0,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 5,
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-16",
+  "kube_reserved": {
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 2,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "500Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "1Gi",
+    "signal": "pid.available"
+   },
+   {
+    "quantity": "5G",
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-17",
+  "kube_reserved": {
+   "ephemeral-storage": "10G",
+   "example.com/gpu": "1",
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 536870912,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "pods": "20"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-18",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "500Mi",
+   "example.com/gpu": "1",
+   "memory": "128Mi"
+  },
+  "thresholds": [
+   {
+    "percent": 50,
+    "signal": "imagefs.available"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-19",
+  "kube_reserved": {
+   "memory": "1Gi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "250m",
+   "memory": "3G",
+   "pods": "5"
+  },
+  "thresholds": [
+   {
+    "percent": 10,
+    "signal": "pid.available"
+   },
+   {
+    "quantity": "50Mi",
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-20",
+  "kube_reserved": {
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 7516192769,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi"
+  },
+  "thresholds": [
+   {
+    "percent": 0,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 50,
+    "signal": "imagefs.available"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-21",
+  "kube_reserved": {
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 7516192769,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "500Mi",
+   "memory": "64Mi"
+  },
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-22",
+  "kube_reserved": {
+   "cpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 7516192769,
+  "num_cores": 2,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "ephemeral-storage": "500Mi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-23",
+  "kube_reserved": {
+   "cpu": "250m",
+   "ephemeral-storage": "500Mi",
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 68719476736,
+  "num_cores": 4,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "example.com/gpu": "1",
+   "pods": "20"
+  },
+  "thresholds": [
+   {
+    "quantity": "50Mi",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 10,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-24",
+  "kube_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "10G",
+   "memory": "1Gi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 4294967296,
+  "num_cores": 1,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "1",
+   "ephemeral-storage": "10G",
+   "memory": "1500Mi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "imagefs.available"
+   },
+   {
+    "quantity": "10Gi",
+    "signal": "imagefs.available"
+   },
+   {
+    "percent": 12.5,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-25",
+  "kube_reserved": {
+   "example.com/gpu": "1",
+   "memory": "3G",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 536870912,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "1",
+   "pods": "5"
+  },
+  "thresholds": [
+   {
+    "quantity": "0",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 50,
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 0,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-26",
+  "kube_reserved": {
+   "ephemeral-storage": "10G",
+   "memory": "1Gi",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 536870912,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 100,
+  "system_reserved": {
+   "memory": "64Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "10Gi",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 0,
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-27",
+  "kube_reserved": {
+   "example.com/gpu": "1",
+   "memory": "128Mi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 536870912,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "memory": "64Mi",
+   "pods": "20"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 0,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-28",
+  "kube_reserved": {
+   "ephemeral-storage": "10G"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 68719476736,
+  "num_cores": 2,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "example.com/gpu": "1",
+   "pods": "5"
+  },
+  "thresholds": [
+   {
+    "percent": 5,
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "quantity": "5G",
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 128,
+    "page_size": 2048
+   },
+   {
+    "num_pages": 1,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-29",
+  "kube_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "1Gi",
+   "pods": "5",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 536870912,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi",
+   "memory": "64Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "50Mi",
+    "signal": "nodefs.available"
+   },
+   {
+    "quantity": "1Gi",
+    "signal": "imagefs.available"
+   },
+   {
+    "percent": 0,
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-30",
+  "kube_reserved": {
+   "ephemeral-storage": "10G",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 4294967296,
+  "num_cores": 1,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "1",
+   "pods": "5",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 50,
+    "signal": "memory.available"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 0,
+    "page_size": 2048
+   },
+   {
+    "num_pages": 8,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-31",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "memory": "1Gi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "500Mi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-32",
+  "kube_reserved": {
+   "cpu": "250m",
+   "ephemeral-storage": "500Mi",
+   "memory": "128Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 68719476736,
+  "num_cores": 64,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "250m",
+   "ephemeral-storage": "1Gi",
+   "memory": "64Mi",
+   "pods": "5"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 1024,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-33",
+  "kube_reserved": {
+   "cpu": "250m",
+   "example.com/gpu": "1",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 7516192769,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "ephemeral-storage": "500Mi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 33.3,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "quantity": "5G",
+    "signal": "imagefs.available"
+   },
+   {
+    "quantity": "10Gi",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-34",
+  "kube_reserved": {
+   "cpu": "100m",
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "10G",
+   "pods": "5",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 5,
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 33.3,
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-35",
+  "kube_reserved": {
+   "example.com/gpu": "1",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 7516192769,
+  "num_cores": 2,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 5,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-36",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 4294967296,
+  "num_cores": 2,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "2",
+   "example.com/gpu": "1",
+   "memory": "1Gi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 1,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-37",
+  "kube_reserved": {
+   "cpu": "250m",
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "10G",
+   "memory": "1500Mi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-38",
+  "kube_reserved": {
+   "cpu": "100m",
+   "example.com/gpu": "1",
+   "memory": "1Gi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "500Mi"
+  },
+  "thresholds": [
+   {
+    "percent": 1,
+    "signal": "memory.available"
+   },
+   {
+    "quantity": "50Mi",
+    "signal": "imagefs.available"
+   },
+   {
+    "quantity": "1Gi",
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-39",
+  "kube_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "1Gi",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 536870912,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "10G"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 128,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-40",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "pods": "5",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "pid.available"
+   },
+   {
+    "percent": 0,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-41",
+  "kube_reserved": {
+   "memory": "1Gi",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 4294967296,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "500Mi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-42",
+  "kube_reserved": {
+   "cpu": "250m",
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 0,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-43",
+  "kube_reserved": {
+   "ephemeral-storage": "10G",
+   "example.com/gpu": "1",
+   "memory": "64Mi",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 536870912,
+  "num_cores": 1,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "1Gi"
+  },
+  "thresholds": [
+   {
+    "quantity": "5G",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-44",
+  "kube_reserved": {
+   "cpu": "2",
+   "ephemeral-storage": "10G",
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "cpu": "2",
+   "memory": "64Mi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "nodefs.available"
+   },
+   {
+    "quantity": "5G",
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-45",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 8,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "1",
+   "ephemeral-storage": "10G",
+   "memory": "1500Mi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-46",
+  "kube_reserved": {
+   "cpu": "250m",
+   "example.com/gpu": "1",
+   "memory": "1500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 4294967296,
+  "num_cores": 1,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "2",
+   "pods": "5"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 0,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-47",
+  "kube_reserved": {
+   "example.com/gpu": "1",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "pods": "20",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "quantity": "5G",
+    "signal": "nodefs.available"
+   },
+   {
+    "quantity": "10Gi",
+    "signal": "pid.available"
+   },
+   {
+    "quantity": "1Gi",
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-48",
+  "kube_reserved": {
+   "cpu": "100m"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 68719476736,
+  "num_cores": 64,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "ephemeral-storage": "10G",
+   "example.com/gpu": "1",
+   "memory": "64Mi",
+   "pods": "20"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 128,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-49",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "memory": "1500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 1073741824,
+  "num_cores": 64,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 5,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-50",
+  "kube_reserved": {
+   "ephemeral-storage": "1Gi",
+   "memory": "3G"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 68719476736,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "250m",
+   "memory": "1500Mi"
+  },
+  "thresholds": [
+   {
+    "percent": 100,
+    "signal": "memory.available"
+   },
+   {
+    "percent": 100,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-51",
+  "kube_reserved": {
+   "cpu": "250m",
+   "ephemeral-storage": "10G",
+   "memory": "1Gi",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 536870912,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 10,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "1Gi",
+   "memory": "1Gi",
+   "pods": "20"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-52",
+  "kube_reserved": {
+   "cpu": "2"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 68719476736,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "10G",
+   "memory": "3G",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 5,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-53",
+  "kube_reserved": {
+   "ephemeral-storage": "10G"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 536870912,
+  "num_cores": 1,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "10G"
+  },
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-54",
+  "kube_reserved": {
+   "cpu": "100m",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 68719476736,
+  "num_cores": 2,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi",
+   "memory": "64Mi"
+  },
+  "thresholds": [
+   {
+    "percent": 1,
+    "signal": "nodefs.available"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "pid.available"
+   },
+   {
+    "percent": 0,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 1024,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-55",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "memory": "3G",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 68719476736,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi",
+   "example.com/gpu": "1",
+   "memory": "64Mi"
+  },
+  "thresholds": [
+   {
+    "percent": 10,
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-56",
+  "kube_reserved": {
+   "cpu": "100m",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi"
+  },
+  "thresholds": [
+   {
+    "percent": 1,
+    "signal": "pid.available"
+   },
+   {
+    "percent": 5,
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-57",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "memory": "64Mi",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 1073741824,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "memory": "128Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "50Mi",
+    "signal": "pid.available"
+   },
+   {
+    "percent": 12.5,
+    "signal": "nodefs.available"
+   },
+   {
+    "percent": 33.3,
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-58",
+  "kube_reserved": {
+   "cpu": "250m",
+   "example.com/gpu": "1",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 68719476736,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "2",
+   "memory": "64Mi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 33.3,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "quantity": "10Gi",
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-59",
+  "kube_reserved": {
+   "cpu": "250m",
+   "example.com/gpu": "1",
+   "memory": "64Mi",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "cpu": "2",
+   "ephemeral-storage": "1Gi",
+   "pods": "5"
+  },
+  "thresholds": [
+   {
+    "percent": 33.3,
+    "signal": "memory.available"
+   },
+   {
+    "percent": 0,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 1024,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-60",
+  "kube_reserved": {
+   "cpu": "250m",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 1073741824,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "quantity": "50Mi",
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-61",
+  "kube_reserved": {
+   "memory": "3G"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 68719476736,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "500Mi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [
+   {
+    "num_pages": 1024,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-62",
+  "kube_reserved": {
+   "memory": "128Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 1,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "2",
+   "pods": "5"
+  },
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "pid.available"
+   },
+   {
+    "quantity": "1Gi",
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 2,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-63",
+  "kube_reserved": {
+   "cpu": "1",
+   "ephemeral-storage": "500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 2,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-64",
+  "kube_reserved": {
+   "memory": "1Gi",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 536870912,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "example.com/gpu": "1",
+   "pods": "5"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-65",
+  "kube_reserved": {
+   "cpu": "100m"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "250m",
+   "example.com/gpu": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 100,
+    "signal": "nodefs.available"
+   },
+   {
+    "quantity": "10Gi",
+    "signal": "nodefs.available"
+   },
+   {
+    "percent": 50,
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-66",
+  "kube_reserved": {
+   "cpu": "2",
+   "ephemeral-storage": "500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 68719476736,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 10,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "500Mi",
+   "pods": "20"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-67",
+  "kube_reserved": {
+   "example.com/gpu": "1",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 7516192769,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "memory.available"
+   },
+   {
+    "quantity": "1Gi",
+    "signal": "nodefs.available"
+   },
+   {
+    "quantity": "10Gi",
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-68",
+  "kube_reserved": {
+   "cpu": "250m",
+   "ephemeral-storage": "1Gi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 2,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "quantity": "0",
+    "signal": "pid.available"
+   },
+   {
+    "percent": 1,
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-69",
+  "kube_reserved": {
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "1"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-70",
+  "kube_reserved": {
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": {
+   "cpu": "100m",
+   "example.com/gpu": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 5,
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-71",
+  "kube_reserved": {
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 64,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "2",
+   "example.com/gpu": "1",
+   "memory": "64Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "50Mi",
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 1,
+    "signal": "nodefs.available"
+   },
+   {
+    "percent": 33.3,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-72",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "2",
+   "ephemeral-storage": "500Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 2,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-73",
+  "kube_reserved": {
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "10G",
+   "memory": "3G",
+   "pods": "20",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "nodefs.available"
+   },
+   {
+    "percent": 10,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 100,
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-74",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "memory": "1500Mi",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 536870912,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "500Mi",
+   "example.com/gpu": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 5,
+    "signal": "imagefs.available"
+   },
+   {
+    "percent": 0,
+    "signal": "pid.available"
+   },
+   {
+    "percent": 100,
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-75",
+  "kube_reserved": {
+   "pods": "20",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 1073741824,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "memory": "1Gi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-76",
+  "kube_reserved": {
+   "cpu": "250m",
+   "example.com/gpu": "1",
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "1",
+   "ephemeral-storage": "500Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "100Mi",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "quantity": "10Gi",
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-77",
+  "kube_reserved": {
+   "cpu": "1",
+   "pods": "20",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 7516192769,
+  "num_cores": 2,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 5,
+  "system_reserved": {
+   "cpu": "2",
+   "ephemeral-storage": "500Mi",
+   "memory": "64Mi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-78",
+  "kube_reserved": {
+   "memory": "1Gi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 536870912,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "example.com/gpu": "1"
+  },
+  "thresholds": [
+   {
+    "quantity": "0",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-79",
+  "kube_reserved": {
+   "cpu": "250m"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 10,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "pid.available"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 5,
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-80",
+  "kube_reserved": {
+   "ephemeral-storage": "1Gi",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 536870912,
+  "num_cores": 4,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 10,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "10G",
+   "example.com/gpu": "1",
+   "pods": "5"
+  },
+  "thresholds": [
+   {
+    "quantity": "50Mi",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "quantity": "5G",
+    "signal": "imagefs.available"
+   },
+   {
+    "percent": 10,
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-81",
+  "kube_reserved": {
+   "example.com/gpu": "1",
+   "memory": "1500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 4,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "100m",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "quantity": "10Gi",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "quantity": "1Gi",
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-82",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "500Mi",
+   "memory": "1Gi"
+  },
+  "thresholds": [
+   {
+    "quantity": "5G",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "quantity": "50Mi",
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-83",
+  "kube_reserved": {
+   "cpu": "2",
+   "ephemeral-storage": "10G",
+   "memory": "1Gi",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 8,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi"
+  },
+  "thresholds": [
+   {
+    "percent": 5,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "quantity": "5G",
+    "signal": "pid.available"
+   },
+   {
+    "quantity": "1Gi",
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-84",
+  "kube_reserved": {
+   "cpu": "1",
+   "ephemeral-storage": "500Mi",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 5,
+  "system_reserved": {
+   "cpu": "2",
+   "pods": "20"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [
+   {
+    "num_pages": 8,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-85",
+  "kube_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "500Mi",
+   "memory": "1500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 4,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "250m",
+   "example.com/gpu": "1"
+  },
+  "thresholds": [
+   {
+    "quantity": "0",
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-86",
+  "kube_reserved": {
+   "cpu": "2",
+   "ephemeral-storage": "10G",
+   "memory": "1500Mi",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 1073741824,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "250m",
+   "example.com/gpu": "1",
+   "memory": "1Gi"
+  },
+  "thresholds": [
+   {
+    "percent": 0,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-87",
+  "kube_reserved": {
+   "ephemeral-storage": "10G"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 7516192769,
+  "num_cores": 8,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": {
+   "ephemeral-storage": "500Mi",
+   "memory": "1500Mi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 0,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-88",
+  "kube_reserved": {
+   "ephemeral-storage": "1Gi",
+   "memory": "1Gi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 1073741824,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 5,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi",
+   "memory": "1Gi",
+   "pods": "5",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 0,
+    "signal": "memory.available"
+   },
+   {
+    "quantity": "0",
+    "signal": "pid.available"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-89",
+  "kube_reserved": {
+   "cpu": "250m"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 4294967296,
+  "num_cores": 64,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi"
+  },
+  "thresholds": [
+   {
+    "percent": 1,
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "quantity": "1Gi",
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-90",
+  "kube_reserved": {
+   "ephemeral-storage": "10G",
+   "memory": "3G"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 536870912,
+  "num_cores": 64,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "ephemeral-storage": "10G",
+   "memory": "1Gi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "quantity": "5G",
+    "signal": "pid.available"
+   },
+   {
+    "percent": 10,
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 2,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-91",
+  "kube_reserved": {
+   "cpu": "1",
+   "example.com/gpu": "1",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "example.com/gpu": "1",
+   "pods": "20"
+  },
+  "thresholds": [
+   {
+    "quantity": "1Gi",
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "quantity": "10Gi",
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-92",
+  "kube_reserved": {
+   "cpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "1",
+   "memory": "128Mi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 1,
+    "signal": "memory.available"
+   },
+   {
+    "percent": 5,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 10,
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-93",
+  "kube_reserved": {
+   "cpu": "100m",
+   "memory": "128Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 7516192769,
+  "num_cores": 2,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": null,
+  "thresholds": []
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 2,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-94",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "example.com/gpu": "1",
+   "memory": "3G"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 1,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-95",
+  "kube_reserved": {
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 536870912,
+  "num_cores": 4,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "cpu": "2",
+   "ephemeral-storage": "10G"
+  },
+  "thresholds": [
+   {
+    "percent": 50,
+    "signal": "imagefs.available"
+   },
+   {
+    "quantity": "0",
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-96",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 536870912,
+  "num_cores": 4,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": {
+   "ephemeral-storage": "500Mi",
+   "pods": "20",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-97",
+  "kube_reserved": {
+   "cpu": "100m",
+   "memory": "1500Mi",
+   "pods": "20",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 68719476736,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "cpu": "250m",
+   "ephemeral-storage": "500Mi",
+   "pods": "20"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 1024,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-98",
+  "kube_reserved": {
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 4294967296,
+  "num_cores": 4,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "memory": "1Gi",
+   "pods": "20"
+  },
+  "thresholds": [
+   {
+    "percent": 0,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 12.5,
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 1,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-99",
+  "kube_reserved": {
+   "cpu": "1",
+   "memory": "64Mi",
+   "pods": "20",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi",
+   "pods": "5"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-100",
+  "kube_reserved": {
+   "cpu": "100m"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 7516192769,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 5,
+  "system_reserved": {
+   "memory": "1Gi"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-101",
+  "kube_reserved": {
+   "ephemeral-storage": "10G",
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 68719476736,
+  "num_cores": 64,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "10G",
+   "memory": "64Mi"
+  },
+  "thresholds": [
+   {
+    "percent": 1,
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "quantity": "0",
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 8,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-102",
+  "kube_reserved": {
+   "ephemeral-storage": "10G",
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 68719476736,
+  "num_cores": 4,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 100,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi",
+   "memory": "64Mi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-103",
+  "kube_reserved": {
+   "memory": "1Gi",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 1073741824,
+  "num_cores": 2,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "ephemeral-storage": "10G",
+   "memory": "64Mi",
+   "pods": "20",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-104",
+  "kube_reserved": {
+   "memory": "128Mi",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 536870912,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 10,
+  "system_reserved": {
+   "memory": "3G",
+   "pods": "5",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-105",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 33.3,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "quantity": "5G",
+    "signal": "memory.available"
+   },
+   {
+    "quantity": "50Mi",
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 128,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-106",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 536870912,
+  "num_cores": 4,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "cpu": "250m",
+   "memory": "3G",
+   "pods": "5"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "100Gi",
+  "huge_pages": [],
+  "id": "rand-107",
+  "kube_reserved": {
+   "memory": "128Mi",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 536870912,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": {
+   "example.com/gpu": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 50,
+    "signal": "pid.available"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 100,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-108",
+  "kube_reserved": {
+   "cpu": "250m",
+   "memory": "1Gi",
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 7516192769,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": {
+   "cpu": "250m",
+   "pods": "20"
+  },
+  "thresholds": [
+   {
+    "percent": 0,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 50,
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [],
+  "id": "rand-109",
+  "kube_reserved": {
+   "ephemeral-storage": "1Gi",
+   "memory": "1500Mi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 7516192769,
+  "num_cores": 8,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "example.com/gpu": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 5,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 12.5,
+    "signal": "nodefs.available"
+   },
+   {
+    "quantity": "10Gi",
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "476940Mi",
+  "huge_pages": [
+   {
+    "num_pages": 1,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-110",
+  "kube_reserved": null,
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 536870912,
+  "num_cores": 64,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 5,
+  "system_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "1Gi",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 1,
+    "signal": "pid.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-111",
+  "kube_reserved": {
+   "cpu": "100m"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 68719476736,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi",
+   "memory": "1500Mi"
+  },
+  "thresholds": [
+   {
+    "percent": 1,
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-112",
+  "kube_reserved": {
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 536870912,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 100,
+  "system_reserved": null,
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "memory.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 4096,
+    "page_size": 2048
+   }
+  ],
+  "id": "rand-113",
+  "kube_reserved": {
+   "memory": "64Mi"
+  },
+  "machine_error": false,
+  "max_pods": 250,
+  "memory": 4294967296,
+  "num_cores": 4,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "example.com/gpu": "1",
+   "memory": "1500Mi"
+  },
+  "thresholds": [
+   {
+    "quantity": "10Gi",
+    "signal": "imagefs.available"
+   },
+   {
+    "quantity": "0",
+    "signal": "nodefs.available"
+   },
+   {
+    "quantity": "100Mi",
+    "signal": "nodefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-114",
+  "kube_reserved": {
+   "ephemeral-storage": "500Mi",
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 536870912,
+  "num_cores": 2,
+  "old_allocatable": {
+   "vendor.io/fpga": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "250m",
+   "ephemeral-storage": "10G",
+   "example.com/gpu": "1",
+   "memory": "1Gi",
+   "pods": "5"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-115",
+  "kube_reserved": {
+   "cpu": "100m",
+   "example.com/gpu": "1",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 4,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 10,
+  "system_reserved": {
+   "ephemeral-storage": "10G",
+   "example.com/gpu": "1"
+  },
+  "thresholds": []
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [
+   {
+    "num_pages": 1024,
+    "page_size": 2048
+   },
+   {
+    "num_pages": 2,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-116",
+  "kube_reserved": {
+   "cpu": "1",
+   "example.com/gpu": "1",
+   "pods": "5"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 7516192769,
+  "num_cores": 8,
+  "old_allocatable": null,
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "ephemeral-storage": "1Gi",
+   "pods": "5"
+  },
+  "thresholds": [
+   {
+    "quantity": "5G",
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [
+   {
+    "num_pages": 0,
+    "page_size": 2048
+   },
+   {
+    "num_pages": 8,
+    "page_size": 1048576
+   }
+  ],
+  "id": "rand-117",
+  "kube_reserved": {
+   "example.com/gpu": "1"
+  },
+  "machine_error": false,
+  "max_pods": 30,
+  "memory": 1073741824,
+  "num_cores": 8,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": null,
+  "pods_per_core": 0,
+  "system_reserved": {
+   "cpu": "1",
+   "ephemeral-storage": "500Mi",
+   "example.com/gpu": "1",
+   "pods": "20"
+  },
+  "thresholds": [
+   {
+    "quantity": "1Gi",
+    "signal": "imagefs.inodesFree"
+   },
+   {
+    "percent": 100,
+    "signal": "nodefs.available"
+   },
+   {
+    "percent": 10,
+    "signal": "imagefs.inodesFree"
+   }
+  ]
+ },
+ {
+  "ephemeral": "",
+  "huge_pages": [],
+  "id": "rand-118",
+  "kube_reserved": {
+   "cpu": "100m",
+   "ephemeral-storage": "500Mi",
+   "memory": "3G",
+   "pods": "20"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 4294967296,
+  "num_cores": 2,
+  "old_allocatable": null,
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 10,
+  "system_reserved": {
+   "cpu": "250m",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 12.5,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 1,
+    "signal": "imagefs.available"
+   }
+  ]
+ },
+ {
+  "ephemeral": "50Gi",
+  "huge_pages": [],
+  "id": "rand-119",
+  "kube_reserved": {
+   "vendor.io/fpga": "1"
+  },
+  "machine_error": false,
+  "max_pods": 110,
+  "memory": 1073741824,
+  "num_cores": 2,
+  "old_allocatable": {
+   "example.com/gpu": "1"
+  },
+  "old_capacity": {
+   "example.com/gpu": "3"
+  },
+  "pods_per_core": 0,
+  "system_reserved": {
+   "memory": "1Gi",
+   "pods": "20",
+   "vendor.io/fpga": "1"
+  },
+  "thresholds": [
+   {
+    "percent": 10,
+    "signal": "memory.available"
+   },
+   {
+    "percent": 1,
+    "signal": "nodefs.inodesFree"
+   },
+   {
+    "percent": 1,
+    "signal": "nodefs.inodesFree"
+   }
+  ]
+ }
+]

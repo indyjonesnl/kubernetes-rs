@@ -46,6 +46,7 @@ async fn create_test_node(
             provider_id: None,
             taints,
             unschedulable: Some(false),
+            ..Default::default()
         }),
         status: Some(NodeStatus {
             capacity: Some(allocatable.clone()),
@@ -61,6 +62,7 @@ async fn create_test_node(
             features: None,
             runtime_handlers: None,
             declared_features: None,
+            ..Default::default()
         }),
     };
 

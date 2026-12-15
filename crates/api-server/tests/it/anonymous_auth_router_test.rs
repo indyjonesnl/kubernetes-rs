@@ -39,7 +39,7 @@ fn build_router_for(
         state = state.with_anonymous_enabled(enabled);
     }
     let state = Arc::new(state);
-    (build_router(state, None), backend, token_manager)
+    (build_router(state), backend, token_manager)
 }
 
 async fn send(

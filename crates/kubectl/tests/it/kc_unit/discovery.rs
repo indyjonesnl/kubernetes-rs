@@ -18,6 +18,33 @@ mod tests {
     }
 
     #[test]
+    fn resolves_group_qualified_references() {
+        let mk = |g: &str, v: &str, k: &str, p: &str| ResourceMapping {
+            group: g.into(),
+            version: v.into(),
+            kind: k.into(),
+            plural: p.into(),
+            singular: k.to_lowercase(),
+            namespaced: true,
+            verbs: vec![],
+            short_names: vec![],
+        };
+        let mapper = RestMapper::new(vec![mk("example.com", "v1", "Widget", "widgets")]);
+        // schema.ParseResourceArg: resource.group and resource.version.group.
+        assert_eq!(mapper.resolve("widgets").unwrap().kind, "Widget");
+        assert_eq!(
+            mapper.resolve("widgets.example.com").unwrap().kind,
+            "Widget"
+        );
+        assert_eq!(
+            mapper.resolve("widgets.v1.example.com").unwrap().kind,
+            "Widget"
+        );
+        assert!(mapper.resolve("widgets.v2.example.com").is_none());
+        assert!(mapper.resolve("widgets.other.io").is_none());
+    }
+
+    #[test]
     fn parses_core_and_grouped_kinds() {
         let mappings = parse_aggregated_discovery(&fixture()).unwrap();
         let dep = mappings
@@ -257,5 +284,48 @@ mod tests {
             read_cached(dir.path(), "missing", DISCOVERY_CACHE_TTL),
             None
         );
+    }
+
+    #[test]
+    fn write_cached_is_atomic_and_leaves_no_temp_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("h");
+        write_cached(&sub, "f.json", &serde_json::json!({"a": 1}));
+        write_cached(&sub, "f.json", &serde_json::json!({"a": 2}));
+        let names: Vec<_> = std::fs::read_dir(&sub)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, vec!["f.json".to_string()]);
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&sub.join("f.json")), 0o660);
+        assert_eq!(
+            read_cached(&sub, "f.json", DISCOVERY_CACHE_TTL),
+            Some(serde_json::json!({"a": 2}))
+        );
+    }
+
+    #[test]
+    fn default_cache_dir_prefers_kubecachedir_then_home() {
+        // Not parallel-safe with other env tests: use unique save/restore.
+        let saved = std::env::var_os("KUBECACHEDIR");
+        std::env::set_var("KUBECACHEDIR", "/x/cache");
+        assert_eq!(
+            default_cache_dir(),
+            Some(std::path::PathBuf::from("/x/cache"))
+        );
+        std::env::set_var("KUBECACHEDIR", "");
+        let d = default_cache_dir().unwrap();
+        assert!(d.ends_with(".kube/cache"), "{d:?}");
+        match saved {
+            Some(v) => std::env::set_var("KUBECACHEDIR", v),
+            None => std::env::remove_var("KUBECACHEDIR"),
+        }
+    }
+
+    #[test]
+    fn fresh_mapper_is_fresh_by_default() {
+        assert!(RestMapper::new(vec![]).fresh());
     }
 }

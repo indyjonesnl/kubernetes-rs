@@ -56,6 +56,7 @@ fn create_test_node(name: &str, labels: Option<HashMap<String, String>>) -> Node
             provider_id: None,
             unschedulable: None,
             taints: None,
+            ..Default::default()
         }),
         status: None,
     }

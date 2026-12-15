@@ -7,13 +7,13 @@
 //! default buckets, registered in the process-wide registry
 //! (`legacyregistry` upstream).
 
-use prometheus::{register, Histogram, HistogramOpts};
+use prometheus::{Histogram, HistogramOpts};
 use std::sync::LazyLock;
 use std::time::Duration;
 
 fn histogram(name: &str, help: &str) -> Histogram {
     let h = Histogram::with_opts(HistogramOpts::new(name, help)).expect("valid metric");
-    let _ = register(Box::new(h.clone()));
+    let _ = crate::observability::register_tracked(prometheus::default_registry(), &h);
     h
 }
 

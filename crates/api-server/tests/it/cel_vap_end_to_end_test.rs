@@ -228,6 +228,7 @@ async fn vap_messageexpression_falls_back_to_static_when_cel_errors() {
             "matchConstraints": {
                 "resourceRules": [{
                     "apiGroups": [""],
+                    "apiVersions": ["v1"],
                     "resources": ["configmaps"],
                     "operations": ["CREATE"],
                 }]

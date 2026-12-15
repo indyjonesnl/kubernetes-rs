@@ -185,7 +185,7 @@ pub async fn list_endpointslices(
 
     // Check if this is a watch request
     if params.watch.unwrap_or(false) {
-        return crate::handlers::watch::watch_endpointslices(
+        return crate::handlers::watch_resources::watch_endpointslices(
             State(state),
             Extension(auth_ctx),
             Path(namespace),
@@ -225,7 +225,15 @@ pub async fn list_endpointslices(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(&mut endpointslices, &params_map)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut endpointslices,
+        &params_map,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "discovery.k8s.io",
+            "v1",
+            "EndpointSlice",
+        ),
+    )?;
 
     let mut list = List::new("EndpointSliceList", "discovery.k8s.io/v1", endpointslices);
     list.metadata.resource_version = Some(
@@ -290,7 +298,15 @@ pub async fn list_all_endpointslices(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(&mut endpointslices, &params_map)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut endpointslices,
+        &params_map,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "discovery.k8s.io",
+            "v1",
+            "EndpointSlice",
+        ),
+    )?;
 
     let mut list = List::new("EndpointSliceList", "discovery.k8s.io/v1", endpointslices);
     list.metadata.resource_version = Some(

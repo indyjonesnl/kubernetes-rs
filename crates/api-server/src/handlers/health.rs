@@ -81,16 +81,32 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
         HealthChecker::ready("log", Ok(())),
     ];
     let storage_state = state.clone();
+    // `etcd` is one check shared by healthz and livez (`AddHealthChecks`);
+    // `etcd-readiness` is the readyz one (etcd.go:359-369).
+    let ready = endpoint == HealthEndpoint::Readyz;
     checks.push(HealthChecker::new(
-        match endpoint {
-            HealthEndpoint::Readyz => "etcd-readiness",
-            _ => "etcd",
-        },
+        if ready { "etcd-readiness" } else { "etcd" },
         move || {
             let state = storage_state.clone();
-            Box::pin(async move { check_storage(&state).await })
+            Box::pin(async move { check_storage(&state, ready).await })
         },
     ));
+    if matches!(endpoint, HealthEndpoint::Readyz) {
+        // `addReadyzShutdownCheck` (genericapiserver.go:459-462):
+        // `healthz.NewShutdownHealthz(ShutdownInitiated.Signaled())`.
+        let initiated = crate::lifecycle::lifecycle()
+            .signals
+            .shutdown_initiated
+            .is_signaled();
+        checks.push(HealthChecker::ready(
+            "shutdown",
+            if initiated {
+                Err("process is shutting down".to_string())
+            } else {
+                Ok(())
+            },
+        ));
+    }
     let hooks = crate::post_start_hooks::global();
     for (name, result) in hooks.boot_checks() {
         checks.push(HealthChecker::ready(name, result));
@@ -197,6 +213,28 @@ pub async fn handle_single_check(checks: &[HealthChecker], name: &str) -> Respon
     }
 }
 
+/// [`handle_single_check`], where the 404 for an unknown check is the mux's
+/// not-found: it is the `notfoundhandler` at the end of the delegation chain
+/// upstream (not_found_handler.go:47-69), so a request made before the HTTP
+/// paths were installed gets the negotiated 503 instead.
+async fn handle_single_check_or_unavailable(
+    checks: &[HealthChecker],
+    name: &str,
+    req: axum::extract::Request,
+) -> Response {
+    // Decided before awaiting: `Request` is not `Sync`.
+    let unavailable = if checks.iter().any(|c| c.name == name) {
+        None
+    } else {
+        crate::lifecycle::not_found_handler_unavailable(&req)
+    };
+    drop(req);
+    match unavailable {
+        Some(r) => r,
+        None => handle_single_check(checks, name).await,
+    }
+}
+
 pub async fn healthz(
     State(state): State<Arc<ApiServerState>>,
     RawQuery(query): RawQuery,
@@ -224,45 +262,58 @@ pub async fn readyz(
 pub async fn healthz_check(
     State(state): State<Arc<ApiServerState>>,
     Path(name): Path<String>,
+    req: axum::extract::Request,
 ) -> Response {
     let checks = health_checks(&state, HealthEndpoint::Healthz);
-    handle_single_check(&checks, &name).await
+    handle_single_check_or_unavailable(&checks, &name, req).await
 }
 
 pub async fn livez_check(
     State(state): State<Arc<ApiServerState>>,
     Path(name): Path<String>,
+    req: axum::extract::Request,
 ) -> Response {
     let checks = health_checks(&state, HealthEndpoint::Livez);
-    handle_single_check(&checks, &name).await
+    handle_single_check_or_unavailable(&checks, &name, req).await
 }
 
 pub async fn readyz_check(
     State(state): State<Arc<ApiServerState>>,
     Path(name): Path<String>,
+    req: axum::extract::Request,
 ) -> Response {
     let checks = health_checks(&state, HealthEndpoint::Readyz);
-    handle_single_check(&checks, &name).await
+    handle_single_check_or_unavailable(&checks, &name, req).await
 }
 
-/// Storage connectivity check (the `etcd` / `etcd-readiness` checks).
-async fn check_storage(state: &Arc<ApiServerState>) -> Result<(), String> {
-    use kubernetes_rs_common::resources::namespace::Namespace;
-    use kubernetes_rs_storage::Storage;
-
-    // Try to list namespaces as a health check
-    state
-        .storage
-        .list::<Namespace>("/registry/namespaces/")
+/// Storage connectivity check (the `etcd` / `etcd-readiness` checks): the
+/// `newETCD3Check` closure of the matching endpoint (factory/etcd3.go:153-223),
+/// a bounded `Get` of `/registry/health` behind a rate limiter, not a list of
+/// every namespace.
+async fn check_storage(state: &Arc<ApiServerState>, ready: bool) -> Result<(), String> {
+    let check = if ready {
+        &state.storage_ready_check
+    } else {
+        &state.storage_health_check
+    };
+    check
+        .check(&*state.storage)
         .await
-        .map_err(|e| format!("Storage check failed: {}", e))?;
-
-    Ok(())
+        .map_err(|e| format!("Storage check failed: {}", e))
 }
 
 /// Metrics endpoint - returns Prometheus metrics
 pub async fn metrics(State(state): State<Arc<ApiServerState>>) -> String {
     state.metrics.gather()
+}
+
+/// `DELETE /metrics` (only routed with `--profiling`): upstream
+/// `routes.MetricsWithReset` -> `metrics.HandlerWithReset`
+/// (component-base/metrics/http.go:77-87) resets every resettable metric and
+/// answers `metrics reset\n`.
+pub async fn metrics_reset(State(state): State<Arc<ApiServerState>>) -> &'static str {
+    state.metrics.reset();
+    "metrics reset\n"
 }
 
 /// CPU profiling endpoint - returns pprof CPU profile

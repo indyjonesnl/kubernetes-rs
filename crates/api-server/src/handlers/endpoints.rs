@@ -187,7 +187,7 @@ pub async fn list_endpoints(
 
     // Check if this is a watch request
     if params.watch.unwrap_or(false) {
-        return crate::handlers::watch::watch_endpoints(
+        return crate::handlers::watch_resources::watch_endpoints(
             State(state),
             Extension(auth_ctx),
             Path(namespace),
@@ -227,7 +227,11 @@ pub async fn list_endpoints(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(&mut endpoints, &params_map)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut endpoints,
+        &params_map,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Endpoints"),
+    )?;
 
     let mut list = List::new("EndpointsList", "v1", endpoints);
     list.metadata.resource_version = Some(
@@ -291,7 +295,11 @@ pub async fn list_all_endpoints(
     if let Some(ls) = params.label_selector {
         params_map.insert("labelSelector".to_string(), ls);
     }
-    crate::handlers::filtering::apply_selectors(&mut endpoints, &params_map)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut endpoints,
+        &params_map,
+        kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Endpoints"),
+    )?;
 
     let mut list = List::new("EndpointsList", "v1", endpoints);
     list.metadata.resource_version = Some(

@@ -1399,12 +1399,12 @@ pub async fn execute(client: &ApiClient, file: &str, namespace: Option<&str>) ->
 
     // Discovery is a pair of HTTP round-trips; build the mapper once up front
     // so multi-document manifests do not re-fetch it per document.
-    let mapper = RestMapper::from_server(client).await?;
+    let mut mapper = RestMapper::from_server(client).await?;
 
     for value in &documents {
         // Normalize to serde_json::Value so we can drive the request generically.
         let json: Value = serde_json::to_value(value)?;
-        create_resource(client, &mapper, &json, namespace).await?;
+        create_resource(client, &mut mapper, &json, namespace).await?;
     }
 
     Ok(())
@@ -1412,7 +1412,7 @@ pub async fn execute(client: &ApiClient, file: &str, namespace: Option<&str>) ->
 
 async fn create_resource(
     client: &ApiClient,
-    mapper: &RestMapper,
+    mapper: &mut RestMapper,
     json: &Value,
     namespace: Option<&str>,
 ) -> Result<()> {
@@ -1422,9 +1422,12 @@ async fn create_resource(
         .context("Missing 'kind' field")?
         .to_string();
 
-    let mapping = mapper.resolve(&kind).ok_or_else(|| {
-        anyhow::anyhow!("error: the server doesn't have a resource type \"{kind}\"")
-    })?;
+    let mapping = mapper
+        .resolve_or_refresh(client, &kind)
+        .await
+        .ok_or_else(|| {
+            anyhow::anyhow!("error: the server doesn't have a resource type \"{kind}\"")
+        })?;
 
     let ns = if mapping.namespaced {
         Some(

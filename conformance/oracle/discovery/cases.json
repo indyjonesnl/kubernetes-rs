@@ -1,0 +1,11 @@
+{
+ "extraPaths": [
+  "/api/v1/",
+  "/apis/apps/",
+  "/apis/apps/v1/",
+  "/apis/nosuch.example.com",
+  "/apis/nosuch.example.com/v1",
+  "/apis/apps/v2",
+  "/api/v2"
+ ]
+}

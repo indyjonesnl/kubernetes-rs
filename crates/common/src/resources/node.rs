@@ -30,7 +30,7 @@ impl Node {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeSpec {
     #[serde(rename = "podCIDR", skip_serializing_if = "Option::is_none")]
@@ -49,6 +49,19 @@ pub struct NodeSpec {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub taints: Option<Vec<Taint>>,
+
+    /// Deprecated: `NodeSpec.ConfigSource` (core/v1 types.go, protobuf field 6;
+    /// kept for wire/JSON round trips, the dynamic kubelet config feature is gone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_source: Option<NodeConfigSource>,
+
+    /// Deprecated: `NodeSpec.DoNotUseExternalID` (`json:"externalID"`, protobuf field 2).
+    #[serde(
+        default,
+        rename = "externalID",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub external_id: Option<String>,
 }
 
 fn is_unschedulable_none(value: &Option<bool>) -> bool {
@@ -121,6 +134,11 @@ pub struct NodeStatus {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_handlers: Option<Vec<NodeRuntimeHandler>>,
+
+    /// Deprecated: `NodeStatus.Phase` (core/v1 types.go:6711, `NodePhase`,
+    /// protobuf field 3); round-tripped only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
 
     /// DeclaredFeatures is the list of feature names the kubelet has declared
     /// support for. The api-server consults this list when admitting requests

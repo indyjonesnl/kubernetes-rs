@@ -234,7 +234,11 @@ pub async fn list(
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut leases, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut leases,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("coordination.k8s.io", "v1", "Lease"),
+    )?;
 
     let mut list = List::new("LeaseList", "coordination.k8s.io/v1", leases);
     list.metadata.resource_version = Some(
@@ -305,7 +309,11 @@ pub async fn list_all_leases(
             .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(&mut leases, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut leases,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new("coordination.k8s.io", "v1", "Lease"),
+    )?;
 
     let mut list = List::new("LeaseList", "coordination.k8s.io/v1", leases);
     list.metadata.resource_version = Some(

@@ -1,0 +1,7225 @@
+[
+ {
+  "id": "fits-no-victims-needed",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "1"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "single-victim",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 200
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "no-lower-priority",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 10
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "equal-priority-not-victim",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 10
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "nil-priority-pods",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 5
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1"
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "preemptor-nil-priority",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ]
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": -5
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 3
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "reprieve-keeps-high",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "2"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 50
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "reprieve-order",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "3"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "c",
+     "namespace": "default",
+     "uid": "default-c"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 30
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default",
+     "uid": "default-d"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 40
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "all-needed",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "c",
+     "namespace": "default",
+     "uid": "default-c"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 30
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "still-not-fit",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "8"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pod-count-limit",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "2"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "2"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "1"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "node-with-no-pods",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "ports-conflict",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "ports": [
+       {
+        "containerPort": 80,
+        "hostPort": 80,
+        "protocol": "TCP"
+       }
+      ],
+      "resources": {
+       "requests": {
+        "cpu": "1"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "ports": [
+        {
+         "containerPort": 80,
+         "hostPort": 80,
+         "protocol": "TCP"
+        }
+       ],
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "ports": [
+        {
+         "containerPort": 80,
+         "hostPort": 81,
+         "protocol": "TCP"
+        }
+       ],
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "ports-conflict-high-prio",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "ports": [
+       {
+        "containerPort": 80,
+        "hostPort": 80,
+        "protocol": "TCP"
+       }
+      ],
+      "resources": {
+       "requests": {
+        "cpu": "1"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "ports": [
+        {
+         "containerPort": 80,
+         "hostPort": 80,
+         "protocol": "TCP"
+        }
+       ],
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 100
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-fewest-pdb-violations",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "app": "x"
+      }
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 50
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-lowest-highest-priority",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 30
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "c",
+     "namespace": "default",
+     "uid": "default-c"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n3",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-lowest-highest-priority-two-victims",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a1",
+     "namespace": "default",
+     "uid": "default-a1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "a2",
+     "namespace": "default",
+     "uid": "default-a2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 40
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b1",
+     "namespace": "default",
+     "uid": "default-b1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 30
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b2",
+     "namespace": "default",
+     "uid": "default-b2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 30
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-smallest-sum",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a1",
+     "namespace": "default",
+     "uid": "default-a1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "a2",
+     "namespace": "default",
+     "uid": "default-a2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b1",
+     "namespace": "default",
+     "uid": "default-b1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b2",
+     "namespace": "default",
+     "uid": "default-b2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 5
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-sum-negative-priorities",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a1",
+     "namespace": "default",
+     "uid": "default-a1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": -10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "a2",
+     "namespace": "default",
+     "uid": "default-a2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": -10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b1",
+     "namespace": "default",
+     "uid": "default-b1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": -10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-fewest-victims",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a1",
+     "namespace": "default",
+     "uid": "default-a1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "a2",
+     "namespace": "default",
+     "uid": "default-a2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b1",
+     "namespace": "default",
+     "uid": "default-b1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-latest-start-time",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:01:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:05:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-latest-start-two-victims",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a1",
+     "namespace": "default",
+     "uid": "default-a1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:01:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "a2",
+     "namespace": "default",
+     "uid": "default-a2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:09:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b1",
+     "namespace": "default",
+     "uid": "default-b1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:04:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b2",
+     "namespace": "default",
+     "uid": "default-b2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:05:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-start-time-only-highest-priority",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a1",
+     "namespace": "default",
+     "uid": "default-a1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:05:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "a2",
+     "namespace": "default",
+     "uid": "default-a2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:01:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b1",
+     "namespace": "default",
+     "uid": "default-b1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:04:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b2",
+     "namespace": "default",
+     "uid": "default-b2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:09:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-three-nodes-mixed",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n3"
+     },
+     "name": "n3"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 40
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b1",
+     "namespace": "default",
+     "uid": "default-b1"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b2",
+     "namespace": "default",
+     "uid": "default-b2"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "c",
+     "namespace": "default",
+     "uid": "default-c"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n3",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-pdb-beats-priority",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "app": "x"
+      }
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 90
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-one-candidate",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 200
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pick-no-candidates",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "8"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-allowed-1-two-matching",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "app": "x"
+      }
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 1
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-allowed-0-reprieve-violating-first",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "app": "x"
+      }
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "2"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 5
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-other-namespace",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "other"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "app": "x"
+      }
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 50
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-empty-selector",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {}
+    },
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 50
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-nil-selector",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {},
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 50
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-disrupted-pod-not-violating",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "app": "x"
+      }
+     }
+    },
+    "status": {
+     "disruptedPods": {
+      "a": "2026-01-01T00:00:00Z"
+     },
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 50
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-match-expressions",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchExpressions": [
+       {
+        "key": "app",
+        "operator": "In",
+        "values": [
+         "x"
+        ]
+       }
+      ]
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 50
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-invalid-selector",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchExpressions": [
+       {
+        "key": "app",
+        "operator": "Bogus"
+       }
+      ]
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 50
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-two-pdbs-one-pod",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d1",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "app": "x"
+      }
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 5
+    }
+   },
+   {
+    "metadata": {
+     "name": "d2",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "tier": "t"
+      }
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 1
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x",
+      "tier": "t"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "tier": "t"
+     },
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-both-violating-order",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "app": "x"
+      }
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-mixed-sorted-after",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "app": "x"
+      }
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "6"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 30
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "app": "x"
+     },
+     "name": "c",
+     "namespace": "default",
+     "uid": "default-c"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 20
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pdb-unlabelled-victims",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [
+   {
+    "metadata": {
+     "name": "d",
+     "namespace": "default"
+    },
+    "spec": {
+     "selector": {
+      "matchLabels": {
+       "app": "x"
+      }
+     }
+    },
+    "status": {
+     "disruptionsAllowed": 0
+    }
+   }
+  ],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "importance-by-start-time",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "2"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:01:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:02:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "importance-same-time-keeps-input-order",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "2"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:01:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "2"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:01:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-never-policy",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "preemptionPolicy": "Never",
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-lower-policy-preempt",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "preemptionPolicy": "PreemptLowerPriority",
+    "priority": 100
+   },
+   "status": {
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 200
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-nominated-no-terminating",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "Unschedulable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "n1",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 200
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-nominated-terminating-preempted",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "Unschedulable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "n1",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "deletionTimestamp": "2026-01-01T00:00:00Z",
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "conditions": [
+      {
+       "reason": "PreemptionByScheduler",
+       "status": "True",
+       "type": "DisruptionTarget"
+      }
+     ],
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 200
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-nominated-terminating-unresolvable",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "UnschedulableAndUnresolvable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "n1",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "deletionTimestamp": "2026-01-01T00:00:00Z",
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "conditions": [
+      {
+       "reason": "PreemptionByScheduler",
+       "status": "True",
+       "type": "DisruptionTarget"
+      }
+     ],
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 200
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-nominated-terminating-not-preemption",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "Unschedulable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "n1",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "deletionTimestamp": "2026-01-01T00:00:00Z",
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 200
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-nominated-terminating-higher-priority",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "Unschedulable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "n1",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "deletionTimestamp": "2026-01-01T00:00:00Z",
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 100
+    },
+    "status": {
+     "conditions": [
+      {
+       "reason": "PreemptionByScheduler",
+       "status": "True",
+       "type": "DisruptionTarget"
+      }
+     ],
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b",
+     "namespace": "default",
+     "uid": "default-b"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "4"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 200
+    },
+    "status": {
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-nominated-terminating-other-node",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "Unschedulable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "n1",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "deletionTimestamp": "2026-01-01T00:00:00Z",
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n2",
+     "priority": 10
+    },
+    "status": {
+     "conditions": [
+      {
+       "reason": "PreemptionByScheduler",
+       "status": "True",
+       "type": "DisruptionTarget"
+      }
+     ],
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-nominated-wrong-reason",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "Unschedulable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "n1",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "deletionTimestamp": "2026-01-01T00:00:00Z",
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "conditions": [
+      {
+       "reason": "Other",
+       "status": "True",
+       "type": "DisruptionTarget"
+      }
+     ],
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-nominated-condition-false",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "Unschedulable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "n1",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "deletionTimestamp": "2026-01-01T00:00:00Z",
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "conditions": [
+      {
+       "reason": "PreemptionByScheduler",
+       "status": "False",
+       "type": "DisruptionTarget"
+      }
+     ],
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-nominated-first-disruption-condition-only",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "Unschedulable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "n1",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "deletionTimestamp": "2026-01-01T00:00:00Z",
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "conditions": [
+      {
+       "reason": "X",
+       "status": "False",
+       "type": "DisruptionTarget"
+      },
+      {
+       "reason": "PreemptionByScheduler",
+       "status": "True",
+       "type": "DisruptionTarget"
+      }
+     ],
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-nominated-missing-node",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "Unschedulable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "zzz",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "deletionTimestamp": "2026-01-01T00:00:00Z",
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "conditions": [
+      {
+       "reason": "PreemptionByScheduler",
+       "status": "True",
+       "type": "DisruptionTarget"
+      }
+     ],
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ },
+ {
+  "id": "elig-never-and-nominated",
+  "nodes": [
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n1"
+     },
+     "name": "n1"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   },
+   {
+    "metadata": {
+     "labels": {
+      "kubernetes.io/hostname": "n2"
+     },
+     "name": "n2"
+    },
+    "spec": {},
+    "status": {
+     "allocatable": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     },
+     "capacity": {
+      "cpu": "4",
+      "ephemeral-storage": "100Gi",
+      "memory": "8Gi",
+      "pods": "110"
+     }
+    }
+   }
+  ],
+  "nominatedCode": "UnschedulableAndUnresolvable",
+  "pdbs": [],
+  "pod": {
+   "metadata": {
+    "name": "p",
+    "namespace": "default",
+    "uid": "default-p"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "resources": {
+       "requests": {
+        "cpu": "4"
+       }
+      }
+     }
+    ],
+    "preemptionPolicy": "Never",
+    "priority": 100
+   },
+   "status": {
+    "nominatedNodeName": "n1",
+    "startTime": "2026-01-01T00:00:00Z"
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "deletionTimestamp": "2026-01-01T00:00:00Z",
+     "name": "a",
+     "namespace": "default",
+     "uid": "default-a"
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "requests": {
+         "cpu": "1"
+        }
+       }
+      }
+     ],
+     "nodeName": "n1",
+     "priority": 10
+    },
+    "status": {
+     "conditions": [
+      {
+       "reason": "PreemptionByScheduler",
+       "status": "True",
+       "type": "DisruptionTarget"
+      }
+     ],
+     "startTime": "2026-01-01T00:00:00Z"
+    }
+   }
+  ]
+ }
+]

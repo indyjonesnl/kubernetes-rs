@@ -9,7 +9,7 @@ By default, kubernetes-rs runs with `--skip-auth` enabled. This means:
 - Every request is treated as coming from `admin` in the `system:masters` group
 - No tokens are required
 - All RBAC checks are bypassed (AlwaysAllowAuthorizer)
-- The console, kubectl, and any network client have full cluster access
+- kubectl and any network client have full cluster access
 
 **This is intentional for development but must not be used in any environment where the API server is network-accessible.**
 
@@ -209,23 +209,6 @@ subjects:
   name: viewer
   namespace: default
 ```
-
-## Console Authentication
-
-When the web console is enabled (`--console-dir`), authentication depends on the API server mode:
-
-| Mode | Console Access |
-|------|---------------|
-| `--skip-auth` | Open to anyone — no token needed |
-| Auth enabled | Console loads but API calls require a valid token |
-
-In auth-enabled mode, the console reads a JWT from the browser's `sessionStorage` (key: `kubernetes-rs-token`) and sends it as a `Bearer` token on all API requests. You can set this manually in the browser console:
-
-```javascript
-sessionStorage.setItem('kubernetes-rs-token', '<your-jwt-token>');
-```
-
-A login page that prompts for a token and stores it in sessionStorage is planned but not yet implemented.
 
 ## Security Checklist
 

@@ -510,64 +510,90 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[tokio::test]
-    async fn test_execute_from_file_nonexistent_returns_err() {
-        let client = make_test_client();
-        let opts = DeleteOptions::default();
-        let result = execute_from_file(&client, "/nonexistent/file.yaml", &opts).await;
-        assert!(result.is_err());
+    #[test]
+    fn document_target_requires_kind_metadata_and_name() {
+        let v = |y: &str| serde_yaml::from_str::<serde_yaml::Value>(y).unwrap();
+        assert!(document_target(&v("metadata:\n  name: test"))
+            .unwrap_err()
+            .to_string()
+            .contains("kind"));
+        assert!(document_target(&v("kind: Pod"))
+            .unwrap_err()
+            .to_string()
+            .contains("metadata"));
+        assert!(
+            document_target(&v("kind: Pod\nmetadata:\n  namespace: default"))
+                .unwrap_err()
+                .to_string()
+                .contains("name")
+        );
+        assert_eq!(
+            document_target(&v("kind: Pod\nmetadata:\n  name: a\n  namespace: n")).unwrap(),
+            ("Pod".into(), "a".into(), Some("n".into()))
+        );
     }
 
-    #[tokio::test]
-    async fn test_delete_resource_missing_kind_returns_err() {
-        let client = make_test_client();
-        let opts = DeleteOptions::default();
-        let value = serde_yaml::from_str::<serde_yaml::Value>("metadata:\n  name: test").unwrap();
-        let result = delete_resource(&client, &value, &opts).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("kind"));
+    // delete.go:420-430: Status.details.uid, else metadata.uid.
+    #[test]
+    fn delete_response_uid_reads_status_details_or_metadata() {
+        let status = serde_json::json!({"kind":"Status","details":{"name":"a","uid":"u-1"}});
+        assert_eq!(delete_response_uid(&status).as_deref(), Some("u-1"));
+        let obj = serde_json::json!({"kind":"Pod","metadata":{"name":"a","uid":"u-2"}});
+        assert_eq!(delete_response_uid(&obj).as_deref(), Some("u-2"));
+        // A Status without details falls through to metadata (none): no UID.
+        let bare = serde_json::json!({"kind":"Status","status":"Success"});
+        assert_eq!(delete_response_uid(&bare), None);
     }
 
-    #[tokio::test]
-    async fn test_delete_resource_missing_metadata_returns_err() {
-        let client = make_test_client();
-        let opts = DeleteOptions::default();
-        let value = serde_yaml::from_str::<serde_yaml::Value>("kind: Pod").unwrap();
-        let result = delete_resource(&client, &value, &opts).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("metadata"));
-    }
-
-    #[tokio::test]
-    async fn test_delete_resource_missing_name_returns_err() {
-        let client = make_test_client();
-        let opts = DeleteOptions::default();
-        let value =
-            serde_yaml::from_str::<serde_yaml::Value>("kind: Pod\nmetadata:\n  namespace: default")
-                .unwrap();
-        let result = delete_resource(&client, &value, &opts).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("name"));
-    }
-
-    #[tokio::test]
-    async fn test_delete_resource_threads_opts_unreachable() {
-        // With a valid kind/name/namespace but an unreachable server, the file
-        // path now routes through the shared opts-aware core (which performs
-        // discovery), so it must return an error rather than succeed.
-        let client = make_test_client();
-        let mut opts = DeleteOptions {
-            force: true,
-            dry_run: true,
-            ..Default::default()
-        };
-        opts.resolve();
-        let value = serde_yaml::from_str::<serde_yaml::Value>(
-            "kind: ConfigMap\nmetadata:\n  name: cm1\n  namespace: default",
-        )
-        .unwrap();
-        let result = delete_resource(&client, &value, &opts).await;
-        assert!(result.is_err());
+    // builder.go visitorResult / visitByPaths / visitBySelector argument errors.
+    #[test]
+    fn validate_inputs_matches_the_builder() {
+        let err = |a: &DeleteArgs| validate_inputs(a).unwrap_err().to_string();
+        let mut a = dargs(Some("pods"), &["nginx"]);
+        a.selector = Some("app=x".into());
+        assert_eq!(
+            err(&a),
+            "name cannot be provided when a selector is specified"
+        );
+        let mut a = dargs(Some("pods"), &["nginx"]);
+        a.field_selector = Some("status.phase=Failed".into());
+        assert_eq!(
+            err(&a),
+            "name cannot be provided when a selector is specified"
+        );
+        let mut a = dargs(Some("pods"), &["nginx"]);
+        a.all = true;
+        assert_eq!(
+            err(&a),
+            "name cannot be provided when a selector is specified"
+        );
+        let mut a = dargs(Some("pods/nginx"), &[]);
+        a.selector = Some("app=x".into());
+        assert_eq!(
+            err(&a),
+            "selectors and the all flag cannot be used when passing resource/name arguments"
+        );
+        let mut a = dargs(Some("pods"), &["nginx"]);
+        a.file = Some("pod.yaml".into());
+        assert_eq!(
+            err(&a),
+            "when paths, URLs, or stdin is provided as input, you may not specify resource arguments as well"
+        );
+        let mut a = dargs(Some("pods/nginx"), &[]);
+        a.file = Some("pod.yaml".into());
+        assert_eq!(
+            err(&a),
+            "resource/name arguments cannot be provided when a path is specified"
+        );
+        // Valid shapes.
+        let mut a = dargs(None, &[]);
+        a.file = Some("pod.yaml".into());
+        a.selector = Some("app=x".into());
+        assert!(validate_inputs(&a).is_ok());
+        let mut a = dargs(Some("pods"), &[]);
+        a.selector = Some("app=x".into());
+        assert!(validate_inputs(&a).is_ok());
+        assert!(validate_inputs(&dargs(Some("pods"), &["a", "b"])).is_ok());
     }
 
     #[tokio::test]
@@ -641,5 +667,123 @@ mod tests {
         };
         let result = execute_enhanced(&client, "service", "my-svc", "default", &opts).await;
         assert!(result.is_err());
+    }
+
+    fn dargs(rt: Option<&str>, names: &[&str]) -> DeleteArgs {
+        DeleteArgs {
+            resource_type: rt.map(String::from),
+            names: names.iter().map(|s| s.to_string()).collect(),
+            file: None,
+            namespace: "default".into(),
+            all_namespaces: false,
+            selector: None,
+            field_selector: None,
+            all: false,
+            ignore_not_found: None,
+        }
+    }
+
+    // delete_test.go / delete.go Complete: grace-period rules.
+    #[test]
+    fn complete_grace_rules() {
+        assert_eq!(
+            DeleteOptions::complete_grace(false, false, None).unwrap(),
+            None
+        );
+        assert_eq!(
+            DeleteOptions::complete_grace(true, false, None).unwrap(),
+            Some(1)
+        );
+        assert!(DeleteOptions::complete_grace(true, false, Some(5))
+            .unwrap_err()
+            .to_string()
+            .contains("--now and --grace-period cannot be specified together"));
+        // --grace-period=0 without --force becomes 1
+        assert_eq!(
+            DeleteOptions::complete_grace(false, false, Some(0)).unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            DeleteOptions::complete_grace(false, true, Some(0)).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            DeleteOptions::complete_grace(false, true, None).unwrap(),
+            Some(0)
+        );
+        assert!(DeleteOptions::complete_grace(false, true, Some(5)).is_err());
+        assert_eq!(
+            DeleteOptions::complete_grace(false, false, Some(-1)).unwrap(),
+            None
+        );
+    }
+
+    // delete.go Complete: ignore-not-found defaults on for --all / -l / --field-selector.
+    #[test]
+    fn ignore_not_found_defaults() {
+        let mut a = dargs(Some("pods"), &[]);
+        assert!(!effective_ignore_not_found(&a));
+        a.all = true;
+        assert!(effective_ignore_not_found(&a));
+        a.ignore_not_found = Some(false);
+        assert!(!effective_ignore_not_found(&a));
+        let mut b = dargs(Some("pods"), &[]);
+        b.selector = Some("a=b".into());
+        assert!(effective_ignore_not_found(&b));
+        let mut c = dargs(Some("pods"), &[]);
+        c.field_selector = Some("status.phase=Failed".into());
+        assert!(effective_ignore_not_found(&c));
+    }
+
+    #[test]
+    fn validate_all_with_selectors() {
+        let mut a = dargs(Some("pods"), &[]);
+        a.all = true;
+        a.selector = Some("a=b".into());
+        assert_eq!(
+            validate_selectors(&a).unwrap_err().to_string(),
+            "cannot set --all and --selector at the same time"
+        );
+        a.selector = None;
+        a.field_selector = Some("x=y".into());
+        assert_eq!(
+            validate_selectors(&a).unwrap_err().to_string(),
+            "cannot set --all and --field-selector at the same time"
+        );
+    }
+
+    #[test]
+    fn split_type_args_forms() {
+        // visitByName (cli-runtime builder.go:1074-1076): several resource
+        // types cannot take names.
+        assert!(
+            split_type_args(&dargs(Some("pod,service"), &["baz", "foo"]))
+                .unwrap_err()
+                .to_string()
+                .contains("you must specify only one resource")
+        );
+        let r = split_type_args(&dargs(Some("pods"), &["a", "b"])).unwrap();
+        assert_eq!(
+            r,
+            vec![
+                ("pods".to_string(), Some("a".to_string())),
+                ("pods".to_string(), Some("b".to_string()))
+            ]
+        );
+        let r = split_type_args(&dargs(Some("pod/a"), &["svc/b"])).unwrap();
+        assert_eq!(
+            r,
+            vec![
+                ("pod".to_string(), Some("a".to_string())),
+                ("svc".to_string(), Some("b".to_string()))
+            ]
+        );
+        let r = split_type_args(&dargs(Some("pods,svc"), &[])).unwrap();
+        assert_eq!(
+            r,
+            vec![("pods".to_string(), None), ("svc".to_string(), None)]
+        );
+        assert!(split_type_args(&dargs(Some("pods,svc"), &["x"])).is_err());
+        assert!(split_type_args(&dargs(None, &[])).is_err());
     }
 }

@@ -231,12 +231,12 @@ mod tests {
             .starts_with("kubernetes.io:kube-apiserver-serving:"));
     }
 
-    /// Current `clustertrustbundle_publisher_sync_total{code=...}` value,
-    /// read from the text exposition like `metrics_test.go`'s
+    /// Current `clustertrustbundle_publisher_sync_total{code=...}` value in
+    /// `registry`, read from the text exposition like `metrics_test.go`'s
     /// `GatherAndCompare`.
-    fn sync_total(code: &str) -> u64 {
+    fn sync_total(registry: &prometheus::Registry, code: &str) -> u64 {
         use prometheus::Encoder;
-        let fams: Vec<_> = prometheus::default_registry()
+        let fams: Vec<_> = registry
             .gather()
             .into_iter()
             .filter(|f| f.name() == "clustertrustbundle_publisher_sync_total")
@@ -255,10 +255,14 @@ mod tests {
 
     /// `TestSyncCounter` (metrics_test.go): the `code` label is 200 on
     /// success and the error's `APIStatus` code otherwise, 500 when the
-    /// error carries no code. Each case uses its own code label, so the
-    /// before/after delta is exact even with the process-wide registry.
+    /// error carries no code. The test records into a fresh registry of its
+    /// own (as `resourceclaim/controller_test.go:1094` does with
+    /// `NewKubeRegistry()`), so syncs run by other tests in this binary cannot
+    /// touch the counter it asserts on (kubernetes-rs#5448).
     #[test]
     fn sync_counter_records_the_api_status_code() {
+        let registry = prometheus::Registry::new();
+        let metrics = PublisherMetrics::new(&registry);
         use kubernetes_rs_common::types::Status;
         let cases: Vec<(&str, Result<(), Error>, &str)> = vec![
             ("nil error", Ok(()), "200"),
@@ -294,9 +298,9 @@ mod tests {
             ("general error", Err(Error::Internal("test".into())), "500"),
         ];
         for (desc, result, code) in cases {
-            let before = sync_total(code);
-            record_metrics(Instant::now(), &result);
-            assert_eq!(sync_total(code), before + 1, "{desc}");
+            let before = sync_total(&registry, code);
+            metrics.record(Instant::now(), &result);
+            assert_eq!(sync_total(&registry, code), before + 1, "{desc}");
         }
     }
 

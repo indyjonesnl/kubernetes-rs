@@ -1506,7 +1506,7 @@ fn stored_versions_of(crd: &CustomResourceDefinition) -> &[String] {
 /// `ValidateCustomResourceDefinition` (`validation.go:75-107`), without the
 /// structural-schema and CEL halves of the spec (see the module doc).
 pub fn validate_custom_resource_definition(crd: &CustomResourceDefinition) -> ErrorList {
-    let mut errs = crate::validation::objectmeta::validate_object_meta(
+    let mut errs = crate::validation::objectmeta::validate_object_meta_generic(
         &crd.metadata,
         false,
         crate::validation::objectmeta::name_is_dns_subdomain,
@@ -1537,7 +1537,7 @@ pub fn validate_custom_resource_definition_update(
     crd: &CustomResourceDefinition,
     old: &CustomResourceDefinition,
 ) -> ErrorList {
-    let mut errs = crate::validation::objectmeta::validate_object_meta_update(
+    let mut errs = crate::validation::objectmeta::validate_object_meta_update_generic(
         &crd.metadata,
         &old.metadata,
         &Path::new("metadata"),
@@ -1584,7 +1584,7 @@ pub fn validate_update_custom_resource_definition_status(
     crd: &CustomResourceDefinition,
     old: &CustomResourceDefinition,
 ) -> ErrorList {
-    let mut errs = crate::validation::objectmeta::validate_object_meta_update(
+    let mut errs = crate::validation::objectmeta::validate_object_meta_update_generic(
         &crd.metadata,
         &old.metadata,
         &Path::new("metadata"),

@@ -622,6 +622,7 @@ vs_swap_join_worker() {
     -e "CONTAINERD_STREAM_HOST=localhost" \
     "$image" \
     --hostname-override "$node_name" \
+    --fail-swap-on=false \
     --kubeconfig /app/admin.conf \
     --api-server-url "https://${node_ip}:6443" \
     --cluster-dns "$clusterdns" \

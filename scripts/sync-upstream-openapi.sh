@@ -5,7 +5,7 @@
 # Upstream publishes the generated OpenAPI documents under
 # api/openapi-spec/ (kube-openapi `pkg/builder` output of
 # zz_generated.openapi.go). We vendor, per group-version, only the
-# `components.schemas` map of the v3 document of every group-version the
+# `components.schemas` and `paths` maps of the v3 document of every group-version the
 # server publishes, plus the v2 definitions of those group-versions with their
 # transitive `$ref` closure.
 set -euo pipefail
@@ -53,6 +53,10 @@ for gv in GVS:
     name = gv.replace("apis__", "", 1) if gv.startswith("apis__") else gv
     with open(f"{out}/{name}.schemas.json", "w") as f:
         json.dump(doc["components"]["schemas"], f, sort_keys=True, separators=(",", ":"))
+    # kube-openapi's builder output also lists every operation (verbs,
+    # subresources, x-kubernetes-action, parameters) under `paths`.
+    with open(f"{out}/{name}.paths.json", "w") as f:
+        json.dump(doc["paths"], f, sort_keys=True, separators=(",", ":"))
     parts = gv.split("__")
     served.add(("" if parts[0] == "api" else parts[1], parts[-1]))
 # v3 group-level documents (`api`, `apis`, `apis/<group>`): each is the
@@ -91,6 +95,20 @@ while todo:
         continue
     seen[n] = defs[n]
     todo.extend(refs(defs[n]))
+# v2 `paths` of the served group-versions (kube-openapi builder output:
+# every verb/subresource with x-kubernetes-action), plus the paths that are
+# not under a group-version (`/version/`, `/logs/`, `/api/`, `/apis/`, ...).
+swagger_paths = json.load(open(f"{k8s}/api/openapi-spec/swagger.json"))["paths"]
+def keep(p):
+    parts = p.strip("/").split("/")
+    if parts[0] == "api" and len(parts) >= 2:
+        return ("", parts[1]) in served
+    if parts[0] == "apis" and len(parts) >= 3:
+        return (parts[1], parts[2]) in served
+    return True
+with open(f"{out}/v2.paths.json", "w") as f:
+    json.dump({p: v for p, v in swagger_paths.items() if keep(p)}, f,
+              sort_keys=True, separators=(",", ":"))
 with open(f"{out}/v2.definitions.json", "w") as f:
     json.dump(seen, f, sort_keys=True, separators=(",", ":"))
 PY

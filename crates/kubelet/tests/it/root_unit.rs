@@ -1,14 +1,17 @@
 //! Unit tests moved out of `src/` so the lib is not compiled a second time as a test target.
 #![allow(non_snake_case)]
+mod allocation_actuation;
 mod allocation_manager;
 mod allocation_resize;
 mod allocation_state;
+mod allocation_wiring;
 mod atomic_writer;
 mod clustertrustbundle;
 mod config;
 mod config_k3;
 mod credentialprovider;
 mod credentialprovider_plugin;
+mod credentialprovider_plugin_sa_cachekey;
 mod downward_api;
 mod events;
 mod eviction;
@@ -22,9 +25,11 @@ mod image_gc_cri;
 mod image_manager;
 mod image_pull_manager_cache;
 mod image_pull_manager_core;
+mod image_pull_manager_wiring;
 mod image_pull_metrics;
 mod image_pull_policies;
 mod image_pull_policy_verify;
+mod image_pull_throttle;
 mod kubelet;
 mod kubelet_config_oracle;
 mod labels;

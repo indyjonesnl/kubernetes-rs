@@ -139,6 +139,11 @@ services:
     command:
       - "--bind-address"
       - "0.0.0.0:6443"
+      # Node names (node-1, node-2) are not DNS names on the compose network, so
+      # prefer the InternalIP like kind and kubeadm do; the upstream default
+      # (Hostname first) makes kubectl logs/exec fail with 502 (#5406).
+      - "--kubelet-preferred-address-types"
+      - "InternalIP,Hostname"
       - "--enable-aggregator-routing=true"
       - "--etcd-servers"
       - "http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379"
@@ -147,8 +152,6 @@ services:
       - "--tls-san"
       - "localhost,127.0.0.1,api-server-1,haproxy"
       - "--skip-auth"
-      - "--console-dir"
-      - "/app/console"
 
   api-server-2:
     build:
@@ -172,6 +175,11 @@ services:
     command:
       - "--bind-address"
       - "0.0.0.0:6443"
+      # Node names (node-1, node-2) are not DNS names on the compose network, so
+      # prefer the InternalIP like kind and kubeadm do; the upstream default
+      # (Hostname first) makes kubectl logs/exec fail with 502 (#5406).
+      - "--kubelet-preferred-address-types"
+      - "InternalIP,Hostname"
       - "--enable-aggregator-routing=true"
       - "--etcd-servers"
       - "http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379"
@@ -180,8 +188,6 @@ services:
       - "--tls-san"
       - "localhost,127.0.0.1,api-server-2,haproxy"
       - "--skip-auth"
-      - "--console-dir"
-      - "/app/console"
 
   api-server-3:
     build:
@@ -205,6 +211,11 @@ services:
     command:
       - "--bind-address"
       - "0.0.0.0:6443"
+      # Node names (node-1, node-2) are not DNS names on the compose network, so
+      # prefer the InternalIP like kind and kubeadm do; the upstream default
+      # (Hostname first) makes kubectl logs/exec fail with 502 (#5406).
+      - "--kubelet-preferred-address-types"
+      - "InternalIP,Hostname"
       - "--enable-aggregator-routing=true"
       - "--etcd-servers"
       - "http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379"
@@ -213,8 +224,6 @@ services:
       - "--tls-san"
       - "localhost,127.0.0.1,api-server-3,haproxy"
       - "--skip-auth"
-      - "--console-dir"
-      - "/app/console"
 
   # Scheduler cluster - 2 instances with leader election
   scheduler-1:
@@ -325,6 +334,7 @@ services:
     command:
       - "--hostname-override"
       - "node-1"
+      - "--fail-swap-on=false"
       - "--etcd-servers"
       - "http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379"
 

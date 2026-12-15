@@ -2,10 +2,8 @@ use crate::registry::rest::HasMetadata;
 use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
     http::{header, StatusCode},
-    response::{IntoResponse, Response},
-    Extension,
+    response::Response,
 };
 use futures::future::BoxFuture;
 use futures::StreamExt;
@@ -392,11 +390,11 @@ fn signal_watch_initialized() {
 /// revision regresses under concurrent writers (#3082, rhino#6) while its
 /// `list_at_revision` is a live read, so `rev` alone could sit under the
 /// listed items and replay already-delivered objects as ADDED. Same floor the
-/// LIST path applies via [`crate::handlers::collection_resource_version`]
+/// LIST path applies via [`crate::list_revision::collection_resource_version`]
 /// (#1824); upstream stamps a list with the revision of the very read that
 /// produced its items (`etcd3/store.go` GetList, `getResp.Header.Revision`).
 pub fn snapshot_cutoff(rev: i64, items: &[serde_json::Value]) -> u64 {
-    crate::handlers::collection_resource_version(
+    crate::list_revision::collection_resource_version(
         Some(rev),
         &snapshot_resource_version(items)
             .map(|v| v.to_string())
@@ -518,6 +516,7 @@ where
         params,
         None,
         None,
+        false,
     )
     .await
 }
@@ -550,6 +549,37 @@ where
         params,
         Some(converter),
         bookmark_gvk,
+        false,
+    )
+    .await
+}
+
+/// A custom resource watch: field labels are matched by JSON path (see
+/// [`WatchFieldSelector::resolve_for`]).
+#[allow(clippy::too_many_arguments)]
+pub async fn watch_namespaced_custom<T>(
+    state: Arc<ApiServerState>,
+    auth_ctx: AuthContext,
+    namespace: String,
+    resource_type: &str,
+    api_group: &str,
+    params: WatchParams,
+    converter: WatchObjectConverter,
+    bookmark_gvk: Option<(String, String)>,
+) -> Result<Response>
+where
+    T: Serialize + DeserializeOwned + Send + Sync + 'static + Clone + HasMetadata,
+{
+    watch_namespaced_inner::<T>(
+        state,
+        auth_ctx,
+        namespace,
+        resource_type,
+        api_group,
+        params,
+        Some(converter),
+        bookmark_gvk,
+        true,
     )
     .await
 }
@@ -564,6 +594,7 @@ async fn watch_namespaced_inner<T>(
     params: WatchParams,
     converter: Option<WatchObjectConverter>,
     bookmark_gvk: Option<(String, String)>,
+    custom: bool,
 ) -> Result<Response>
 where
     T: Serialize + DeserializeOwned + Send + Sync + 'static + Clone + HasMetadata,
@@ -611,8 +642,15 @@ where
     let timeout_duration = Some(Duration::from_secs(
         params.timeout_seconds.unwrap_or(600).min(600),
     ));
+    let resolved_fs = WatchFieldSelector::resolve_for(
+        params.field_selector.as_deref(),
+        api_group,
+        resource_type,
+        custom,
+    )?;
+    let fs_scope = resolved_fs.as_ref().map(|r| r.to_string());
     let label_selector = params.label_selector.clone();
-    let field_selector = params.field_selector.clone();
+    let field_selector = resolved_fs.clone();
     let requested_rv = params.resource_version.clone();
     let (bookmark_kind, bookmark_api_version) =
         bookmark_gvk.unwrap_or_else(|| resource_type_to_kind_and_version(resource_type, api_group));
@@ -621,11 +659,7 @@ where
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(
-            api_group,
-            resource_type,
-            params.field_selector.as_deref(),
-        ),
+        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
     )
     .await?
     {
@@ -954,7 +988,7 @@ where
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination from the watch cache: events were
                                     // dropped for this subscriber. Tell the client to
                                     // relist (410 ERROR event) and END the stream — do
@@ -1024,7 +1058,12 @@ where
 
         // Apply timeout if specified
         if let Some(timeout_dur) = timeout_duration {
-            match timeout(timeout_dur, watch_future).await {
+            match timeout(
+                timeout_dur,
+                crate::lifecycle::until_server_shutting_down(watch_future),
+            )
+            .await
+            {
                 Ok(_) => {
                     debug!("Watch stream completed normally");
                 }
@@ -1054,7 +1093,7 @@ where
             }
         } else {
             // No timeout, run forever
-            watch_future.await;
+            crate::lifecycle::until_server_shutting_down(watch_future).await;
         }
     });
 
@@ -1094,6 +1133,7 @@ where
         params,
         None,
         None,
+        false,
     )
     .await
 }
@@ -1123,6 +1163,35 @@ where
         params,
         Some(converter),
         bookmark_gvk,
+        false,
+    )
+    .await
+}
+
+/// A custom resource watch: field labels are matched by JSON path (see
+/// [`WatchFieldSelector::resolve_for`]).
+#[allow(clippy::too_many_arguments)]
+pub async fn watch_cluster_scoped_custom<T>(
+    state: Arc<ApiServerState>,
+    auth_ctx: AuthContext,
+    resource_type: &str,
+    api_group: &str,
+    params: WatchParams,
+    converter: WatchObjectConverter,
+    bookmark_gvk: Option<(String, String)>,
+) -> Result<Response>
+where
+    T: Serialize + DeserializeOwned + Send + Sync + 'static + Clone + HasMetadata,
+{
+    watch_cluster_scoped_inner::<T>(
+        state,
+        auth_ctx,
+        resource_type,
+        api_group,
+        params,
+        Some(converter),
+        bookmark_gvk,
+        true,
     )
     .await
 }
@@ -1136,6 +1205,7 @@ async fn watch_cluster_scoped_inner<T>(
     params: WatchParams,
     converter: Option<WatchObjectConverter>,
     bookmark_gvk: Option<(String, String)>,
+    custom: bool,
 ) -> Result<Response>
 where
     T: Serialize + DeserializeOwned + Send + Sync + 'static + Clone + HasMetadata,
@@ -1185,8 +1255,15 @@ where
     let timeout_duration = Some(Duration::from_secs(
         params.timeout_seconds.unwrap_or(600).min(600),
     ));
+    let resolved_fs = WatchFieldSelector::resolve_for(
+        params.field_selector.as_deref(),
+        api_group,
+        resource_type,
+        custom,
+    )?;
+    let fs_scope = resolved_fs.as_ref().map(|r| r.to_string());
     let label_selector = params.label_selector.clone();
-    let field_selector = params.field_selector.clone();
+    let field_selector = resolved_fs.clone();
     let requested_rv = params.resource_version.clone();
     let (bookmark_kind, bookmark_api_version) =
         bookmark_gvk.unwrap_or_else(|| resource_type_to_kind_and_version(resource_type, api_group));
@@ -1195,11 +1272,7 @@ where
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(
-            api_group,
-            resource_type,
-            params.field_selector.as_deref(),
-        ),
+        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
     )
     .await?
     {
@@ -1524,7 +1597,7 @@ where
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination from the watch cache: events were
                                     // dropped for this subscriber. Tell the client to
                                     // relist (410 ERROR event) and END the stream — do
@@ -1593,7 +1666,12 @@ where
 
         // Apply timeout if specified
         if let Some(timeout_dur) = timeout_duration {
-            match timeout(timeout_dur, watch_future).await {
+            match timeout(
+                timeout_dur,
+                crate::lifecycle::until_server_shutting_down(watch_future),
+            )
+            .await
+            {
                 Ok(_) => {
                     debug!("Watch stream completed normally");
                 }
@@ -1623,7 +1701,7 @@ where
             }
         } else {
             // No timeout, run forever
-            watch_future.await;
+            crate::lifecycle::until_server_shutting_down(watch_future).await;
         }
     });
 
@@ -1765,18 +1843,73 @@ fn split_label_requirements(selector: &str) -> Vec<&str> {
 /// version silently passed any non-metadata field, so watch streams ignored CR
 /// field selectors entirely (conformance: CustomResourceFieldSelectors watch).
 /// Mirrors the LIST path (`handlers::filtering::apply_field_selector`).
-fn matches_field_selector<T: Serialize>(object: &T, selector: &Option<String>) -> bool {
-    let selector = match selector {
-        Some(s) if !s.is_empty() => s,
-        _ => return true,
-    };
-    let parsed = match kubernetes_rs_common::field_selector::FieldSelector::parse(selector) {
-        Ok(p) => p,
-        Err(_) => return true, // unparseable selector: don't drop events
+fn matches_field_selector<T: Serialize>(object: &T, selector: &Option<WatchFieldSelector>) -> bool {
+    let Some(selector) = selector else {
+        return true;
     };
     match serde_json::to_value(object) {
-        Ok(value) => parsed.matches(&value),
+        Ok(value) if selector.by_path => selector.selector.matches(&value),
+        Ok(value) => kubernetes_rs_apiserver_defaults::filtering::field_selector_matches(
+            &selector.selector,
+            selector.rt,
+            &value,
+        ),
         Err(_) => true,
+    }
+}
+
+/// A watch's `fieldSelector`, resolved once at request start the way upstream
+/// does before opening the watch (`endpoints/handlers/get.go:212-224`): parsed,
+/// every label run through `Scheme.ConvertFieldLabel` (an unsupported one is a
+/// 400 before anything streams; aliases like `spec.host` are resolved) and
+/// then evaluated against the kind's `ToSelectableFields` set.
+#[derive(Clone, Debug)]
+pub struct WatchFieldSelector {
+    rt: kubernetes_rs_common::field_label::ResourceType,
+    selector: kubernetes_rs_common::field_selector::FieldSelector,
+    by_path: bool,
+}
+
+impl WatchFieldSelector {
+    /// `None` when there is nothing to filter on.
+    pub fn resolve(raw: Option<&str>, api_group: &str, resource: &str) -> Result<Option<Self>> {
+        Self::resolve_for(raw, api_group, resource, false)
+    }
+
+    /// `custom` is a custom resource: no registry strategy, so its labels were
+    /// validated against the CRD's `selectableFields` (`custom_resource.rs`)
+    /// and are matched by JSON path.
+    pub fn resolve_for(
+        raw: Option<&str>,
+        api_group: &str,
+        resource: &str,
+        custom: bool,
+    ) -> Result<Option<Self>> {
+        let Some(raw) = raw.filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        if custom {
+            let selector = kubernetes_rs_common::field_selector::FieldSelector::parse(raw)
+                .map_err(|e| Error::BadRequest(format!("Invalid field selector: {e}")))?;
+            return Ok((!selector.is_empty()).then_some(Self {
+                rt: kubernetes_rs_common::field_label::ResourceType::new("", "", ""),
+                selector,
+                by_path: true,
+            }));
+        }
+        let rt = kubernetes_rs_common::field_label::resource_type_for(api_group, resource);
+        let selector = kubernetes_rs_apiserver_defaults::filtering::parse_field_selector(raw, rt)?;
+        Ok((!selector.is_empty()).then_some(Self {
+            rt,
+            selector,
+            by_path: false,
+        }))
+    }
+}
+
+impl std::fmt::Display for WatchFieldSelector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.selector, f)
     }
 }
 
@@ -1788,7 +1921,7 @@ fn matches_field_selector<T: Serialize>(object: &T, selector: &Option<String>) -
 pub fn watch_added_matches<T: Serialize + HasMetadata>(
     object: &T,
     label_selector: &Option<String>,
-    field_selector: &Option<String>,
+    field_selector: &Option<WatchFieldSelector>,
     excluded: &mut std::collections::HashSet<String>,
 ) -> bool {
     let matches = matches_label_selector(object.metadata(), label_selector)
@@ -1825,7 +1958,7 @@ pub fn watch_added_matches<T: Serialize + HasMetadata>(
 pub fn watch_modified_event_type<T: Serialize + HasMetadata>(
     object: &T,
     label_selector: &Option<String>,
-    field_selector: &Option<String>,
+    field_selector: &Option<WatchFieldSelector>,
     excluded: &mut std::collections::HashSet<String>,
 ) -> Option<WatchEventType> {
     let has_selector = label_selector.is_some() || field_selector.is_some();
@@ -1910,11 +2043,11 @@ fn json_watch_event(
     event_type: &'static str,
     value: serde_json::Value,
     label_selector: &Option<String>,
-    field_selector: &Option<String>,
+    field_selector: &Option<WatchFieldSelector>,
     excluded: &mut std::collections::HashSet<String>,
 ) -> Option<(&'static str, serde_json::Value)> {
     let unfiltered = |s: &Option<String>| s.as_deref().is_none_or(str::is_empty);
-    if unfiltered(label_selector) && unfiltered(field_selector) {
+    if unfiltered(label_selector) && field_selector.is_none() {
         return Some((event_type, value));
     }
     let meta = value
@@ -2241,897 +2374,6 @@ fn watch_lagged_error_line(message: &str) -> String {
     )
 }
 
-// Concrete handler functions for specific resources
-
-/// Watch pods in a namespace
-pub async fn watch_pods(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<impl IntoResponse> {
-    watch_namespaced::<kubernetes_rs_common::resources::Pod>(
-        state, auth_ctx, namespace, "pods", "", params,
-    )
-    .await
-}
-
-/// Watch services in a namespace
-pub async fn watch_services(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    let converter = crate::handlers::service::default_on_read_watch_converter(
-        state.cluster_ip_allocators.primary_family(),
-    );
-    watch_namespaced_converted::<kubernetes_rs_common::resources::Service>(
-        state, auth_ctx, namespace, "services", "", params, converter, None,
-    )
-    .await
-}
-
-/// Watch services across all namespaces via the legacy `/watch/` prefix
-/// (installer.go registers `<root>/watch/<resource>` for the all-namespaces
-/// scope too). Same decorator as `list_all_services?watch=true`.
-pub async fn watch_all_services(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    let converter = crate::handlers::service::default_on_read_watch_converter(
-        state.cluster_ip_allocators.primary_family(),
-    );
-    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::Service>(
-        state, auth_ctx, "services", "", params, converter, None,
-    )
-    .await
-}
-
-/// Watch deployments in a namespace
-pub async fn watch_deployments(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<impl IntoResponse> {
-    watch_namespaced::<kubernetes_rs_common::resources::Deployment>(
-        state,
-        auth_ctx,
-        namespace,
-        "deployments",
-        "apps",
-        params,
-    )
-    .await
-}
-
-/// Watch configmaps in a namespace
-pub async fn watch_configmaps(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<impl IntoResponse> {
-    watch_namespaced::<kubernetes_rs_common::resources::ConfigMap>(
-        state,
-        auth_ctx,
-        namespace,
-        "configmaps",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch secrets in a namespace
-pub async fn watch_secrets(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<impl IntoResponse> {
-    watch_namespaced::<kubernetes_rs_common::resources::Secret>(
-        state, auth_ctx, namespace, "secrets", "", params,
-    )
-    .await
-}
-
-/// Watch nodes (cluster-scoped)
-pub async fn watch_nodes(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<impl IntoResponse> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::Node>(
-        state, auth_ctx, "nodes", "", params,
-    )
-    .await
-}
-
-/// Watch namespaces (cluster-scoped)
-pub async fn watch_namespaces(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::Namespace>(
-        state,
-        auth_ctx,
-        "namespaces",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch endpoints in a namespace
-pub async fn watch_endpoints(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::Endpoints>(
-        state,
-        auth_ctx,
-        namespace,
-        "endpoints",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch endpointslices in a namespace
-pub async fn watch_endpointslices(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::EndpointSlice>(
-        state,
-        auth_ctx,
-        namespace,
-        "endpointslices",
-        "discovery.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch statefulsets in a namespace
-pub async fn watch_statefulsets(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::StatefulSet>(
-        state,
-        auth_ctx,
-        namespace,
-        "statefulsets",
-        "apps",
-        params,
-    )
-    .await
-}
-
-/// Watch replicasets in a namespace
-pub async fn watch_replicasets(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::ReplicaSet>(
-        state,
-        auth_ctx,
-        namespace,
-        "replicasets",
-        "apps",
-        params,
-    )
-    .await
-}
-
-/// Watch daemonsets in a namespace
-pub async fn watch_daemonsets(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::DaemonSet>(
-        state,
-        auth_ctx,
-        namespace,
-        "daemonsets",
-        "apps",
-        params,
-    )
-    .await
-}
-
-/// Watch jobs in a namespace
-pub async fn watch_jobs(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::Job>(
-        state, auth_ctx, namespace, "jobs", "batch", params,
-    )
-    .await
-}
-
-/// Watch cronjobs in a namespace
-pub async fn watch_cronjobs(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::CronJob>(
-        state, auth_ctx, namespace, "cronjobs", "batch", params,
-    )
-    .await
-}
-
-/// Watch events in a namespace
-pub async fn watch_events(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::Event>(
-        state, auth_ctx, namespace, "events", "", params,
-    )
-    .await
-}
-
-/// Watch serviceaccounts in a namespace
-pub async fn watch_serviceaccounts(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::ServiceAccount>(
-        state,
-        auth_ctx,
-        namespace,
-        "serviceaccounts",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch persistentvolumes (cluster-scoped)
-pub async fn watch_persistentvolumes(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::PersistentVolume>(
-        state,
-        auth_ctx,
-        "persistentvolumes",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch persistentvolumeclaims in a namespace
-pub async fn watch_persistentvolumeclaims(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::PersistentVolumeClaim>(
-        state,
-        auth_ctx,
-        namespace,
-        "persistentvolumeclaims",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch runtimeclasses (cluster-scoped)
-pub async fn watch_runtimeclasses(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::RuntimeClass>(
-        state,
-        auth_ctx,
-        "runtimeclasses",
-        "node.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch resourcequotas in a namespace
-pub async fn watch_resourcequotas(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::ResourceQuota>(
-        state,
-        auth_ctx,
-        namespace,
-        "resourcequotas",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch resourcequotas across all namespaces
-pub async fn watch_resourcequotas_all(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ResourceQuota>(
-        state,
-        auth_ctx,
-        "resourcequotas",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch servicecidrs (cluster-scoped)
-pub async fn watch_servicecidrs(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ServiceCIDR>(
-        state,
-        auth_ctx,
-        "servicecidrs",
-        "networking.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch ipaddresses (cluster-scoped)
-pub async fn watch_ipaddresses(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::IPAddress>(
-        state,
-        auth_ctx,
-        "ipaddresses",
-        "networking.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch customresourcedefinitions (cluster-scoped)
-pub async fn watch_crds(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::CustomResourceDefinition>(
-        state,
-        auth_ctx,
-        "customresourcedefinitions",
-        "apiextensions.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch validatingwebhookconfigurations (cluster-scoped)
-pub async fn watch_validatingwebhookconfigurations(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ValidatingWebhookConfiguration>(
-        state,
-        auth_ctx,
-        "validatingwebhookconfigurations",
-        "admissionregistration.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch mutatingwebhookconfigurations (cluster-scoped)
-pub async fn watch_mutatingwebhookconfigurations(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::MutatingWebhookConfiguration>(
-        state,
-        auth_ctx,
-        "mutatingwebhookconfigurations",
-        "admissionregistration.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch validatingadmissionpolicies (cluster-scoped)
-pub async fn watch_validatingadmissionpolicies(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ValidatingAdmissionPolicy>(
-        state,
-        auth_ctx,
-        "validatingadmissionpolicies",
-        "admissionregistration.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch validatingadmissionpolicybindings (cluster-scoped)
-pub async fn watch_validatingadmissionpolicybindings(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ValidatingAdmissionPolicyBinding>(
-        state,
-        auth_ctx,
-        "validatingadmissionpolicybindings",
-        "admissionregistration.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch poddisruptionbudgets in a namespace
-pub async fn watch_poddisruptionbudgets(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::PodDisruptionBudget>(
-        state,
-        auth_ctx,
-        namespace,
-        "poddisruptionbudgets",
-        "policy",
-        params,
-    )
-    .await
-}
-
-/// Watch poddisruptionbudgets across all namespaces
-pub async fn watch_poddisruptionbudgets_all(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::PodDisruptionBudget>(
-        state,
-        auth_ctx,
-        "poddisruptionbudgets",
-        "policy",
-        params,
-    )
-    .await
-}
-
-/// Watch limitranges in a namespace
-pub async fn watch_limitranges(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::LimitRange>(
-        state,
-        auth_ctx,
-        namespace,
-        "limitranges",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch replicationcontrollers in a namespace
-pub async fn watch_replicationcontrollers(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::ReplicationController>(
-        state,
-        auth_ctx,
-        namespace,
-        "replicationcontrollers",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch priorityclasses (cluster-scoped)
-pub async fn watch_priorityclasses(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::PriorityClass>(
-        state,
-        auth_ctx,
-        "priorityclasses",
-        "scheduling.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch storageclasses (cluster-scoped)
-pub async fn watch_storageclasses(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::StorageClass>(
-        state,
-        auth_ctx,
-        "storageclasses",
-        "storage.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch clusterroles (cluster-scoped)
-pub async fn watch_clusterroles(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ClusterRole>(
-        state,
-        auth_ctx,
-        "clusterroles",
-        "rbac.authorization.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch clusterrolebindings (cluster-scoped)
-pub async fn watch_clusterrolebindings(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ClusterRoleBinding>(
-        state,
-        auth_ctx,
-        "clusterrolebindings",
-        "rbac.authorization.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch roles in a namespace
-pub async fn watch_roles(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::Role>(
-        state,
-        auth_ctx,
-        namespace,
-        "roles",
-        "rbac.authorization.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch rolebindings in a namespace
-pub async fn watch_rolebindings(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::RoleBinding>(
-        state,
-        auth_ctx,
-        namespace,
-        "rolebindings",
-        "rbac.authorization.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch leases in a namespace
-pub async fn watch_leases(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::Lease>(
-        state,
-        auth_ctx,
-        namespace,
-        "leases",
-        "coordination.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch ingresses in a namespace
-pub async fn watch_ingresses(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::Ingress>(
-        state,
-        auth_ctx,
-        namespace,
-        "ingresses",
-        "networking.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch networkpolicies in a namespace
-pub async fn watch_networkpolicies(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::NetworkPolicy>(
-        state,
-        auth_ctx,
-        namespace,
-        "networkpolicies",
-        "networking.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch certificatesigningrequests (cluster-scoped)
-pub async fn watch_certificatesigningrequests(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::CertificateSigningRequest>(
-        state,
-        auth_ctx,
-        "certificatesigningrequests",
-        "certificates.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch mutatingadmissionpolicies (cluster-scoped,
-/// admissionregistration.k8s.io/v1beta1, 404 unless the gate is on)
-pub async fn watch_mutatingadmissionpolicies(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    crate::handlers::mutating_admission_policy::gate()?;
-    watch_cluster_scoped::<kubernetes_rs_common::resources::MutatingAdmissionPolicy>(
-        state,
-        auth_ctx,
-        "mutatingadmissionpolicies",
-        "admissionregistration.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch mutatingadmissionpolicybindings (cluster-scoped,
-/// admissionregistration.k8s.io/v1beta1, 404 unless the gate is on)
-pub async fn watch_mutatingadmissionpolicybindings(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    crate::handlers::mutating_admission_policy::gate()?;
-    watch_cluster_scoped::<kubernetes_rs_common::resources::MutatingAdmissionPolicyBinding>(
-        state,
-        auth_ctx,
-        "mutatingadmissionpolicybindings",
-        "admissionregistration.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Legacy `GET /apis/storagemigration.k8s.io/v1beta1/watch/storageversionmigrations`
-/// (the deprecated `/watch/` path prefix upstream still serves for every
-/// resource; same stream as `?watch=true` on the list route).
-pub async fn watch_storageversionmigrations(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    crate::handlers::storageversionmigration::gate()?;
-    watch_cluster_scoped::<
-        kubernetes_rs_common::resources::storageversionmigration::StorageVersionMigration,
-    >(
-        state,
-        auth_ctx,
-        "storageversionmigrations",
-        "storagemigration.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch clustertrustbundles (cluster-scoped, certificates.k8s.io/v1beta1)
-pub async fn watch_clustertrustbundles(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    crate::handlers::clustertrustbundle::gate()?;
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ClusterTrustBundle>(
-        state,
-        auth_ctx,
-        "clustertrustbundles",
-        "certificates.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch podcertificaterequests in a namespace (certificates.k8s.io/v1beta1,
-/// 404 unless the PodCertificateRequest gate is on). The deprecated `/watch/`
-/// route installer.go registers for the namespaced scope.
-pub async fn watch_podcertificaterequests(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    crate::handlers::podcertificaterequest::gate()?;
-    watch_namespaced::<kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest>(
-        state,
-        auth_ctx,
-        namespace,
-        "podcertificaterequests",
-        "certificates.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch podcertificaterequests across all namespaces via the `/watch/`
-/// prefix (installer.go registers it for the all-namespaces scope too).
-pub async fn watch_all_podcertificaterequests(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    crate::handlers::podcertificaterequest::gate()?;
-    watch_cluster_scoped::<
-        kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest,
-    >(
-        state,
-        auth_ctx,
-        "podcertificaterequests",
-        "certificates.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch flowschemas (cluster-scoped)
-pub async fn watch_flowschemas(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::FlowSchema>(
-        state,
-        auth_ctx,
-        "flowschemas",
-        "flowcontrol.apiserver.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch prioritylevelconfigurations (cluster-scoped)
-pub async fn watch_prioritylevelconfigurations(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::PriorityLevelConfiguration>(
-        state,
-        auth_ctx,
-        "prioritylevelconfigurations",
-        "flowcontrol.apiserver.k8s.io",
-        params,
-    )
-    .await
-}
-
-/// Watch podtemplates in a namespace
-pub async fn watch_podtemplates(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::PodTemplate>(
-        state,
-        auth_ctx,
-        namespace,
-        "podtemplates",
-        "",
-        params,
-    )
-    .await
-}
-
-/// Watch controllerrevisions in a namespace
-pub async fn watch_controllerrevisions(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Path(namespace): Path<String>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::ControllerRevision>(
-        state,
-        auth_ctx,
-        namespace,
-        "controllerrevisions",
-        "apps",
-        params,
-    )
-    .await
-}
-
 /// Helper to extract metadata fields from a serde_json::Value
 fn json_resource_version(val: &serde_json::Value) -> Option<String> {
     val.get("metadata")?
@@ -3170,15 +2412,14 @@ pub async fn watch_cluster_scoped_json(
     // cache ring, which is critical for CRD Established condition delivery —
     // the Go informer ignores a duplicate ADDED but processes a MODIFIED.
     let requested_rv = params.resource_version.clone();
+    let resolved_fs =
+        WatchFieldSelector::resolve(params.field_selector.as_deref(), api_group, resource_type)?;
+    let fs_scope = resolved_fs.as_ref().map(|r| r.to_string());
     let watch_stream = match open_watch_stream(
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(
-            api_group,
-            resource_type,
-            params.field_selector.as_deref(),
-        ),
+        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
     )
     .await?
     {
@@ -3216,7 +2457,7 @@ pub async fn watch_cluster_scoped_json(
     };
 
     let label_selector = params.label_selector.clone();
-    let field_selector = params.field_selector.clone();
+    let field_selector = resolved_fs.clone();
 
     tokio::spawn(async move {
         let mut latest_resource_version: Option<String> = Some(current_rev_str);
@@ -3319,7 +2560,7 @@ pub async fn watch_cluster_scoped_json(
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination — 410 + end stream (see the
                                     // namespaced arm for rationale).
                                     let _ = tx.send(Ok(watch_lagged_error_line(&e.to_string()))).await;
@@ -3367,9 +2608,13 @@ pub async fn watch_cluster_scoped_json(
         };
 
         if let Some(dur) = timeout_duration {
-            let _ = timeout(dur, watch_future).await;
+            let _ = timeout(
+                dur,
+                crate::lifecycle::until_server_shutting_down(watch_future),
+            )
+            .await;
         } else {
-            watch_future.await;
+            crate::lifecycle::until_server_shutting_down(watch_future).await;
         }
     });
 
@@ -3415,15 +2660,14 @@ pub async fn watch_namespaced_json(
 
     let prefix = build_prefix(resource_type, Some(&namespace));
     let requested_rv = params.resource_version.clone();
+    let resolved_fs =
+        WatchFieldSelector::resolve(params.field_selector.as_deref(), api_group, resource_type)?;
+    let fs_scope = resolved_fs.as_ref().map(|r| r.to_string());
     let watch_stream = match open_watch_stream(
         &state,
         &prefix,
         requested_rv.as_deref(),
-        &crate::watch_cache::WatchScope::new(
-            api_group,
-            resource_type,
-            params.field_selector.as_deref(),
-        ),
+        &crate::watch_cache::WatchScope::new(api_group, resource_type, fs_scope.as_deref()),
     )
     .await?
     {
@@ -3461,7 +2705,7 @@ pub async fn watch_namespaced_json(
     };
 
     let label_selector = params.label_selector.clone();
-    let field_selector = params.field_selector.clone();
+    let field_selector = resolved_fs.clone();
 
     tokio::spawn(async move {
         let mut latest_resource_version: Option<String> = Some(current_rev_str);
@@ -3564,7 +2808,7 @@ pub async fn watch_namespaced_json(
                                 }
                             }
                             Some(Err(e)) => {
-                                if matches!(e, Error::Gone(_)) {
+                                if matches!(e, Error::Gone(_)) || e.reason() == "Expired" {
                                     // Lag termination — 410 + end stream (see the
                                     // namespaced arm for rationale).
                                     let _ = tx.send(Ok(watch_lagged_error_line(&e.to_string()))).await;
@@ -3612,9 +2856,13 @@ pub async fn watch_namespaced_json(
         };
 
         if let Some(dur) = timeout_duration {
-            let _ = timeout(dur, watch_future).await;
+            let _ = timeout(
+                dur,
+                crate::lifecycle::until_server_shutting_down(watch_future),
+            )
+            .await;
         } else {
-            watch_future.await;
+            crate::lifecycle::until_server_shutting_down(watch_future).await;
         }
     });
 

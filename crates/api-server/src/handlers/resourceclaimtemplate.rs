@@ -159,7 +159,15 @@ pub async fn list_resourceclaimtemplates(
     let mut templates: Vec<ResourceClaimTemplate> =
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
-    crate::handlers::filtering::apply_selectors(&mut templates, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut templates,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "resource.k8s.io",
+            "v1",
+            "ResourceClaimTemplate",
+        ),
+    )?;
 
     let mut list = List::new("ResourceClaimTemplateList", "resource.k8s.io/v1", templates);
     list.metadata.resource_version = Some(
@@ -226,7 +234,15 @@ pub async fn list_all_resourceclaimtemplates(
     let mut templates: Vec<ResourceClaimTemplate> =
         crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
 
-    crate::handlers::filtering::apply_selectors(&mut templates, &params)?;
+    crate::handlers::filtering::apply_selectors(
+        &mut templates,
+        &params,
+        kubernetes_rs_common::field_label::ResourceType::new(
+            "resource.k8s.io",
+            "v1",
+            "ResourceClaimTemplate",
+        ),
+    )?;
 
     let mut list = List::new("ResourceClaimTemplateList", "resource.k8s.io/v1", templates);
     list.metadata.resource_version = Some(

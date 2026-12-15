@@ -55,7 +55,36 @@ mod tests {
             strategy,
             resources: vec![spec("cpu", 1), spec("memory", 1)],
             use_requested,
+            // As in the plugins: Fit never sets it, BalancedAllocation does.
+            enable_pod_level_resources: use_requested,
         }
+    }
+
+    /// `NewFit` builds the embedded `resourceAllocationScorer` without
+    /// `enablePodLevelResources` (fit.go:63-92, :224), so Fit's *score*
+    /// ignores `spec.resources` while its Filter honours it;
+    /// `NewBalancedAllocation` sets it (balanced_allocation.go:184).
+    /// Pinned against the Go oracle (`NodeResourcesFit/pod-level`).
+    #[test]
+    fn fit_score_ignores_pod_level_resources_but_balanced_honours_them() {
+        let p: Pod = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "namespace": "d"},
+            "spec": {
+                "containers": [{"name": "c", "image": "i",
+                                "resources": {"requests": {"cpu": "100m"}}}],
+                "resources": {"requests": {"cpu": "3", "memory": "2Gi"}}
+            }
+        }))
+        .unwrap();
+        // cpu then memory, the default resource order.
+        assert_eq!(
+            ResourceAllocationScorer::default_fit().pod_requests(&p),
+            vec![100, 200 * 1024 * 1024]
+        );
+        assert_eq!(
+            ResourceAllocationScorer::default_balanced().pod_requests(&p),
+            vec![3000, 2 << 30]
+        );
     }
 
     fn run(s: &ResourceAllocationScorer, n: &Node, existing: &[Pod], p: &Pod) -> i64 {
@@ -330,14 +359,34 @@ mod tests {
                 scores: vec![10, 90],
             },
         ];
-        assert_eq!(total_scores(&p, 2).unwrap(), vec![310, 90]);
+        assert_eq!(
+            total_scores(&p, 2, Default::default()).unwrap(),
+            vec![310, 90]
+        );
         let bad = vec![PluginScores {
             name: "A",
             weight: 1,
             scores: vec![101],
         }];
-        assert!(total_scores(&bad, 1)
+        assert!(total_scores(&bad, 1, Default::default())
             .unwrap_err()
             .contains("returns an invalid score 101"));
+    }
+
+    /// Several workers, many invalid nodes: the first error is reported and
+    /// cancellation stops workers from draining all pieces.
+    #[test]
+    fn total_scores_invalid_score_with_multiple_workers() {
+        let n = 10_000;
+        let bad = vec![PluginScores {
+            name: "A",
+            weight: 1,
+            scores: vec![101; n],
+        }];
+        let par = kubernetes_rs_scheduler::parallelize::Parallelizer::new(4);
+        for _ in 0..20 {
+            let e = total_scores(&bad, n, par).unwrap_err();
+            assert!(e.contains("returns an invalid score 101"));
+        }
     }
 }

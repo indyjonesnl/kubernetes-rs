@@ -41,6 +41,9 @@ pub trait DeviceClassLister {
 /// `Allocator` (:57-74): can be used for multiple `Allocate` calls.
 pub struct Allocator<'a> {
     pub features: Features,
+    /// The implementation `NewAllocator` (allocator.go:157-170) picks for
+    /// `features`.
+    pub tier: crate::dra_pools::Tier,
     pub allocated_devices: HashSet<DeviceId>,
     pub class_lister: &'a dyn DeviceClassLister,
     pub slices: &'a [ResourceSlice],
@@ -60,6 +63,7 @@ impl<'a> Allocator<'a> {
     ) -> Self {
         Self {
             features,
+            tier: crate::dra_pools::Tier::select(features),
             allocated_devices,
             class_lister,
             slices,

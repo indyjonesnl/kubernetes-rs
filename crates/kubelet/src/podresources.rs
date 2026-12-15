@@ -145,6 +145,23 @@ impl Default for PodResourcesOptions {
     }
 }
 
+impl PodResourcesOptions {
+    /// The gates as `server_v1.go` evaluates them with
+    /// `utilfeature.DefaultFeatureGate.Enabled(...)` (`:48`, `:123`, `:166`),
+    /// read from the process-wide gate state (`--feature-gates` and the
+    /// kubelet configuration's `featureGates`, both applied before the
+    /// listener starts) instead of assuming the defaults.
+    pub fn from_feature_gates() -> Self {
+        use kubernetes_rs_common::feature_gates::gate_enabled;
+        let on = |name: &str| gate_enabled(name).unwrap_or(false);
+        Self {
+            use_active_pods: on("KubeletPodResourcesListUseActivePods"),
+            dynamic_resources: on("KubeletPodResourcesDynamicResources"),
+            get: on("KubeletPodResourcesGet"),
+        }
+    }
+}
+
 /// The `PodResourcesEndpoint*` counters of `pkg/kubelet/metrics/metrics.go`
 /// (`:517-598`), all `kubelet_pod_resources_endpoint_*` with the single label
 /// `server_api_version`. Upstream keeps them as package globals registered in
@@ -550,4 +567,35 @@ pub async fn listen_and_serve_pod_resources(
         )
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use kubernetes_rs_common::feature_gates::{reset_to_defaults, set_from_str};
+    use serial_test::serial;
+
+    /// Defaults of `kube_features.go:1453-1465` (1.35): Get Beta/true,
+    /// DynamicResources Beta/true, ListUseActivePods Deprecated/true.
+    #[test]
+    #[serial]
+    fn options_follow_upstream_defaults() {
+        reset_to_defaults();
+        let o = PodResourcesOptions::from_feature_gates();
+        assert!(o.get && o.dynamic_resources && o.use_active_pods);
+    }
+
+    #[test]
+    #[serial]
+    fn options_follow_configured_gates() {
+        reset_to_defaults();
+        set_from_str(
+            "KubeletPodResourcesGet=false,KubeletPodResourcesDynamicResources=false,\
+             KubeletPodResourcesListUseActivePods=false",
+        )
+        .unwrap();
+        let o = PodResourcesOptions::from_feature_gates();
+        reset_to_defaults();
+        assert!(!o.get && !o.dynamic_resources && !o.use_active_pods);
+    }
 }

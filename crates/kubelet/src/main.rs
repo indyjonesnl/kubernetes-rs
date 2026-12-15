@@ -1050,7 +1050,7 @@ async fn main() -> Result<()> {
             EmptyProvider, KubeletPodsProvider, PodResourcesMetrics, PodResourcesOptions,
             PodResourcesProviders,
         };
-        let options = PodResourcesOptions::default();
+        let options = PodResourcesOptions::from_feature_gates();
         let pod_resources_metrics = Arc::new(PodResourcesMetrics::new());
         if let Err(e) = pod_resources_metrics.register(&metrics.registry, options.get) {
             warn!("Failed to register the PodResources endpoint metrics: {e}");

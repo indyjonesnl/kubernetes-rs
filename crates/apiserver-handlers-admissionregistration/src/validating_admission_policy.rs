@@ -1,17 +1,12 @@
 //! ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the strategies of
-//! [`crate::registry::admissionregistration`] — upstream's
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the strategies of
+//! [`kubernetes_rs_apiserver_registry::admissionregistration`] — upstream's
 //! `pkg/registry/admissionregistration/{validatingadmissionpolicy,validatingadmissionpolicybinding}/storage`
 //! wired into `endpoints/handlers/{create,update,patch,delete}.go`. Lists and
 //! watches are still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::admissionregistration::{
-    validatingadmissionpolicy, validatingadmissionpolicybinding,
-};
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -19,12 +14,18 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::admissionregistration::{
+    validatingadmissionpolicy, validatingadmissionpolicybinding,
+};
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::{ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding},
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_prefix, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,16 +61,16 @@ macro_rules! store_crud_handlers {
     ) => {
         pub async fn $create(
             axum::extract::State(state): axum::extract::State<
-                std::sync::Arc<$crate::state::ApiServerState>,
+                std::sync::Arc<::kubernetes_rs_apiserver_endpoints::state::ApiServerState>,
             >,
-            axum::Extension(auth_ctx): axum::Extension<$crate::middleware::AuthContext>,
+            axum::Extension(auth_ctx): axum::Extension<::kubernetes_rs_middleware::AuthContext>,
             axum::extract::Query(params): axum::extract::Query<
                 std::collections::HashMap<String, String>,
             >,
             body: axum::body::Bytes,
         ) -> kubernetes_rs_common::Result<axum::response::Response> {
             $( $gate()?; )?
-            let out = $crate::endpoints::handlers::create_resource(
+            let out = ::kubernetes_rs_apiserver_endpoints::endpoints::handlers::create_resource(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
@@ -84,16 +85,16 @@ macro_rules! store_crud_handlers {
 
         pub async fn $get(
             axum::extract::State(state): axum::extract::State<
-                std::sync::Arc<$crate::state::ApiServerState>,
+                std::sync::Arc<::kubernetes_rs_apiserver_endpoints::state::ApiServerState>,
             >,
-            axum::Extension(auth_ctx): axum::Extension<$crate::middleware::AuthContext>,
+            axum::Extension(auth_ctx): axum::Extension<::kubernetes_rs_middleware::AuthContext>,
             axum::extract::Path(name): axum::extract::Path<String>,
             axum::extract::Query(params): axum::extract::Query<
                 std::collections::HashMap<String, String>,
             >,
         ) -> kubernetes_rs_common::Result<axum::response::Response> {
             $( $gate()?; )?
-            let out = $crate::endpoints::handlers::get_resource(
+            let out = ::kubernetes_rs_apiserver_endpoints::endpoints::handlers::get_resource(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
@@ -108,9 +109,9 @@ macro_rules! store_crud_handlers {
 
         pub async fn $update(
             axum::extract::State(state): axum::extract::State<
-                std::sync::Arc<$crate::state::ApiServerState>,
+                std::sync::Arc<::kubernetes_rs_apiserver_endpoints::state::ApiServerState>,
             >,
-            axum::Extension(auth_ctx): axum::Extension<$crate::middleware::AuthContext>,
+            axum::Extension(auth_ctx): axum::Extension<::kubernetes_rs_middleware::AuthContext>,
             axum::extract::Path(name): axum::extract::Path<String>,
             axum::extract::Query(params): axum::extract::Query<
                 std::collections::HashMap<String, String>,
@@ -118,7 +119,7 @@ macro_rules! store_crud_handlers {
             body: axum::body::Bytes,
         ) -> kubernetes_rs_common::Result<axum::response::Response> {
             $( $gate()?; )?
-            let out = $crate::endpoints::handlers::update_resource(
+            let out = ::kubernetes_rs_apiserver_endpoints::endpoints::handlers::update_resource(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
@@ -134,9 +135,9 @@ macro_rules! store_crud_handlers {
 
         pub async fn $patch(
             axum::extract::State(state): axum::extract::State<
-                std::sync::Arc<$crate::state::ApiServerState>,
+                std::sync::Arc<::kubernetes_rs_apiserver_endpoints::state::ApiServerState>,
             >,
-            axum::Extension(auth_ctx): axum::Extension<$crate::middleware::AuthContext>,
+            axum::Extension(auth_ctx): axum::Extension<::kubernetes_rs_middleware::AuthContext>,
             axum::extract::Path(name): axum::extract::Path<String>,
             axum::extract::Query(params): axum::extract::Query<
                 std::collections::HashMap<String, String>,
@@ -145,14 +146,14 @@ macro_rules! store_crud_handlers {
             body: axum::body::Bytes,
         ) -> kubernetes_rs_common::Result<axum::response::Response> {
             $( $gate()?; )?
-            let out = $crate::endpoints::handlers::patch_resource(
+            let out = ::kubernetes_rs_apiserver_endpoints::endpoints::handlers::patch_resource(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
                 None,
                 &name,
                 &params,
-                $crate::handlers::validating_admission_policy::patch_content_type(&headers),
+                $crate::validating_admission_policy::patch_content_type(&headers),
                 &body,
             )
             .await?;
@@ -162,9 +163,9 @@ macro_rules! store_crud_handlers {
 
         pub async fn $delete(
             axum::extract::State(state): axum::extract::State<
-                std::sync::Arc<$crate::state::ApiServerState>,
+                std::sync::Arc<::kubernetes_rs_apiserver_endpoints::state::ApiServerState>,
             >,
-            axum::Extension(auth_ctx): axum::Extension<$crate::middleware::AuthContext>,
+            axum::Extension(auth_ctx): axum::Extension<::kubernetes_rs_middleware::AuthContext>,
             axum::extract::Path(name): axum::extract::Path<String>,
             axum::extract::Query(params): axum::extract::Query<
                 std::collections::HashMap<String, String>,
@@ -172,7 +173,7 @@ macro_rules! store_crud_handlers {
             body: axum::body::Bytes,
         ) -> kubernetes_rs_common::Result<axum::response::Response> {
             $( $gate()?; )?
-            let out = $crate::endpoints::handlers::delete_resource(
+            let out = ::kubernetes_rs_apiserver_endpoints::endpoints::handlers::delete_resource(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
@@ -188,16 +189,16 @@ macro_rules! store_crud_handlers {
 
         pub async fn $deletecollection(
             axum::extract::State(state): axum::extract::State<
-                std::sync::Arc<$crate::state::ApiServerState>,
+                std::sync::Arc<::kubernetes_rs_apiserver_endpoints::state::ApiServerState>,
             >,
-            axum::Extension(auth_ctx): axum::Extension<$crate::middleware::AuthContext>,
+            axum::Extension(auth_ctx): axum::Extension<::kubernetes_rs_middleware::AuthContext>,
             axum::extract::Query(params): axum::extract::Query<
                 std::collections::HashMap<String, String>,
             >,
             body: axum::body::Bytes,
         ) -> kubernetes_rs_common::Result<axum::response::Response> {
             $( $gate()?; )?
-            let out = $crate::endpoints::handlers::delete_collection(
+            let out = ::kubernetes_rs_apiserver_endpoints::endpoints::handlers::delete_collection(
                 &state,
                 &$scope(&state),
                 &auth_ctx.user,
@@ -243,7 +244,9 @@ fn policy_scope(
         } else {
             store
         }),
-        apply: Some(crate::ssa::apply_legacy::<ValidatingAdmissionPolicy>),
+        apply: Some(
+            kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ValidatingAdmissionPolicy>,
+        ),
         convert_to_internal: Some(validatingadmissionpolicy::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -269,9 +272,12 @@ pub async fn list_validating_admission_policies(
     Extension(auth_ctx): Extension<AuthContext>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<ValidatingAdmissionPolicy>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            ValidatingAdmissionPolicy,
+        >(
             state,
             auth_ctx,
             "validatingadmissionpolicies",
@@ -296,7 +302,7 @@ pub async fn list_validating_admission_policies(
 
     let prefix = build_prefix("validatingadmissionpolicies", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut policies = state
         .storage
@@ -304,7 +310,7 @@ pub async fn list_validating_admission_policies(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut policies,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -320,10 +326,14 @@ pub async fn list_validating_admission_policies(
         policies,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// GET `/status`.
@@ -407,7 +417,9 @@ fn binding_scope(state: &ApiServerState) -> RequestScope<ValidatingAdmissionPoli
             state.storage.clone(),
             state.unfiltered_authorizer.clone(),
         )),
-        apply: Some(crate::ssa::apply_legacy::<ValidatingAdmissionPolicyBinding>),
+        apply: Some(
+            kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ValidatingAdmissionPolicyBinding>,
+        ),
         convert_to_internal: Some(validatingadmissionpolicybinding::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -429,9 +441,12 @@ pub async fn list_validating_admission_policy_bindings(
     Extension(auth_ctx): Extension<AuthContext>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<ValidatingAdmissionPolicyBinding>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            ValidatingAdmissionPolicyBinding,
+        >(
             state,
             auth_ctx,
             "validatingadmissionpolicybindings",
@@ -456,7 +471,7 @@ pub async fn list_validating_admission_policy_bindings(
 
     let prefix = build_prefix("validatingadmissionpolicybindings", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut bindings = state
         .storage
@@ -464,7 +479,7 @@ pub async fn list_validating_admission_policy_bindings(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut bindings,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -480,8 +495,12 @@ pub async fn list_validating_admission_policy_bindings(
         bindings,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

@@ -16,16 +16,11 @@
 //! (`pkg/apis/admissionregistration/v1beta1/defaults.go` equals the v1 one).
 //!
 //! Served only while `admissionregistration.k8s.io/v1beta1` is enabled; see
-//! [`crate::handlers::mutating_admission_policy`] for the gate that stands in
+//! [`crate::mutating_admission_policy`] for the gate that stands in
 //! for `--runtime-config`.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::handlers::mutating_admission_policy::gate;
-use crate::handlers::validating_admission_policy::{patch_content_type, store_crud_handlers};
-use crate::registry::admissionregistration::{
-    validatingadmissionpolicy, validatingadmissionpolicybinding,
-};
-use crate::{middleware::AuthContext, state::ApiServerState};
+use crate::mutating_admission_policy::gate;
+use crate::validating_admission_policy::{patch_content_type, store_crud_handlers};
 use axum::{
     body::{Body, Bytes},
     extract::{Path, Query, State},
@@ -33,12 +28,18 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::admissionregistration::{
+    validatingadmissionpolicy, validatingadmissionpolicybinding,
+};
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::{ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding},
     Error, List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -93,7 +94,7 @@ async fn convert_response(response: Response) -> Result<Response> {
 }
 
 /// Every streamed object (initial `ADDED`s, `DELETED`, ...) as v1beta1.
-fn watch_converter() -> crate::handlers::watch::WatchObjectConverter {
+fn watch_converter() -> kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter {
     Arc::new(|mut val: serde_json::Value| {
         Box::pin(async move {
             to_v1beta1(&mut val);
@@ -129,7 +130,9 @@ fn policy_scope(
         } else {
             store
         }),
-        apply: Some(crate::ssa::apply_legacy::<ValidatingAdmissionPolicy>),
+        apply: Some(
+            kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ValidatingAdmissionPolicy>,
+        ),
         convert_to_internal: Some(convert_policy_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -158,13 +161,15 @@ pub async fn list_validating_admission_policies(
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response> {
     gate()?;
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped_converted::<ValidatingAdmissionPolicy>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            ValidatingAdmissionPolicy,
+        >(
             state,
             auth_ctx,
             "validatingadmissionpolicies",
             GROUP,
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
             watch_converter(),
             Some((
                 "ValidatingAdmissionPolicy".to_string(),
@@ -183,14 +188,13 @@ pub async fn list_validating_admission_policies(
 
     let prefix = build_prefix("validatingadmissionpolicies", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
-    let mut items = crate::handlers::list_options::list_items::<ValidatingAdmissionPolicy, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
+    let mut items = kubernetes_rs_apiserver_core::list_options::list_items::<
+        ValidatingAdmissionPolicy,
+        _,
+    >(&*state.storage, &prefix, &params)
     .await?;
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut items,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -202,12 +206,16 @@ pub async fn list_validating_admission_policies(
 
     let mut list = List::new("ValidatingAdmissionPolicyList", SERVED_API_VERSION, items);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
     let mut value = serde_json::to_value(&list).map_err(|e| Error::Internal(e.to_string()))?;
     to_v1beta1(&mut value);
-    Ok(crate::audit::json_response(value).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(value).into_response())
 }
 
 /// GET `/status`.
@@ -295,7 +303,9 @@ fn binding_scope(state: &ApiServerState) -> RequestScope<ValidatingAdmissionPoli
             state.storage.clone(),
             state.unfiltered_authorizer.clone(),
         )),
-        apply: Some(crate::ssa::apply_legacy::<ValidatingAdmissionPolicyBinding>),
+        apply: Some(
+            kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ValidatingAdmissionPolicyBinding>,
+        ),
         convert_to_internal: Some(convert_binding_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -320,15 +330,15 @@ pub async fn list_validating_admission_policy_bindings(
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response> {
     gate()?;
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped_converted::<
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             ValidatingAdmissionPolicyBinding,
         >(
             state,
             auth_ctx,
             "validatingadmissionpolicybindings",
             GROUP,
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
             watch_converter(),
             Some((
                 "ValidatingAdmissionPolicyBinding".to_string(),
@@ -347,15 +357,13 @@ pub async fn list_validating_admission_policy_bindings(
 
     let prefix = build_prefix("validatingadmissionpolicybindings", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
-    let mut items =
-        crate::handlers::list_options::list_items::<ValidatingAdmissionPolicyBinding, _>(
-            &*state.storage,
-            &prefix,
-            &params,
-        )
-        .await?;
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
+    let mut items = kubernetes_rs_apiserver_core::list_options::list_items::<
+        ValidatingAdmissionPolicyBinding,
+        _,
+    >(&*state.storage, &prefix, &params)
+    .await?;
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut items,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -371,22 +379,28 @@ pub async fn list_validating_admission_policy_bindings(
         items,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
     let mut value = serde_json::to_value(&list).map_err(|e| Error::Internal(e.to_string()))?;
     to_v1beta1(&mut value);
-    Ok(crate::audit::json_response(value).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(value).into_response())
 }
 
 /// Watch `validatingadmissionpolicies` at v1beta1 (404 unless the gate is on).
 pub async fn watch_validatingadmissionpolicies(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<crate::handlers::watch::WatchParams>,
+    Query(params): Query<kubernetes_rs_apiserver_handlers_core::watch::WatchParams>,
 ) -> Result<Response> {
     gate()?;
-    crate::handlers::watch::watch_cluster_scoped_converted::<ValidatingAdmissionPolicy>(
+    kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+        ValidatingAdmissionPolicy,
+    >(
         state,
         auth_ctx,
         "validatingadmissionpolicies",
@@ -405,10 +419,12 @@ pub async fn watch_validatingadmissionpolicies(
 pub async fn watch_validatingadmissionpolicybindings(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<crate::handlers::watch::WatchParams>,
+    Query(params): Query<kubernetes_rs_apiserver_handlers_core::watch::WatchParams>,
 ) -> Result<Response> {
     gate()?;
-    crate::handlers::watch::watch_cluster_scoped_converted::<ValidatingAdmissionPolicyBinding>(
+    kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+        ValidatingAdmissionPolicyBinding,
+    >(
         state,
         auth_ctx,
         "validatingadmissionpolicybindings",

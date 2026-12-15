@@ -1439,6 +1439,37 @@ fn objects_equal_ignoring_resource_version(a: &serde_json::Value, b: &serde_json
 }
 
 impl StorageBackend {
+    /// `getState` (etcd3/store.go): read the existing object of an update, run
+    /// it through the transformer and decode it, and report `stale` only after
+    /// the decode succeeded. A stored value that cannot be decoded fails the
+    /// operation, stale or not; it is never permission to overwrite.
+    /// `None` for no such key, and for backends that do not expose the stored
+    /// bytes (memory, API), whose own `update` does the check.
+    async fn decoded_state(&self, key: &str) -> Result<Option<(serde_json::Value, bool)>> {
+        let read = match self {
+            StorageBackend::Etcd(s) => s.get_with_stale(key).await?,
+            #[cfg(feature = "sqlite")]
+            StorageBackend::Sqlite(s) => s
+                .backend
+                .get_with_stale(key)
+                .await
+                .map_err(|e| Error::Storage(format!("failed to read {key} for update: {e}")))?,
+            #[cfg(feature = "redis")]
+            StorageBackend::Redis(s) => s
+                .backend
+                .get_with_stale(key)
+                .await
+                .map_err(|e| Error::Storage(format!("failed to read {key} for update: {e}")))?,
+            _ => return Ok(None),
+        };
+        match read {
+            Some((data, stale, rev)) => Ok(Some((noop_candidate(&data, rev)?, stale))),
+            None => Ok(None),
+        }
+    }
+}
+
+impl StorageBackend {
     /// Apply `--etcd-prefix` (`storagebackend.Config.Prefix`) to the etcd
     /// backend; other backends keep addressing keys under `/registry`.
     pub fn with_etcd_key_prefix(self, prefix: &str) -> Self {
@@ -1742,38 +1773,15 @@ impl Storage for StorageBackend {
             let mut skip_noop = is_api_backend;
             #[allow(unused_mut)]
             let mut current: Option<serde_json::Value> = None;
-            match self {
-                StorageBackend::Etcd(s) => match s.get_with_stale(key).await? {
-                    Some((data, false, rev)) => {
-                        current = Some(noop_candidate(&data, rev)?);
-                    }
-                    // stale, or no such key (the backend update reports it)
-                    _ => skip_noop = true,
-                },
-                #[cfg(feature = "sqlite")]
-                StorageBackend::Sqlite(s) => {
-                    match s.backend.get_with_stale(key).await.map_err(|e| {
-                        Error::Storage(format!("failed to read {key} for update: {e}"))
-                    })? {
-                        Some((data, false, rev)) => {
-                            current = Some(noop_candidate(&data, rev)?);
-                        }
-                        // stale, or no such key (the backend update reports it)
-                        _ => skip_noop = true,
-                    }
+            if let Some((candidate, stale)) = self.decoded_state(key).await? {
+                if stale {
+                    skip_noop = true;
+                } else {
+                    current = Some(candidate);
                 }
-                #[cfg(feature = "redis")]
-                StorageBackend::Redis(s) => {
-                    match s.backend.get_with_stale(key).await.map_err(|e| {
-                        Error::Storage(format!("failed to read {key} for update: {e}"))
-                    })? {
-                        Some((data, false, rev)) => {
-                            current = Some(noop_candidate(&data, rev)?);
-                        }
-                        _ => skip_noop = true,
-                    }
-                }
-                _ => {}
+            } else if !matches!(self, StorageBackend::Memory(_)) && !is_api_backend {
+                // no such key (the backend update reports it)
+                skip_noop = true;
             }
             if !skip_noop {
                 if let Ok(incoming) = serde_json::to_value(value) {
@@ -1847,6 +1855,9 @@ impl Storage for StorageBackend {
     {
         prepare_key(RESOURCE_PREFIX, key, false)?;
         cancellable(async {
+            // Same `getState` decode-and-validate as `update`: an undecodable
+            // existing object must abort the write.
+            self.decoded_state(key).await?;
             match self {
                 StorageBackend::Etcd(s) => Storage::update_with_ttl(s, key, value, ttl).await,
                 #[cfg(feature = "sqlite")]

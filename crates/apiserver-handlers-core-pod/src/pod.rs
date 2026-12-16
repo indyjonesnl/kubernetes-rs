@@ -2,7 +2,7 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the Pod strategies
-//! ([`kubernetes_rs_apiserver_registry::core::pod`]) — upstream's
+//! ([`kubernetes_rs_apiserver_registry_core::pod`]) — upstream's
 //! `pkg/registry/core/pod/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. The admission the
 //! pod handlers used to run inline is the in-tree chain of
@@ -18,8 +18,8 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::core::pod;
 use kubernetes_rs_apiserver_registry::rest::{RequestContext, RestStorage};
+use kubernetes_rs_apiserver_registry_core::pod;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

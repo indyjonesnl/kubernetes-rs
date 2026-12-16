@@ -21,12 +21,12 @@
 
 pub mod apiextensions;
 pub mod conversion;
-pub mod core;
 pub mod fieldmanager;
 pub mod flowcontrol;
 pub mod generic;
 pub mod metadata;
 pub mod names;
+pub mod namespace;
 pub mod networking;
 pub mod policy;
 pub mod post_start_hooks;

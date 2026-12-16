@@ -17,13 +17,13 @@ use kubernetes_rs_common::validation::apps::{
 use kubernetes_rs_common::validation::field::{ErrorList, Path};
 use kubernetes_rs_storage::StorageBackend;
 
-use kubernetes_rs_apiserver_registry::core::persistentvolumeclaim::get_warnings_for_persistent_volume_claim_spec;
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{
     GarbageCollectionPolicy, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
 use kubernetes_rs_apiserver_registry::scale::{Scalable, ScaleRest};
+use kubernetes_rs_apiserver_registry_core::persistentvolumeclaim::get_warnings_for_persistent_volume_claim_spec;
 use kubernetes_rs_common::fieldmanager::ResetFields;
 
 /// The v1 defaulting a decoded StatefulSet goes through:

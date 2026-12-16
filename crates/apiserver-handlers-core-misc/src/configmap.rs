@@ -2,7 +2,7 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the ConfigMap strategy
-//! ([`kubernetes_rs_apiserver_registry::core::configmap`]) — upstream's
+//! ([`kubernetes_rs_apiserver_registry_core::configmap`]) — upstream's
 //! `pkg/registry/core/configmap/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Reads (get, list,
 //! watch) are still served here directly.
@@ -43,9 +43,9 @@ fn scope(state: &ApiServerState) -> RequestScope<ConfigMap> {
             resource: "configmaps".to_string(),
         },
         subresource: None,
-        store: Box::new(
-            kubernetes_rs_apiserver_registry::core::configmap::new_store(state.storage.clone()),
-        ),
+        store: Box::new(kubernetes_rs_apiserver_registry_core::configmap::new_store(
+            state.storage.clone(),
+        )),
         apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_configmap),
         // ConfigMap has no defaulter and no conversion logic.
         convert_to_internal: None,

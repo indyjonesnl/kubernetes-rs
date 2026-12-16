@@ -10,8 +10,8 @@ use kubernetes_rs_common::validation::ipaddress::get_warnings_for_cidr;
 use kubernetes_rs_common::validation::node::{validate_node, validate_node_update};
 use kubernetes_rs_storage::StorageBackend;
 
-use crate::generic::Store;
-use crate::rest::{
+use kubernetes_rs_apiserver_registry::generic::Store;
+use kubernetes_rs_apiserver_registry::rest::{
     GroupResource, NamespaceScopedStrategy, RequestContext, RestCreateStrategy, RestDeleteStrategy,
     RestUpdateStrategy,
 };

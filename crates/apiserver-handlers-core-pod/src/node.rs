@@ -2,7 +2,7 @@
 //!
 //! Writes, and the `/status` subresource, go through the generic endpoint
 //! handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the Node strategies
-//! ([`kubernetes_rs_apiserver_registry::core::node`]) — upstream's
+//! ([`kubernetes_rs_apiserver_registry_core::node`]) — upstream's
 //! `pkg/registry/core/node/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly; `/proxy` is `handlers::proxy`.
@@ -16,7 +16,7 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::core::node;
+use kubernetes_rs_apiserver_registry_core::node;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

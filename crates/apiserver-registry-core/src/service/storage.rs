@@ -19,11 +19,11 @@ use super::alloc::{self, ClusterIpAllocators, ClusterIpTxn};
 use super::portallocator::operation::PortAllocationOperation;
 use super::portallocator::PortAllocator;
 use super::strategy::{StatusStrategy, Strategy};
-use crate::generic::store::{
+use kubernetes_rs_apiserver_registry::generic::store::{
     AfterDelete, BeginCreate, BeginUpdate, CreateOptions, Finish, UpdateOptions,
 };
-use crate::generic::Store;
-use crate::rest::{GroupResource, RequestContext};
+use kubernetes_rs_apiserver_registry::generic::Store;
+use kubernetes_rs_apiserver_registry::rest::{GroupResource, RequestContext};
 
 /// The v1 defaulting a decoded Service goes through: `SetDefaults_Service`
 /// (pkg/apis/core/v1/defaults.go:106-162).
@@ -348,7 +348,7 @@ pub fn new_stores(
     let rest = Arc::new(ServiceRest {
         ips,
         ports,
-        endpoints: crate::core::endpoint::new_store(storage.clone()),
+        endpoints: crate::endpoint::new_store(storage.clone()),
     });
     let mut store = Store::new(
         storage,

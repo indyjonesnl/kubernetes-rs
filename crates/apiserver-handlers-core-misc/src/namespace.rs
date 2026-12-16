@@ -1,7 +1,7 @@
 //! Namespace endpoints.
 //!
 //! Writes, `/status` and `/finalize` go through the generic endpoint handlers
-//! with the Namespace storage ([`kubernetes_rs_apiserver_registry::core::namespace`]) —
+//! with the Namespace storage ([`kubernetes_rs_apiserver_registry::namespace`]) —
 //! upstream's `pkg/registry/core/namespace/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Namespaces serve no
 //! DeleteCollection (the REST does not implement `rest.CollectionDeleter`).
@@ -22,7 +22,7 @@ use axum::{
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_handlers_core::watch;
-use kubernetes_rs_apiserver_registry::core::namespace;
+use kubernetes_rs_apiserver_registry::namespace;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

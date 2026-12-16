@@ -2,7 +2,7 @@
 //!
 //! Writes go through the
 //! generic endpoint handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
-//! PodTemplate strategies ([`kubernetes_rs_apiserver_registry::core::podtemplate`]) — upstream's
+//! PodTemplate strategies ([`kubernetes_rs_apiserver_registry_core::podtemplate`]) — upstream's
 //! `pkg/registry/core/podtemplate/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
@@ -16,7 +16,7 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::core::podtemplate;
+use kubernetes_rs_apiserver_registry_core::podtemplate;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

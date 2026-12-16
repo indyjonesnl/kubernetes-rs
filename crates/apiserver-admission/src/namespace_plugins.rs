@@ -20,8 +20,8 @@ use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
 
 use super::builtin_plugins::new_forbidden;
 use super::plugins::enabled;
-use kubernetes_rs_apiserver_registry::core::namespace;
 use kubernetes_rs_apiserver_registry::generic::CreateOptions;
+use kubernetes_rs_apiserver_registry::namespace;
 use kubernetes_rs_apiserver_registry::rest::{GroupResource, RequestContext, RestStorage};
 
 /// `a.GetKind().GroupKind() == api.Kind("Namespace")`.

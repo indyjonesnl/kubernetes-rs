@@ -15,12 +15,12 @@ use kubernetes_rs_common::validation::events::{
 use kubernetes_rs_common::validation::field::ErrorList;
 use kubernetes_rs_storage::StorageBackend;
 
-use crate::generic::Store;
-use crate::rest::{
+use kubernetes_rs_apiserver_registry::generic::Store;
+use kubernetes_rs_apiserver_registry::rest::{
     GarbageCollectionPolicy, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
-use crate::ssa::{apply_legacy, ApplyError, ApplyOptions, ApplyOutcome};
+use kubernetes_rs_apiserver_registry::ssa::{apply_legacy, ApplyError, ApplyOptions, ApplyOutcome};
 
 /// The shape a decoded Event body takes before the Store sees it. The stored
 /// object is the core one whichever API it arrived on, so an
@@ -197,8 +197,9 @@ pub fn events_v1_json_onto_core_event(
 
 /// The conversion a PATCH to the `events.k8s.io/v1` endpoint applies around
 /// the patch (patch.go:323-338, :449-462).
-pub const EVENTS_V1_PATCH_CONVERSION: crate::request_version_conversion::RequestVersionConversion =
-    crate::request_version_conversion::RequestVersionConversion {
+pub const EVENTS_V1_PATCH_CONVERSION:
+    kubernetes_rs_apiserver_registry::request_version_conversion::RequestVersionConversion =
+    kubernetes_rs_apiserver_registry::request_version_conversion::RequestVersionConversion {
         to_request_version: core_event_json_to_events_v1,
         from_request_version: events_v1_json_onto_core_event,
         strict_decode: Some(strict_decode_events_v1),

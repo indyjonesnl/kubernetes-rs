@@ -14,8 +14,8 @@ use kubernetes_rs_common::validation::objectmeta::{
 };
 use kubernetes_rs_storage::StorageBackend;
 
-use crate::generic::Store;
-use crate::rest::{
+use kubernetes_rs_apiserver_registry::generic::Store;
+use kubernetes_rs_apiserver_registry::rest::{
     GroupResource, NamespaceScopedStrategy, RequestContext, RestCreateStrategy, RestDeleteStrategy,
     RestUpdateStrategy,
 };

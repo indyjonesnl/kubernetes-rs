@@ -794,7 +794,7 @@ impl<T: Object, S: Storage> Store<T, S> {
     /// failures come back interpreted as by `InterpretGetError` and
     /// `InterpretUpdateError`; an error `mutate` returns is passed through
     /// untouched, for the caller to wrap.
-    pub(crate) async fn guaranteed_update_checked(
+    pub async fn guaranteed_update_checked(
         &self,
         ctx: &RequestContext,
         name: &str,

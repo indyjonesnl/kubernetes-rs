@@ -14,6 +14,7 @@ pub mod persistentvolumeclaim;
 pub mod podtemplate;
 pub mod replicationcontroller;
 pub mod resourcequota;
+pub mod routes;
 pub mod secret;
 pub mod service;
 pub mod service_account;

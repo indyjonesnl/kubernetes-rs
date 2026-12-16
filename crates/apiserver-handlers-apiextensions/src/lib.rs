@@ -9,4 +9,5 @@ pub mod custom_resource;
 pub mod external_metrics;
 pub mod metric_selectors;
 pub mod ratcheting;
+pub mod routes;
 pub mod watches;

@@ -569,15 +569,12 @@ impl HookSource for MutatingSource {
 
 /// The storage resource type (`/registry/{type}/`) a param resource lives
 /// under: built-in groups are keyed by resource name, custom resources by
-/// `{group}_{plural}` (`registry::apiextensions::customresource::storage_prefix`).
+/// `{group}_{plural}` (`registry::generic::storage_prefix`).
 pub fn param_storage_type(gvr: &GroupVersionResource) -> String {
     if kubernetes_rs_discovery::restmapper::is_builtin_group(&gvr.group) {
         gvr.resource.clone()
     } else {
-        kubernetes_rs_apiserver_registry::apiextensions::customresource::storage_prefix(
-            &gvr.group,
-            &gvr.resource,
-        )
+        kubernetes_rs_apiserver_registry::generic::storage_prefix(&gvr.group, &gvr.resource)
     }
 }
 

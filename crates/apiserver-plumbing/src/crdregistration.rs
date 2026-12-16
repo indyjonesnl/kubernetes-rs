@@ -18,7 +18,7 @@ use kubernetes_rs_common::resources::{APIService, CustomResourceDefinition};
 use kubernetes_rs_storage::{build_prefix, Storage, WatchEvent};
 use tokio::sync::{watch, Notify};
 
-use crate::registry::apiextensions::customresourcedefinition::ControllerRateLimiter;
+use crate::registry::workqueue::ControllerRateLimiter;
 
 /// `AutoAPIServiceRegistration`.
 pub trait AutoAPIServiceRegistration: Send + Sync {

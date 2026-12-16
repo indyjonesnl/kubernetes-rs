@@ -27,7 +27,7 @@ use kubernetes_rs_common::resources::ConfigMap;
 use kubernetes_rs_storage::{build_key, Storage, StorageBackend, WatchEvent};
 use tracing::{info, warn};
 
-use crate::registry::apiextensions::customresourcedefinition::ItemExponentialFailureRateLimiter;
+use crate::registry::workqueue::ItemExponentialFailureRateLimiter;
 
 /// `ConfigMapName` (controller.go:39).
 pub const CONFIG_MAP_NAME: &str = "kube-apiserver-legacy-service-account-token-tracking";

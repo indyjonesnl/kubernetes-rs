@@ -36,3 +36,4 @@ pub mod rest;
 pub mod scale;
 pub mod ssa;
 pub mod upstream_schemas;
+pub mod workqueue;

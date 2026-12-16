@@ -744,7 +744,7 @@ where
     Watch: FnMut(String) -> WatchFut,
     WatchFut: std::future::Future<Output = Option<kubernetes_rs_storage::WatchStream>>,
 {
-    use crate::registry::apiextensions::customresourcedefinition::ItemExponentialFailureRateLimiter;
+    use crate::registry::workqueue::ItemExponentialFailureRateLimiter;
     use kubernetes_rs_storage::build_key;
 
     let fs_prefix = build_key("flowschemas", None, "");

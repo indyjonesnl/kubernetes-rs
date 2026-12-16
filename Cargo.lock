@@ -2859,6 +2859,7 @@ dependencies = [
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-apiserver-service-alloc",
  "kubernetes-rs-common",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
@@ -3107,6 +3108,7 @@ dependencies = [
  "ipnet",
  "kubernetes-rs-admission-webhook",
  "kubernetes-rs-apiserver-defaults",
+ "kubernetes-rs-apiserver-service-alloc",
  "kubernetes-rs-common",
  "kubernetes-rs-discovery",
  "kubernetes-rs-middleware",
@@ -3119,6 +3121,22 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-service-alloc"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "ipnet",
+ "kubernetes-rs-common",
+ "kubernetes-rs-storage",
+ "rand 0.9.4",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

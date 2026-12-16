@@ -1,0 +1,23 @@
+[package]
+name = "kubernetes-rs-apiserver-service-alloc"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "ClusterIP and NodePort allocators of the kubernetes-rs api-server"
+
+[lib]
+name = "kubernetes_rs_apiserver_service_alloc"
+path = "src/lib.rs"
+
+[dependencies]
+kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-storage = { path = "../storage" }
+async-trait.workspace = true
+chrono.workspace = true
+futures.workspace = true
+ipnet = "2"
+rand = "0.9"
+tokio.workspace = true
+tracing.workspace = true
+serde_json.workspace = true

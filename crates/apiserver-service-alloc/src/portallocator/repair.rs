@@ -13,7 +13,7 @@ use kubernetes_rs_storage::{EventRecorder, Storage};
 use tracing::{error, warn};
 
 use super::{PortAllocator, PortError, PortRange};
-use crate::core::service::allocator::storage::RangeRegistry;
+use crate::allocator::storage::RangeRegistry;
 
 /// `repairLoopInterval` (pkg/controlplane/instance.go:122), upstream's
 /// `IPRepairInterval` for both repair loops.

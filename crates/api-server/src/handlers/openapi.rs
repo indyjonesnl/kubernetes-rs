@@ -145,12 +145,13 @@ fn serve_with_etag(
 /// kicks in on the per-group-version sub-documents.
 /// K8s ref: staging/src/k8s.io/client-go/openapi3/root.go
 pub async fn get_openapi_spec(State(state): State<Arc<ApiServerState>>) -> Response {
-    let mut paths = local_root_paths(&state).await;
-    // The CRDs are listed ONCE for the whole root: listing and serialising them
-    // per path key (~60 keys) cost seconds with large CRDs installed and
-    // stalled the server (#5568). handler3 serves the root from a cache that is
-    // rebuilt only when a group's spec changes (handler.go:150-166).
+    // The CRDs are listed ONCE for the whole root, and that one snapshot feeds
+    // both the key list and every document: listing and serialising them per
+    // path key (~60 keys) cost seconds with large CRDs installed and stalled the
+    // server (#5568). handler3 serves the root from a cache that is rebuilt only
+    // when a group's spec changes (handler.go:150-166).
     let crds = list_crds(&state).await;
+    let mut paths = local_root_paths(&crds);
     // `constructServerRelativeURL(gvName, result.Etag)` (handler.go:128-134):
     // the entry carries the content hash of the document it points at.
     for (key, entry) in paths.iter_mut() {
@@ -176,7 +177,11 @@ pub fn construct_server_relative_url(gv: &str, etag: &str) -> String {
 /// A built `/openapi/v3/<gv>` document with its `computeETag`, cached under a
 /// fingerprint of its inputs (the CRDs that can contribute schemas), as
 /// handler3 recomputes the ETag only when the spec is updated.
-type DocCacheEntry = (u64, Arc<(serde_json::Value, String)>);
+///
+/// The key is (CRD fingerprint, runtime-config generation): the document is
+/// filtered by `--runtime-config` (`filter_openapi_paths`), so replacing the
+/// runtime-config must rebuild it as well.
+type DocCacheEntry = ((u64, u64), Arc<(serde_json::Value, String)>);
 
 fn doc_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, DocCacheEntry>> {
     use std::sync::OnceLock;
@@ -254,7 +259,10 @@ fn local_document_from(
     if !openapi_path_served(gv) {
         return None;
     }
-    let fingerprint = crds_fingerprint(gv, crds);
+    let fingerprint = (
+        crds_fingerprint(gv, crds),
+        kubernetes_rs_discovery::runtime_config_generation(),
+    );
     if let Some((fp, doc)) = doc_cache().lock().unwrap().get(gv) {
         if *fp == fingerprint {
             return Some(doc.clone());
@@ -277,9 +285,10 @@ fn local_document_from(
 
 /// The group-versions this server's own `/openapi/v3` root lists (built-in
 /// groups plus served CRD versions), before aggregated APIServices join it.
-async fn local_root_paths(
-    state: &Arc<ApiServerState>,
-) -> serde_json::Map<String, serde_json::Value> {
+///
+/// `crds` is the caller's one listing of the stored CRDs, so a root request
+/// reads them once and sees one consistent snapshot.
+fn local_root_paths(crds: &[serde_json::Value]) -> serde_json::Map<String, serde_json::Value> {
     // In real K8s, this is {"paths": {"apis/apps/v1": {...}, ...}}
     let mut paths = serde_json::Map::new();
     let path_entry =
@@ -347,12 +356,8 @@ async fn local_root_paths(
     }
 
     // Dynamically add CRD group/version paths
-    if let Ok(crds) = state
-        .storage
-        .list::<serde_json::Value>(&build_prefix("customresourcedefinitions", None))
-        .await
     {
-        for crd in &crds {
+        for crd in crds {
             let group = crd
                 .pointer("/spec/group")
                 .and_then(|v| v.as_str())
@@ -419,7 +424,7 @@ async fn serve_aggregated_group_version(
         .clone();
     // The local documents win a collision (module docs of
     // `openapiv3_aggregator`).
-    if local_root_paths(state).await.contains_key(key) {
+    if local_root_paths(&list_crds(state).await).contains_key(key) {
         return None;
     }
     let target = match crate::handlers::aggregator::resolve_aggregator_target_for_handler(
@@ -558,10 +563,7 @@ pub async fn get_openapi_spec_path(
                 .converted_group_version(gv_path.trim_matches('/'))
         })
     {
-        if !local_root_paths(&state)
-            .await
-            .contains_key(gv_path.trim_matches('/'))
-        {
+        if !local_root_paths(&list_crds(&state).await).contains_key(gv_path.trim_matches('/')) {
             return serve_converted_group_version(
                 gv_path.trim_matches('/'),
                 &headers,
@@ -1444,7 +1446,10 @@ mod gv_path_tests {
             crds_fingerprint("apis/a.example.com/v1", &[a1.clone(), b2.clone()]),
             "another group's CRD does not invalidate this group's document"
         );
-        // The core group's document is fed by every CRD.
+        // The core group's fingerprint covers every CRD. That is conservative:
+        // `build_local_document` only injects CRDs whose group is empty into
+        // the core document, so this over-invalidates and never serves a stale
+        // one.
         assert_ne!(
             crds_fingerprint("api/v1", &[a1.clone(), b1.clone()]),
             crds_fingerprint("api/v1", &[a1.clone(), b2]),
@@ -1527,6 +1532,43 @@ mod v2_path_tests {
         assert!(!v2_path_served("/api/v1/namespaces/{namespace}/pods"));
         assert!(v2_path_served("/version/"));
         set_runtime_config(None);
+    }
+
+    /// #5569 review: the cached `/openapi/v3/<gv>` document is filtered by
+    /// `--runtime-config`, so replacing the runtime-config must rebuild it
+    /// (the cache key carries the runtime-config generation) instead of serving
+    /// the document filtered by the old one.
+    #[serial_test::serial]
+    #[test]
+    fn cached_document_follows_runtime_config() {
+        use kubernetes_rs_discovery::{resource_config::ResourceConfig, set_runtime_config};
+        let gv = |g: &str, v: &str| (g.to_string(), v.to_string());
+        let path = "/apis/apps/v1/namespaces/{namespace}/daemonsets";
+        let has_daemonsets = |doc: &(serde_json::Value, String)| {
+            doc.0["paths"]
+                .as_object()
+                .is_some_and(|p| p.contains_key(path))
+        };
+
+        set_runtime_config(None);
+        let before = local_document_from("apis/apps/v1", &[]).unwrap();
+        assert!(has_daemonsets(&before), "served without a runtime-config");
+
+        let mut c = ResourceConfig::new();
+        c.enable_versions(&[gv("apps", "v1")]);
+        c.disable_resources(&[("apps".into(), "v1".into(), "daemonsets".into())]);
+        set_runtime_config(Some(c));
+        let after = local_document_from("apis/apps/v1", &[]).unwrap();
+        assert!(
+            !has_daemonsets(&after),
+            "a stale cached document was served"
+        );
+        assert_ne!(before.1, after.1, "the ETag follows the filtered content");
+
+        set_runtime_config(None);
+        let restored = local_document_from("apis/apps/v1", &[]).unwrap();
+        assert!(has_daemonsets(&restored));
+        assert_eq!(before.1, restored.1);
     }
 
     #[serial_test::serial]

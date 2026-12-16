@@ -1183,7 +1183,18 @@ static RUNTIME_CONFIG: std::sync::RwLock<Option<std::sync::Arc<resource_config::
 /// before.
 pub fn set_runtime_config(config: Option<resource_config::ResourceConfig>) {
     *RUNTIME_CONFIG.write().unwrap_or_else(|e| e.into_inner()) = config.map(std::sync::Arc::new);
+    RUNTIME_CONFIG_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
+
+/// Bumped by every [`set_runtime_config`]. A document derived from the
+/// runtime-config (the filtered `/openapi/v3` documents) is cached under this
+/// number so that it is rebuilt when the configuration is replaced.
+pub fn runtime_config_generation() -> u64 {
+    RUNTIME_CONFIG_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+static RUNTIME_CONFIG_GENERATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// `APIResourceConfigSource` gate for `group/version` (genericapiserver.go
 /// `InstallAPIGroups` / controlplane `InstallAPIs` only install enabled

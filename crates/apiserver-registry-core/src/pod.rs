@@ -1010,7 +1010,7 @@ impl Backoff {
 
 /// `errors.IsConflict`.
 fn is_conflict(err: &kubernetes_rs_common::Error) -> bool {
-    matches!(err, kubernetes_rs_common::Error::Conflict(_))
+    err.is_conflict()
 }
 
 /// `dryrun.IsDryRun`: any entry is a dry run.

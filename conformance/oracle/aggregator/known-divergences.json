@@ -1,30 +1,4 @@
 {
- "strategy/create/013-generatename-mismatch#status": {
-  "reason": "InternalError Status lacks details.causes: upstream NewInternalError carries `metadata.name was not generated` as a cause (rest.rs internal_error; error constructors are ported by #4800, see #4798)",
-  "rust": {
-   "apiVersion": "v1",
-   "code": 500,
-   "kind": "Status",
-   "message": "Internal error occurred: metadata.name was not generated",
-   "reason": "InternalError",
-   "status": "Failure"
-  },
-  "upstream": {
-   "apiVersion": "v1",
-   "code": 500,
-   "details": {
-    "causes": [
-     {
-      "message": "metadata.name was not generated"
-     }
-    ]
-   },
-   "kind": "Status",
-   "message": "Internal error occurred: metadata.name was not generated",
-   "reason": "InternalError",
-   "status": "Failure"
-  }
- },
  "strategy/create/028-cabundle-not-base64#outcome": {
   "reason": "spec.caBundle ([]byte) is not base64-validated at decode; upstream answers 400 (#5005)",
   "rust": "ok",

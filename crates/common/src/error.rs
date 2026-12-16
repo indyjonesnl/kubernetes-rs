@@ -400,6 +400,71 @@ impl Error {
             Error::Status(status) => status.reason.as_deref().unwrap_or(""),
         }
     }
+
+    /// `reasonAndCodeForError` (apimachinery/pkg/api/errors/errors.go:817-822).
+    /// A hand-built [`Error::Status`] reports its own raw code (0 when unset),
+    /// not the 500 [`Self::status_code`] substitutes.
+    fn reason_and_code(&self) -> (&str, u16) {
+        match self {
+            Error::Status(status) => (self.reason(), status.code.unwrap_or(0)),
+            _ => (self.reason(), self.status_code()),
+        }
+    }
+
+    /// The shared body of `IsNotFound`/`IsConflict`/`IsForbidden`/
+    /// `IsInternalError` (errors.go:529-540, 548-559, 675-686, 711-722): the
+    /// reason matches, or the reason is not one of `knownReasons`
+    /// (errors.go:491-511) and the code matches.
+    fn is_reason_or_unknown_with_code(&self, want_reason: &str, want_code: u16) -> bool {
+        const KNOWN_REASONS: [&str; 19] = [
+            "Unauthorized",
+            "Forbidden",
+            "NotFound",
+            "AlreadyExists",
+            "Conflict",
+            "Gone",
+            "Invalid",
+            "ServerTimeout",
+            "StoreReadError",
+            "Timeout",
+            "TooManyRequests",
+            "BadRequest",
+            "MethodNotAllowed",
+            "NotAcceptable",
+            "RequestEntityTooLarge",
+            "UnsupportedMediaType",
+            "InternalError",
+            "Expired",
+            "ServiceUnavailable",
+        ];
+        let (reason, code) = self.reason_and_code();
+        reason == want_reason || (!KNOWN_REASONS.contains(&reason) && code == want_code)
+    }
+
+    /// `errors.IsNotFound` (errors.go:529-540).
+    pub fn is_not_found(&self) -> bool {
+        self.is_reason_or_unknown_with_code("NotFound", 404)
+    }
+
+    /// `errors.IsAlreadyExists` (errors.go:542-546).
+    pub fn is_already_exists(&self) -> bool {
+        self.reason() == "AlreadyExists"
+    }
+
+    /// `errors.IsConflict` (errors.go:548-559).
+    pub fn is_conflict(&self) -> bool {
+        self.is_reason_or_unknown_with_code("Conflict", 409)
+    }
+
+    /// `errors.IsForbidden` (errors.go:675-686).
+    pub fn is_forbidden(&self) -> bool {
+        self.is_reason_or_unknown_with_code("Forbidden", 403)
+    }
+
+    /// `errors.IsInternalError` (errors.go:711-722).
+    pub fn is_internal_error(&self) -> bool {
+        self.is_reason_or_unknown_with_code("InternalError", 500)
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

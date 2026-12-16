@@ -1131,8 +1131,9 @@ impl<T: Object, S: Storage> Store<T, S> {
                 Ok(obj)
             }
             // Deletion is racy: several updates may each remove the last
-            // finalizer.
-            Err(Error::NotFound(_)) => {
+            // finalizer (store.go:598, `storage.IsNotFound`). A reason check:
+            // the store's own errors are `Status` values, not bare variants.
+            Err(e) if e.is_not_found() => {
                 self.finalize_delete(obj.clone(), true, options).await;
                 Ok(obj)
             }
@@ -1249,7 +1250,8 @@ impl<T: Object, S: Storage> Store<T, S> {
             .await
         {
             Ok(deleted) => Ok((self.finalize_delete(deleted, true, &options).await, true)),
-            Err(Error::NotFound(_)) if ignore_not_found && last_existing.is_some() => {
+            // store.go:1210.
+            Err(e) if e.is_not_found() && ignore_not_found && last_existing.is_some() => {
                 // Another component won a graceless-delete race; the last
                 // state seen is the best approximation of what was deleted.
                 let last = last_existing.unwrap();
@@ -1402,7 +1404,9 @@ impl<T: Object, S: Storage> Store<T, S> {
                 )
                 .await
             {
-                Ok(_) | Err(Error::NotFound(_)) => {}
+                Ok(_) => {}
+                // store.go:1281: `!apierrors.IsNotFound(err)`.
+                Err(e) if e.is_not_found() => {}
                 Err(e) => return Err(e),
             }
         }

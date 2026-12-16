@@ -394,6 +394,33 @@ mod tests {
 
     // -- Update -----------------------------------------------------------------
 
+    /// `Store.DeleteCollection` (store.go:1237) skips an item another
+    /// request deleted between the list and the delete (store.go:1281,
+    /// `!apierrors.IsNotFound(err)`): `IsNotFound` is a
+    /// reason check, so it must hold for the `Status` the store now returns,
+    /// not only for the bare `Error::NotFound` variant.
+    #[tokio::test]
+    async fn delete_collection_skips_an_item_deleted_meanwhile() {
+        use kubernetes_rs_api_server::registry::rest::zero_delete_options;
+        let registry = store(TestStrategy::default());
+        let a = create(&registry, cm("a")).await;
+        let b = create(&registry, cm("b")).await;
+        registry
+            .delete(&ctx(), "a", None, zero_delete_options())
+            .await
+            .unwrap();
+        let deleted = registry
+            .delete_collection(&ctx(), vec![a, b], None, &zero_delete_options())
+            .await
+            .expect("a vanished item is not an error");
+        assert_eq!(deleted.len(), 2);
+        let err = registry
+            .get(&ctx(), "b", &GetOptions::default())
+            .await
+            .unwrap_err();
+        assert!(err.is_not_found(), "{err:?}");
+    }
+
     /// `TestStoreUpdate` (store_test.go:763-844), the not-found half.
     #[tokio::test]
     async fn update_is_not_found_unless_create_on_update_is_allowed() {
@@ -412,14 +439,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Resource not found: configmaps \"foo\" not found",
+            "configmaps \"foo\" not found",
             "denying admission still answers NotFound"
         );
         let err = update(&registry, cm("foo")).await.unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "Resource not found: configmaps \"foo\" not found"
-        );
+        assert_eq!(err.to_string(), "configmaps \"foo\" not found");
 
         let creating = store(TestStrategy {
             allow_create_on_update: true,
@@ -481,7 +505,7 @@ mod tests {
         let err = update(&registry, stale).await.unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Conflict: Operation cannot be fulfilled on configmaps \"foo\": the object has been modified; please apply your changes to the latest version and try again"
+            "Operation cannot be fulfilled on configmaps \"foo\": the object has been modified; please apply your changes to the latest version and try again"
         );
 
         let current = with_node(created.clone(), "machine2");
@@ -629,7 +653,7 @@ mod tests {
         let msg = update(&registry, other).await.unwrap_err().to_string();
         assert!(
             msg.starts_with(
-                "Conflict: Operation cannot be fulfilled on configmaps \"foo\": StorageError: invalid object, Code: 4"
+                "Operation cannot be fulfilled on configmaps \"foo\": StorageError: invalid object, Code: 4"
             ),
             "{msg}"
         );
@@ -677,10 +701,7 @@ mod tests {
             .delete(&ctx(), "foo", None, zero_delete_options())
             .await
             .unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "Resource not found: configmaps \"foo\" not found"
-        );
+        assert_eq!(err.to_string(), "configmaps \"foo\" not found");
 
         let created = create(&registry, cm("foo")).await;
         let (out, deleted) = registry
@@ -1467,7 +1488,7 @@ mod tests {
             .get(&ctx(), "nope", &get_rv("0"))
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::NotFound(_)), "{err:?}");
+        assert!(err.is_not_found(), "{err:?}");
     }
 
     // -- TTL ---------------------------------------------------------------------
@@ -1509,7 +1530,7 @@ mod tests {
         after(31).await;
         assert!(matches!(
             registry.get(&ctx(), "foo", &GetOptions::default()).await,
-            Err(Error::NotFound(_))
+            Err(e) if e.is_not_found()
         ));
     }
 
@@ -1556,7 +1577,7 @@ mod tests {
         after(61).await;
         assert!(matches!(
             registry.get(&ctx(), "bar", &GetOptions::default()).await,
-            Err(Error::NotFound(_))
+            Err(e) if e.is_not_found()
         ));
     }
 
@@ -1637,7 +1658,7 @@ mod tests {
         for name in ["a", "b", "c", "d", "e"] {
             assert!(matches!(
                 registry.get(&ctx(), name, &GetOptions::default()).await,
-                Err(Error::NotFound(_))
+                Err(e) if e.is_not_found()
             ));
         }
     }
@@ -1735,7 +1756,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             registry.get(&ctx(), "foo", &GetOptions::default()).await,
-            Err(Error::NotFound(_))
+            Err(e) if e.is_not_found()
         ));
     }
 }

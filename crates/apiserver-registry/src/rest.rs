@@ -402,8 +402,9 @@ pub fn expected_namespace_for_scope(
 }
 
 pub fn internal_error(msg: impl std::fmt::Display) -> Error {
-    // `errors.NewInternalError(err)` (apimachinery/pkg/api/errors/errors.go:387).
-    Error::Internal(format!("Internal error occurred: {msg}"))
+    // `errors.NewInternalError(err)` (apimachinery/pkg/api/errors/errors.go:387):
+    // the message is the cause, carried in `details.causes`.
+    kubernetes_rs_common::api_errors::new_internal_error(&msg.to_string())
 }
 
 /// Upstream's `BeforeCreate`/`BeforeUpdate` return
@@ -1019,12 +1020,15 @@ fn method_not_supported(resource: &GroupResource, action: &str) -> Error {
 
 /// `errors.NewNotFound(qualifiedResource, name)`.
 pub fn not_found(resource: &GroupResource, name: &str) -> Error {
-    Error::NotFound(format!("{resource} \"{name}\" not found"))
+    kubernetes_rs_common::api_errors::new_not_found(&resource.group, &resource.resource, name)
 }
 
 /// `errors.NewConflict(qualifiedResource, name, err)` (errors.go:232-244).
 pub fn conflict(resource: &GroupResource, name: &str, reason: impl std::fmt::Display) -> Error {
-    Error::Conflict(format!(
-        "Operation cannot be fulfilled on {resource} \"{name}\": {reason}"
-    ))
+    kubernetes_rs_common::api_errors::new_conflict(
+        &resource.group,
+        &resource.resource,
+        name,
+        &reason.to_string(),
+    )
 }

@@ -1,0 +1,100 @@
+name: Testkube
+
+# Proves a real third-party test orchestrator (Testkube) installs from its Helm
+# chart and runs a TestWorkflow to completion on kubernetes-rs: CRDs, the
+# operator + API server, MongoDB/NATS, a workflow pod and its logs.
+# Manual only (workflow_dispatch): it is not part of the regular CI set.
+# See scripts/run-testkube-smoke.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      testkube_version:
+        description: "kubeshop/testkube Helm chart version"
+        required: false
+        default: "2.17.0"
+      image-tag:
+        description: "GHCR image tag to test (default: the immutable sha-<this commit> tag), or 'local' to build this ref from source (use 'local' to prove a PR)."
+        required: false
+        default: ""
+
+concurrency:
+  group: testkube-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HELM_VERSION: v3.16.4
+
+jobs:
+  testkube:
+    runs-on: arc-runner-set-dind
+    # A cold source build alone has taken 27 min on this runner class
+    # (cert-manager-smoke); the Testkube install adds MongoDB and NATS pulls.
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      # Resolve `local` to an EMPTY image-tag, which is how
+      # ci/actions/bring-up-cluster is told to compile this ref instead of
+      # pulling a published tag. Done in shell: a `${{ }}` expression cannot
+      # yield an empty string from the `A && B || C` idiom (#1758, #1760).
+      - name: Resolve image tag
+        id: tag
+        env:
+          REQUESTED: ${{ inputs.image-tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$REQUESTED" ]; then
+            REQUESTED="sha-${GITHUB_SHA}"
+          fi
+          if [ "$REQUESTED" = "local" ]; then
+            echo "value=" >> "$GITHUB_OUTPUT"
+            echo "image-tag=local -> building this ref from source" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "value=$REQUESTED" >> "$GITHUB_OUTPUT"
+            echo "image-tag=$REQUESTED -> pulling the published tag" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Bring up cluster
+        uses: ./ci/actions/bring-up-cluster
+        with:
+          kubectl-version: v1.35.0
+          image-tag: ${{ steps.tag.outputs.value }}
+
+      - name: Install Helm
+        # The runner image does not bake helm. Drop a pinned, checksum-verified
+        # release into $HOME/.local/bin (no sudo).
+        run: |
+          set -euo pipefail
+          tarball="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          tmp="$(mktemp -d)"
+          curl -fSL --retry 5 --retry-all-errors --retry-delay 5 \
+            "https://get.helm.sh/${tarball}" -o "${tmp}/${tarball}"
+          curl -fSL --retry 5 --retry-all-errors --retry-delay 5 \
+            "https://get.helm.sh/${tarball}.sha256sum" -o "${tmp}/${tarball}.sha256sum"
+          (cd "${tmp}" && sha256sum -c "${tarball}.sha256sum")
+          tar -xzf "${tmp}/${tarball}" -C "${tmp}"
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "${tmp}/linux-amd64/helm" "$HOME/.local/bin/helm"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/helm" version
+
+      - name: Run Testkube smoke
+        env:
+          TESTKUBE_VERSION: ${{ inputs.testkube_version || '2.17.0' }}
+          COMPOSE_STACK: compose.sqlite.yml
+        run: bash scripts/run-testkube-smoke.sh
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: testkube-${{ github.run_id }}
+          path: /tmp/testkube-smoke/
+          if-no-files-found: warn
+
+      - name: Tear down stack
+        if: always()
+        run: |
+          docker compose -f compose.sqlite.yml ${GHCR_OVERLAY:-} down -v --remove-orphans || true

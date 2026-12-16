@@ -766,6 +766,36 @@ pub fn set_sandbox_user_namespace(
     }
 }
 
+/// Attach the user namespace config to the container's `NamespaceOption`.
+///
+/// Upstream builds `NamespacesForPod` twice with the same
+/// `GetOrCreateUserNamespaceMappings` result: for the sandbox
+/// (`generatePodSandboxLinuxConfig`) and, through
+/// `determineEffectiveSecurityContext`, for every container
+/// (`pkg/kubelet/kuberuntime/security_context.go:60-64`,
+/// `synthesized.NamespaceOptions = namespaceOptions`). The runtime refuses a
+/// container whose userns config differs from its sandbox's (containerd:
+/// "user namespace config for sandbox is different from container"), so a
+/// sandbox with `mode: NODE` and a container with none fails every
+/// `CreateContainer` (#5552).
+///
+/// Only `userns_options` is set: the container's ipc/network/pid modes keep
+/// their existing defaults. `None` leaves the options unset, as upstream does
+/// when the feature is off (the sandbox carries none either).
+pub fn set_container_user_namespace(
+    cfg: &mut v1::ContainerConfig,
+    userns: Option<v1::UserNamespace>,
+) {
+    let Some(userns) = userns else {
+        return;
+    };
+    let linux = cfg.linux.get_or_insert_with(Default::default);
+    let sc = linux.security_context.get_or_insert_with(Default::default);
+    sc.namespace_options
+        .get_or_insert_with(Default::default)
+        .userns_options = Some(userns);
+}
+
 /// Translate env vars, resolving each `valueFrom` source in declared order.
 /// Literal values pass through; `fieldRef`/`resourceFieldRef` resolve from the
 /// pod; `configMapKeyRef`/`secretKeyRef` resolve from `config_maps`/`secrets`

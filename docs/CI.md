@@ -20,7 +20,7 @@ so actionlint's `runner-label` check accepts them.
 | `arc-runner-set` | `cargo clippy`, `cargo nextest`, `storage-contract` (etcd and kine run as processes, no Docker) |
 | `arc-runner-set-small` | `fmt` (`Verify formatting with cargo fmt`) |
 | `arc-runner-set-conformance` | `conformance-target`, `node-conformance`, `vanilla-swap-module` |
-| `arc-runner-set-dind` | `cert-manager-smoke`, `release-binaries` (need a docker daemon) |
+| `arc-runner-set-dind` | `cert-manager-smoke`, `testkube` (manual), `release-binaries` (need a docker daemon) |
 
 The `publish-*` image workflows keep their GitHub-hosted matrix runners
 (`ubuntu-24.04-arm`), and the remaining `ubuntu-latest` jobs stay hosted.

@@ -208,6 +208,44 @@ pub fn is_mirror_pod_of(mirror: &Pod, pod: &Pod) -> bool {
     }
 }
 
+/// `kubecontainer.GetPodFullName` (`name_namespace`): the key of the pod
+/// manager's full-name indexes (pod_manager.go:174-192). A pod with no
+/// namespace is in `default`, as in [`is_mirror_pod_of`].
+pub fn pod_full_name(pod: &Pod) -> String {
+    full_name(
+        &pod.metadata.name,
+        pod.metadata.namespace.as_deref().unwrap_or("default"),
+    )
+}
+
+/// `kubecontainer.BuildPodFullName`: `name_namespace`.
+pub fn full_name(name: &str, namespace: &str) -> String {
+    format!("{name}_{namespace}")
+}
+
+/// `podManager.TranslatePodUID` (pod_manager.go:266-278): the UID the runtime
+/// records `pod`'s containers under. The runtime knows a static pod by the UID of
+/// the config-source pod; its mirror in the API has a UID of its own, so a mirror
+/// of the current static pod maps to the static pod's UID (the table
+/// `updatePodsInternal` fills, :174-208, here keyed by [`pod_full_name`]).
+/// Anything else keeps its own UID. The one translation shared by the CRI
+/// runtime and the kubelet's streaming handlers (`findContainer`,
+/// kubelet_pods.go:2696-2706), so the mirror-pod association lives in one place.
+pub fn translate_pod_uid<'a>(
+    static_pods: &std::collections::HashMap<String, Pod>,
+    pod: &'a Pod,
+) -> std::borrow::Cow<'a, str> {
+    if is_mirror_pod(pod) {
+        if let Some(sp) = static_pods
+            .get(&pod_full_name(pod))
+            .filter(|sp| is_mirror_pod_of(pod, sp))
+        {
+            return std::borrow::Cow::Owned(sp.metadata.uid.clone());
+        }
+    }
+    std::borrow::Cow::Borrowed(pod.metadata.uid.as_str())
+}
+
 pub fn is_mirror_pod(pod: &Pod) -> bool {
     pod.metadata
         .annotations

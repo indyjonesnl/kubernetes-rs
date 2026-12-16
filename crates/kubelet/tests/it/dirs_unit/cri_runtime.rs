@@ -156,6 +156,136 @@ mod fake_cri_tests {
         cri.start_container(&cid).await.unwrap();
     }
 
+    /// A static pod and its mirror: `kube-scheduler-node-1` runs under the
+    /// static pod's UID, but the pod the API shows (and every status, log and
+    /// probe path reads back) is the mirror, which has its own UID (#5403).
+    fn static_and_mirror() -> (
+        kubernetes_rs_common::resources::Pod,
+        kubernetes_rs_common::resources::Pod,
+    ) {
+        use kubernetes_rs_kubelet::static_pods::{
+            CONFIG_HASH_ANNOTATION, CONFIG_MIRROR_ANNOTATION,
+        };
+        let mut sp = pod("kube-system", "kube-scheduler-node-1", "uid-static");
+        sp.metadata
+            .annotations
+            .get_or_insert_with(Default::default)
+            .insert(CONFIG_HASH_ANNOTATION.into(), "h1".into());
+        let mut mirror = pod("kube-system", "kube-scheduler-node-1", "uid-mirror");
+        mirror
+            .metadata
+            .annotations
+            .get_or_insert_with(Default::default)
+            .insert(CONFIG_MIRROR_ANNOTATION.into(), "h1".into());
+        (sp, mirror)
+    }
+
+    /// `podManager.TranslatePodUID` (pod_manager.go:266-278): the runtime knows
+    /// a mirror pod by its static pod's UID, so the mirror resolves the static
+    /// pod's sandbox and containers. Before the fix every lookup keyed by the
+    /// mirror's UID found nothing and the mirror stayed ContainerCreating.
+    #[tokio::test]
+    async fn mirror_pod_resolves_the_static_pods_sandbox() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let (sp, mirror) = static_and_mirror();
+        run_pod_with_container(&mut cri, &sp).await;
+
+        // Without the static-pod table there is no translation (the old behaviour).
+        assert!(rt.sandbox_id_for_pod(&mirror).await.unwrap().is_none());
+
+        let static_pods = std::sync::Arc::new(std::sync::Mutex::new(
+            [(
+                kubernetes_rs_kubelet::static_pods::pod_full_name(&sp),
+                sp.clone(),
+            )]
+            .into(),
+        ));
+        let rt = rt.with_static_pods(static_pods);
+        assert_eq!(
+            rt.sandbox_id_for_pod(&mirror).await.unwrap(),
+            rt.sandbox_id_for_pod(&sp).await.unwrap(),
+            "the mirror resolves the static pod's sandbox"
+        );
+        assert!(rt.sandbox_id_for_pod(&mirror).await.unwrap().is_some());
+        assert!(rt.is_pod_running(&mirror).await.unwrap());
+    }
+
+    /// Only the mirror of the CURRENT static pod is translated (IsMirrorPodOf,
+    /// pod_manager.go:306): a mirror of an older manifest (other config hash),
+    /// a plain pod of the same name and a mirror of an unknown static pod keep
+    /// their own UID.
+    #[tokio::test]
+    async fn only_the_current_static_pods_mirror_is_translated() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let (sp, mirror) = static_and_mirror();
+        run_pod_with_container(&mut cri, &sp).await;
+        let static_pods = std::sync::Arc::new(std::sync::Mutex::new(
+            [(
+                kubernetes_rs_kubelet::static_pods::pod_full_name(&sp),
+                sp.clone(),
+            )]
+            .into(),
+        ));
+        let rt = rt.with_static_pods(static_pods);
+
+        let mut stale = mirror.clone();
+        stale
+            .metadata
+            .annotations
+            .as_mut()
+            .unwrap()
+            .insert("kubernetes.io/config.mirror".into(), "old-hash".into());
+        assert_eq!(rt.pod_uid(&stale), "uid-mirror");
+
+        let mut plain = mirror.clone();
+        plain.metadata.annotations = None;
+        assert_eq!(rt.pod_uid(&plain), "uid-mirror");
+
+        let mut other = mirror.clone();
+        other.metadata.name = "kube-apiserver-node-1".into();
+        assert_eq!(rt.pod_uid(&other), "uid-mirror");
+
+        assert_eq!(rt.pod_uid(&mirror), "uid-static");
+        assert_eq!(rt.pod_uid(&sp), "uid-static");
+    }
+
+    /// Two static pods can share a name across namespaces (pod identity is
+    /// `(namespace, name)`, `GetPodFullName`); a mirror must translate to the
+    /// static pod of ITS namespace (the table is keyed by `GetPodFullName`).
+    #[tokio::test]
+    async fn mirror_translation_is_namespace_qualified() {
+        use kubernetes_rs_kubelet::static_pods::{
+            CONFIG_HASH_ANNOTATION, CONFIG_MIRROR_ANNOTATION,
+        };
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        let mk = |ns: &str, uid: &str| {
+            let mut sp = pod(ns, "agent-node-1", uid);
+            sp.metadata
+                .annotations
+                .get_or_insert_with(Default::default)
+                .insert(CONFIG_HASH_ANNOTATION.into(), "same-hash".into());
+            sp
+        };
+        let (a, b) = (mk("ns-a", "uid-a"), mk("ns-b", "uid-b"));
+        let table = [a, b].map(|p| (kubernetes_rs_kubelet::static_pods::pod_full_name(&p), p));
+        let rt = rt.with_static_pods(std::sync::Arc::new(std::sync::Mutex::new(table.into())));
+
+        let mirror = |ns: &str| {
+            let mut m = pod(ns, "agent-node-1", "uid-mirror");
+            m.metadata
+                .annotations
+                .get_or_insert_with(Default::default)
+                .insert(CONFIG_MIRROR_ANNOTATION.into(), "same-hash".into());
+            m
+        };
+        assert_eq!(rt.pod_uid(&mirror("ns-a")), "uid-a");
+        assert_eq!(rt.pod_uid(&mirror("ns-b")), "uid-b");
+        assert_eq!(rt.pod_uid(&mirror("ns-c")), "uid-mirror");
+    }
+
     #[tokio::test]
     async fn duplicate_container_name_is_rejected_which_exists_check_guards() {
         // containerd reserves (name, sandbox, attempt): a second create for the

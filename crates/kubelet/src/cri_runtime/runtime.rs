@@ -503,6 +503,13 @@ pub fn sandbox_filter_by_namespaced_name(
 #[derive(Clone)]
 pub struct CriContainerRuntime {
     pub cri: CriClient,
+    /// The kubelet's current static pods by (suffixed) name. A static pod's
+    /// containers and sandbox are labelled with the static pod's own UID, but the
+    /// pod the API shows, and every status/log/exec path reads back, is its
+    /// *mirror* pod, which has a different, API-server-assigned UID. This is the
+    /// `podManager` the runtime consults for `TranslatePodUID`
+    /// ([`Self::pod_uid`]). `None` (tests): no translation.
+    pub static_pods: Option<Arc<Mutex<std::collections::HashMap<String, Pod>>>>,
     /// Runtime class passed to `RunPodSandbox` (e.g. `crun`); empty = default.
     /// Root under which per-pod log directories are created.
     pub log_root: String,
@@ -675,6 +682,7 @@ impl CriContainerRuntime {
         image_volume_metrics::register_image_volume_metrics();
         Ok(Self {
             cri,
+            static_pods: None,
             log_root: log_root.into(),
             volumes: None,
             probe_states: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -698,6 +706,35 @@ impl CriContainerRuntime {
             image_pull_throttle: None,
             userns_manager: None,
         })
+    }
+
+    /// Share the kubelet's static-pod map so [`Self::pod_uid`] can translate a
+    /// mirror pod's UID to its static pod's.
+    pub fn with_static_pods(
+        mut self,
+        static_pods: Arc<Mutex<std::collections::HashMap<String, Pod>>>,
+    ) -> Self {
+        self.static_pods = Some(static_pods);
+        self
+    }
+
+    /// The UID the runtime knows `pod` by: `podManager.TranslatePodUID`
+    /// (`pkg/kubelet/pod/pod_manager.go:266-278`; the
+    /// `translationByUID` table it reads is filled by `updatePodsInternal`,
+    /// :174-208).
+    /// The runtime records containers under the UID of the pod the kubelet
+    /// *runs*, which for a static pod is the config-source pod; the mirror in the
+    /// API (what status, logs, exec and probes are asked about) has its own UID.
+    /// A mirror is translated only when it is the mirror of the current static
+    /// pod of that name (`IsMirrorPodOf`, pod_manager.go:306); any other pod keeps
+    /// its own UID.
+    pub fn pod_uid<'a>(&self, pod: &'a Pod) -> std::borrow::Cow<'a, str> {
+        match &self.static_pods {
+            Some(static_pods) => {
+                crate::static_pods::translate_pod_uid(&static_pods.lock().unwrap(), pod)
+            }
+            None => std::borrow::Cow::Borrowed(pod.metadata.uid.as_str()),
+        }
     }
 
     /// Select the puller from `serializeImagePulls` / `maxParallelImagePulls`
@@ -741,7 +778,7 @@ impl CriContainerRuntime {
         };
         let handler = self.sandbox_runtime_handler(pod).await?;
         m.get_or_create_user_namespace_mappings(
-            Some((pod.metadata.uid.as_str(), host_users)),
+            Some((self.pod_uid(pod).as_ref(), host_users)),
             &handler,
         )
         .map_err(|e| anyhow::anyhow!(e))
@@ -1313,12 +1350,9 @@ impl CriContainerRuntime {
         // `pullImage` (`image_manager.go:332-353`): the back-off is keyed
         // `<podUID>_<image>`; without an object reference upstream has no pod
         // either (`podUID` is empty for image volumes' callers).
-        let back_off_key = im::back_off_key(
-            event_ctx
-                .map(|(p, _)| p.metadata.uid.as_str())
-                .unwrap_or_default(),
-            image,
-        );
+        // (A mirror pod is keyed by its static pod's UID, [`Self::pod_uid`].)
+        let pod_uid = event_ctx.map(|(p, _)| self.pod_uid(p));
+        let back_off_key = im::back_off_key(pod_uid.as_deref().unwrap_or_default(), image);
         if let im::BackOffCheck::BackOff {
             event_message,
             message,
@@ -1710,7 +1744,10 @@ impl CriContainerRuntime {
         let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
         format!(
             "{}/{}_{}_{}",
-            self.log_root, ns, pod.metadata.name, pod.metadata.uid
+            self.log_root,
+            ns,
+            pod.metadata.name,
+            self.pod_uid(pod)
         )
     }
 
@@ -2531,7 +2568,7 @@ impl CriContainerRuntime {
             // long-running multi-container pods, crash-loop on port collisions.
             // Restarting an exited container is the reconcile loop's job.
             if self
-                .container_exists(&pod.metadata.uid, &container.name)
+                .container_exists(&self.pod_uid(pod), &container.name)
                 .await
             {
                 continue;
@@ -2553,7 +2590,7 @@ impl CriContainerRuntime {
     /// Find the sandbox id for a pod, if one exists. Keyed on the pod UID, so a
     /// same-named pod in another namespace can never match.
     pub async fn sandbox_id_for_pod(&self, pod: &Pod) -> Result<Option<String>> {
-        let filter = sandbox_filter_by_uid(&pod.metadata.uid, None);
+        let filter = sandbox_filter_by_uid(&self.pod_uid(pod), None);
         let mut cri = self.cri.clone();
         let sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
         Ok(sandboxes.into_iter().next().map(|s| s.id))
@@ -2582,7 +2619,7 @@ impl CriContainerRuntime {
     /// podIP, `bind: address already in use`).
     async fn ready_sandbox_for_pod(&self, pod: &Pod) -> Option<String> {
         let filter = sandbox_filter_by_uid(
-            &pod.metadata.uid,
+            &self.pod_uid(pod),
             Some(v1::PodSandboxState::SandboxReady as i32),
         );
         let mut cri = self.cri.clone();
@@ -2598,7 +2635,7 @@ impl CriContainerRuntime {
         let filter = v1::ContainerFilter {
             label_selector: std::collections::HashMap::from([(
                 translate::labels::POD_UID.to_string(),
-                pod.metadata.uid.clone(),
+                self.pod_uid(pod).into_owned(),
             )]),
             ..Default::default()
         };
@@ -2636,7 +2673,7 @@ impl CriContainerRuntime {
         let filter = v1::ContainerFilter {
             label_selector: std::collections::HashMap::from([(
                 translate::labels::POD_UID.to_string(),
-                pod.metadata.uid.clone(),
+                self.pod_uid(pod).into_owned(),
             )]),
             ..Default::default()
         };
@@ -2814,7 +2851,7 @@ impl CriContainerRuntime {
         let filter = v1::ContainerFilter {
             label_selector: std::collections::HashMap::from([(
                 translate::labels::POD_UID.to_string(),
-                pod.metadata.uid.clone(),
+                self.pod_uid(pod).into_owned(),
             )]),
             ..Default::default()
         };
@@ -2964,7 +3001,7 @@ impl CriContainerRuntime {
                 &container.name,
                 &pod.metadata.name,
                 pod.metadata.namespace.as_deref().unwrap_or_default(),
-                &pod.metadata.uid,
+                &self.pod_uid(pod),
                 start,
             );
         }
@@ -3002,7 +3039,7 @@ impl CriContainerRuntime {
                 label_selector: std::collections::HashMap::from([
                     (
                         translate::labels::POD_UID.to_string(),
-                        pod.metadata.uid.clone(),
+                        self.pod_uid(pod).into_owned(),
                     ),
                     (
                         translate::labels::CONTAINER_NAME.to_string(),
@@ -3298,7 +3335,7 @@ impl CriContainerRuntime {
             label_selector: std::collections::HashMap::from([
                 (
                     translate::labels::POD_UID.to_string(),
-                    pod.metadata.uid.clone(),
+                    self.pod_uid(pod).into_owned(),
                 ),
                 (
                     translate::labels::CONTAINER_NAME.to_string(),
@@ -3376,7 +3413,7 @@ impl CriContainerRuntime {
                     label_selector: std::collections::HashMap::from([
                         (
                             translate::labels::POD_UID.to_string(),
-                            pod.metadata.uid.clone(),
+                            self.pod_uid(pod).into_owned(),
                         ),
                         (
                             translate::labels::CONTAINER_NAME.to_string(),
@@ -3830,7 +3867,7 @@ impl CriContainerRuntime {
         let filter = v1::ContainerFilter {
             label_selector: std::collections::HashMap::from([(
                 translate::labels::POD_UID.to_string(),
-                pod.metadata.uid.clone(),
+                self.pod_uid(pod).into_owned(),
             )]),
             ..Default::default()
         };
@@ -4169,7 +4206,7 @@ impl CriContainerRuntime {
     ) -> Result<Option<TerminatedPodStatuses>> {
         let mut cri = self.cri.clone();
         let sandboxes = cri
-            .list_pod_sandbox(Some(sandbox_filter_by_uid(&pod.metadata.uid, None)))
+            .list_pod_sandbox(Some(sandbox_filter_by_uid(&self.pod_uid(pod), None)))
             .await?;
         if sandboxes.is_empty() {
             return Ok(None);
@@ -4219,7 +4256,7 @@ impl CriContainerRuntime {
         }
         if !errors.is_empty() {
             return Err(CriRuntimeError::KillPod {
-                pod_uid: pod.metadata.uid.clone(),
+                pod_uid: self.pod_uid(pod).into_owned(),
                 message: errors.join("; "),
             });
         }
@@ -4241,7 +4278,7 @@ impl CriContainerRuntime {
             .collect();
         if !running.is_empty() {
             return Err(CriRuntimeError::KillPod {
-                pod_uid: pod.metadata.uid.clone(),
+                pod_uid: self.pod_uid(pod).into_owned(),
                 message: format!(
                     "detected running containers after a successful KillPod, CRI violation: {running:?}"
                 ),
@@ -4383,7 +4420,7 @@ impl CriContainerRuntime {
 
     /// Stop and remove every sandbox belonging to this exact pod (by UID).
     pub async fn stop_and_remove_pod_for(&self, pod: &Pod) -> Result<()> {
-        let filter = sandbox_filter_by_uid(&pod.metadata.uid, None);
+        let filter = sandbox_filter_by_uid(&self.pod_uid(pod), None);
         self.stop_and_remove_matching(filter).await
     }
 

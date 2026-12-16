@@ -1263,9 +1263,13 @@ impl Kubelet {
         )
         .map_err(|e| anyhow::anyhow!("create user namespace manager: {e}"))?
         .map(Arc::new);
+        // Shared with the runtime so it can translate a mirror pod's UID to the
+        // static pod's (`podManager.TranslatePodUID`).
+        let static_pods: Arc<Mutex<HashMap<String, Pod>>> = Arc::new(Mutex::new(HashMap::new()));
         let runtime = CriContainerRuntime::connect(&socket, log_root)
             .await
             .map_err(|e| anyhow::anyhow!("connecting to CRI runtime at {socket}: {e}"))?
+            .with_static_pods(static_pods.clone())
             .with_volumes(volumes)
             .with_userns_manager(userns_manager)
             .with_event_recorder(storage.clone())
@@ -1387,7 +1391,7 @@ impl Kubelet {
             resource_analyzer: std::sync::OnceLock::new(),
             node_status_max_images: 50,
             status_report_state: Mutex::new(StatusReportState::default()),
-            static_pods: Arc::new(Mutex::new(HashMap::new())),
+            static_pods,
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
             node_ips,
             external_cloud_provider,
@@ -1547,10 +1551,20 @@ impl Kubelet {
         {
             warn!("static pods: mirror reconcile failed: {}", e);
         }
+        // Keyed by the namespace-qualified full name (`GetPodFullName`,
+        // pod_manager.go:174-192): two static pods of one name in different
+        // namespaces are different pods.
         *self.static_pods.lock().unwrap() = pods
             .iter()
-            .map(|p| (p.metadata.name.clone(), p.clone()))
+            .map(|p| (crate::static_pods::pod_full_name(p), p.clone()))
             .collect();
+    }
+
+    /// `podManager.TranslatePodUID` for `pod` (see
+    /// [`crate::static_pods::translate_pod_uid`]): the UID the runtime records its
+    /// containers under.
+    pub fn translate_pod_uid<'a>(&self, pod: &'a Pod) -> std::borrow::Cow<'a, str> {
+        crate::static_pods::translate_pod_uid(&self.static_pods.lock().unwrap(), pod)
     }
 
     /// Apply `crashLoopBackOff.maxContainerRestartPeriod` (already validated to
@@ -2518,11 +2532,18 @@ impl Kubelet {
                     let parts: Vec<&str> = key.split('/').collect();
                     let pod_name = parts.last().unwrap_or(&"").to_string();
                     if pod_name.is_empty() { continue; }
+                    let namespace = if parts.len() >= 2 {
+                        parts[parts.len() - 2].to_string()
+                    } else {
+                        "default".to_string()
+                    };
 
-                    // Signal the per-pod worker if one exists
+                    // Signal the per-pod worker if one exists (workers are
+                    // keyed by the namespace-qualified full name)
                     let has_worker = {
                         let workers = self.pod_workers.lock().unwrap();
-                        if let Some(tx) = workers.get(&pod_name) {
+                        let worker_key = crate::static_pods::full_name(&pod_name, &namespace);
+                        if let Some(tx) = workers.get(&worker_key) {
                             let _ = tx.try_send(());
                             true
                         } else {
@@ -2532,7 +2553,7 @@ impl Kubelet {
 
                     // If no worker exists, start one
                     if !has_worker {
-                        self.ensure_pod_worker(&pod_name).await;
+                        self.ensure_pod_worker(&namespace, &pod_name).await;
                     }
                 }
                 // Static pod file source (NewSourceFile, kubelet.go:384)
@@ -3434,11 +3455,14 @@ impl Kubelet {
         // K8s ref: pkg/kubelet/pod_workers.go — podWorkerLoop (long-lived)
         for pod in &node_pods {
             let pod_name = &pod.metadata.name;
+            let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
 
-            // Signal existing worker or create a new one
+            // Signal existing worker or create a new one. Workers are keyed
+            // by the namespace-qualified full name (`GetPodFullName`), so
+            // same-named pods of different namespaces get their own.
             let has_worker = {
                 let workers = self.pod_workers.lock().unwrap();
-                if let Some(tx) = workers.get(pod_name.as_str()) {
+                if let Some(tx) = workers.get(&crate::static_pods::pod_full_name(pod)) {
                     let _ = tx.try_send(());
                     true
                 } else {
@@ -3447,7 +3471,7 @@ impl Kubelet {
             };
 
             if !has_worker {
-                self.ensure_pod_worker(pod_name).await;
+                self.ensure_pod_worker(namespace, pod_name).await;
             }
         }
 
@@ -3455,8 +3479,10 @@ impl Kubelet {
         {
             let worker_names: Vec<String> =
                 self.pod_workers.lock().unwrap().keys().cloned().collect();
-            let pod_names: HashSet<&str> =
-                node_pods.iter().map(|p| p.metadata.name.as_str()).collect();
+            let pod_names: HashSet<String> = node_pods
+                .iter()
+                .map(crate::static_pods::pod_full_name)
+                .collect();
             for name in worker_names {
                 if !pod_names.contains(name.as_str()) {
                     // Pod no longer exists — remove worker (it will shut down on next recv)
@@ -3842,26 +3868,32 @@ impl Kubelet {
     ///
     /// The worker stays alive until the pod is deleted and cleaned up.
     /// This avoids the full sync_loop on every watch event.
-    async fn ensure_pod_worker(self: &Arc<Self>, pod_name: &str) {
+    pub async fn ensure_pod_worker(self: &Arc<Self>, namespace: &str, pod_name: &str) {
         let (tx, mut rx) = mpsc::channel::<()>(4);
 
         // Signal immediately to sync now
         let _ = tx.try_send(());
 
+        // The worker's identity is the namespace-qualified full name
+        // (`GetPodFullName`, pod_manager.go:174-192), not the bare pod name:
+        // two pods of one name in different namespaces are different pods.
+        // (Upstream keys `podSyncStatuses` by UID; here the per-pod serialisation
+        // is by namespace/name on purpose, see the sync lock in `sync_pod`:
+        // a recreated pod must not run beside its old incarnation, #1112.)
+        let worker_key = crate::static_pods::full_name(pod_name, namespace);
         {
             let mut workers = self.pod_workers.lock().unwrap();
-            if workers.contains_key(pod_name) {
+            if let Some(existing_tx) = workers.get(&worker_key) {
                 // Worker already exists — just signal it
-                if let Some(existing_tx) = workers.get(pod_name) {
-                    let _ = existing_tx.try_send(());
-                }
+                let _ = existing_tx.try_send(());
                 return;
             }
-            workers.insert(pod_name.to_string(), tx);
+            workers.insert(worker_key.clone(), tx);
         }
 
         let kubelet = Arc::clone(self);
         let name = pod_name.to_string();
+        let namespace = namespace.to_string();
         let pod_workers = Arc::clone(&self.pod_workers);
         let node_name = self.node_name.clone();
 
@@ -3934,11 +3966,17 @@ impl Kubelet {
                     // File-sourced static pods are authoritative: consult the
                     // cache first so a static pod keeps running even if its
                     // mirror was deleted from storage.
-                    let cached = kubelet.static_pods.lock().unwrap().get(&name).cloned();
+                    let cached = kubelet
+                        .static_pods
+                        .lock()
+                        .unwrap()
+                        .get(&worker_key)
+                        .cloned();
                     if let Some(p) = cached {
                         Some(Arc::new(p))
-                    } else if let Some(p) =
-                        kubelet.pod_cache.find_node_pod_by_name(&name, &node_name)
+                    } else if let Some(p) = kubelet
+                        .pod_cache
+                        .find_node_pod_by_name(&namespace, &name, &node_name)
                     {
                         Some(p)
                     } else {
@@ -3950,6 +3988,8 @@ impl Kubelet {
                                 .into_iter()
                                 .find(|p| {
                                     p.metadata.name == name
+                                        && p.metadata.namespace.as_deref().unwrap_or("default")
+                                            == namespace
                                         && p.spec
                                             .as_ref()
                                             .and_then(|s| s.node_name.as_ref())
@@ -4033,8 +4073,8 @@ impl Kubelet {
             }
 
             // Clean up worker entry
-            pod_workers.lock().unwrap().remove(&name);
-            debug!("Pod worker for {} removed", name);
+            pod_workers.lock().unwrap().remove(&worker_key);
+            debug!("Pod worker for {} removed", worker_key);
         });
     }
 

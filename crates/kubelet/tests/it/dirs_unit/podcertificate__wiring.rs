@@ -207,15 +207,20 @@ mod tests {
         );
     }
 
-    /// The pod workers (keyed by pod name) read the pod manager, not the API.
+    /// The pod workers (keyed by namespace-qualified full name) read the pod
+    /// manager, not the API.
     #[test]
-    fn find_node_pod_by_name_matches_name_and_node() {
+    fn find_node_pod_by_name_matches_namespace_name_and_node() {
         let cache = PodCache::new();
         let rec = Recording::new(cache.clone());
         cache.handle_pod_update(pod("uid-a", "a"), &rec);
-        assert!(cache.find_node_pod_by_name("a", "node1").is_some());
-        assert!(cache.find_node_pod_by_name("a", "node2").is_none());
-        assert!(cache.find_node_pod_by_name("b", "node1").is_none());
+        assert!(cache.find_node_pod_by_name("ns1", "a", "node1").is_some());
+        assert!(cache.find_node_pod_by_name("ns1", "a", "node2").is_none());
+        assert!(cache.find_node_pod_by_name("ns1", "b", "node1").is_none());
+        assert!(
+            cache.find_node_pod_by_name("ns2", "a", "node1").is_none(),
+            "same name, other namespace"
+        );
     }
 
     /// `HandlePodRemoves` from the watch: `ForgetPod` BEFORE `RemovePod`.

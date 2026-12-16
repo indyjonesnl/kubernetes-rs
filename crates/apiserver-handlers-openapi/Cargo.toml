@@ -1,0 +1,32 @@
+[package]
+name = "kubernetes-rs-apiserver-handlers-openapi"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "OpenAPI handlers: the /openapi/v2 swagger document and the /openapi/v3 per-group-version documents."
+
+[lib]
+name = "kubernetes_rs_apiserver_handlers_openapi"
+path = "src/lib.rs"
+test = false
+
+[dependencies]
+kubernetes-rs-apiserver-aggregator = { path = "../apiserver-aggregator" }
+kubernetes-rs-apiserver-plumbing = { path = "../apiserver-plumbing" }
+kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
+kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-middleware = { path = "../middleware" }
+kubernetes-rs-storage = { path = "../storage" }
+serde_json.workspace = true
+tracing.workspace = true
+axum = { workspace = true, features = ["ws"] }
+kubernetes-rs-discovery = { path = "../discovery" }
+chrono.workspace = true
+openapiv3 = "2.2.0"
+
+[dev-dependencies]
+serial_test = { workspace = true }

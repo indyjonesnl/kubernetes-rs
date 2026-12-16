@@ -2701,6 +2701,7 @@ dependencies = [
  "kubernetes-rs-apiserver-handlers-core",
  "kubernetes-rs-apiserver-handlers-core-misc",
  "kubernetes-rs-apiserver-handlers-core-pod",
+ "kubernetes-rs-apiserver-handlers-openapi",
  "kubernetes-rs-apiserver-handlers-ops",
  "kubernetes-rs-apiserver-handlers-sched-net",
  "kubernetes-rs-apiserver-handlers-storage",
@@ -3034,6 +3035,28 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-handlers-openapi"
+version = "0.1.0"
+dependencies = [
+ "axum 0.7.9",
+ "chrono",
+ "kubernetes-rs-apiserver-aggregator",
+ "kubernetes-rs-apiserver-core",
+ "kubernetes-rs-apiserver-defaults",
+ "kubernetes-rs-apiserver-endpoints",
+ "kubernetes-rs-apiserver-plumbing",
+ "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-common",
+ "kubernetes-rs-discovery",
+ "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
+ "openapiv3",
+ "serde_json",
+ "serial_test",
+ "tracing",
 ]
 
 [[package]]

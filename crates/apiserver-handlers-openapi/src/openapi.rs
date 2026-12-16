@@ -1,15 +1,15 @@
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 /// OpenAPI specification handler
-use crate::openapi::generate_openapi_spec;
-use crate::state::ApiServerState;
+use kubernetes_rs_apiserver_plumbing::openapi::generate_openapi_spec;
 use tracing::info;
 
-use crate::gnostic;
 use axum::{
     body::Body,
     extract::State,
     http::{header, HeaderMap, StatusCode},
     response::Response,
 };
+use kubernetes_rs_apiserver_plumbing::gnostic;
 use kubernetes_rs_storage::{build_prefix, Storage};
 use std::sync::Arc;
 
@@ -271,10 +271,10 @@ fn local_document_from(
     let mut doc = build_local_document(gv, crds)?;
     kubernetes_rs_discovery::filter_openapi_paths(
         &mut doc,
-        crate::request_scope::runtime_config_serves_path,
+        kubernetes_rs_apiserver_core::request_scope::runtime_config_serves_path,
     );
     let json = serde_json::to_vec(&doc).unwrap_or_default();
-    let etag = crate::openapiv3_aggregator::compute_etag(&json);
+    let etag = kubernetes_rs_apiserver_aggregator::openapiv3_aggregator::compute_etag(&json);
     let entry = Arc::new((doc, etag));
     doc_cache()
         .lock()
@@ -392,7 +392,8 @@ fn local_root_paths(crds: &[serde_json::Value]) -> serde_json::Map<String, serde
 /// already lists keeps the local entry.
 /// K8s ref: kube-aggregator/pkg/controllers/openapiv3/aggregator/aggregator.go
 pub fn merge_aggregated_root_paths(paths: &mut serde_json::Map<String, serde_json::Value>) {
-    let Some(mgr) = crate::aggregator_mux::active_handler_manager() else {
+    let Some(mgr) = kubernetes_rs_apiserver_aggregator::aggregator_mux::active_handler_manager()
+    else {
         return;
     };
     let Some(controller) = mgr.openapi_v3_controller() else {
@@ -415,36 +416,37 @@ async fn serve_aggregated_group_version(
     key: &str,
     request: &axum::http::request::Parts,
 ) -> Option<Response> {
-    let mgr = crate::aggregator_mux::active_handler_manager()?;
+    let mgr = kubernetes_rs_apiserver_aggregator::aggregator_mux::active_handler_manager()?;
     let controller = mgr.openapi_v3_controller()?;
     let (handler, group, version) = controller.spec_proxier.group_version_handler(key)?;
     let auth_ctx = request
         .extensions
-        .get::<crate::middleware::AuthContext>()?
+        .get::<kubernetes_rs_middleware::AuthContext>()?
         .clone();
     // The local documents win a collision (module docs of
     // `openapiv3_aggregator`).
     if local_root_paths(&list_crds(state).await).contains_key(key) {
         return None;
     }
-    let target = match crate::handlers::aggregator::resolve_aggregator_target_for_handler(
-        state.storage.as_ref(),
-        &group,
-        &version,
-        &handler,
-    )
-    .await
-    {
-        Ok(Some(t)) => t,
-        Ok(None) => return None,
-        Err(resp) => return Some(resp),
-    };
+    let target =
+        match kubernetes_rs_apiserver_aggregator::aggregator::resolve_aggregator_target_for_handler(
+            state.storage.as_ref(),
+            &group,
+            &version,
+            &handler,
+        )
+        .await
+        {
+            Ok(Some(t)) => t,
+            Ok(None) => return None,
+            Err(resp) => return Some(resp),
+        };
     let path_and_query = match request.uri.query() {
         Some(q) => format!("{}?{}", request.uri.path(), q),
         None => request.uri.path().to_string(),
     };
     Some(
-        crate::handlers::aggregator::forward_to_aggregator(
+        kubernetes_rs_apiserver_aggregator::aggregator::forward_to_aggregator(
             &target,
             &auth_ctx,
             axum::http::Method::GET,
@@ -469,7 +471,7 @@ fn serve_converted_group_version(
     doc: &serde_json::Value,
 ) -> Response {
     let json = serde_json::to_vec(doc).unwrap_or_default();
-    let etag = crate::openapiv3_aggregator::compute_etag(&json);
+    let etag = kubernetes_rs_apiserver_aggregator::openapiv3_aggregator::compute_etag(&json);
     serve_group_version_with_etag(gv, headers, query, doc, &etag)
 }
 
@@ -556,7 +558,7 @@ pub async fn get_openapi_spec_path(
     // A group version a legacy APIService's converted OpenAPI v2 publishes
     // (the `openapiv2converter` service) is served from the converted
     // document.
-    if let Some(doc) = crate::aggregator_mux::active_handler_manager()
+    if let Some(doc) = kubernetes_rs_apiserver_aggregator::aggregator_mux::active_handler_manager()
         .and_then(|m| m.openapi_v3_controller().cloned())
         .and_then(|c| {
             c.spec_proxier
@@ -606,12 +608,12 @@ fn build_local_document(gv: &str, crds: &[serde_json::Value]) -> Option<serde_js
         let group_crds: Vec<serde_json::Value> = crds
             .iter()
             .filter(|c| {
-                crate::crd_openapi::is_established(c)
+                kubernetes_rs_apiserver_plumbing::crd_openapi::is_established(c)
                     && c.pointer("/spec/group").and_then(|v| v.as_str()) == Some(group.as_str())
             })
             .cloned()
             .collect();
-        let doc = crate::crd_openapi::crd_v3_documents(&group_crds)
+        let doc = kubernetes_rs_apiserver_plumbing::crd_openapi::crd_v3_documents(&group_crds)
             .remove(&(group.clone(), version.clone()));
         // A CRD group version that is not a built-in one is the CRD document
         // alone; one sharing a built-in group version is merged into it below.
@@ -750,7 +752,7 @@ fn openapi_v3_response(headers: &HeaderMap, spec_json: &serde_json::Value) -> Re
     let json_bytes = serde_json::to_vec(spec_json).unwrap_or_default();
     // Both formats carry the ETag of the JSON (handler3 `pbCache` reuses the
     // JSON cache's etag).
-    let etag = crate::openapiv3_aggregator::compute_etag(&json_bytes);
+    let etag = kubernetes_rs_apiserver_aggregator::openapiv3_aggregator::compute_etag(&json_bytes);
 
     if format == OpenApiFormat::Protobuf {
         match gnostic::openapi_v3_json_to_protobuf(&json_bytes) {
@@ -768,7 +770,7 @@ fn openapi_v3_response(headers: &HeaderMap, spec_json: &serde_json::Value) -> Re
     serve_with_etag(headers, "application/json", &etag, json_bytes)
 }
 
-pub(crate) use crate::registry::upstream_schemas::upstream_v3_schemas;
+pub(crate) use kubernetes_rs_apiserver_registry::upstream_schemas::upstream_v3_schemas;
 
 /// Upstream's generated `paths` (every operation: verbs, subresources,
 /// `x-kubernetes-action`, parameters) of a group-version, vendored from
@@ -778,77 +780,77 @@ pub(crate) use crate::registry::upstream_schemas::upstream_v3_schemas;
 fn upstream_v3_paths(group: &str, version: &str) -> Option<serde_json::Value> {
     let src: &'static str = match (group, version) {
         ("admissionregistration.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/admissionregistration.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/admissionregistration.k8s.io__v1.paths.json")
         }
         ("admissionregistration.k8s.io", "v1beta1") => include_str!(
-            "../../openapi/upstream/v1.35/admissionregistration.k8s.io__v1beta1.paths.json"
+            "../../api-server/openapi/upstream/v1.35/admissionregistration.k8s.io__v1beta1.paths.json"
         ),
-        ("", "v1") => include_str!("../../openapi/upstream/v1.35/api__v1.paths.json"),
+        ("", "v1") => include_str!("../../api-server/openapi/upstream/v1.35/api__v1.paths.json"),
         ("apiextensions.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/apiextensions.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/apiextensions.k8s.io__v1.paths.json")
         }
         ("apiregistration.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/apiregistration.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/apiregistration.k8s.io__v1.paths.json")
         }
-        ("apps", "v1") => include_str!("../../openapi/upstream/v1.35/apps__v1.paths.json"),
+        ("apps", "v1") => include_str!("../../api-server/openapi/upstream/v1.35/apps__v1.paths.json"),
         ("authentication.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/authentication.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/authentication.k8s.io__v1.paths.json")
         }
         ("authorization.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/authorization.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/authorization.k8s.io__v1.paths.json")
         }
         ("autoscaling", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/autoscaling__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/autoscaling__v1.paths.json")
         }
         ("autoscaling", "v2") => {
-            include_str!("../../openapi/upstream/v1.35/autoscaling__v2.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/autoscaling__v2.paths.json")
         }
-        ("batch", "v1") => include_str!("../../openapi/upstream/v1.35/batch__v1.paths.json"),
+        ("batch", "v1") => include_str!("../../api-server/openapi/upstream/v1.35/batch__v1.paths.json"),
         ("certificates.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/certificates.k8s.io__v1.paths.json")
         }
         ("certificates.k8s.io", "v1alpha1") => {
-            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1alpha1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/certificates.k8s.io__v1alpha1.paths.json")
         }
         ("certificates.k8s.io", "v1beta1") => {
-            include_str!("../../openapi/upstream/v1.35/certificates.k8s.io__v1beta1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/certificates.k8s.io__v1beta1.paths.json")
         }
         ("coordination.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/coordination.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/coordination.k8s.io__v1.paths.json")
         }
         ("discovery.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/discovery.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/discovery.k8s.io__v1.paths.json")
         }
         ("events.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/events.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/events.k8s.io__v1.paths.json")
         }
         ("flowcontrol.apiserver.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/flowcontrol.apiserver.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/flowcontrol.apiserver.k8s.io__v1.paths.json")
         }
         ("networking.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/networking.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/networking.k8s.io__v1.paths.json")
         }
         ("node.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/node.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/node.k8s.io__v1.paths.json")
         }
-        ("policy", "v1") => include_str!("../../openapi/upstream/v1.35/policy__v1.paths.json"),
+        ("policy", "v1") => include_str!("../../api-server/openapi/upstream/v1.35/policy__v1.paths.json"),
         ("rbac.authorization.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/rbac.authorization.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/rbac.authorization.k8s.io__v1.paths.json")
         }
         ("resource.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/resource.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/resource.k8s.io__v1.paths.json")
         }
         ("resource.k8s.io", "v1alpha3") => {
-            include_str!("../../openapi/upstream/v1.35/resource.k8s.io__v1alpha3.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/resource.k8s.io__v1alpha3.paths.json")
         }
         ("scheduling.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/scheduling.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/scheduling.k8s.io__v1.paths.json")
         }
         ("storage.k8s.io", "v1") => {
-            include_str!("../../openapi/upstream/v1.35/storage.k8s.io__v1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/storage.k8s.io__v1.paths.json")
         }
         ("storagemigration.k8s.io", "v1beta1") => {
-            include_str!("../../openapi/upstream/v1.35/storagemigration.k8s.io__v1beta1.paths.json")
+            include_str!("../../api-server/openapi/upstream/v1.35/storagemigration.k8s.io__v1beta1.paths.json")
         }
         _ => return None,
     };
@@ -930,8 +932,10 @@ fn upstream_group_docs() -> &'static serde_json::Map<String, serde_json::Value> 
     use std::sync::OnceLock;
     static DOCS: OnceLock<serde_json::Map<String, serde_json::Value>> = OnceLock::new();
     DOCS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../openapi/upstream/v1.35/group_docs.json"))
-            .unwrap_or_default()
+        serde_json::from_str(include_str!(
+            "../../api-server/openapi/upstream/v1.35/group_docs.json"
+        ))
+        .unwrap_or_default()
     })
 }
 
@@ -957,7 +961,10 @@ fn openapi_path_served(path: &str) -> bool {
         );
     }
     // `--runtime-config`: no document for a disabled group version.
-    crate::request_scope::runtime_config_serves_path(&format!("/{}", path.trim_matches('/')))
+    kubernetes_rs_apiserver_core::request_scope::runtime_config_serves_path(&format!(
+        "/{}",
+        path.trim_matches('/')
+    ))
 }
 
 /// [`openapi_path_served`] for a v2 `paths` key (`/api/v1/...`,
@@ -972,7 +979,7 @@ fn v2_path_served(path: &str) -> bool {
     // `--runtime-config` on the complete path, as the v3 documents and the
     // served `/openapi/v2` do (`filter_openapi_paths`): a disabled resource or
     // core version drops its operations.
-    gv_served && crate::request_scope::runtime_config_serves_path(path)
+    gv_served && kubernetes_rs_apiserver_core::request_scope::runtime_config_serves_path(path)
 }
 
 /// Parse the group and version from an OpenAPI v3 path.
@@ -1023,7 +1030,7 @@ pub fn wrap_in_k8s_protobuf(_content_type: &str, data: &[u8]) -> Vec<u8> {
 /// `MergeSpecsIgnorePathConflictRenamingDefinitionsAndParameters`.
 /// K8s ref: kube-aggregator/pkg/controllers/openapi/aggregator/aggregator.go
 fn merge_aggregated_swagger(local: serde_json::Value) -> Result<serde_json::Value, String> {
-    let controller = crate::aggregator_mux::active_handler_manager()
+    let controller = kubernetes_rs_apiserver_aggregator::aggregator_mux::active_handler_manager()
         .and_then(|m| m.openapi_controller().cloned());
     let Some(controller) = controller else {
         return Ok(local);
@@ -1077,7 +1084,7 @@ pub async fn get_swagger_spec(
     // Only established CRDs are published (openapi controller `sync`).
     let crds: Vec<serde_json::Value> = crds
         .into_iter()
-        .filter(crate::crd_openapi::is_established)
+        .filter(kubernetes_rs_apiserver_plumbing::crd_openapi::is_established)
         .collect();
     let spec = build_swagger_spec_for_crds(&crds);
     // The OpenAPI v2 specs of the aggregated APIServices join the built-in
@@ -1111,7 +1118,7 @@ pub async fn get_swagger_spec(
     // `--runtime-config`: a disabled version/resource is not in the spec.
     kubernetes_rs_discovery::filter_openapi_paths(
         &mut spec,
-        crate::request_scope::runtime_config_serves_path,
+        kubernetes_rs_apiserver_core::request_scope::runtime_config_serves_path,
     );
     let json_bytes = serde_json::to_vec(&spec).unwrap_or_default();
 
@@ -1154,12 +1161,13 @@ pub async fn get_swagger_spec(
             // The protobuf cache reuses the JSON ETag ("We can re-use the same
             // etag as json because of the Vary header",
             // kube-openapi handler/handler.go:96-97).
-            let etag = crate::openapiv3_aggregator::compute_etag(&json_bytes);
+            let etag =
+                kubernetes_rs_apiserver_aggregator::openapiv3_aggregator::compute_etag(&json_bytes);
             return serve_with_etag(&headers, V2_PROTO_CONTENT_TYPE, &etag, proto_bytes);
         }
     }
 
-    let etag = crate::openapiv3_aggregator::compute_etag(&json_bytes);
+    let etag = kubernetes_rs_apiserver_aggregator::openapiv3_aggregator::compute_etag(&json_bytes);
     serve_with_etag(&headers, "application/json", &etag, json_bytes)
 }
 
@@ -1177,7 +1185,7 @@ pub fn build_swagger_spec_for_crds(crds: &[serde_json::Value]) -> serde_json::Va
     // The CRD paths and definitions come from the ported apiextensions-apiserver
     // builder, merged into the static spec like the apiextensions OpenAPI
     // controller's `updateSpecLocked` does.
-    match crate::crd_openapi::crd_swagger(&static_spec, crds) {
+    match kubernetes_rs_apiserver_plumbing::crd_openapi::crd_swagger(&static_spec, crds) {
         Ok(spec) => spec,
         Err(e) => {
             tracing::error!("OpenAPI /v2: {e}");
@@ -1235,9 +1243,10 @@ fn static_swagger_spec() -> serde_json::Value {
     // api/openapi-spec/swagger.json) replace the hand-written ones of the
     // built-in group versions, gated like the v3 documents
     // ([`openapi_path_served`]). CRD paths are generated above and kept.
-    let upstream_paths: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(include_str!("../../openapi/upstream/v1.35/v2.paths.json"))
-            .unwrap_or_default();
+    let upstream_paths: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+        include_str!("../../api-server/openapi/upstream/v1.35/v2.paths.json"),
+    )
+    .unwrap_or_default();
     let mut paths = serde_json::Map::new();
     for (p, ops) in upstream_paths {
         if v2_path_served(&p) {

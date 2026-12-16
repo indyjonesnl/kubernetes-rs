@@ -118,7 +118,8 @@ const MAX_MANAGED_BY_LENGTH: usize = 63;
 
 const NON_INDEXED_COMPLETION: &str = "NonIndexed";
 const INDEXED_COMPLETION: &str = "Indexed";
-const POD_FAILURE_POLICY_ACTIONS: [&str; 4] = ["FailJob", "FailIndex", "Ignore", "Count"];
+/// `sets.List(supportedPodFailurePolicyActions)` (batch/validation/validation.go:76, :339): sorted.
+const POD_FAILURE_POLICY_ACTIONS: [&str; 4] = ["Count", "FailIndex", "FailJob", "Ignore"];
 const ON_EXIT_CODES_OPERATORS: [&str; 2] = ["In", "NotIn"];
 const ON_POD_CONDITIONS_STATUSES: [&str; 3] = ["True", "False", "Unknown"];
 const POD_REPLACEMENT_POLICIES: [&str; 2] = ["Failed", "TerminatingOrFailed"];

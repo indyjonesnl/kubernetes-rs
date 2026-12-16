@@ -11,7 +11,7 @@ use crate::resources::workloads::{
 };
 use crate::validation::field::{Error, ErrorList, Path};
 use crate::validation::objectmeta::{
-    name_is_dns_subdomain, validate_nonnegative_field, validate_object_meta,
+    name_is_long_name, validate_nonnegative_field, validate_object_meta,
     validate_object_meta_update,
 };
 use crate::validation::podtemplate::validate_pod_template_spec_with_old;
@@ -131,7 +131,8 @@ pub fn validate_replication_controller(rc: &ReplicationController) -> ErrorList 
     let mut errs = validate_object_meta(
         &rc.metadata,
         true,
-        name_is_dns_subdomain,
+        // `validate.LongName` (validation.go:6972-6974).
+        name_is_long_name,
         &Path::new("metadata"),
     );
     errs.extend(validate_replication_controller_spec(

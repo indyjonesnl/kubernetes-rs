@@ -56,6 +56,7 @@ mod registry__rbac__policy_compact;
 mod registry__rbac__policy_comparator;
 mod registry__rbac__reconciliation;
 mod registry__rbac__rule;
+mod registry__resource__deviceclass;
 mod registry__resource__devicetaintrule;
 mod registry__resource__resourceclaim;
 mod registry__resource__spec;

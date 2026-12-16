@@ -47,10 +47,6 @@ use crate::validation::pod_status::is_valid_id;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-/// Upstream `configMapKeyFmt` / `configMapKeyRegexp`.
-static CONFIG_MAP_KEY_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^[-._a-zA-Z0-9]+$").expect("config map key regex"));
-
 /// Upstream `portNameCharsetRegex` (`[-a-z0-9]+`).
 static PORT_NAME_CHARSET_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^[-a-z0-9]+$").expect("port name charset regex"));
@@ -1634,7 +1630,8 @@ fn validate_se_linux_change_policy(
     Vec::new()
 }
 
-const PULL_POLICIES: &[&str] = &["Always", "Never", "IfNotPresent"];
+/// `sets.List(supportedPullPolicies)` (core/validation/validation.go:3606-3620): sorted.
+const PULL_POLICIES: &[&str] = &["Always", "IfNotPresent", "Never"];
 const TERMINATION_MESSAGE_POLICIES: &[&str] = &["File", "FallbackToLogsOnError"];
 
 /// Upstream `supportedResizeResources` (`validateResizePolicy`,
@@ -3249,23 +3246,10 @@ pub fn validate_match_label_keys_and_mismatch_label_keys(
     errs
 }
 
-/// Upstream `validation.IsConfigMapKey`: ≤253 chars, `[-._a-zA-Z0-9]+`, and not
-/// `.`/`..`/`..`-prefixed.
+/// Upstream `validation.IsConfigMapKey`; one implementation, shared with the
+/// ConfigMap and Secret data-key checks.
 pub(crate) fn is_config_map_key(value: &str) -> Vec<String> {
-    let mut errs = Vec::new();
-    if value.len() > 253 {
-        errs.push("must be no more than 253 bytes".to_string());
-    }
-    if !CONFIG_MAP_KEY_RE.is_match(value) {
-        errs.push("a valid config key must consist of alphanumeric characters, '-', '_' or '.' (e.g. 'key.name', or 'KEY_NAME', or 'key-name', regex used for validation is '[-._a-zA-Z0-9]+')".to_string());
-    }
-    match value {
-        "." => errs.push("must not be '.'".to_string()),
-        ".." => errs.push("must not be '..'".to_string()),
-        v if v.starts_with("..") => errs.push("must not start with '..'".to_string()),
-        _ => {}
-    }
-    errs
+    crate::validation::configmap::config_map_key_errors(value)
 }
 
 /// Shared port of upstream `validateConfigMapKeySelector` /
@@ -4532,7 +4516,8 @@ pub fn validate_container_ports(ports: &[ContainerPort], fld_path: &Path) -> Err
                 errs.push(Error::not_supported(
                     &ppath.child("protocol"),
                     proto.to_string(),
-                    &["TCP", "UDP", "SCTP"],
+                    // `sets.List(supportedPortProtocols)` (core/validation/validation.go:2753).
+                    &["SCTP", "TCP", "UDP"],
                 ));
             }
             _ => {}

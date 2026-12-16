@@ -40,11 +40,11 @@
 //!   `kubernetes_rs_api_server::serve_service`.
 
 use crate::aggregator::AggregatorTarget;
-use crate::egress_selector::Dialer;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
+use kubernetes_rs_apiserver_core::egress_selector::Dialer;
 use kubernetes_rs_common::auth::UserInfo;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -325,7 +325,7 @@ pub async fn serve_proxy_with(
     let mut headers = req.headers().clone();
     // `WithAuthentication` removes it once the request is authenticated.
     headers.remove(header::AUTHORIZATION);
-    if let Some(id) = crate::audit::audit_id_from_context() {
+    if let Some(id) = kubernetes_rs_apiserver_core::audit::audit_id_from_context() {
         if let Ok(v) = HeaderValue::from_str(&id) {
             headers.insert("audit-id", v);
         }
@@ -416,7 +416,7 @@ async fn connect(
     tls: rustls::ClientConfig,
 ) -> Result<hyper::client::conn::http1::SendRequest<Body>, String> {
     use tower::Service;
-    let mut connector = crate::egress_http::EgressConnector::new(
+    let mut connector = kubernetes_rs_apiserver_core::egress_http::EgressConnector::new(
         dialer.unwrap_or(Dialer::Direct),
         tls,
         target.server_name.clone(),
@@ -470,10 +470,10 @@ static TRANSPORTS: std::sync::LazyLock<std::sync::Mutex<HashMap<TransportKey, Po
 /// The egress connector bounded by [`DIAL_TIMEOUT`] (the transport's dialer
 /// `Timeout`).
 #[derive(Clone)]
-struct TimedConnector(crate::egress_http::EgressConnector);
+struct TimedConnector(kubernetes_rs_apiserver_core::egress_http::EgressConnector);
 
 impl tower::Service<hyper::Uri> for TimedConnector {
-    type Response = crate::egress_http::EgressIo;
+    type Response = kubernetes_rs_apiserver_core::egress_http::EgressIo;
     type Error = std::io::Error;
     type Future = std::pin::Pin<
         Box<dyn std::future::Future<Output = std::io::Result<Self::Response>> + Send>,
@@ -519,11 +519,13 @@ fn pooled_client(
         return Ok(c.clone());
     }
     let tls = crate::aggregator::proxy_tls_config(target).map_err(|e| e.to_string())?;
-    let connector = TimedConnector(crate::egress_http::EgressConnector::new(
-        dialer.unwrap_or(Dialer::Direct),
-        tls,
-        target.server_name.clone(),
-    ));
+    let connector = TimedConnector(
+        kubernetes_rs_apiserver_core::egress_http::EgressConnector::new(
+            dialer.unwrap_or(Dialer::Direct),
+            tls,
+            target.server_name.clone(),
+        ),
+    );
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
         .pool_idle_timeout(IDLE_CONN_TIMEOUT)
         .pool_max_idle_per_host(IDLE_CONNS_PER_HOST)

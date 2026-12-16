@@ -43,16 +43,16 @@ use tokio::sync::watch;
 
 use crate::aggregated_discovery::{HandlerRequest, HandlerResponse};
 use crate::aggregator_mux::ProxyHandler;
-use crate::crdregistration::WorkQueue;
-use crate::kube_openapi::{
-    filter_spec_by_paths_without_side_effects,
-    merge_specs_ignore_path_conflict_renaming_definitions_and_parameters,
-};
 use crate::openapiv3_aggregator::{
     SpecServer, UpdateError, AGGREGATOR_USER, FAILED_UPDATE_MAX_EXP_DELAY, SPEC_DOWNLOAD_TIMEOUT,
     SUCCESSFUL_UPDATE_DELAY,
 };
-use crate::registry::apiextensions::customresourcedefinition::ItemExponentialFailureRateLimiter;
+use kubernetes_rs_apiserver_plumbing::crdregistration::WorkQueue;
+use kubernetes_rs_apiserver_plumbing::kube_openapi::{
+    filter_spec_by_paths_without_side_effects,
+    merge_specs_ignore_path_conflict_renaming_definitions_and_parameters,
+};
+use kubernetes_rs_apiserver_registry::workqueue::ItemExponentialFailureRateLimiter;
 
 /// `apiserver.go:470`.
 pub const APISERVICE_OPENAPI_HOOK: &str = "apiservice-openapi-controller";
@@ -587,11 +587,11 @@ impl AggregationController {
 /// (apiserver.go:469-474): `go s.openAPIAggregationController.Run(...)`, then
 /// return.
 pub fn register_openapi_hook_with(
-    registry: &crate::post_start_hooks::PostStartHooks,
+    registry: &kubernetes_rs_apiserver_core::post_start_hooks::PostStartHooks,
     controller: Arc<AggregationController>,
     stop: watch::Receiver<bool>,
 ) {
-    crate::post_start_hooks::spawn_hook_with(
+    kubernetes_rs_apiserver_core::post_start_hooks::spawn_hook_with(
         registry,
         APISERVICE_OPENAPI_HOOK,
         async move {

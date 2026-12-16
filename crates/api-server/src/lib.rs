@@ -25,19 +25,17 @@ pub use kubernetes_rs_apiserver_plumbing::{
     peer_cert_acceptor, request_header_authentication, request_timeout, storage_readiness_hook,
     streaming, trace_provider, tracing_config, watcher_bookmark, webhook_transport,
 };
-pub mod aggregated_discovery;
-pub mod aggregator;
-pub mod aggregator_mux;
-pub mod apiservice_registration;
 pub mod bootstrap;
 pub use kubernetes_rs_admission_webhook::cel_evaluators as cel;
+pub use kubernetes_rs_apiserver_aggregator::{
+    aggregated_discovery, aggregator, aggregator_mux, apiservice_registration, openapi_aggregator,
+    openapiv3_aggregator, upgrade_aware,
+};
 pub use kubernetes_rs_apiserver_endpoints::{endpoints, state};
 pub use kubernetes_rs_middleware::cbor;
 pub mod handlers;
-pub use kubernetes_rs_middleware as middleware;
-pub mod openapi_aggregator;
-pub mod openapiv3_aggregator;
 pub use kubernetes_rs_admission_webhook::service_resolver;
+pub use kubernetes_rs_middleware as middleware;
 /// The registry layer: the shared base crate plus the slices that moved into the handler crates (#5497),
 /// re-exported together so `registry::<group>` paths keep working.
 pub mod registry {
@@ -57,9 +55,8 @@ pub mod registry {
     pub use kubernetes_rs_apiserver_registry_apiextensions::conversion;
     pub use kubernetes_rs_apiserver_registry_core as core;
 }
-pub use registry::{conversion, fieldmanager, ssa};
-pub mod upgrade_aware;
 pub use kubernetes_rs_protobuf as protobuf;
+pub use registry::{conversion, fieldmanager, ssa};
 pub mod router;
 pub mod server_debug;
 pub mod startup;

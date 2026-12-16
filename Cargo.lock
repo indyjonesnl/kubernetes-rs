@@ -2691,6 +2691,7 @@ dependencies = [
  "jsonwebtoken",
  "kubernetes-rs-admission-webhook",
  "kubernetes-rs-apiserver-admission",
+ "kubernetes-rs-apiserver-aggregator",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-endpoints",
@@ -2784,6 +2785,40 @@ dependencies = [
  "tokio",
  "tracing",
  "x509-parser",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-aggregator"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum 0.7.9",
+ "base64",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "kubernetes-rs-admission-webhook",
+ "kubernetes-rs-apiserver-core",
+ "kubernetes-rs-apiserver-endpoints",
+ "kubernetes-rs-apiserver-plumbing",
+ "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-common",
+ "kubernetes-rs-discovery",
+ "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tower 0.4.13",
+ "tracing",
+ "url",
 ]
 
 [[package]]

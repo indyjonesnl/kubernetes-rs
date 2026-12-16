@@ -1,0 +1,31 @@
+[package]
+name = "kubernetes-rs-apiserver-handlers-auth"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Authn/authz and PKI handlers: rbac, authentication, authorization(+review), certificates, clustertru"
+
+[lib]
+name = "kubernetes_rs_apiserver_handlers_auth"
+path = "src/lib.rs"
+test = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("integration-tests"))'] }
+
+[dependencies]
+kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
+kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
+kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-middleware = { path = "../middleware" }
+kubernetes-rs-storage = { path = "../storage" }
+serde_json.workspace = true
+tracing.workspace = true
+axum = { workspace = true, features = ["ws"] }
+chrono.workspace = true
+kubernetes-rs-apiserver-admission = { path = "../apiserver-admission" }
+uuid.workspace = true

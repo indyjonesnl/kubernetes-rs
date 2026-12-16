@@ -1,9 +1,9 @@
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     Extension, Json,
 };
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::dump::DumpingJson;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
@@ -13,6 +13,7 @@ use kubernetes_rs_common::{
     },
     Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use std::sync::Arc;
 use tracing::info;
 
@@ -24,7 +25,7 @@ pub async fn create_subject_access_review(
     DumpingJson(mut sar): DumpingJson<SubjectAccessReview>,
 ) -> Result<(StatusCode, Json<SubjectAccessReview>)> {
     // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    crate::audit::log_request_object(
+    kubernetes_rs_apiserver_core::audit::log_request_object(
         &sar,
         ("authorization.k8s.io", "v1", "subjectaccessreviews"),
         None,
@@ -42,8 +43,8 @@ pub async fn create_subject_access_review(
     // `create.go:165-178`: wipe the system-managed metadata and make the
     // object's namespace match the request's (cleared: this review is
     // cluster-scoped) before the registry sees it.
-    crate::registry::rest::wipe_object_meta_system_fields(&mut sar.metadata);
-    crate::registry::rest::ensure_object_namespace_matches_request_namespace(
+    kubernetes_rs_apiserver_registry::rest::wipe_object_meta_system_fields(&mut sar.metadata);
+    kubernetes_rs_apiserver_registry::rest::ensure_object_namespace_matches_request_namespace(
         None,
         &mut sar.metadata,
     )?;
@@ -51,14 +52,17 @@ pub async fn create_subject_access_review(
     // `subjectaccessreview.REST.Create` (rest.go:63-100): validate, build the
     // attributes, authorize, map decision/reason/error to the status.
     sar.status = Some(
-        super::authorization_review::subject_access_review_status(
+        crate::authorization_review::subject_access_review_status(
             state.unfiltered_authorizer.as_ref(),
             &sar,
         )
         .await?,
     );
 
-    Ok((StatusCode::CREATED, crate::audit::json_response(sar)))
+    Ok((
+        StatusCode::CREATED,
+        kubernetes_rs_apiserver_core::audit::json_response(sar),
+    ))
 }
 
 /// Create a SelfSubjectAccessReview (authorization.k8s.io/v1)
@@ -70,7 +74,7 @@ pub async fn create_self_subject_access_review(
     DumpingJson(mut ssar): DumpingJson<SelfSubjectAccessReview>,
 ) -> Result<(StatusCode, Json<SelfSubjectAccessReview>)> {
     // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    crate::audit::log_request_object(
+    kubernetes_rs_apiserver_core::audit::log_request_object(
         &ssar,
         ("authorization.k8s.io", "v1", "selfsubjectaccessreviews"),
         None,
@@ -102,8 +106,8 @@ pub async fn create_self_subject_access_review(
     }
 
     // `create.go:165-178`: see `create_subject_access_review`.
-    crate::registry::rest::wipe_object_meta_system_fields(&mut ssar.metadata);
-    crate::registry::rest::ensure_object_namespace_matches_request_namespace(
+    kubernetes_rs_apiserver_registry::rest::wipe_object_meta_system_fields(&mut ssar.metadata);
+    kubernetes_rs_apiserver_registry::rest::ensure_object_namespace_matches_request_namespace(
         None,
         &mut ssar.metadata,
     )?;
@@ -111,7 +115,7 @@ pub async fn create_self_subject_access_review(
     // `selfsubjectaccessreview.REST.Create` (rest.go:62-105): the user to
     // check is the authenticated caller (#1938: no subject in the spec).
     ssar.status = Some(
-        super::authorization_review::self_subject_access_review_status(
+        crate::authorization_review::self_subject_access_review_status(
             state.unfiltered_authorizer.as_ref(),
             &auth_ctx.user,
             &ssar,
@@ -119,7 +123,10 @@ pub async fn create_self_subject_access_review(
         .await?,
     );
 
-    Ok((StatusCode::CREATED, crate::audit::json_response(ssar)))
+    Ok((
+        StatusCode::CREATED,
+        kubernetes_rs_apiserver_core::audit::json_response(ssar),
+    ))
 }
 
 /// Create a LocalSubjectAccessReview (authorization.k8s.io/v1)
@@ -131,7 +138,7 @@ pub async fn create_local_subject_access_review(
     DumpingJson(mut lsar): DumpingJson<LocalSubjectAccessReview>,
 ) -> Result<(StatusCode, Json<LocalSubjectAccessReview>)> {
     // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    crate::audit::log_request_object(
+    kubernetes_rs_apiserver_core::audit::log_request_object(
         &lsar,
         ("authorization.k8s.io", "v1", "localsubjectaccessreviews"),
         None,
@@ -167,8 +174,8 @@ pub async fn create_local_subject_access_review(
     // object: an absent `metadata.namespace` is defaulted from the path, and
     // one that contradicts the path is a 400. The validator's `must be empty
     // except for namespace` rule reads the result, so this has to run first.
-    crate::registry::rest::wipe_object_meta_system_fields(&mut lsar.metadata);
-    crate::registry::rest::ensure_object_namespace_matches_request_namespace(
+    kubernetes_rs_apiserver_registry::rest::wipe_object_meta_system_fields(&mut lsar.metadata);
+    kubernetes_rs_apiserver_registry::rest::ensure_object_namespace_matches_request_namespace(
         Some(&namespace),
         &mut lsar.metadata,
     )?;
@@ -177,7 +184,7 @@ pub async fn create_local_subject_access_review(
     // (`ValidateLocalSubjectAccessReview`, validation.go:88-106), the
     // request-namespace checks, then the authorizer.
     lsar.status = Some(
-        super::authorization_review::local_subject_access_review_status(
+        crate::authorization_review::local_subject_access_review_status(
             state.unfiltered_authorizer.as_ref(),
             &namespace,
             &lsar,
@@ -185,7 +192,10 @@ pub async fn create_local_subject_access_review(
         .await?,
     );
 
-    Ok((StatusCode::CREATED, crate::audit::json_response(lsar)))
+    Ok((
+        StatusCode::CREATED,
+        kubernetes_rs_apiserver_core::audit::json_response(lsar),
+    ))
 }
 
 /// Create a SelfSubjectRulesReview (authorization.k8s.io/v1)
@@ -196,7 +206,7 @@ pub async fn create_self_subject_rules_review(
     DumpingJson(mut ssrr): DumpingJson<SelfSubjectRulesReview>,
 ) -> Result<(StatusCode, Json<SelfSubjectRulesReview>)> {
     // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    crate::audit::log_request_object(
+    kubernetes_rs_apiserver_core::audit::log_request_object(
         &ssrr,
         ("authorization.k8s.io", "v1", "selfsubjectrulesreviews"),
         None,
@@ -242,5 +252,8 @@ pub async fn create_self_subject_rules_review(
         evaluation_error: rules.error,
     });
 
-    Ok((StatusCode::CREATED, crate::audit::json_response(ssrr)))
+    Ok((
+        StatusCode::CREATED,
+        kubernetes_rs_apiserver_core::audit::json_response(ssrr),
+    ))
 }

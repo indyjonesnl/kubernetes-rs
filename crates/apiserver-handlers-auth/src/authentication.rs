@@ -1,9 +1,9 @@
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, State},
     Extension, Json,
 };
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::dump::DumpingJson;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
@@ -13,6 +13,7 @@ use kubernetes_rs_common::{
     },
     Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::Storage;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -29,7 +30,7 @@ pub async fn create_token_review(
     Json<TokenReview>,
 )> {
     // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    crate::audit::log_request_object(
+    kubernetes_rs_apiserver_core::audit::log_request_object(
         &token_review,
         ("authentication.k8s.io", "v1", "tokenreviews"),
         None,
@@ -65,13 +66,13 @@ pub async fn create_token_review(
     token_review.status = Some(status);
     // The authenticator's audit annotations and warnings land on this
     // request's audit event and response, like upstream's request context.
-    crate::audit::add_audit_annotations(&observations.audit_annotations);
+    kubernetes_rs_apiserver_core::audit::add_audit_annotations(&observations.audit_annotations);
     let mut headers = axum::http::HeaderMap::new();
     observations.append_warning_headers(&mut headers);
     Ok((
         axum::http::StatusCode::CREATED,
         headers,
-        crate::audit::json_response(token_review),
+        kubernetes_rs_apiserver_core::audit::json_response(token_review),
     ))
 }
 
@@ -101,7 +102,11 @@ pub async fn create_token_request(
     kubernetes_rs_common::defaults::default_token_request_spec(&mut token_request.spec);
     // create.go:161: `audit.LogRequestObject`, once the body is decoded; the
     // TokenRequest is the `serviceaccounts/token` subresource's object.
-    crate::audit::log_request_object(&token_request, ("", "v1", "serviceaccounts"), Some("token"));
+    kubernetes_rs_apiserver_core::audit::log_request_object(
+        &token_request,
+        ("", "v1", "serviceaccounts"),
+        Some("token"),
+    );
     info!(
         "Creating token request for service account {}/{}",
         namespace, service_account_name
@@ -164,8 +169,8 @@ pub async fn create_token_request(
 
     // NodeRestriction.Admit for `serviceaccounts/token` (admission.go:224-225);
     // upstream runs `createValidation` after ValidateTokenRequest (token.go:145).
-    if crate::admission::plugins::enabled("NodeRestriction") {
-        crate::handlers::node_restriction::admit_service_account_token(
+    if kubernetes_rs_apiserver_admission::plugins::enabled("NodeRestriction") {
+        kubernetes_rs_apiserver_core::node_restriction::admit_service_account_token(
             &*state.storage,
             &*state.authorizer,
             &auth_ctx,
@@ -366,7 +371,7 @@ pub async fn create_token_request(
 
     // token.go:254-256: audit the identifier of the credential just issued.
     if !claims.jti.is_empty() {
-        crate::audit::add_audit_annotation(
+        kubernetes_rs_apiserver_core::audit::add_audit_annotation(
             kubernetes_rs_common::auth::ISSUED_CREDENTIAL_ID_AUDIT_ANNOTATION_KEY,
             &kubernetes_rs_common::auth::credential_id_for_jti(&claims.jti),
         );
@@ -395,7 +400,7 @@ pub async fn create_token_request(
     //   code := http.StatusCreated
     Ok((
         axum::http::StatusCode::CREATED,
-        crate::audit::json_response(token_request),
+        kubernetes_rs_apiserver_core::audit::json_response(token_request),
     ))
 }
 
@@ -407,7 +412,7 @@ pub async fn create_self_subject_review(
     DumpingJson(mut self_subject_review): DumpingJson<SelfSubjectReview>,
 ) -> Result<(axum::http::StatusCode, Json<SelfSubjectReview>)> {
     // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    crate::audit::log_request_object(
+    kubernetes_rs_apiserver_core::audit::log_request_object(
         &self_subject_review,
         ("authentication.k8s.io", "v1", "selfsubjectreviews"),
         None,
@@ -434,7 +439,7 @@ pub async fn create_self_subject_review(
 
     Ok((
         axum::http::StatusCode::CREATED,
-        crate::audit::json_response(self_subject_review),
+        kubernetes_rs_apiserver_core::audit::json_response(self_subject_review),
     ))
 }
 
@@ -442,7 +447,7 @@ pub async fn create_self_subject_review(
 #[cfg(feature = "integration-tests")] // Disable incomplete tests
 mod tests {
     use super::*;
-    use crate::state::MockAuth;
+    use kubernetes_rs_apiserver_endpoints::state::MockAuth;
     use kubernetes_rs_common::resources::TokenReviewSpec;
 
     #[tokio::test]

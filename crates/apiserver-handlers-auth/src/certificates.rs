@@ -1,15 +1,12 @@
 //! CertificateSigningRequest endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the CSR strategies
-//! ([`crate::registry::certificates::certificatesigningrequest`]) — upstream's
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the CSR strategies
+//! ([`kubernetes_rs_apiserver_registry::certificates::certificatesigningrequest`]) — upstream's
 //! `pkg/registry/certificates/certificates/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::certificates::certificatesigningrequest;
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,12 +14,16 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::certificates::certificatesigningrequest;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::CertificateSigningRequest,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_prefix, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -54,7 +55,9 @@ fn scope(
             Some("approval") => Box::new(approval_store),
             _ => Box::new(store),
         },
-        apply: Some(crate::ssa::apply_legacy::<CertificateSigningRequest>),
+        apply: Some(
+            kubernetes_rs_apiserver_registry::ssa::apply_legacy::<CertificateSigningRequest>,
+        ),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
@@ -186,9 +189,12 @@ pub async fn list_certificate_signing_requests(
     Extension(auth_ctx): Extension<AuthContext>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<CertificateSigningRequest>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            CertificateSigningRequest,
+        >(
             state,
             auth_ctx,
             "certificatesigningrequests",
@@ -210,7 +216,7 @@ pub async fn list_certificate_signing_requests(
 
     let prefix = build_prefix("certificatesigningrequests", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut items = state
         .storage
@@ -218,7 +224,7 @@ pub async fn list_certificate_signing_requests(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut items,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -234,10 +240,14 @@ pub async fn list_certificate_signing_requests(
         items,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 // Status subresource handlers

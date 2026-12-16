@@ -15,13 +15,10 @@
 //!
 //! Served only while the `ClusterTrustBundle` gate is on, which stands in for
 //! `--runtime-config=certificates.k8s.io/v1alpha1`; see
-//! [`crate::handlers::clustertrustbundle::gate`] and
+//! [`crate::clustertrustbundle::gate`] and
 //! `kubernetes_rs_discovery::get_certificates_v1alpha1_resources`.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::handlers::clustertrustbundle::{gate, patch_content_type};
-use crate::registry::certificates::clustertrustbundle;
-use crate::{middleware::AuthContext, state::ApiServerState};
+use crate::clustertrustbundle::{gate, patch_content_type};
 use axum::{
     body::{Body, Bytes},
     extract::{Path, Query, State},
@@ -29,12 +26,16 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::certificates::clustertrustbundle;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::ClusterTrustBundle,
     Error, List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -82,7 +83,7 @@ async fn convert_response(response: Response) -> Result<Response> {
 }
 
 /// Every streamed object (initial `ADDED`s, `DELETED`, ...) as v1alpha1.
-fn watch_converter() -> crate::handlers::watch::WatchObjectConverter {
+fn watch_converter() -> kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter {
     Arc::new(|mut val: serde_json::Value| {
         Box::pin(async move {
             to_v1alpha1(&mut val);
@@ -112,7 +113,7 @@ fn scope(state: &ApiServerState) -> RequestScope<ClusterTrustBundle> {
         },
         subresource: None,
         store: Box::new(clustertrustbundle::new_store(state.storage.clone())),
-        apply: Some(crate::ssa::apply_legacy::<ClusterTrustBundle>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ClusterTrustBundle>),
         convert_to_internal: Some(convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -223,20 +224,22 @@ pub async fn deletecollection_clustertrustbundles(
 }
 
 /// List, or watch when `?watch=true`; see
-/// [`crate::handlers::clustertrustbundle::list_clustertrustbundles`].
+/// [`crate::clustertrustbundle::list_clustertrustbundles`].
 pub async fn list_clustertrustbundles(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response> {
     gate()?;
-    if crate::handlers::watch::is_watch_request(&params) {
-        return crate::handlers::watch::watch_cluster_scoped_converted::<ClusterTrustBundle>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            ClusterTrustBundle,
+        >(
             state,
             auth_ctx,
             "clustertrustbundles",
             GROUP,
-            crate::handlers::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
             watch_converter(),
             bookmark_gvk(),
         )
@@ -251,14 +254,15 @@ pub async fn list_clustertrustbundles(
     }
 
     let prefix = build_prefix("clustertrustbundles", None);
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
-    let mut items = crate::handlers::list_options::list_items::<ClusterTrustBundle, _>(
-        &*state.storage,
-        &prefix,
-        &params,
-    )
-    .await?;
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
+    let mut items =
+        kubernetes_rs_apiserver_core::list_options::list_items::<ClusterTrustBundle, _>(
+            &*state.storage,
+            &prefix,
+            &params,
+        )
+        .await?;
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut items,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -270,22 +274,26 @@ pub async fn list_clustertrustbundles(
 
     let mut list = List::new("ClusterTrustBundleList", SERVED_API_VERSION, items);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
     let mut value = serde_json::to_value(&list).map_err(|e| Error::Internal(e.to_string()))?;
     to_v1alpha1(&mut value);
-    Ok(crate::audit::json_response(value).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(value).into_response())
 }
 
 /// Watch `clustertrustbundles` at v1alpha1 (the deprecated `/watch/` route).
 pub async fn watch_clustertrustbundles(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<crate::handlers::watch::WatchParams>,
+    Query(params): Query<kubernetes_rs_apiserver_handlers_core::watch::WatchParams>,
 ) -> Result<Response> {
     gate()?;
-    crate::handlers::watch::watch_cluster_scoped_converted::<ClusterTrustBundle>(
+    kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<ClusterTrustBundle>(
         state,
         auth_ctx,
         "clustertrustbundles",

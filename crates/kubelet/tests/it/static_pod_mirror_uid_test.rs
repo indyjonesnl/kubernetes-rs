@@ -221,3 +221,34 @@ async fn run_resolves_a_mirror_pods_container_under_the_static_pod_uid() {
         "a UID that is not the pod's is passed on as is: container not found"
     );
 }
+
+/// The pod workers were keyed by pod name alone, so the second of two same-named
+/// pods in different namespaces only signalled the first one's worker and never
+/// got its own. The worker's identity is the namespace-qualified full name
+/// (`GetPodFullName`, pod_manager.go:174-192).
+#[tokio::test]
+#[serial_test::serial]
+async fn same_named_pods_in_two_namespaces_get_their_own_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var(
+        "CONTAINER_RUNTIME_ENDPOINT",
+        format!("unix://{}", dir.path().join("absent.sock").display()),
+    );
+    let k = kubelet_with_manifests(dir.path(), &[]).await;
+    for ns in ["ns-a", "ns-b"] {
+        let pod = static_pod("web", ns, &format!("uid-{ns}"));
+        k.storage
+            .create(&build_key("pods", Some(ns), "web"), &pod)
+            .await
+            .unwrap();
+    }
+
+    k.ensure_pod_worker("ns-a", "web").await;
+    k.ensure_pod_worker("ns-b", "web").await;
+    // Asking again signals the existing worker instead of adding another.
+    k.ensure_pod_worker("ns-a", "web").await;
+
+    let mut keys: Vec<String> = k.pod_workers.lock().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, vec!["web_ns-a".to_string(), "web_ns-b".to_string()]);
+}

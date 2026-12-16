@@ -212,11 +212,15 @@ pub fn is_mirror_pod_of(mirror: &Pod, pod: &Pod) -> bool {
 /// manager's full-name indexes (pod_manager.go:174-192). A pod with no
 /// namespace is in `default`, as in [`is_mirror_pod_of`].
 pub fn pod_full_name(pod: &Pod) -> String {
-    format!(
-        "{}_{}",
-        pod.metadata.name,
-        pod.metadata.namespace.as_deref().unwrap_or("default")
+    full_name(
+        &pod.metadata.name,
+        pod.metadata.namespace.as_deref().unwrap_or("default"),
     )
+}
+
+/// `kubecontainer.BuildPodFullName`: `name_namespace`.
+pub fn full_name(name: &str, namespace: &str) -> String {
+    format!("{name}_{namespace}")
 }
 
 /// `podManager.TranslatePodUID` (pod_manager.go:266-278): the UID the runtime

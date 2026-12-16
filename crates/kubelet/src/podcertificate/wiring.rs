@@ -73,15 +73,22 @@ impl PodCache {
         }
     }
 
-    /// The pod called `name` assigned to `node_name`, as the pod workers
-    /// (keyed by pod name) look it up. A pointer scan; nothing is cloned.
-    pub fn find_node_pod_by_name(&self, name: &str, node_name: &str) -> Option<Arc<Pod>> {
+    /// The pod `namespace/name` assigned to `node_name`, as the pod workers
+    /// (keyed by the namespace-qualified full name) look it up. A pointer scan;
+    /// nothing is cloned.
+    pub fn find_node_pod_by_name(
+        &self,
+        namespace: &str,
+        name: &str,
+        node_name: &str,
+    ) -> Option<Arc<Pod>> {
         self.pods
             .read()
             .unwrap()
             .values()
             .find(|p| {
                 p.metadata.name == name
+                    && p.metadata.namespace.as_deref().unwrap_or("default") == namespace
                     && p.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(node_name)
             })
             .cloned()

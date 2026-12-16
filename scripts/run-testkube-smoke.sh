@@ -7,7 +7,7 @@
 #   - the Testkube operator/API reconcile loop creating a workflow pod
 #   - a pod whose containers set only securityContext.runAsGroup (#5407)
 #   - the pod log path (kubectl logs; #5405 containerID runtime prefix)
-#   - the execution reaching status.latestExecution.result.status == passed
+#   - the execution ending in an end-testworkflow-success event
 #
 # Assumes a cluster is ALREADY up and KUBECONFIG points at it: in CI the
 # ci/actions/bring-up-cluster action does that; locally bring one up first
@@ -121,24 +121,27 @@ if [ "${applied}" -ne 1 ]; then
 fi
 
 echo "[5/5] Waiting for the execution to finish (max ${EXEC_TIMEOUT_S}s)..."
+# The result is read from the Kubernetes events Testkube emits on the
+# TestWorkflow (queue-/start-testworkflow, then end-testworkflow-success|
+# failed|aborted|canceled; reason strings from the Testkube event emitter).
+# It is NOT read from the TestWorkflowExecution CR: Testkube ${TESTKUBE_VERSION}
+# in this (standalone, no control plane) mode writes only status.generation
+# there and never status.latestExecution, which is not an API-server defect:
+# the controller's own PUT to /status carries just {"status":{"generation":1}}.
 deadline=$(( $(date +%s) + EXEC_TIMEOUT_S ))
-status=""
+result=""
 while [ "$(date +%s)" -lt "${deadline}" ]; do
-    status="$(kubectl -n "${NS}" get testworkflowexecution kubernetes-rs-smoke-1 \
-        -o jsonpath='{.status.latestExecution.result.status}' 2>/dev/null || true)"
-    echo "  execution status: ${status:-<none yet>}"
-    case "${status}" in
-        passed) break ;;
-        failed|aborted)
-            echo "ERROR: the Testkube execution ended ${status}" >&2
-            kubectl -n "${NS}" get testworkflowexecution kubernetes-rs-smoke-1 -o yaml >&2 || true
-            exit 1
-            ;;
-    esac
+    result="$(kubectl -n "${NS}" get events \
+        --field-selector involvedObject.kind=TestWorkflow,involvedObject.name=kubernetes-rs-smoke \
+        -o jsonpath='{range .items[*]}{.reason}{"\n"}{end}' 2>/dev/null \
+        | grep '^end-testworkflow-' | sort -u | head -n 1 || true)"
+    echo "  execution result event: ${result:-<none yet>}"
+    [ -n "${result}" ] && break
     sleep 5
 done
-if [ "${status}" != "passed" ]; then
-    echo "ERROR: the execution did not pass within ${EXEC_TIMEOUT_S}s (last status: ${status:-none})" >&2
+if [ "${result}" != "end-testworkflow-success" ]; then
+    echo "ERROR: the execution did not pass within ${EXEC_TIMEOUT_S}s (last result event: ${result:-none})" >&2
+    kubectl -n "${NS}" get events --sort-by=.lastTimestamp >&2 || true
     kubectl -n "${NS}" get pods -o wide >&2 || true
     exit 1
 fi

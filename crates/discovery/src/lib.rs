@@ -1369,10 +1369,18 @@ fn try_emulation_served_resources_at(
             let Some(name) = entry["resource"].as_str() else {
                 continue;
             };
+            // An empty `responseKind.group`/`version` is the served group
+            // version (`GetResourceKind`, installer.go:272-276).
             let lifecycle = |kind: &serde_json::Value| deleted_kinds::Lifecycle {
                 introduced: scheme.introduced(
-                    kind["group"].as_str().unwrap_or(group),
-                    kind["version"].as_str().unwrap_or(version),
+                    kind["group"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(group),
+                    kind["version"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(version),
                     kind["kind"].as_str().unwrap_or(""),
                 ),
                 removed: None,
@@ -1654,8 +1662,15 @@ pub fn registered_kinds() -> Vec<RegisteredKind> {
                     version: version.clone(),
                     resource: resource.clone(),
                     subresource: subresource.to_string(),
-                    kind_group: text(kind, "group"),
-                    kind_version: text(kind, "version"),
+                    // `fqKindToRegister`: the served group version unless the
+                    // storage is a `GroupVersionKindProvider` (installer.go:272-276,
+                    // :1119-1124), whose `responseKind` carries its own.
+                    kind_group: Some(text(kind, "group"))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| group.clone()),
+                    kind_version: Some(text(kind, "version"))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| version.clone()),
                     kind: text(kind, "kind"),
                 });
             };
@@ -1722,13 +1737,22 @@ fn get_aggregated_resources_for_group_unfiltered(
     group: &str,
     version: &str,
 ) -> Vec<serde_json::Value> {
+    // `ConvertGroupVersionIntoToDiscovery` (installer.go:98-102, :156-160) copies
+    // `APIResource.Group` / `.Version` into `responseKind`, and
+    // `registerResourceHandlers` only sets those for a
+    // `rest.GroupVersionKindProvider` (installer.go:1119-1124); every other
+    // resource has just its `Kind` (:518, :565). So `group` and `version` are
+    // empty here, not the served group version. The kind is still registered
+    // under the served group version (`GetResourceKind`, installer.go:272-276);
+    // see [`registered_kinds`].
+    //
     // Helper to build a subresource entry (nested under parent)
     let sub = |name: &str, kind: &str, verbs: &[&str]| -> serde_json::Value {
         serde_json::json!({
             "subresource": name,
             "responseKind": {
-                "group": group,
-                "version": version,
+                "group": "",
+                "version": "",
                 "kind": kind
             },
             "verbs": verbs
@@ -1761,8 +1785,8 @@ fn get_aggregated_resources_for_group_unfiltered(
         let mut entry = serde_json::json!({
             "resource": name,
             "responseKind": {
-                "group": group,
-                "version": version,
+                "group": "",
+                "version": "",
                 "kind": kind
             },
             "scope": scope,
@@ -1892,7 +1916,16 @@ fn get_aggregated_resources_for_group_unfiltered(
                 "ServiceAccount",
                 true,
                 all_verbs,
-                vec![sub("token", "TokenRequest", &["create"])],
+                // `TokenREST` is a `rest.GroupVersionKindProvider`
+                // (pkg/registry/core/serviceaccount/storage/token.go:260): the
+                // kind is authentication.k8s.io/v1 TokenRequest, not core/v1.
+                vec![sub_gvk(
+                    "token",
+                    "authentication.k8s.io",
+                    "v1",
+                    "TokenRequest",
+                    &["create"],
+                )],
                 Some(vec!["sa"]),
             ),
             res_with_short(
@@ -6164,6 +6197,58 @@ mod tests {
         assert!(!wants_aggregated_discovery(&headers));
     }
 
+    /// `ConvertGroupVersionIntoToDiscovery` (installer.go:98-102, :156-160) copies
+    /// `APIResource.Group`/`.Version`, which `registerResourceHandlers` only sets
+    /// for a `rest.GroupVersionKindProvider` (installer.go:1119-1124). So the
+    /// served `responseKind` has an empty group and version except for those, while
+    /// the kind is still registered under the served group version.
+    #[test]
+    fn aggregated_response_kind_group_version_only_for_gvk_providers() {
+        let kind_of = |v: &serde_json::Value| {
+            (
+                v["group"].as_str().unwrap().to_string(),
+                v["version"].as_str().unwrap().to_string(),
+                v["kind"].as_str().unwrap().to_string(),
+            )
+        };
+        let t = |g: &str, v: &str, k: &str| (g.to_string(), v.to_string(), k.to_string());
+
+        let apps = get_aggregated_resources_for_group("apps", "v1");
+        let dep = apps
+            .iter()
+            .find(|r| r["resource"] == "deployments")
+            .unwrap();
+        assert_eq!(kind_of(&dep["responseKind"]), t("", "", "Deployment"));
+        let subs = dep["subresources"].as_array().unwrap();
+        let by = |n: &str| subs.iter().find(|s| s["subresource"] == n).unwrap();
+        assert_eq!(
+            kind_of(&by("status")["responseKind"]),
+            t("", "", "Deployment")
+        );
+        // ScaleREST is a GroupVersionKindProvider: autoscaling/v1 Scale.
+        assert_eq!(
+            kind_of(&by("scale")["responseKind"]),
+            t("autoscaling", "v1", "Scale")
+        );
+
+        let core = get_aggregated_resources_for_group("", "v1");
+        let sa = core
+            .iter()
+            .find(|r| r["resource"] == "serviceaccounts")
+            .unwrap();
+        let token = sa["subresources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["subresource"] == "token")
+            .unwrap();
+        // TokenREST is a GroupVersionKindProvider (token.go:260).
+        assert_eq!(
+            kind_of(&token["responseKind"]),
+            t("authentication.k8s.io", "v1", "TokenRequest")
+        );
+    }
+
     #[test]
     fn test_aggregated_core_api_response_format() {
         let resources = get_aggregated_resources_for_group("", "v1");
@@ -6179,8 +6264,10 @@ mod tests {
         assert_eq!(pods["scope"], "Namespaced");
         assert_eq!(pods["singularResource"], "pod");
         assert_eq!(pods["responseKind"]["kind"], "Pod");
+        // Upstream leaves both empty for a kind served under its own group
+        // version (installer.go:98-102; only a GroupVersionKindProvider sets them).
         assert_eq!(pods["responseKind"]["group"], "");
-        assert_eq!(pods["responseKind"]["version"], "v1");
+        assert_eq!(pods["responseKind"]["version"], "");
 
         // pods should have subresources array
         let subresources = pods["subresources"]

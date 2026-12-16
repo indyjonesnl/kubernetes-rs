@@ -44,6 +44,18 @@ fn scale_subresources_are_autoscaling_v1_scale() {
     }
 }
 
+/// `TokenREST.GroupVersionKind` (pkg/registry/core/serviceaccount/storage/token.go:260)
+/// is authentication.k8s.io/v1 `TokenRequest`, though it is served under core/v1.
+#[test]
+fn token_is_authentication_v1_token_request() {
+    assert_kind(
+        &kind_of("", "v1", "serviceaccounts", "token"),
+        "authentication.k8s.io",
+        "v1",
+        "TokenRequest",
+    );
+}
+
 #[test]
 fn eviction_is_policy_v1_eviction() {
     assert_kind(

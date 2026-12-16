@@ -15,7 +15,7 @@ use kubernetes_rs_common::validation::deviceclass::{
 };
 use kubernetes_rs_common::validation::field::{ErrorList, Path};
 use kubernetes_rs_common::validation::objectmeta::{
-    name_is_dns_subdomain, validate_object_meta, validate_object_meta_update,
+    name_is_long_name, validate_object_meta, validate_object_meta_update,
 };
 use kubernetes_rs_storage::StorageBackend;
 
@@ -31,7 +31,7 @@ fn validate_meta(obj: &DeviceClass) -> ErrorList {
     validate_object_meta(
         &obj.metadata,
         false,
-        name_is_dns_subdomain,
+        name_is_long_name,
         &Path::new("metadata"),
     )
 }

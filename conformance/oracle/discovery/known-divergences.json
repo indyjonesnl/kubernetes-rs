@@ -119,14 +119,6 @@
   "rust": "v1"
  },
  {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[componentstatuses]/shortNames",
-  "reason": "[I] shortNames/storageVersionHash differ from upstream (shortNames missing; hash derived from a different storage version)",
-  "upstream": [
-   "cs"
-  ],
-  "rust": "<absent>"
- },
- {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[configmaps]/responseKind/version",
   "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
   "upstream": "",
@@ -1345,15 +1337,6 @@
   "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
   "upstream": "",
   "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apiextensions.k8s.io]/versions[v1]/resources[customresourcedefinitions]/shortNames",
-  "reason": "[I] shortNames/storageVersionHash differ from upstream (shortNames missing; hash derived from a different storage version)",
-  "upstream": [
-   "crd",
-   "crds"
-  ],
-  "rust": "<absent>"
  },
  {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apiextensions.k8s.io]/versions[v1]/resources[customresourcedefinitions]/subresources[status]/responseKind/group",

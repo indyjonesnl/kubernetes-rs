@@ -1941,13 +1941,15 @@ fn get_aggregated_resources_for_group_unfiltered(
                 ],
                 Some(vec!["rc"]),
             ),
-            res(
+            res_with_short(
                 "componentstatuses",
                 "componentstatus",
                 "ComponentStatus",
                 false,
                 &["get", "list"],
                 vec![],
+                // pkg/registry/core/componentstatus/rest.go:182
+                Some(vec!["cs"]),
             ),
             res(
                 "podtemplates",
@@ -2207,13 +2209,15 @@ fn get_aggregated_resources_for_group_unfiltered(
             vec![],
             Some(vec!["pc"]),
         )],
-        "apiextensions.k8s.io" => vec![res(
+        "apiextensions.k8s.io" => vec![res_with_short(
             "customresourcedefinitions",
             "customresourcedefinition",
             "CustomResourceDefinition",
             false,
             all_verbs,
             vec![sub("status", "CustomResourceDefinition", status_verbs)],
+            // apiextensions-apiserver/pkg/registry/customresourcedefinition/etcd.go:70
+            Some(vec!["crd", "crds"]),
         )],
         "coordination.k8s.io" => vec![res("leases", "lease", "Lease", true, all_verbs, vec![])],
         // v1beta1 serves ClusterTrustBundle and PodCertificateRequest, each
@@ -6276,6 +6280,13 @@ mod tests {
             ("storage.k8s.io", "v1", "storageclasses", &["sc"]),
             ("scheduling.k8s.io", "v1", "priorityclasses", &["pc"]),
             ("events.k8s.io", "v1", "events", &["ev"]),
+            (
+                "apiextensions.k8s.io",
+                "v1",
+                "customresourcedefinitions",
+                &["crd", "crds"],
+            ),
+            ("", "v1", "componentstatuses", &["cs"]),
         ];
 
         for (group, version, resource, short_names) in expected {

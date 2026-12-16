@@ -518,6 +518,56 @@ pub fn storage_codec_versions(
     })
 }
 
+/// The groups of resources that share one storage location, in the priority
+/// order of lookup: `AddCohabitatingResources`
+/// (default_storage_factory_builder.go:141-148;
+/// storage_factory.go:194-200 links every member to the whole slice).
+const COHABITATING_RESOURCES: &[&[(&str, &str)]] = &[
+    &[
+        ("networking.k8s.io", "networkpolicies"),
+        ("extensions", "networkpolicies"),
+    ],
+    &[("apps", "deployments"), ("extensions", "deployments")],
+    &[("apps", "daemonsets"), ("extensions", "daemonsets")],
+    &[("apps", "replicasets"), ("extensions", "replicasets")],
+    &[("", "events"), ("events.k8s.io", "events")],
+    &[
+        ("", "replicationcontrollers"),
+        ("extensions", "replicationcontrollers"),
+    ],
+    &[
+        ("policy", "podsecuritypolicies"),
+        ("extensions", "podsecuritypolicies"),
+    ],
+    &[
+        ("networking.k8s.io", "ingresses"),
+        ("extensions", "ingresses"),
+    ],
+];
+
+/// `DefaultStorageFactory.getStorageGroupResource` (storage_factory.go:222-231):
+/// the resource whose storage location `group_resource` uses. The first
+/// cohabitating resource whose group has any resource enabled wins; a resource
+/// with none keeps its own. `any_resource_for_group_enabled` is
+/// `APIResourceConfigSource.AnyResourceForGroupEnabled`.
+pub fn storage_group_resource(
+    group_resource: &GroupResource,
+    any_resource_for_group_enabled: &dyn Fn(&str) -> bool,
+) -> GroupResource {
+    let Some(cohabitating) = COHABITATING_RESOURCES.iter().find(|list| {
+        list.iter()
+            .any(|(g, r)| *g == group_resource.group && *r == group_resource.resource)
+    }) else {
+        return group_resource.clone();
+    };
+    for (g, r) in cohabitating.iter() {
+        if any_resource_for_group_enabled(g) {
+            return GroupResource::new(g, r);
+        }
+    }
+    group_resource.clone()
+}
+
 /// `MergeResourceEncodingConfigs` (resourceconfig/helpers.go:45-56).
 pub fn merge_resource_encoding_configs(
     mut default_resource_encoding: DefaultResourceEncodingConfig,

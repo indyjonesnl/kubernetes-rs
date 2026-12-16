@@ -565,6 +565,13 @@ impl TokenManager {
         Some(serde_json::json!({ "keys": jwks }))
     }
 
+    /// `Config.ExternalAddress`, as set by [`Self::with_external_address`]: the
+    /// `DefaultAddress` of `discovery.DefaultAddresses`
+    /// (server/config.go:725), which `GET /api` advertises.
+    pub fn external_address(&self) -> Option<&str> {
+        self.external_address.as_deref()
+    }
+
     /// `Config.ExternalAddress` (server/config.go:700-721), the `host:port`
     /// that `NewOpenIDMetadataProvider` builds the default `jwks_uri` from.
     pub fn with_external_address(mut self, external_address: impl Into<String>) -> Self {

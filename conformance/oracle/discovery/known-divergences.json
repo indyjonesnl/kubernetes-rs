@@ -1,67 +1,5 @@
 [
  {
-  "id": "GET /api []|body/apiVersion",
-  "reason": "[B] upstream strips apiVersion from /api and /api/v1 (discovery/util.go keepUnversioned, stripVersionEncoder); Rust emits \"v1\"",
-  "upstream": "<absent>",
-  "rust": "v1"
- },
- {
-  "id": "GET /api []|body/serverAddressByClientCIDRs",
-  "reason": "[C] serverAddress is the server address (discovery/addresses.go DefaultAddresses); Rust always emits \"\"",
-  "upstream": [
-   {
-    "clientCIDR": "0.0.0.0/0",
-    "serverAddress": "<server-address>"
-   }
-  ],
-  "rust": [
-   {
-    "clientCIDR": "0.0.0.0/0",
-    "serverAddress": ""
-   }
-  ]
- },
- {
-  "id": "GET /api/ []|body/apiVersion",
-  "reason": "[B] upstream strips apiVersion from /api and /api/v1 (discovery/util.go keepUnversioned, stripVersionEncoder); Rust emits \"v1\"",
-  "upstream": "<absent>",
-  "rust": "v1"
- },
- {
-  "id": "GET /api/ []|body/serverAddressByClientCIDRs",
-  "reason": "[C] serverAddress is the server address (discovery/addresses.go DefaultAddresses); Rust always emits \"\"",
-  "upstream": [
-   {
-    "clientCIDR": "0.0.0.0/0",
-    "serverAddress": "<server-address>"
-   }
-  ],
-  "rust": [
-   {
-    "clientCIDR": "0.0.0.0/0",
-    "serverAddress": ""
-   }
-  ]
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/metadata",
-  "reason": "[J0] aggregated /api: item metadata is {} upstream (name is omitempty), Rust emits name \"\"",
-  "upstream": {},
-  "rust": "<absent>"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/metadata/name",
-  "reason": "[J0] aggregated /api: item metadata is {} upstream (name is omitempty), Rust emits name \"\"",
-  "upstream": "<absent>",
-  "rust": ""
- },
- {
-  "id": "GET /api/v1 []|body/apiVersion",
-  "reason": "[B] upstream strips apiVersion from /api and /api/v1 (discovery/util.go keepUnversioned, stripVersionEncoder); Rust emits \"v1\"",
-  "upstream": "<absent>",
-  "rust": "v1"
- },
- {
   "id": "GET /apis []|body/groups#order",
   "reason": "[D] group order: /apis is served by the aggregator sorted by APIService groupPriorityMinimum then name (kube-aggregator apis/apiregistration/helpers.go SortedByGroupAndVersion; priorities in pkg/controlplane/apiserver/aggregator.go and DefaultGenericAPIServicePriorities); Rust uses a fixed list order",
   "upstream": [
@@ -491,35 +429,5 @@
    ],
    "/items[snapshot.storage.k8s.io]/versions[v1]/version": "v1"
   }
- },
- {
-  "id": "GET /apis/apiextensions.k8s.io/v1 []|body/resources[customresourcedefinitions]/storageVersionHash",
-  "reason": "[I] shortNames/storageVersionHash differ from upstream (shortNames missing; hash derived from a different storage version)",
-  "upstream": "jfWCUB31mvA=",
-  "rust": "M5uH+AlWATY="
- },
- {
-  "id": "GET /apis/events.k8s.io/v1 []|body/resources[events]/storageVersionHash",
-  "reason": "[I] shortNames/storageVersionHash differ from upstream (shortNames missing; hash derived from a different storage version)",
-  "upstream": "r2yiGXH7wu8=",
-  "rust": "x51sC10/5OA="
- },
- {
-  "id": "GET /api/v1/ []|body/apiVersion",
-  "reason": "[B] upstream strips apiVersion from /api and /api/v1 (discovery/util.go keepUnversioned, stripVersionEncoder); Rust emits \"v1\"",
-  "upstream": "<absent>",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis/nosuch.example.com/v1 []|status",
-  "reason": "[A] an unknown group or version answers 200 with a document; upstream has no handler for it (404)",
-  "upstream": 404,
-  "rust": 200
- },
- {
-  "id": "GET /apis/apps/v2 []|status",
-  "reason": "[A] an unknown group or version answers 200 with a document; upstream has no handler for it (404)",
-  "upstream": 404,
-  "rust": 200
  }
 ]

@@ -571,6 +571,18 @@ async fn custom_resource_fallback_inner(
                 }
             }
         }
+        // `versionDiscoveryHandler.ServeHTTP` (apiextensions-apiserver
+        // customresource_discovery.go:36-50): a version with no discovery document is
+        // handed to the delegate, which has no such path, so it is a 404. The
+        // controller unsets a version's discovery when no CRD serves it
+        // (customresource_discovery_controller.go:96-128).
+        if resources.is_empty() {
+            return Ok(axum::response::IntoResponse::into_response(
+                kubernetes_rs_common::Error::NotFound(
+                    "the server could not find the requested resource".to_string(),
+                ),
+            ));
+        }
         let resource_list = serde_json::json!({
             "kind": "APIResourceList",
             "apiVersion": "v1",
@@ -1204,13 +1216,11 @@ pub fn build_router_with_lifecycle(
     let discovery_routes = Router::new()
         .route(
             "/api",
-            get(handlers::discovery::get_core_api)
-                .layer(axum::middleware::from_fn(negotiate_discovery)),
+            get(core_api).layer(axum::middleware::from_fn(negotiate_discovery)),
         )
         .route(
             "/api/",
-            get(handlers::discovery::get_core_api)
-                .layer(axum::middleware::from_fn(negotiate_discovery)),
+            get(core_api).layer(axum::middleware::from_fn(negotiate_discovery)),
         )
         .route("/api/v1", get(handlers::discovery::get_core_resources))
         .route("/api/v1/", get(handlers::discovery::get_core_resources))
@@ -1889,6 +1899,19 @@ async fn strip_trailing_slash(mut req: axum::extract::Request) -> axum::extract:
         }
     }
     req
+}
+
+/// `GET /api`: `DiscoveryAddresses` is `DefaultAddresses{DefaultAddress:
+/// c.ExternalAddress}` (server/config.go:725).
+async fn core_api(
+    axum::extract::State(state): axum::extract::State<Arc<ApiServerState>>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    kubernetes_rs_discovery::get_core_api_at(
+        headers,
+        state.token_manager.external_address().unwrap_or_default(),
+    )
+    .await
 }
 
 /// 404 for requests naming a version or resource disabled by `--runtime-config`.

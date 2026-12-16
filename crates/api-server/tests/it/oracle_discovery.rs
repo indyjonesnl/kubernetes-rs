@@ -179,7 +179,14 @@ async fn discovery_documents_match_upstream_oracle() {
         "corpus size changed; regenerate and update this"
     );
 
-    let api = TestApiServer::new();
+    // The Go server advertises its `ExternalAddress` as the default
+    // `serverAddress` (server/config.go:725); give this one a `host:port` too.
+    let api = TestApiServer::builder()
+        .token_manager(
+            kubernetes_rs_common::auth::TokenManager::new(b"test-secret")
+                .with_external_address("127.0.0.1:6443"),
+        )
+        .build();
     let mut mismatches: Vec<Value> = Vec::new();
     for e in exp {
         let path = e["path"].as_str().unwrap();

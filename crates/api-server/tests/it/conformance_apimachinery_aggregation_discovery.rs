@@ -566,10 +566,11 @@ async fn discovery_aggregated_v2_on_core_api() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["kind"].as_str(), Some("APIGroupDiscoveryList"));
     let items = body["items"].as_array().expect("items");
-    // Core group has metadata.name "" and at least one v1 entry with resources.
+    // The core group's name is "", which `ObjectMeta.Name` (`omitempty`) does not
+    // write: its item has `metadata: {}`. It has a v1 entry with resources.
     let core = items
         .iter()
-        .find(|it| it["metadata"]["name"].as_str() == Some(""))
+        .find(|it| it["metadata"]["name"].as_str().unwrap_or("").is_empty())
         .expect("core group present in aggregated /api response");
     let versions = core["versions"].as_array().expect("versions");
     let v1 = versions

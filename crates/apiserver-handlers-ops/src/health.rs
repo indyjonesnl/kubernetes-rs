@@ -7,11 +7,11 @@
 //! (`AddHealthChecks` / `AddBootSequenceHealthChecks`: boot-sequence checks and
 //! post-start-hook checks are on all three endpoints).
 
-use crate::state::ApiServerState;
 use axum::extract::State;
 use axum::extract::{Path, RawQuery};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -94,7 +94,7 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
     if matches!(endpoint, HealthEndpoint::Readyz) {
         // `addReadyzShutdownCheck` (genericapiserver.go:459-462):
         // `healthz.NewShutdownHealthz(ShutdownInitiated.Signaled())`.
-        let initiated = crate::lifecycle::lifecycle()
+        let initiated = kubernetes_rs_apiserver_plumbing::lifecycle::lifecycle()
             .signals
             .shutdown_initiated
             .is_signaled();
@@ -107,7 +107,7 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
             },
         ));
     }
-    let hooks = crate::post_start_hooks::global();
+    let hooks = kubernetes_rs_apiserver_core::post_start_hooks::global();
     for (name, result) in hooks.boot_checks() {
         checks.push(HealthChecker::ready(name, result));
     }
@@ -226,7 +226,7 @@ async fn handle_single_check_or_unavailable(
     let unavailable = if checks.iter().any(|c| c.name == name) {
         None
     } else {
-        crate::lifecycle::not_found_handler_unavailable(&req)
+        kubernetes_rs_apiserver_plumbing::lifecycle::not_found_handler_unavailable(&req)
     };
     drop(req);
     match unavailable {

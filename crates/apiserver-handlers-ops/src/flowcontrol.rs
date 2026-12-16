@@ -1,15 +1,12 @@
 //! FlowSchema and PriorityLevelConfiguration endpoints.
 //!
 //! Writes go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the strategies of
-//! [`crate::registry::flowcontrol`] — upstream's
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the strategies of
+//! [`kubernetes_rs_apiserver_registry::flowcontrol`] — upstream's
 //! `pkg/registry/flowcontrol/{flowschema,prioritylevelconfiguration}/storage`
 //! wired into `endpoints/handlers/{create,update,patch,delete}.go`. Lists and
 //! watches are still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::flowcontrol::{flowschema, prioritylevelconfiguration};
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,12 +14,16 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::flowcontrol::{flowschema, prioritylevelconfiguration};
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::{FlowSchema, PriorityLevelConfiguration},
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_prefix, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -62,7 +63,9 @@ fn plc_scope(
         } else {
             store
         }),
-        apply: Some(crate::ssa::apply_legacy::<PriorityLevelConfiguration>),
+        apply: Some(
+            kubernetes_rs_apiserver_registry::ssa::apply_legacy::<PriorityLevelConfiguration>,
+        ),
         convert_to_internal: Some(prioritylevelconfiguration::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -184,9 +187,12 @@ pub async fn list_priority_level_configurations(
     Extension(auth_ctx): Extension<AuthContext>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<PriorityLevelConfiguration>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+            PriorityLevelConfiguration,
+        >(
             state,
             auth_ctx,
             "prioritylevelconfigurations",
@@ -208,7 +214,7 @@ pub async fn list_priority_level_configurations(
 
     let prefix = build_prefix("prioritylevelconfigurations", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut items = state
         .storage
@@ -216,7 +222,7 @@ pub async fn list_priority_level_configurations(
         .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut items,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -232,10 +238,14 @@ pub async fn list_priority_level_configurations(
         items,
     );
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// GET `/status`.
@@ -319,7 +329,7 @@ fn fs_scope(state: &ApiServerState, subresource: Option<&'static str>) -> Reques
         } else {
             store
         }),
-        apply: Some(crate::ssa::apply_legacy::<FlowSchema>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<FlowSchema>),
         convert_to_internal: Some(flowschema::convert_to_internal),
         patch_conversion: None,
         forbid_create: false,
@@ -441,9 +451,10 @@ pub async fn list_flow_schemas(
     Extension(auth_ctx): Extension<AuthContext>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<FlowSchema>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<FlowSchema>(
             state,
             auth_ctx,
             "flowschemas",
@@ -465,9 +476,9 @@ pub async fn list_flow_schemas(
 
     let prefix = build_prefix("flowschemas", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut items = crate::handlers::list_options::list_items::<FlowSchema, _>(
+    let mut items = kubernetes_rs_apiserver_core::list_options::list_items::<FlowSchema, _>(
         &*state.storage,
         &prefix,
         &params,
@@ -475,7 +486,7 @@ pub async fn list_flow_schemas(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut items,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -487,10 +498,14 @@ pub async fn list_flow_schemas(
 
     let mut list = List::new("FlowSchemaList", "flowcontrol.apiserver.k8s.io/v1", items);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// GET `/status`.

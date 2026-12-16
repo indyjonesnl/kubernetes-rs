@@ -688,10 +688,17 @@ impl CriContainerRuntime {
     pub fn pod_uid<'a>(&self, pod: &'a Pod) -> std::borrow::Cow<'a, str> {
         if let Some(static_pods) = &self.static_pods {
             if crate::static_pods::is_mirror_pod(pod) {
-                if let Some(sp) = static_pods.lock().unwrap().get(&pod.metadata.name) {
-                    if crate::static_pods::is_mirror_pod_of(pod, sp) {
-                        return std::borrow::Cow::Owned(sp.metadata.uid.clone());
-                    }
+                // Namespace-qualified, like the pod manager's full-name indexes
+                // (`GetPodFullName`, pod_manager.go:174-192): the table's key
+                // is only the pod name, so match by `IsMirrorPodOf` (namespace,
+                // name and config hash) rather than by looking the name up.
+                if let Some(sp) = static_pods
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .find(|sp| crate::static_pods::is_mirror_pod_of(pod, sp))
+                {
+                    return std::borrow::Cow::Owned(sp.metadata.uid.clone());
                 }
             }
         }
@@ -1311,12 +1318,9 @@ impl CriContainerRuntime {
         // `pullImage` (`image_manager.go:332-353`): the back-off is keyed
         // `<podUID>_<image>`; without an object reference upstream has no pod
         // either (`podUID` is empty for image volumes' callers).
-        let back_off_key = im::back_off_key(
-            event_ctx
-                .map(|(p, _)| p.metadata.uid.as_str())
-                .unwrap_or_default(),
-            image,
-        );
+        // (A mirror pod is keyed by its static pod's UID, [`Self::pod_uid`].)
+        let pod_uid = event_ctx.map(|(p, _)| self.pod_uid(p));
+        let back_off_key = im::back_off_key(pod_uid.as_deref().unwrap_or_default(), image);
         if let im::BackOffCheck::BackOff {
             event_message,
             message,

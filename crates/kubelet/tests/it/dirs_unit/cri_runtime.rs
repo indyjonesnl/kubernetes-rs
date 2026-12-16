@@ -243,6 +243,44 @@ mod fake_cri_tests {
         assert_eq!(rt.pod_uid(&sp), "uid-static");
     }
 
+    /// Two static pods can share a name across namespaces (pod identity is
+    /// `(namespace, name)`, `GetPodFullName`); a mirror must translate to the
+    /// static pod of ITS namespace, whatever the table's keys are.
+    #[tokio::test]
+    async fn mirror_translation_is_namespace_qualified() {
+        use kubernetes_rs_kubelet::static_pods::{
+            CONFIG_HASH_ANNOTATION, CONFIG_MIRROR_ANNOTATION,
+        };
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        let mk = |ns: &str, uid: &str| {
+            let mut sp = pod(ns, "agent-node-1", uid);
+            sp.metadata
+                .annotations
+                .get_or_insert_with(Default::default)
+                .insert(CONFIG_HASH_ANNOTATION.into(), "same-hash".into());
+            sp
+        };
+        let (a, b) = (mk("ns-a", "uid-a"), mk("ns-b", "uid-b"));
+        let table = [
+            ("ns-a/agent-node-1".to_string(), a),
+            ("ns-b/agent-node-1".to_string(), b),
+        ];
+        let rt = rt.with_static_pods(std::sync::Arc::new(std::sync::Mutex::new(table.into())));
+
+        let mirror = |ns: &str| {
+            let mut m = pod(ns, "agent-node-1", "uid-mirror");
+            m.metadata
+                .annotations
+                .get_or_insert_with(Default::default)
+                .insert(CONFIG_MIRROR_ANNOTATION.into(), "same-hash".into());
+            m
+        };
+        assert_eq!(rt.pod_uid(&mirror("ns-a")), "uid-a");
+        assert_eq!(rt.pod_uid(&mirror("ns-b")), "uid-b");
+        assert_eq!(rt.pod_uid(&mirror("ns-c")), "uid-mirror");
+    }
+
     #[tokio::test]
     async fn duplicate_container_name_is_rejected_which_exists_check_guards() {
         // containerd reserves (name, sandbox, attempt): a second create for the

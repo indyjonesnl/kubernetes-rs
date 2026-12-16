@@ -10,12 +10,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build_client(true)
         .compile_protos(&[reg], &["proto"])?;
 
-    // PodResources (`v1.PodResourcesLister`): server only, served on the
+    // PodResources (`v1.PodResourcesLister`): server on the
     // kubelet's pod-resources socket.
     let podres = "proto/podresources/v1/api.proto";
     tonic_build::configure()
         .build_server(true)
-        .build_client(false)
+        .build_client(true)
         .compile_protos(&[podres], &["proto"])?;
 
     println!("cargo:rerun-if-changed={reg}");

@@ -94,7 +94,9 @@ rand = "0.9"
 # Node log query (`/logs/?query=`): query parsing, gzip, streamed body.
 url = "2.5"
 flate2 = "1"
-tokio-stream = "0.1"
+tokio-stream = { version = "0.1", features = ["net"] }
+# Exclusive temp path for the PodResources socket (`os.CreateTemp` in `CreateListener`).
+tempfile = "3"
 
 [build-dependencies]
 tonic-build = "0.12"
@@ -102,7 +104,6 @@ tonic-build = "0.12"
 [dev-dependencies]
 # Fake CRI RuntimeService server for CRI-less concurrency/stale-incarnation tests (#1115).
 kubernetes-rs-cri = { path = "../cri", features = ["fake-server"] }
-tempfile = "3"
 serial_test = { workspace = true }
 http-body-util = "0.1"
 tokio = { version = "1", features = ["test-util"] }

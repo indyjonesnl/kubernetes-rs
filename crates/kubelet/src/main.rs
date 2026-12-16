@@ -1078,6 +1078,53 @@ async fn main() -> Result<()> {
             .unwrap();
     });
 
+    // `go k.ListenAndServePodResources(ctx)` (`cmd/kubelet/app/server.go:1273`,
+    // `Kubelet.ListenAndServePodResources`, `kubelet.go:3206`). The pods come
+    // from the kubelet's pod manager; the device, CPU, memory and DRA
+    // providers (upstream: the container manager) are the empty ones until
+    // that manager is ported. As upstream (`os.Exit(1)`), failing to create the
+    // listener or to serve exits the kubelet.
+    {
+        use kubernetes_rs_kubelet::podresources::{
+            EmptyProvider, KubeletPodsProvider, PodResourcesMetrics, PodResourcesOptions,
+            PodResourcesProviders,
+        };
+        let options = PodResourcesOptions::from_feature_gates();
+        let pod_resources_metrics = Arc::new(PodResourcesMetrics::new());
+        if let Err(e) = pod_resources_metrics.register(&metrics.registry, options.get) {
+            warn!("Failed to register the PodResources endpoint metrics: {e}");
+        }
+        let empty = Arc::new(EmptyProvider);
+        let providers = PodResourcesProviders {
+            pods: Arc::new(KubeletPodsProvider {
+                pod_manager: kubelet.pod_cache.clone(),
+                node_name: kubelet.node_name.clone(),
+                pod_states: kubelet.pod_states.clone(),
+            }),
+            devices: empty.clone(),
+            cpus: empty.clone(),
+            memory: empty.clone(),
+            dynamic_resources: empty,
+        };
+        let socket = kubernetes_rs_kubelet::podresources::pod_resources_socket_path(
+            &runtime_config.root_dir,
+        );
+        tokio::spawn(async move {
+            if let Err(e) = kubernetes_rs_kubelet::podresources::listen_and_serve_pod_resources(
+                &socket,
+                providers,
+                options,
+                pod_resources_metrics,
+                std::future::pending::<()>(),
+            )
+            .await
+            {
+                tracing::error!("Failed to serve the podresources API: {e}");
+                std::process::exit(1);
+            }
+        });
+    }
+
     kubelet.run().await?;
 
     Ok(())

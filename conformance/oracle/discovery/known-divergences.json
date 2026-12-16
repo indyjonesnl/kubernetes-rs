@@ -113,42 +113,6 @@
   "rust": "<absent>"
  },
  {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[componentstatuses]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[configmaps]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[endpoints]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[events]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[limitranges]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[namespaces]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[namespaces]/subresources#order",
   "reason": "[F2] subresource order: upstream sorts subresources by name, Rust uses registration order",
   "upstream": [
@@ -159,18 +123,6 @@
    "status",
    "finalize"
   ]
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[namespaces]/subresources[finalize]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[namespaces]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[namespaces]/verbs",
@@ -196,12 +148,6 @@
   ]
  },
  {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[nodes]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[nodes]/subresources#order",
   "reason": "[F2] subresource order: upstream sorts subresources by name, Rust uses registration order",
   "upstream": [
@@ -220,12 +166,6 @@
   "rust": "Node"
  },
  {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[nodes]/subresources[proxy]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[nodes]/subresources[proxy]/verbs",
   "reason": "[G] verbs differ: upstream verbs are the sorted kube verbs (installer.go:1103 sort.Strings; toDiscoveryKubeVerb installer.go maps proxy to create/delete/get/patch/update and omits connect, and lists deletecollection for collection-deletable resources); Rust omits deletecollection or get on some, lists proxy verbs as HTTP methods, and does not sort aggregated verbs",
   "upstream": [
@@ -242,42 +182,6 @@
    "delete",
    "patch"
   ]
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[nodes]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[persistentvolumeclaims]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[persistentvolumeclaims]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[persistentvolumes]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[persistentvolumes]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources#order",
@@ -307,12 +211,6 @@
   ]
  },
  {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[attach]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[attach]/verbs",
   "reason": "[G] verbs differ: upstream verbs are the sorted kube verbs (installer.go:1103 sort.Strings; toDiscoveryKubeVerb installer.go maps proxy to create/delete/get/patch/update and omits connect, and lists deletecollection for collection-deletable resources); Rust omits deletecollection or get on some, lists proxy verbs as HTTP methods, and does not sort aggregated verbs",
   "upstream": [
@@ -325,24 +223,6 @@
   ]
  },
  {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[binding]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[ephemeralcontainers]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[exec]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[exec]/verbs",
   "reason": "[G] verbs differ: upstream verbs are the sorted kube verbs (installer.go:1103 sort.Strings; toDiscoveryKubeVerb installer.go maps proxy to create/delete/get/patch/update and omits connect, and lists deletecollection for collection-deletable resources); Rust omits deletecollection or get on some, lists proxy verbs as HTTP methods, and does not sort aggregated verbs",
   "upstream": [
@@ -353,18 +233,6 @@
    "get",
    "create"
   ]
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[log]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[portforward]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[portforward]/verbs",
@@ -383,12 +251,6 @@
   "reason": "[H2] aggregated v2 subresource responseKind.kind: proxy subresources use the *ProxyOptions kind upstream (NodeProxyOptions, PodProxyOptions, ServiceProxyOptions), Rust uses the parent kind",
   "upstream": "PodProxyOptions",
   "rust": "Pod"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[proxy]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[proxy]/verbs",
@@ -425,24 +287,6 @@
   "rust": "<absent>"
  },
  {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[pods]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[podtemplates]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[replicationcontrollers]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[replicationcontrollers]/subresources#order",
   "reason": "[F2] subresource order: upstream sorts subresources by name, Rust uses registration order",
   "upstream": [
@@ -453,48 +297,6 @@
    "status",
    "scale"
   ]
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[replicationcontrollers]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[resourcequotas]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[resourcequotas]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[secrets]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[serviceaccounts]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[serviceaccounts]/subresources[token]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "authentication.k8s.io",
-  "rust": ""
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[services]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[services]/subresources#order",
@@ -515,12 +317,6 @@
   "rust": "Service"
  },
  {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[services]/subresources[proxy]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[services]/subresources[proxy]/verbs",
   "reason": "[G] verbs differ: upstream verbs are the sorted kube verbs (installer.go:1103 sort.Strings; toDiscoveryKubeVerb installer.go maps proxy to create/delete/get/patch/update and omits connect, and lists deletecollection for collection-deletable resources); Rust omits deletecollection or get on some, lists proxy verbs as HTTP methods, and does not sort aggregated verbs",
   "upstream": [
@@ -537,12 +333,6 @@
    "delete",
    "patch"
   ]
- },
- {
-  "id": "GET /api [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[]/versions[v1]/resources[services]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /api/v1 []|body/apiVersion",
@@ -1267,114 +1057,6 @@
   ]
  },
  {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[admissionregistration.k8s.io]/versions[v1]/resources[mutatingwebhookconfigurations]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "admissionregistration.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[admissionregistration.k8s.io]/versions[v1]/resources[mutatingwebhookconfigurations]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[admissionregistration.k8s.io]/versions[v1]/resources[validatingadmissionpolicies]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "admissionregistration.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[admissionregistration.k8s.io]/versions[v1]/resources[validatingadmissionpolicies]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[admissionregistration.k8s.io]/versions[v1]/resources[validatingadmissionpolicies]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "admissionregistration.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[admissionregistration.k8s.io]/versions[v1]/resources[validatingadmissionpolicies]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[admissionregistration.k8s.io]/versions[v1]/resources[validatingadmissionpolicybindings]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "admissionregistration.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[admissionregistration.k8s.io]/versions[v1]/resources[validatingadmissionpolicybindings]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[admissionregistration.k8s.io]/versions[v1]/resources[validatingwebhookconfigurations]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "admissionregistration.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[admissionregistration.k8s.io]/versions[v1]/resources[validatingwebhookconfigurations]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apiextensions.k8s.io]/versions[v1]/resources[customresourcedefinitions]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apiextensions.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apiextensions.k8s.io]/versions[v1]/resources[customresourcedefinitions]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apiextensions.k8s.io]/versions[v1]/resources[customresourcedefinitions]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apiextensions.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apiextensions.k8s.io]/versions[v1]/resources[customresourcedefinitions]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apiregistration.k8s.io]/versions[v1]/resources[apiservices]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apiregistration.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apiregistration.k8s.io]/versions[v1]/resources[apiservices]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apiregistration.k8s.io]/versions[v1]/resources[apiservices]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apiregistration.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apiregistration.k8s.io]/versions[v1]/resources[apiservices]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources#order",
   "reason": "[F] resource order: upstream lists resources sorted by name (installer.go sorts paths), Rust uses registration order",
   "upstream": [
@@ -1393,54 +1075,6 @@
   ]
  },
  {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[controllerrevisions]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apps"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[controllerrevisions]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[daemonsets]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apps"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[daemonsets]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[daemonsets]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apps"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[daemonsets]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[deployments]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apps"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[deployments]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[deployments]/subresources#order",
   "reason": "[F2] subresource order: upstream sorts subresources by name, Rust uses registration order",
   "upstream": [
@@ -1451,30 +1085,6 @@
    "status",
    "scale"
   ]
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[deployments]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apps"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[deployments]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[replicasets]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apps"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[replicasets]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[replicasets]/subresources#order",
@@ -1489,30 +1099,6 @@
   ]
  },
  {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[replicasets]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apps"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[replicasets]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[statefulsets]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apps"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[statefulsets]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[statefulsets]/subresources#order",
   "reason": "[F2] subresource order: upstream sorts subresources by name, Rust uses registration order",
   "upstream": [
@@ -1523,18 +1109,6 @@
    "status",
    "scale"
   ]
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[statefulsets]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "apps"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[apps]/versions[v1]/resources[statefulsets]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authentication.k8s.io]/versions[v1]/resources#order",
@@ -1564,18 +1138,6 @@
   "rust": "<absent>"
  },
  {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authentication.k8s.io]/versions[v1]/resources[tokenreviews]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "authentication.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authentication.k8s.io]/versions[v1]/resources[tokenreviews]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authorization.k8s.io]/versions[v1]/resources#order",
   "reason": "[F] resource order: upstream lists resources sorted by name (installer.go sorts paths), Rust uses registration order",
   "upstream": [
@@ -1592,102 +1154,6 @@
   ]
  },
  {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authorization.k8s.io]/versions[v1]/resources[localsubjectaccessreviews]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "authorization.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authorization.k8s.io]/versions[v1]/resources[localsubjectaccessreviews]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authorization.k8s.io]/versions[v1]/resources[selfsubjectaccessreviews]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "authorization.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authorization.k8s.io]/versions[v1]/resources[selfsubjectaccessreviews]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authorization.k8s.io]/versions[v1]/resources[selfsubjectrulesreviews]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "authorization.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authorization.k8s.io]/versions[v1]/resources[selfsubjectrulesreviews]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authorization.k8s.io]/versions[v1]/resources[subjectaccessreviews]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "authorization.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[authorization.k8s.io]/versions[v1]/resources[subjectaccessreviews]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[autoscaling]/versions[v1]/resources[horizontalpodautoscalers]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "autoscaling"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[autoscaling]/versions[v1]/resources[horizontalpodautoscalers]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[autoscaling]/versions[v1]/resources[horizontalpodautoscalers]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "autoscaling"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[autoscaling]/versions[v1]/resources[horizontalpodautoscalers]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[autoscaling]/versions[v2]/resources[horizontalpodautoscalers]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "autoscaling"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[autoscaling]/versions[v2]/resources[horizontalpodautoscalers]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v2"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[autoscaling]/versions[v2]/resources[horizontalpodautoscalers]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "autoscaling"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[autoscaling]/versions[v2]/resources[horizontalpodautoscalers]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v2"
- },
- {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[batch]/versions[v1]/resources#order",
   "reason": "[F] resource order: upstream lists resources sorted by name (installer.go sorts paths), Rust uses registration order",
   "upstream": [
@@ -1700,66 +1166,6 @@
   ]
  },
  {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[batch]/versions[v1]/resources[cronjobs]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "batch"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[batch]/versions[v1]/resources[cronjobs]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[batch]/versions[v1]/resources[cronjobs]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "batch"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[batch]/versions[v1]/resources[cronjobs]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[batch]/versions[v1]/resources[jobs]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "batch"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[batch]/versions[v1]/resources[jobs]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[batch]/versions[v1]/resources[jobs]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "batch"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[batch]/versions[v1]/resources[jobs]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[certificates.k8s.io]/versions[v1]/resources[certificatesigningrequests]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "certificates.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[certificates.k8s.io]/versions[v1]/resources[certificatesigningrequests]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[certificates.k8s.io]/versions[v1]/resources[certificatesigningrequests]/subresources#order",
   "reason": "[F2] subresource order: upstream sorts subresources by name, Rust uses registration order",
   "upstream": [
@@ -1770,42 +1176,6 @@
    "status",
    "approval"
   ]
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[certificates.k8s.io]/versions[v1]/resources[certificatesigningrequests]/subresources[approval]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "certificates.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[certificates.k8s.io]/versions[v1]/resources[certificatesigningrequests]/subresources[approval]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[certificates.k8s.io]/versions[v1]/resources[certificatesigningrequests]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "certificates.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[certificates.k8s.io]/versions[v1]/resources[certificatesigningrequests]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[coordination.k8s.io]/versions[v1]/resources[leases]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "coordination.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[coordination.k8s.io]/versions[v1]/resources[leases]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[custom.metrics.k8s.io]",
@@ -1822,30 +1192,6 @@
   }
  },
  {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[discovery.k8s.io]/versions[v1]/resources[endpointslices]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "discovery.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[discovery.k8s.io]/versions[v1]/resources[endpointslices]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[events.k8s.io]/versions[v1]/resources[events]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "events.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[events.k8s.io]/versions[v1]/resources[events]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[external.metrics.k8s.io]",
   "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
   "upstream": "<absent>",
@@ -1858,54 +1204,6 @@
    "/items[external.metrics.k8s.io]/versions[v1beta1]/resources": [],
    "/items[external.metrics.k8s.io]/versions[v1beta1]/version": "v1beta1"
   }
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[flowcontrol.apiserver.k8s.io]/versions[v1]/resources[flowschemas]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "flowcontrol.apiserver.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[flowcontrol.apiserver.k8s.io]/versions[v1]/resources[flowschemas]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[flowcontrol.apiserver.k8s.io]/versions[v1]/resources[flowschemas]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "flowcontrol.apiserver.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[flowcontrol.apiserver.k8s.io]/versions[v1]/resources[flowschemas]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[flowcontrol.apiserver.k8s.io]/versions[v1]/resources[prioritylevelconfigurations]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "flowcontrol.apiserver.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[flowcontrol.apiserver.k8s.io]/versions[v1]/resources[prioritylevelconfigurations]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[flowcontrol.apiserver.k8s.io]/versions[v1]/resources[prioritylevelconfigurations]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "flowcontrol.apiserver.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[flowcontrol.apiserver.k8s.io]/versions[v1]/resources[prioritylevelconfigurations]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[metrics.k8s.io]",
@@ -1922,9 +1220,9 @@
     "pods"
    ],
    "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/resource": "nodes",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/responseKind/group": "metrics.k8s.io",
+   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/responseKind/group": "",
    "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/responseKind/kind": "NodeMetrics",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/responseKind/version": "v1beta1",
+   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/responseKind/version": "",
    "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/scope": "Cluster",
    "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/singularResource": "node",
    "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/verbs": [
@@ -1932,9 +1230,9 @@
     "list"
    ],
    "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/resource": "pods",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/responseKind/group": "metrics.k8s.io",
+   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/responseKind/group": "",
    "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/responseKind/kind": "PodMetrics",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/responseKind/version": "v1beta1",
+   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/responseKind/version": "",
    "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/scope": "Namespaced",
    "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/singularResource": "pod",
    "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/verbs": [
@@ -1961,42 +1259,6 @@
   ]
  },
  {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[networking.k8s.io]/versions[v1]/resources[ingressclasses]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "networking.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[networking.k8s.io]/versions[v1]/resources[ingressclasses]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[networking.k8s.io]/versions[v1]/resources[ingresses]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "networking.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[networking.k8s.io]/versions[v1]/resources[ingresses]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[networking.k8s.io]/versions[v1]/resources[ingresses]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "networking.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[networking.k8s.io]/versions[v1]/resources[ingresses]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[networking.k8s.io]/versions[v1]/resources[ipaddresses]",
   "reason": "[E2] aggregated v2: resource or subresource set differs from upstream (selfsubjectreviews, ipaddresses, servicecidrs, volumeattributesclasses, pods/resize)",
   "upstream": {
@@ -2021,18 +1283,6 @@
    ]
   },
   "rust": "<absent>"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[networking.k8s.io]/versions[v1]/resources[networkpolicies]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "networking.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[networking.k8s.io]/versions[v1]/resources[networkpolicies]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[networking.k8s.io]/versions[v1]/resources[servicecidrs]",
@@ -2070,42 +1320,6 @@
   "rust": "<absent>"
  },
  {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[node.k8s.io]/versions[v1]/resources[runtimeclasses]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "node.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[node.k8s.io]/versions[v1]/resources[runtimeclasses]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[policy]/versions[v1]/resources[poddisruptionbudgets]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "policy"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[policy]/versions[v1]/resources[poddisruptionbudgets]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[policy]/versions[v1]/resources[poddisruptionbudgets]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "policy"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[policy]/versions[v1]/resources[poddisruptionbudgets]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[rbac.authorization.k8s.io]/versions[v1]/resources#order",
   "reason": "[F] resource order: upstream lists resources sorted by name (installer.go sorts paths), Rust uses registration order",
   "upstream": [
@@ -2120,54 +1334,6 @@
    "clusterroles",
    "clusterrolebindings"
   ]
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[rbac.authorization.k8s.io]/versions[v1]/resources[clusterrolebindings]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "rbac.authorization.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[rbac.authorization.k8s.io]/versions[v1]/resources[clusterrolebindings]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[rbac.authorization.k8s.io]/versions[v1]/resources[clusterroles]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "rbac.authorization.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[rbac.authorization.k8s.io]/versions[v1]/resources[clusterroles]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[rbac.authorization.k8s.io]/versions[v1]/resources[rolebindings]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "rbac.authorization.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[rbac.authorization.k8s.io]/versions[v1]/resources[rolebindings]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[rbac.authorization.k8s.io]/versions[v1]/resources[roles]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "rbac.authorization.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[rbac.authorization.k8s.io]/versions[v1]/resources[roles]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources#order",
@@ -2186,78 +1352,6 @@
   ]
  },
  {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources[deviceclasses]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "resource.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources[deviceclasses]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources[resourceclaims]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "resource.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources[resourceclaims]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources[resourceclaims]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "resource.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources[resourceclaims]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources[resourceclaimtemplates]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "resource.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources[resourceclaimtemplates]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources[resourceslices]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "resource.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[resource.k8s.io]/versions[v1]/resources[resourceslices]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[scheduling.k8s.io]/versions[v1]/resources[priorityclasses]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "scheduling.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[scheduling.k8s.io]/versions[v1]/resources[priorityclasses]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[snapshot.storage.k8s.io]",
   "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
   "upstream": "<absent>",
@@ -2273,9 +1367,9 @@
     "volumesnapshotcontents"
    ],
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotclasses]/resource": "volumesnapshotclasses",
-   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotclasses]/responseKind/group": "snapshot.storage.k8s.io",
+   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotclasses]/responseKind/group": "",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotclasses]/responseKind/kind": "VolumeSnapshotClass",
-   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotclasses]/responseKind/version": "v1",
+   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotclasses]/responseKind/version": "",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotclasses]/scope": "Cluster",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotclasses]/singularResource": "volumesnapshotclass",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotclasses]/verbs": [
@@ -2289,9 +1383,9 @@
     "watch"
    ],
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotcontents]/resource": "volumesnapshotcontents",
-   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotcontents]/responseKind/group": "snapshot.storage.k8s.io",
+   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotcontents]/responseKind/group": "",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotcontents]/responseKind/kind": "VolumeSnapshotContent",
-   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotcontents]/responseKind/version": "v1",
+   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotcontents]/responseKind/version": "",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotcontents]/scope": "Cluster",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotcontents]/singularResource": "volumesnapshotcontent",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshotcontents]/verbs": [
@@ -2305,9 +1399,9 @@
     "watch"
    ],
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshots]/resource": "volumesnapshots",
-   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshots]/responseKind/group": "snapshot.storage.k8s.io",
+   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshots]/responseKind/group": "",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshots]/responseKind/kind": "VolumeSnapshot",
-   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshots]/responseKind/version": "v1",
+   "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshots]/responseKind/version": "",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshots]/scope": "Namespaced",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshots]/singularResource": "volumesnapshot",
    "/items[snapshot.storage.k8s.io]/versions[v1]/resources[volumesnapshots]/verbs": [
@@ -2341,78 +1435,6 @@
    "csidrivers",
    "csistoragecapacities"
   ]
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[csidrivers]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "storage.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[csidrivers]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[csinodes]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "storage.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[csinodes]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[csistoragecapacities]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "storage.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[csistoragecapacities]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[storageclasses]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "storage.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[storageclasses]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[volumeattachments]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "storage.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[volumeattachments]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[volumeattachments]/subresources[status]/responseKind/group",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "storage.k8s.io"
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[volumeattachments]/subresources[status]/responseKind/version",
-  "reason": "[H] aggregated v2 responseKind: upstream leaves group and version empty for kinds in the served group version (aggregated/handler.go, installer.go gvk handling), Rust fills them in",
-  "upstream": "",
-  "rust": "v1"
  },
  {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[storage.k8s.io]/versions[v1]/resources[volumeattributesclasses]",

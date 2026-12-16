@@ -2,7 +2,7 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the LeaseCandidate strategy
-//! ([`kubernetes_rs_apiserver_registry::coordination::leasecandidate`]), upstream's
+//! ([`crate::registry::coordination::leasecandidate`]), upstream's
 //! `pkg/registry/coordination/leasecandidate/storage`.
 //!
 //! The API is served only under the `CoordinatedLeaderElection` feature gate
@@ -10,6 +10,7 @@
 //! it off every verb is a 404, as for a resource that was never installed.
 //! Only `v1beta1` is routed here; `v1alpha2` follows in a separate slice.
 
+use crate::registry::coordination::leasecandidate;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -19,7 +20,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::coordination::leasecandidate;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

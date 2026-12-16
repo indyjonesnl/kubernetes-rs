@@ -2,11 +2,12 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the Lease strategy
-//! ([`kubernetes_rs_apiserver_registry::coordination::lease`]) — upstream's
+//! ([`crate::registry::coordination::lease`]) — upstream's
 //! `pkg/registry/coordination/lease/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
+use crate::registry::coordination::lease;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -16,7 +17,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::coordination::lease;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

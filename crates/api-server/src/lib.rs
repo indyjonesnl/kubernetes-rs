@@ -38,7 +38,22 @@ pub use kubernetes_rs_middleware as middleware;
 pub mod openapi_aggregator;
 pub mod openapiv3_aggregator;
 pub use kubernetes_rs_admission_webhook::service_resolver;
-pub use kubernetes_rs_apiserver_registry as registry;
+/// The registry layer: the shared base crate plus the slices that moved into the handler crates (#5497),
+/// re-exported together so `registry::<group>` paths keep working.
+pub mod registry {
+    pub use kubernetes_rs_apiserver_handlers_admissionregistration::registry::admissionregistration;
+    pub use kubernetes_rs_apiserver_handlers_apiextensions::registry::apiregistration;
+    pub use kubernetes_rs_apiserver_handlers_auth::registry::certificates;
+    pub use kubernetes_rs_apiserver_handlers_core_misc::registry::discovery;
+    pub use kubernetes_rs_apiserver_handlers_sched_net::registry::{
+        coordination, node, resource, scheduling,
+    };
+    pub use kubernetes_rs_apiserver_handlers_storage::registry::{
+        apiserverinternal, snapshot, storage, storagemigration,
+    };
+    pub use kubernetes_rs_apiserver_handlers_workloads::registry::{apps, autoscaling, batch};
+    pub use kubernetes_rs_apiserver_registry::*;
+}
 pub use registry::{conversion, fieldmanager, ssa};
 pub mod upgrade_aware;
 pub use kubernetes_rs_protobuf as protobuf;

@@ -2,13 +2,14 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the ClusterTrustBundle strategy
-//! ([`kubernetes_rs_apiserver_registry::certificates::clustertrustbundle`]), upstream's
+//! ([`crate::registry::certificates::clustertrustbundle`]), upstream's
 //! `pkg/registry/certificates/clustertrustbundle/storage`.
 //!
 //! The storage exists only under the `ClusterTrustBundle` feature gate
 //! (`pkg/registry/certificates/rest/storage_certificates.go:94-103`, off by
 //! default in v1.35, `pkg/features/kube_features.go:1199-1202`); with it off
 //! every verb is a 404, as for a resource that was never installed.
+use crate::registry::certificates::clustertrustbundle;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -18,7 +19,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::certificates::clustertrustbundle;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

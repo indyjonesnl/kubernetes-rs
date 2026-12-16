@@ -2,7 +2,7 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the PodCertificateRequest
-//! strategies ([`kubernetes_rs_apiserver_registry::certificates::podcertificaterequest`]),
+//! strategies ([`crate::registry::certificates::podcertificaterequest`]),
 //! upstream's `pkg/registry/certificates/podcertificaterequest/storage`.
 //!
 //! The storage exists only under the `PodCertificateRequest` feature gate
@@ -10,6 +10,7 @@
 //! in v1.35, `pkg/features/kube_features.go:1602`); with it off every verb is a
 //! 404, as for a resource that was never installed.
 
+use crate::registry::certificates::podcertificaterequest;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -19,7 +20,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::certificates::podcertificaterequest;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

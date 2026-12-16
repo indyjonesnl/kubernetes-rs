@@ -20,6 +20,9 @@
 //! for `--runtime-config`.
 
 use crate::mutating_admission_policy::gate;
+use crate::registry::admissionregistration::{
+    validatingadmissionpolicy, validatingadmissionpolicybinding,
+};
 use crate::validating_admission_policy::{patch_content_type, store_crud_handlers};
 use axum::{
     body::{Body, Bytes},
@@ -30,9 +33,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::admissionregistration::{
-    validatingadmissionpolicy, validatingadmissionpolicybinding,
-};
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

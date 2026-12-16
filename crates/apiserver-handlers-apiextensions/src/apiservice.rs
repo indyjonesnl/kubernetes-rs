@@ -2,12 +2,13 @@
 //!
 //! Writes, and the `/status` subresource, go through the generic endpoint
 //! handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the APIService
-//! strategies ([`kubernetes_rs_apiserver_registry::apiregistration::apiservice`]) -- the
+//! strategies ([`crate::registry::apiregistration::apiservice`]) -- the
 //! kube-aggregator's `pkg/registry/apiservice` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly. The proxy half of the aggregator lives in
 //! [`kubernetes_rs_apiserver_core::aggregator`].
 
+use crate::registry::apiregistration::apiservice;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,7 +18,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::apiregistration::apiservice;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

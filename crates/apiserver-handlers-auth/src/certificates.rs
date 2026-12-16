@@ -2,11 +2,12 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the CSR strategies
-//! ([`kubernetes_rs_apiserver_registry::certificates::certificatesigningrequest`]) — upstream's
+//! ([`crate::registry::certificates::certificatesigningrequest`]) — upstream's
 //! `pkg/registry/certificates/certificates/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
+use crate::registry::certificates::certificatesigningrequest;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -16,7 +17,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::certificates::certificatesigningrequest;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

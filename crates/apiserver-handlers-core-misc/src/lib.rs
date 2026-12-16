@@ -12,6 +12,7 @@ pub mod namespace;
 pub mod persistentvolume;
 pub mod persistentvolumeclaim;
 pub mod podtemplate;
+pub mod registry;
 pub mod replicationcontroller;
 pub mod resourcequota;
 pub mod routes;

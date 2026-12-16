@@ -3,7 +3,7 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the strategies of
-//! [`kubernetes_rs_apiserver_registry::admissionregistration`], as the validating siblings do.
+//! [`crate::registry::admissionregistration`], as the validating siblings do.
 //!
 //! Served only while the `MutatingAdmissionPolicy` gate is on: upstream
 //! registers the storage only when `admissionregistration.k8s.io/v1beta1` is
@@ -13,6 +13,9 @@
 //! the gate stands in for it, as `ClusterTrustBundle` does for
 //! `certificates.k8s.io/v1beta1`; with it off every verb is a 404.
 
+use crate::registry::admissionregistration::{
+    mutatingadmissionpolicy, mutatingadmissionpolicybinding,
+};
 use crate::validating_admission_policy::store_crud_handlers;
 use axum::{
     extract::State,
@@ -21,9 +24,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::RequestScope;
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::admissionregistration::{
-    mutatingadmissionpolicy, mutatingadmissionpolicybinding,
-};
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

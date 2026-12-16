@@ -2,7 +2,7 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the StorageVersion strategies
-//! ([`kubernetes_rs_apiserver_registry::apiserverinternal::storageversion`]), upstream's
+//! ([`crate::registry::apiserverinternal::storageversion`]), upstream's
 //! `pkg/registry/apiserverinternal/storageversion/storage`.
 //!
 //! Upstream installs the storage whenever `internal.apiserver.k8s.io/v1alpha1`
@@ -15,6 +15,7 @@
 //! `DRADeviceTaintRules` does for `resource.k8s.io/v1alpha3`; with it off every
 //! verb is a 404.
 
+use crate::registry::apiserverinternal::storageversion;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -24,7 +25,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::apiserverinternal::storageversion;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

@@ -23,3 +23,4 @@ kubernetes-rs-storage = { path = "../storage" }
 serde_json.workspace = true
 tracing.workspace = true
 axum = { workspace = true, features = ["ws"] }
+async-trait.workspace = true

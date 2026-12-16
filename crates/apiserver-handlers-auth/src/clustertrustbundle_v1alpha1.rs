@@ -19,6 +19,7 @@
 //! `kubernetes_rs_discovery::get_certificates_v1alpha1_resources`.
 
 use crate::clustertrustbundle::{gate, patch_content_type};
+use crate::registry::certificates::clustertrustbundle;
 use axum::{
     body::{Body, Bytes},
     extract::{Path, Query, State},
@@ -28,7 +29,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::certificates::clustertrustbundle;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

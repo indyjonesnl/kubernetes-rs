@@ -2,11 +2,12 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the strategies of
-//! [`kubernetes_rs_apiserver_registry::admissionregistration::webhookconfiguration`] — upstream's
+//! [`crate::registry::admissionregistration::webhookconfiguration`] — upstream's
 //! `pkg/registry/admissionregistration/{validating,mutating}webhookconfiguration/storage`
 //! wired into `endpoints/handlers/{create,update,patch,delete}.go`. Lists and
 //! watches are still served here directly.
 
+use crate::registry::admissionregistration::webhookconfiguration::{mutating, validating};
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
@@ -14,9 +15,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::RequestScope;
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::admissionregistration::webhookconfiguration::{
-    mutating, validating,
-};
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

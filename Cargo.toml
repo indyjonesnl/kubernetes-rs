@@ -11,6 +11,7 @@ members = [
     "crates/apiserver-handlers-admissionregistration",
     "crates/apiserver-handlers-core-misc",
     "crates/apiserver-handlers-openapi",
+    "crates/apiserver-bootstrap",
     "crates/apiserver-handlers-ops",
     "crates/apiserver-aggregator",
     "crates/apiserver-handlers-apiextensions",

@@ -109,6 +109,7 @@ COPY kubernetes-rs/crates/apiserver-handlers-core/Cargo.toml ./kubernetes-rs/cra
 COPY kubernetes-rs/crates/apiserver-handlers-admissionregistration/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-admissionregistration/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-handlers-core-misc/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-core-misc/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-handlers-openapi/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-openapi/Cargo.toml
+COPY kubernetes-rs/crates/apiserver-bootstrap/Cargo.toml ./kubernetes-rs/crates/apiserver-bootstrap/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-handlers-ops/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-ops/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-aggregator/Cargo.toml ./kubernetes-rs/crates/apiserver-aggregator/Cargo.toml
 COPY kubernetes-rs/crates/apiserver-handlers-apiextensions/Cargo.toml ./kubernetes-rs/crates/apiserver-handlers-apiextensions/Cargo.toml
@@ -150,7 +151,7 @@ COPY kubernetes-rs/crates/kubelet/proto        ./kubernetes-rs/crates/kubelet/pr
 #                 kube-proxy, scheduler
 RUN set -eux; \
     cd /build/kubernetes-rs; \
-    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-registry-core apiserver-registry-apiextensions apiserver-service-alloc apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-handlers-openapi apiserver-aggregator apiserver-handlers-ops apiserver-handlers-apiextensions apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
+    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-registry-core apiserver-registry-apiextensions apiserver-service-alloc apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-bootstrap apiserver-handlers-openapi apiserver-aggregator apiserver-handlers-ops apiserver-handlers-apiextensions apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubectl kubernetes-rs; do \
@@ -201,6 +202,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-apiserver-handlers-admissionregistration \
         -p kubernetes-rs-apiserver-handlers-core-misc \
         -p kubernetes-rs-apiserver-handlers-openapi \
+        -p kubernetes-rs-apiserver-bootstrap \
         -p kubernetes-rs-apiserver-handlers-ops \
         -p kubernetes-rs-apiserver-aggregator \
         -p kubernetes-rs-apiserver-handlers-apiextensions \
@@ -248,6 +250,7 @@ COPY kubernetes-rs/crates/apiserver-handlers-core/src        ./crates/apiserver-
 COPY kubernetes-rs/crates/apiserver-handlers-admissionregistration/src        ./crates/apiserver-handlers-admissionregistration/src
 COPY kubernetes-rs/crates/apiserver-handlers-core-misc/src        ./crates/apiserver-handlers-core-misc/src
 COPY kubernetes-rs/crates/apiserver-handlers-openapi/src        ./crates/apiserver-handlers-openapi/src
+COPY kubernetes-rs/crates/apiserver-bootstrap/src        ./crates/apiserver-bootstrap/src
 COPY kubernetes-rs/crates/apiserver-handlers-ops/src        ./crates/apiserver-handlers-ops/src
 COPY kubernetes-rs/crates/apiserver-aggregator/src        ./crates/apiserver-aggregator/src
 COPY kubernetes-rs/crates/apiserver-handlers-apiextensions/src        ./crates/apiserver-handlers-apiextensions/src

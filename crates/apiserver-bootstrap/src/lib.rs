@@ -30,7 +30,7 @@ const BOOTSTRAP_POLICY: &[&str] = &[
     include_str!("bootstrap_policy/namespace-role-bindings.yaml"),
 ];
 
-use crate::registry::rbac::reconciliation::{
+use kubernetes_rs_apiserver_registry::rbac::reconciliation::{
     compute_reconciled_role, compute_reconciled_role_binding, ReconcileOperation,
 };
 
@@ -1068,9 +1068,12 @@ pub fn spawn_endpoint_reconciler(
     service_ip: std::net::IpAddr,
     advertise: AdvertiseAddress,
 ) -> tokio::task::JoinHandle<()> {
-    crate::post_start_hooks::spawn_starting_hook(BOOTSTRAP_CONTROLLER_HOOK, move || {
-        spawn_endpoint_reconciler_loop(storage, api_server_port, service_ip, advertise);
-    })
+    kubernetes_rs_apiserver_core::post_start_hooks::spawn_starting_hook(
+        BOOTSTRAP_CONTROLLER_HOOK,
+        move || {
+            spawn_endpoint_reconciler_loop(storage, api_server_port, service_ip, advertise);
+        },
+    )
 }
 
 fn spawn_endpoint_reconciler_loop(
@@ -1129,10 +1132,16 @@ fn spawn_endpoint_reconciler_loop(
 pub fn spawn_apiservice_availability_controller(
     storage: Arc<StorageBackend>,
 ) -> tokio::task::JoinHandle<()> {
-    crate::post_start_hooks::spawn_starting_hook(APISERVICE_LOCAL_AVAILABLE_HOOK, || {});
-    crate::post_start_hooks::spawn_starting_hook(APISERVICE_REMOTE_AVAILABLE_HOOK, move || {
-        spawn_apiservice_availability_loop(storage);
-    })
+    kubernetes_rs_apiserver_core::post_start_hooks::spawn_starting_hook(
+        APISERVICE_LOCAL_AVAILABLE_HOOK,
+        || {},
+    );
+    kubernetes_rs_apiserver_core::post_start_hooks::spawn_starting_hook(
+        APISERVICE_REMOTE_AVAILABLE_HOOK,
+        move || {
+            spawn_apiservice_availability_loop(storage);
+        },
+    )
 }
 
 fn spawn_apiservice_availability_loop(storage: Arc<StorageBackend>) -> tokio::task::JoinHandle<()> {
@@ -1145,8 +1154,11 @@ fn spawn_apiservice_availability_loop(storage: Arc<StorageBackend>) -> tokio::ta
             Arc::new(move |apiservice| {
                 let storage = probe_storage.clone();
                 Box::pin(async move {
-                    crate::aggregator::availability_discovery_attempt(storage.as_ref(), &apiservice)
-                        .await
+                    kubernetes_rs_apiserver_aggregator::aggregator::availability_discovery_attempt(
+                        storage.as_ref(),
+                        &apiservice,
+                    )
+                    .await
                 })
             });
         let controller = Arc::new(APIServiceAvailabilityController::with_discovery_probe(
@@ -1171,7 +1183,7 @@ pub const DEFAULT_SERVICE_CIDR_NAME: &str = "kubernetes";
 const DEFAULT_SERVICE_CIDR_CONTROLLER: &str = "kubernetes-service-cidr-controller";
 
 /// The default `--service-cluster-ip-range`; the flag itself is
-/// [`crate::registry::core::service::ipranges::ServiceIpRanges`]. The
+/// [`kubernetes_rs_apiserver_registry_core::service::ipranges::ServiceIpRanges`]. The
 /// `kubernetes` ServiceCIDR is seeded from the configured range, and
 /// ClusterIPs are allocated from the ServiceCIDRs. Must stay in step with
 /// the `kubernetes` Service address (the range's first address).
@@ -1479,11 +1491,14 @@ pub async fn start_default_servicecidr_controller(
     cidrs: Vec<String>,
 ) -> tokio::task::JoinHandle<()> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let hook = crate::post_start_hooks::spawn_hook(SERVICE_CIDR_CONTROLLER_HOOK, async move {
-        let handle = start_default_servicecidr_controller_inner(storage, cidrs).await;
-        let _ = tx.send(handle);
-        Ok::<(), std::convert::Infallible>(())
-    });
+    let hook = kubernetes_rs_apiserver_core::post_start_hooks::spawn_hook(
+        SERVICE_CIDR_CONTROLLER_HOOK,
+        async move {
+            let handle = start_default_servicecidr_controller_inner(storage, cidrs).await;
+            let _ = tx.send(handle);
+            Ok::<(), std::convert::Infallible>(())
+        },
+    );
     let _ = hook.await;
     rx.await.expect("service CIDR hook sends its handle")
 }
@@ -1523,9 +1538,9 @@ const INITIAL_REPAIR_TIMEOUT: Duration = Duration::from_secs(60);
 /// (allocator/storage/storage.go:154-157).
 // Used by the test harness (test_support), not by the binary.
 pub async fn repair_service_node_ports_once(
-    state: &crate::state::ApiServerState,
+    state: &kubernetes_rs_apiserver_endpoints::state::ApiServerState,
 ) -> kubernetes_rs_common::Result<()> {
-    use crate::registry::core::service::portallocator::repair::Repair;
+    use kubernetes_rs_apiserver_registry_core::service::portallocator::repair::Repair;
     Repair::new(
         state.storage.clone(),
         state.node_port_allocator.port_range(),
@@ -1539,9 +1554,9 @@ pub async fn repair_service_node_ports_once(
 /// harness: it creates the IPAddresses of Services stored without one.
 // Used by the test harness (test_support), not by the binary.
 pub async fn repair_service_cluster_ips_once(
-    state: &Arc<crate::state::ApiServerState>,
+    state: &Arc<kubernetes_rs_apiserver_endpoints::state::ApiServerState>,
 ) -> kubernetes_rs_common::Result<()> {
-    use crate::registry::core::service::ipallocator::repair::RepairIpAddress;
+    use kubernetes_rs_apiserver_registry_core::service::ipallocator::repair::RepairIpAddress;
     RepairIpAddress::new(state.storage.clone(), ip_address_loopback(state))
         .run_once()
         .await
@@ -1552,9 +1567,9 @@ pub async fn repair_service_cluster_ips_once(
 /// pkg/registry/core/rest/storage_core.go:142-148), the same one the
 /// ClusterIP allocators use.
 fn ip_address_loopback(
-    state: &Arc<crate::state::ApiServerState>,
-) -> Arc<dyn crate::registry::core::service::ipallocator::IpAddressClient> {
-    Arc::new(crate::endpoints::ipaddress_loopback::Loopback::new(state))
+    state: &Arc<kubernetes_rs_apiserver_endpoints::state::ApiServerState>,
+) -> Arc<dyn kubernetes_rs_apiserver_registry_core::service::ipallocator::IpAddressClient> {
+    Arc::new(kubernetes_rs_apiserver_endpoints::endpoints::ipaddress_loopback::Loopback::new(state))
 }
 
 /// Run `pass` now and every `REPAIR_INTERVAL` after, signalling the first
@@ -1570,7 +1585,7 @@ where
     F: FnMut() -> Fut + Send + 'static,
     Fut: std::future::Future<Output = kubernetes_rs_common::Result<()>> + Send,
 {
-    use crate::registry::core::service::portallocator::repair::REPAIR_INTERVAL;
+    use kubernetes_rs_apiserver_registry_core::service::portallocator::repair::REPAIR_INTERVAL;
     let (first_success, first) = tokio::sync::oneshot::channel();
     let handle = tokio::spawn(async move {
         let mut first_success = Some(first_success);
@@ -1596,10 +1611,10 @@ where
 /// `REPAIR_INTERVAL`, and fail startup unless both first passes succeed
 /// within one minute.
 pub async fn start_service_ip_repair_controllers(
-    state: &Arc<crate::state::ApiServerState>,
+    state: &Arc<kubernetes_rs_apiserver_endpoints::state::ApiServerState>,
 ) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>> {
-    use crate::registry::core::service::ipallocator::repair::RepairIpAddress;
-    use crate::registry::core::service::portallocator::repair::Repair;
+    use kubernetes_rs_apiserver_registry_core::service::ipallocator::repair::RepairIpAddress;
+    use kubernetes_rs_apiserver_registry_core::service::portallocator::repair::Repair;
 
     let ip_repair = Arc::new(RepairIpAddress::new(
         state.storage.clone(),
@@ -1691,7 +1706,9 @@ fn resolve_cluster_ca(ca_cert_pem: Option<&str>) -> Option<String> {
 pub fn cluster_authentication_info(
     ca_cert_pem: Option<&str>,
     client_ca_file: Option<&str>,
-    request_header: Option<&crate::request_header_authentication::RequestHeaderTrust>,
+    request_header: Option<
+        &kubernetes_rs_apiserver_plumbing::request_header_authentication::RequestHeaderTrust,
+    >,
 ) -> kubernetes_rs_common::clusterauthenticationtrust::ClusterAuthenticationInfo {
     let ca = resolve_cluster_ca(ca_cert_pem);
     let client_ca = client_ca_file
@@ -1792,15 +1809,18 @@ pub async fn sync_system_namespaces(storage: &StorageBackend, namespaces: &[&str
 /// informer-sync wait: there is no informer cache here -- `sync` reads
 /// storage directly.)
 pub fn spawn_system_namespaces_controller(storage: Arc<StorageBackend>) {
-    crate::post_start_hooks::spawn_hook(SYSTEM_NAMESPACES_HOOK, async move {
-        tokio::spawn(async move {
-            loop {
-                sync_system_namespaces(&storage, &SYSTEM_NAMESPACES).await;
-                tokio::time::sleep(SYSTEM_NAMESPACES_INTERVAL).await;
-            }
-        });
-        Ok::<(), anyhow::Error>(())
-    });
+    kubernetes_rs_apiserver_core::post_start_hooks::spawn_hook(
+        SYSTEM_NAMESPACES_HOOK,
+        async move {
+            tokio::spawn(async move {
+                loop {
+                    sync_system_namespaces(&storage, &SYSTEM_NAMESPACES).await;
+                    tokio::time::sleep(SYSTEM_NAMESPACES_INTERVAL).await;
+                }
+            });
+            Ok::<(), anyhow::Error>(())
+        },
+    );
 }
 
 /// `syncConfigMap` (cluster_authentication_trust_controller.go:140-179) with
@@ -1872,9 +1892,12 @@ pub fn spawn_cluster_authentication_trust_controller(
     storage: Arc<StorageBackend>,
     required: kubernetes_rs_common::clusterauthenticationtrust::ClusterAuthenticationInfo,
 ) -> tokio::task::JoinHandle<()> {
-    crate::post_start_hooks::spawn_starting_hook(CLUSTER_AUTHENTICATION_INFO_HOOK, move || {
-        spawn_cluster_authentication_trust_loop(storage, required);
-    })
+    kubernetes_rs_apiserver_core::post_start_hooks::spawn_starting_hook(
+        CLUSTER_AUTHENTICATION_INFO_HOOK,
+        move || {
+            spawn_cluster_authentication_trust_loop(storage, required);
+        },
+    )
 }
 
 fn spawn_cluster_authentication_trust_loop(
@@ -2059,7 +2082,7 @@ pub const APISERVICE_REMOTE_AVAILABLE_HOOK: &str = "apiservice-status-remote-ava
 pub const CLUSTER_AUTHENTICATION_INFO_HOOK: &str = "start-cluster-authentication-info-controller";
 /// `pkg/registry/rbac/rest/storage_rbac.go:59` (`PostStartHookName`).
 pub const RBAC_BOOTSTRAP_ROLES_HOOK: &str = "rbac/bootstrap-roles";
-pub use crate::registry::post_start_hooks::{
+pub use kubernetes_rs_apiserver_registry::post_start_hooks::{
     APIEXTENSIONS_CONTROLLERS_HOOK, CRD_INFORMER_SYNCED_HOOK,
 };
 
@@ -2130,19 +2153,22 @@ where
 /// The `scheduling/bootstrap-system-priority-classes` PostStartHook
 /// (storage_scheduling.go:96-145): poll 1s/30s until
 /// [`bootstrap_system_priority_classes`] succeeds. A failure is returned
-/// (:140-143) and the shared runner ([`crate::post_start_hooks::spawn_hook`])
+/// (:140-143) and the shared runner ([`kubernetes_rs_apiserver_core::post_start_hooks::spawn_hook`])
 /// treats it as fatal (hooks.go:204 `klog.Fatalf`); until it finishes the
 /// `poststarthook/<name>` check fails (hooks.go:239-246).
 pub fn spawn_system_priority_classes_hook<S: Storage + 'static>(storage: Arc<S>) {
-    crate::post_start_hooks::spawn_hook(SYSTEM_PRIORITY_CLASSES_HOOK, async move {
-        poll_until(Duration::from_secs(30), Duration::from_secs(1), || {
-            let storage = storage.clone();
-            async move { bootstrap_system_priority_classes(storage.as_ref()).await }
-        })
-        .await?;
-        info!("all system priority classes are created successfully or already exist.");
-        Ok::<(), anyhow::Error>(())
-    });
+    kubernetes_rs_apiserver_core::post_start_hooks::spawn_hook(
+        SYSTEM_PRIORITY_CLASSES_HOOK,
+        async move {
+            poll_until(Duration::from_secs(30), Duration::from_secs(1), || {
+                let storage = storage.clone();
+                async move { bootstrap_system_priority_classes(storage.as_ref()).await }
+            })
+            .await?;
+            info!("all system priority classes are created successfully or already exist.");
+            Ok::<(), anyhow::Error>(())
+        },
+    );
 }
 
 /// The `rbac/bootstrap-roles` PostStartHook (storage_rbac.go:131-140,
@@ -2158,16 +2184,19 @@ pub fn spawn_system_priority_classes_hook<S: Storage + 'static>(storage: Arc<S>)
 pub fn spawn_rbac_bootstrap_roles_hook(
     storage: Arc<StorageBackend>,
 ) -> tokio::task::JoinHandle<()> {
-    crate::post_start_hooks::spawn_hook(RBAC_BOOTSTRAP_ROLES_HOOK, async move {
-        poll_until_msg(
-            "unable to initialize roles",
-            Duration::from_secs(30),
-            Duration::from_secs(1),
-            || {
-                let storage = storage.clone();
-                async move { bootstrap_default_rbac(storage).await }
-            },
-        )
-        .await
-    })
+    kubernetes_rs_apiserver_core::post_start_hooks::spawn_hook(
+        RBAC_BOOTSTRAP_ROLES_HOOK,
+        async move {
+            poll_until_msg(
+                "unable to initialize roles",
+                Duration::from_secs(30),
+                Duration::from_secs(1),
+                || {
+                    let storage = storage.clone();
+                    async move { bootstrap_default_rbac(storage).await }
+                },
+            )
+            .await
+        },
+    )
 }

@@ -3,7 +3,13 @@
 extern crate self as kubernetes_rs_api_server;
 
 pub use kubernetes_rs_admission_webhook as admission_webhook;
+pub use kubernetes_rs_admission_webhook::cel_evaluators as cel;
 pub use kubernetes_rs_apiserver_admission as admission;
+pub use kubernetes_rs_apiserver_aggregator::{
+    aggregated_discovery, aggregator, aggregator_mux, apiservice_registration, openapi_aggregator,
+    openapiv3_aggregator, upgrade_aware,
+};
+pub use kubernetes_rs_apiserver_bootstrap as bootstrap;
 pub use kubernetes_rs_apiserver_core::{
     abac, apiserver_identity, apiserver_request_metrics, audit, audit_metrics,
     authorization_config, authorization_config_metrics, authorization_match_conditions,
@@ -15,6 +21,7 @@ pub use kubernetes_rs_apiserver_core::{
     prometheus_client, request_scope, response, served_rest_mapper, shared_informer_factory,
     watch_cache,
 };
+pub use kubernetes_rs_apiserver_endpoints::{endpoints, state};
 pub use kubernetes_rs_apiserver_plumbing::{
     audit_format, audit_truncate, audit_webhook, authentication_config, authorization_filter,
     autoregister, bootstrap_token_authenticator, crd_openapi, crdregistration, debug_socket,
@@ -25,13 +32,6 @@ pub use kubernetes_rs_apiserver_plumbing::{
     peer_cert_acceptor, request_header_authentication, request_timeout, storage_readiness_hook,
     streaming, trace_provider, tracing_config, watcher_bookmark, webhook_transport,
 };
-pub mod bootstrap;
-pub use kubernetes_rs_admission_webhook::cel_evaluators as cel;
-pub use kubernetes_rs_apiserver_aggregator::{
-    aggregated_discovery, aggregator, aggregator_mux, apiservice_registration, openapi_aggregator,
-    openapiv3_aggregator, upgrade_aware,
-};
-pub use kubernetes_rs_apiserver_endpoints::{endpoints, state};
 pub use kubernetes_rs_middleware::cbor;
 pub mod handlers;
 pub use kubernetes_rs_admission_webhook::service_resolver;

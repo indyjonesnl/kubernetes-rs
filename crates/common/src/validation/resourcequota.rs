@@ -11,7 +11,7 @@
 
 use crate::quantity::Quantity;
 use crate::resources::policy::{ResourceQuota, ResourceQuotaSpec};
-use crate::validation::field::{Error, ErrorList, Path};
+use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::metav1::is_qualified_name;
 use crate::validation::objectmeta::{
     name_is_dns_subdomain, validate_object_meta, validate_object_meta_update,
@@ -224,7 +224,9 @@ pub fn validate_resource_quota_spec(spec: &ResourceQuotaSpec, fld_path: &Path) -
     if let Some(scopes) = &spec.scopes {
         if !scopes.is_empty() {
             let scopes_path = fld_path.child("scopes");
-            let all = scopes.join(",");
+            // `resourceQuotaSpec.Scopes` is the bad value (core validation.go:7983, :7987,
+            // :7998): the list, not a joined string.
+            let all: BadValue = scopes.clone().into();
             let hard_limits = sorted_standard_hard_limits(spec);
             for scope in scopes {
                 if !VALID_SCOPES.contains(&scope.as_str()) {

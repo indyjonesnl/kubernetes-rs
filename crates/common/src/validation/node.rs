@@ -12,7 +12,7 @@
 use crate::resources::node::{
     ConfigMapNodeConfigSource, Node, NodeConfigSource, NodeConfigStatus, NodeSwapStatus, Taint,
 };
-use crate::validation::field::{Error, ErrorList, Path};
+use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::metav1::{
     is_dns1123_label, is_dns1123_subdomain, is_valid_label_value, validate_label_name,
 };
@@ -59,6 +59,28 @@ fn parse_cidr(cidr: &str) -> Option<IpFamily> {
     }
 }
 
+/// `core.Taint` has no JSON tags, so `json.Marshal` uses the Go field names and
+/// order: `Key`, `Value`, `Effect`, `TimeAdded` (types.go:3583-3596).
+fn taint_bad_value(taint: &Taint) -> BadValue {
+    #[derive(serde::Serialize)]
+    struct GoTaint<'a> {
+        #[serde(rename = "Key")]
+        key: &'a str,
+        #[serde(rename = "Value")]
+        value: &'a str,
+        #[serde(rename = "Effect")]
+        effect: &'a str,
+        #[serde(rename = "TimeAdded")]
+        time_added: Option<&'a chrono::DateTime<chrono::Utc>>,
+    }
+    BadValue::marshal(&GoTaint {
+        key: &taint.key,
+        value: taint.value.as_deref().unwrap_or(""),
+        effect: &taint.effect,
+        time_added: taint.time_added.as_ref(),
+    })
+}
+
 /// Port of `validateNodeTaints` (validation.go:7100-7131): each key a label
 /// name, each value a label value, each effect known, and taints unique by
 /// (key, effect).
@@ -85,7 +107,9 @@ fn validate_node_taints(taints: &[Taint], fld_path: &Path) -> ErrorList {
             ));
         }
         if !seen.insert((taint.key.as_str(), taint.effect.as_str())) {
-            let mut e = Error::duplicate(&tp, taint.key.clone());
+            // `field.Duplicate(idxPath, currTaint)` (core validation.go:7120): the
+            // whole taint, marshalled field-by-field with Go's untagged names.
+            let mut e = Error::duplicate(&tp, taint_bad_value(taint));
             e.detail = "taints must be unique by key and effect pair".to_string();
             errs.push(e);
         }
@@ -340,9 +364,10 @@ pub fn validate_node(node: &Node) -> ErrorList {
             let dual_stack = cidrs.len() == 2
                 && matches!((families[0], families[1]), (Some(a), Some(b)) if a != b);
             if !dual_stack {
+                // `field.Invalid(podCIDRsField, node.Spec.PodCIDRs, ...)` (:7212): the list.
                 errs.push(Error::invalid(
                     &cidrs_path,
-                    cidrs.join(","),
+                    BadValue::from(cidrs.to_vec()),
                     "may specify no more than one CIDR for each IP family",
                 ));
             }

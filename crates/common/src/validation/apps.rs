@@ -65,11 +65,8 @@ pub fn template_labels_match_selector(
     if !selector_matches_labels(selector, template_labels) {
         errs.push(Error::invalid(
             fld_path,
-            template_labels
-                .iter()
-                .map(|(k2, v2)| format!("{k2}={v2}"))
-                .collect::<Vec<_>>()
-                .join(","),
+            // `field.Invalid(..., template.Labels, ...)`: the map, not a joined string.
+            BadValue::string_map(template_labels),
             "`selector` does not match template `labels`",
         ));
     }
@@ -438,7 +435,7 @@ fn validate_deployment_spec(
         ));
         errs.push(Error::invalid(
             &fld_path.child("selector"),
-            "{}".to_string(),
+            BadValue::marshal(&spec.selector),
             "empty selector is invalid for deployment",
         ));
     } else {
@@ -693,7 +690,7 @@ fn validate_replicaset_spec(
         ));
         errs.push(Error::invalid(
             &fld_path.child("selector"),
-            "{}".to_string(),
+            BadValue::marshal(&spec.selector),
             "empty selector is invalid for deployment",
         ));
     } else {
@@ -981,7 +978,7 @@ fn validate_statefulset_spec(
         ));
         errs.push(Error::invalid(
             &fld_path.child("selector"),
-            "{}".to_string(),
+            BadValue::marshal(&spec.selector),
             "empty selector is invalid for statefulset",
         ));
     } else {
@@ -1263,7 +1260,7 @@ fn validate_daemonset_spec(
         ));
         errs.push(Error::invalid(
             &fld_path.child("selector"),
-            "{}".to_string(),
+            BadValue::marshal(&spec.selector),
             "empty selector is invalid for daemonset",
         ));
     } else {

@@ -22,7 +22,6 @@ use crate::resources::workloads::{
     Job, JobCondition, JobSpec, JobTemplateSpec, PodFailurePolicyRule, SuccessPolicyRule,
 };
 use crate::resources::PodTemplateSpec;
-use crate::types::LabelSelector;
 use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::metav1::{
     is_dns1123_label, is_dns1123_subdomain, is_qualified_name, label_selector_matches_labels,
@@ -412,11 +411,8 @@ fn validate_job_spec(
         if !label_selector_matches_labels(sel, template_labels) {
             errs.push(Error::invalid(
                 &fld_path.child("template").child("metadata").child("labels"),
-                template_labels
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join(","),
+                // `field.Invalid(..., spec.Template.Labels, ...)` (batch validation.go:185).
+                BadValue::string_map(template_labels),
                 "`selector` does not match template `labels`",
             ));
         }
@@ -556,25 +552,13 @@ fn validate_generated_selector(job: &Job, validate_batch_labels: bool) -> ErrorL
     if !label_selector_matches_labels(selector, &expected_labels) {
         errs.push(Error::invalid(
             &Path::new("spec").child("selector"),
-            selector_display(selector),
+            // `field.Invalid(..., obj.Spec.Selector, ...)` (batch validation.go:143).
+            BadValue::marshal(selector),
             "`selector` not auto-generated",
         ));
     }
 
     errs
-}
-
-/// Compact `key=value` rendering of a `LabelSelector` for error messages.
-fn selector_display(sel: &LabelSelector) -> String {
-    sel.match_labels
-        .as_ref()
-        .map(|m| {
-            m.iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join(",")
-        })
-        .unwrap_or_default()
 }
 
 /// Upstream `JobValidationOptions` (validation.go:83-91), minus the embedded

@@ -209,6 +209,17 @@ impl BadValue {
     pub fn marshal<T: serde::Serialize>(value: &T) -> Self {
         BadValue::Marshaled(serde_json::to_string(value).unwrap_or_else(|_| "null".into()))
     }
+
+    /// A `map[string]string` bad value, rendered the way `json.Marshal`
+    /// renders it: an object with the keys sorted (e.g. `template.Labels`,
+    /// passed as the value of `field.Invalid` at apps/validation/validation.go:68).
+    pub fn string_map(map: &std::collections::HashMap<String, String>) -> Self {
+        BadValue::Json(serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                .collect(),
+        ))
+    }
 }
 
 impl From<&str> for BadValue {

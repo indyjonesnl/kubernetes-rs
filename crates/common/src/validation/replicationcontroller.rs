@@ -9,7 +9,7 @@
 use crate::resources::workloads::{
     ReplicationController, ReplicationControllerSpec, ReplicationControllerStatus,
 };
-use crate::validation::field::{Error, ErrorList, Path};
+use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::objectmeta::{
     name_is_long_name, validate_nonnegative_field, validate_object_meta,
     validate_object_meta_update,
@@ -80,11 +80,8 @@ pub fn validate_replication_controller_spec_with_old(
         if !matches {
             errs.push(Error::invalid(
                 &fld_path.child("template").child("metadata").child("labels"),
-                template_labels
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join(","),
+                // `field.Invalid(..., template.Labels, ...)` (core validation.go:7038).
+                BadValue::string_map(&template_labels),
                 "`selector` does not match template `labels`",
             ));
         }

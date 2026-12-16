@@ -84,13 +84,7 @@ use crate::rest::{
 };
 use kubernetes_rs_common::fieldmanager::ResetFields;
 
-/// The first segment of a custom resource's storage key
-/// (`/registry/{this}/{ns}/{name}`): the group with `.` as `_`, then the
-/// plural. Upstream keys on `/<group>/<plural>`; this is the layout the
-/// bespoke handlers already wrote, so stored objects stay readable.
-pub fn storage_prefix(group: &str, plural: &str) -> String {
-    format!("{}_{}", group.replace('.', "_"), plural)
-}
+pub use crate::generic::storage_prefix;
 
 /// `validateKubeFinalizerName` (validator.go:81-98) as a list of warnings.
 fn validate_kube_finalizer_name(value: &str, fld_path: &Path) -> Vec<String> {

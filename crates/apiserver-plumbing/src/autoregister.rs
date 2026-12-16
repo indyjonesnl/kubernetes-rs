@@ -25,7 +25,7 @@ use kubernetes_rs_common::resources::APIService;
 use kubernetes_rs_storage::{build_key, build_prefix, Storage, WatchEvent};
 
 use crate::crdregistration::WorkQueue;
-use crate::registry::apiextensions::customresourcedefinition::ControllerRateLimiter;
+use crate::registry::workqueue::ControllerRateLimiter;
 
 /// `AutoRegisterManagedLabel`.
 pub const AUTO_REGISTER_MANAGED_LABEL: &str = "kube-aggregator.kubernetes.io/automanaged";

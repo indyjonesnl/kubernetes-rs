@@ -51,3 +51,4 @@ pub mod ssa;
 pub mod storage;
 pub mod storagemigration;
 pub mod upstream_schemas;
+pub mod workqueue;

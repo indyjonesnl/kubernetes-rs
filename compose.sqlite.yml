@@ -356,7 +356,7 @@ services:
       - cni-conf:/etc/cni/net.d
     environment:
       - RUST_LOG=info
-    command: ["--node-name", "node-1", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/etc/kubernetes/pki/kube-proxy.conf", "--configure-node-network", "--pod-cidr", "10.244.0.0/16"]
+    command: ["--node-name", "node-1", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/etc/kubernetes/pki/kube-proxy.conf", "--conntrack-max-per-core", "0", "--configure-node-network", "--pod-cidr", "10.244.0.0/16"]
 
   # node-2's kube-proxy + node-network agent, in node-2's netns (#1691).
   kube-proxy2:
@@ -386,7 +386,7 @@ services:
       - cni-conf2:/etc/cni/net.d
     environment:
       - RUST_LOG=info
-    command: ["--node-name", "node-2", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/etc/kubernetes/pki/kube-proxy.conf", "--configure-node-network", "--pod-cidr", "10.244.0.0/16"]
+    command: ["--node-name", "node-2", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/etc/kubernetes/pki/kube-proxy.conf", "--conntrack-max-per-core", "0", "--configure-node-network", "--pod-cidr", "10.244.0.0/16"]
 
 networks:
   kubernetes-rs-net:

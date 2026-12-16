@@ -270,7 +270,7 @@ services:
     # API mode: read cluster state from the api-server via ApiStorage (no storage
     # handle). Sharing containerd's netns → api-server reached at its compose
     # alias api-server:6443.
-    command: ["--node-name", "node-1", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/etc/kubernetes/pki/kube-proxy.conf"]
+    command: ["--node-name", "node-1", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/etc/kubernetes/pki/kube-proxy.conf", "--conntrack-max-per-core", "0"]
 
 networks:
   kubernetes-rs-net:

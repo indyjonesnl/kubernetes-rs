@@ -187,7 +187,7 @@ services:
       - ./.kubernetes-rs/certs:/etc/kubernetes/pki:ro
     environment:
       - RUST_LOG=info
-    command: ["--node-name", "node-1", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/etc/kubernetes/pki/kube-proxy.conf"]
+    command: ["--node-name", "node-1", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/etc/kubernetes/pki/kube-proxy.conf", "--conntrack-max-per-core", "0"]
 
   kube-proxy-2:
     image: isolated-work-kube-proxy:latest
@@ -204,7 +204,7 @@ services:
       - ./.kubernetes-rs/certs:/etc/kubernetes/pki:ro
     environment:
       - RUST_LOG=info
-    command: ["--node-name", "node-2", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/etc/kubernetes/pki/kube-proxy.conf"]
+    command: ["--node-name", "node-2", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/etc/kubernetes/pki/kube-proxy.conf", "--conntrack-max-per-core", "0"]
 
 networks:
   kubernetes-rs-net:

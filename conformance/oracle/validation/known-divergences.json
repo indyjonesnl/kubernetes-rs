@@ -7352,37 +7352,6 @@
    "status": "Failure"
   }
  },
- "ResourceQuota/update/combo-1:scope-selector-exists-values+scope-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: [\"Bogus\"]: unsupported scope",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopeSelector.matchExpressions.values",
-      "message": "Invalid value: [\"a\"]: must be no value when `operator` is 'Exist' or 'DoesNotExist' for scope selector",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Bogus\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.scopes: Invalid value: [\"Bogus\"]: unsupported scope, spec.scopeSelector.matchExpressions.values: Invalid value: [\"a\"]: must be no value when `operator` is 'Exist' or 'DoesNotExist' for scope selector, spec.scopes: Invalid value: \"Bogus\": field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ResourceQuota/update/combo-2:hard-neg+hard-fractional-count#status": {
   "rust": {
    "apiVersion": "v1",
@@ -7430,37 +7399,6 @@
    "status": "Failure"
   }
  },
- "ResourceQuota/update/combo-4:scope-selector-in-novalues+scope-conflict#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: [\"Terminating\",\"NotTerminating\"]: conflicting scopes",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopeSelector.matchExpressions.values",
-      "message": "Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.scopes: Invalid value: [\"Terminating\",\"NotTerminating\"]: conflicting scopes, spec.scopeSelector.matchExpressions.values: Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector, spec.scopes: Invalid value: \"Terminating,NotTerminating\": field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ResourceQuota/update/combo-5:hard-fractional-count+hard-badname#status": {
   "rust": {
    "apiVersion": "v1",
@@ -7504,58 +7442,6 @@
    },
    "kind": "Status",
    "message": "ResourceQuota \"x\" is invalid: [spec.hard[Bad Name]: Invalid value: \"Bad Name\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.scopeSelector.matchExpressions.operator: Invalid value: \"Bogus\": not a valid selector operator]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/update/combo-7:hard-neg+scope-conflict#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.hard[pods]",
-      "message": "Invalid value: \"-1\": must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: [\"Terminating\",\"NotTerminating\"]: conflicting scopes",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"-1\": must be greater than or equal to 0, spec.scopes: Invalid value: [\"Terminating\",\"NotTerminating\"]: conflicting scopes, spec.scopes: Invalid value: \"Terminating,NotTerminating\": field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/update/scopes-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: spec.scopes: Invalid value: \"Terminating\": field is immutable",
    "reason": "Invalid",
    "status": "Failure"
   }

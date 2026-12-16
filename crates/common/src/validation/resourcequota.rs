@@ -348,7 +348,11 @@ fn validate_scope_selector(spec: &ResourceQuotaSpec, fld_path: &Path) -> ErrorLi
     // The value is `resourceQuotaSpec.Scopes` (validation.go:8050), once per
     // conflicting pair.
     let has = |x: &str| seen_scopes.contains(&x);
-    let all_scopes = spec.scopes.as_ref().map_or(String::new(), |s| s.join(","));
+    // A nil `[]ResourceQuotaScope` marshals as `null`.
+    let all_scopes: BadValue = spec
+        .scopes
+        .clone()
+        .map_or(BadValue::Json(serde_json::Value::Null), BadValue::from);
     for (a, b) in [
         ("BestEffort", "NotBestEffort"),
         ("Terminating", "NotTerminating"),
@@ -416,7 +420,13 @@ pub fn validate_resource_quota_update(new_rq: &ResourceQuota, old_rq: &ResourceQ
     let old_scopes: std::collections::HashSet<&String> =
         old_rq.spec.scopes.iter().flatten().collect();
     if new_scopes != old_scopes {
-        let shown = new_rq.spec.scopes.clone().unwrap_or_default().join(",");
+        // `field.Invalid(fldPath, newResourceQuota.Spec.Scopes, ...)` (core validation.go:8142):
+        // the list; a nil slice marshals as `null`.
+        let shown = new_rq
+            .spec
+            .scopes
+            .clone()
+            .map_or(BadValue::Json(serde_json::Value::Null), BadValue::from);
         errs.push(Error::invalid(
             &Path::new("spec").child("scopes"),
             shown,

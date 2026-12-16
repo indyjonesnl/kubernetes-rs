@@ -2,7 +2,9 @@
 
 use kubernetes_rs_common::resources::servicecidr::{ServiceCIDR, ServiceCIDRSpec};
 use kubernetes_rs_common::validation::field::ErrorType;
-use kubernetes_rs_common::validation::servicecidr::validate_service_cidr;
+use kubernetes_rs_common::validation::servicecidr::{
+    validate_service_cidr, validate_service_cidr_update,
+};
 
 fn sc(cidrs: Vec<&str>) -> ServiceCIDR {
     let mut x = ServiceCIDR {
@@ -103,4 +105,39 @@ fn status_update_checks_only_metadata() {
         &validate_service_cidr_status_update(&new, &old),
         "metadata.name"
     ));
+}
+
+// `field.Invalid` takes the typed value (networking validation.go:835, :847, :877);
+// `field.Error` marshals a non-scalar to JSON.
+
+#[test]
+fn too_many_cidrs_reports_the_whole_spec() {
+    // `ServiceCIDRSpec` has no JSON tags, so Go marshals the field name `CIDRs`.
+    let errs = validate_service_cidr(&sc(vec!["10.96.0.0/12", "2001:db8::/64", "10.0.0.0/8"]));
+    assert_eq!(
+        errs[0].to_string(),
+        r#"spec.cidrs: Invalid value: {"CIDRs":["10.96.0.0/12","2001:db8::/64","10.0.0.0/8"]}: may only hold up to 2 values"#
+    );
+}
+
+#[test]
+fn same_family_pair_reports_the_cidr_list() {
+    let errs = validate_service_cidr(&sc(vec!["10.96.0.0/12", "10.0.0.0/8"]));
+    assert_eq!(
+        errs[0].to_string(),
+        r#"spec.cidrs: Invalid value: ["10.96.0.0/12","10.0.0.0/8"]: may specify no more than one IP for each IP family, i.e 192.168.0.0/24 and 2001:db8::/64"#
+    );
+}
+
+#[test]
+fn immutable_update_reports_the_cidr_list() {
+    let errs = validate_service_cidr_update(
+        &sc(vec!["10.96.0.0/12", "2001:db8::/64", "10.0.0.0/8"]),
+        &sc(vec!["10.96.0.0/12"]),
+    );
+    assert!(
+        errs.iter().any(|e| e.to_string()
+            == r#"spec.cidrs: Invalid value: ["10.96.0.0/12","2001:db8::/64","10.0.0.0/8"]: field is immutable"#),
+        "{errs:?}"
+    );
 }

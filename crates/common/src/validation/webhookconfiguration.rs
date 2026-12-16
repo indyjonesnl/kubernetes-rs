@@ -21,7 +21,7 @@ use crate::resources::admission_webhook::{
     SideEffectClass, ValidatingWebhook, ValidatingWebhookConfiguration,
 };
 use crate::resources::WebhookClientConfig;
-use crate::validation::field::{Error, ErrorList, Path};
+use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::metav1::{
     is_dns1035_label, is_dns1123_subdomain, validate_label_selector, LabelSelectorValidationOptions,
 };
@@ -95,9 +95,10 @@ pub fn validate_admission_review_versions(versions: &[String], path: &Path) -> E
         }
     }
     if !has_accepted {
+        // `field.Invalid(fldPath, versions, ...)`: the `[]string`, not a joined string.
         errs.push(Error::invalid(
             path,
-            versions.join(","),
+            BadValue::from(versions.to_vec()),
             format!(
                 "must include at least one of {}",
                 ACCEPTED_ADMISSION_REVIEW_VERSIONS.join(", ")

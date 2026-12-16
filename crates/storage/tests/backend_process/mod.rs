@@ -27,6 +27,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use tokio::process::{Child, Command};
 
@@ -69,15 +70,34 @@ pub fn kine_bin() -> Option<PathBuf> {
     env_path(KINE_BIN_ENV)
 }
 
-/// Ask the OS for a currently free loopback port. There is a small window
-/// before the server binds it; the ready-line wait below fails loudly if the
-/// port was taken.
+/// First port handed out, and how many follow it. The range ends below the Linux
+/// ephemeral range (`/proc/sys/net/ipv4/ip_local_port_range`, 32768-60999 by
+/// default): the kernel draws the source port of every outgoing connection from
+/// it, so a port that `bind(0)` returned and was then closed can be handed to the
+/// next outgoing connection before the backend binds it.
+const PORT_BASE: u32 = 10_000;
+const PORT_SPAN: u32 = 22_000;
+
+static NEXT_PORT: AtomicU32 = AtomicU32::new(0);
+
+/// A loopback port for a backend to listen on, different for every caller.
+///
+/// Tests run in separate processes (nextest) or in one (`cargo test`), so the
+/// port is derived from the process id, which no two live processes share, and
+/// a counter, which no two callers in a process share. Each process starts at
+/// `pid * 16` in the range so that the first calls of processes with adjacent
+/// ids do not overlap. A port something else already listens on is skipped. The
+/// ready-line wait below still fails loudly if one is taken in the meantime.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind a free loopback port")
-        .local_addr()
-        .expect("local addr")
-        .port()
+    let start = std::process::id().wrapping_mul(16);
+    loop {
+        let n = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        let port = PORT_BASE + start.wrapping_add(n) % PORT_SPAN;
+        let port = u16::try_from(port).expect("port range fits u16");
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// Spawn `cmd`, with stderr going to a file, and wait until the file contains
@@ -170,4 +190,20 @@ pub async fn spawn_kine(bin: &Path) -> BackendProcess {
     ))
     .arg(format!("--listen-address=127.0.0.1:{port}"));
     spawn_and_wait(cmd, "kine", "Kine available at", dir, url).await
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn free_port_never_repeats_and_stays_below_the_ephemeral_range() {
+        let ports: Vec<u16> = (0..200).map(|_| free_port()).collect();
+        let unique: std::collections::BTreeSet<_> = ports.iter().collect();
+        assert_eq!(unique.len(), ports.len(), "a port was handed out twice");
+        assert!(
+            ports.iter().all(|p| (10_000..32_000).contains(p)),
+            "outside the reserved range: {ports:?}"
+        );
+    }
 }

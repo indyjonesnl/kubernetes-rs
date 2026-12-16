@@ -1422,67 +1422,6 @@ pub fn build_router_with_lifecycle(
 
     // Routes that require authentication (unless skip_auth is enabled)
     let mut protected_routes = Router::new()
-        // FlowControl API Priority and Fairness - PriorityLevelConfigurations (cluster-scoped)
-        .route(
-            "/apis/flowcontrol.apiserver.k8s.io/v1/prioritylevelconfigurations",
-            get(handlers::flowcontrol::list_priority_level_configurations)
-                .post(handlers::flowcontrol::create_priority_level_configuration)
-                .delete(handlers::flowcontrol::deletecollection_prioritylevelconfigurations),
-        )
-        .route(
-            "/apis/flowcontrol.apiserver.k8s.io/v1/prioritylevelconfigurations/:name",
-            get(handlers::flowcontrol::get_priority_level_configuration)
-                .put(handlers::flowcontrol::update_priority_level_configuration)
-                .patch(handlers::flowcontrol::patch_priority_level_configuration)
-                .delete(handlers::flowcontrol::delete_priority_level_configuration),
-        )
-        .route(
-            "/apis/flowcontrol.apiserver.k8s.io/v1/prioritylevelconfigurations/:name/status",
-            get(handlers::flowcontrol::get_priority_level_configuration_status)
-                .put(handlers::flowcontrol::update_priority_level_configuration_status)
-                .patch(handlers::flowcontrol::patch_priority_level_configuration_status),
-        )
-        // FlowControl API - FlowSchemas (cluster-scoped)
-        .route(
-            "/apis/flowcontrol.apiserver.k8s.io/v1/flowschemas",
-            get(handlers::flowcontrol::list_flow_schemas)
-                .post(handlers::flowcontrol::create_flow_schema)
-                .delete(handlers::flowcontrol::deletecollection_flowschemas),
-        )
-        .route(
-            "/apis/flowcontrol.apiserver.k8s.io/v1/flowschemas/:name",
-            get(handlers::flowcontrol::get_flow_schema)
-                .put(handlers::flowcontrol::update_flow_schema)
-                .patch(handlers::flowcontrol::patch_flow_schema)
-                .delete(handlers::flowcontrol::delete_flow_schema),
-        )
-        .route(
-            "/apis/flowcontrol.apiserver.k8s.io/v1/flowschemas/:name/status",
-            get(handlers::flowcontrol::get_flow_schema_status)
-                .put(handlers::flowcontrol::update_flow_schema_status)
-                .patch(handlers::flowcontrol::patch_flow_schema_status),
-        )
-        // Metrics API - metrics.k8s.io/v1beta1
-        .route(
-            "/apis/metrics.k8s.io/v1beta1/nodes/:name",
-            get(handlers::metrics::get_node_metrics),
-        )
-        .route(
-            "/apis/metrics.k8s.io/v1beta1/nodes",
-            get(handlers::metrics::list_node_metrics),
-        )
-        .route(
-            "/apis/metrics.k8s.io/v1beta1/namespaces/:namespace/pods/:name",
-            get(handlers::metrics::get_pod_metrics),
-        )
-        .route(
-            "/apis/metrics.k8s.io/v1beta1/namespaces/:namespace/pods",
-            get(handlers::metrics::list_pod_metrics),
-        )
-        .route(
-            "/apis/metrics.k8s.io/v1beta1/pods",
-            get(handlers::metrics::list_all_pod_metrics),
-        )
         .route(
             "/apis/admissionregistration.k8s.io/v1/watch/validatingwebhookconfigurations",
             get(handlers::watch_resources::watch_validatingwebhookconfigurations),
@@ -1525,6 +1464,8 @@ pub fn build_router_with_lifecycle(
         .merge(kubernetes_rs_apiserver_handlers_sched_net::routes::routes())
         .merge(kubernetes_rs_apiserver_handlers_storage::routes::routes())
         .merge(kubernetes_rs_apiserver_handlers_workloads::routes::routes())
+        // Per-group routes, each defined next to its handlers (#5497).
+        .merge(kubernetes_rs_apiserver_handlers_ops::routes::routes())
         .fallback(custom_resource_fallback);
 
     // `/statusz` and `/flagz` behind ComponentStatusz / ComponentFlagz; in

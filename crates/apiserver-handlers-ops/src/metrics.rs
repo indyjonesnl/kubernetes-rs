@@ -1,13 +1,14 @@
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     extract::{Path, Query, State},
     Extension, Json,
 };
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     resources::{NodeMetrics, PodMetrics},
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_key, build_prefix, Storage};
 
 use std::collections::HashMap;
@@ -75,7 +76,7 @@ pub async fn get_node_metrics(
     // it returns `errors.NewNotFound(m.groupResource, name)` -- no zero-usage
     // fallback object.
     match node_metrics(state.storage.as_ref(), &node).await {
-        Some(m) => Ok(crate::audit::json_response(m)),
+        Some(m) => Ok(kubernetes_rs_apiserver_core::audit::json_response(m)),
         None => Err(node_metrics_not_found(&name)),
     }
 }
@@ -132,7 +133,7 @@ pub async fn list_node_metrics(
 
     let attrs = RequestAttributes::new(
         auth_ctx.user,
-        crate::request_scope::list_or_watch_verb(),
+        kubernetes_rs_apiserver_core::request_scope::list_or_watch_verb(),
         "nodes",
     )
     .with_api_group("metrics.k8s.io");
@@ -141,7 +142,7 @@ pub async fn list_node_metrics(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    crate::handlers::validate_synthesized_list_options(&params)?;
+    kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(&params)?;
 
     // metrics-server pkg/api/node.go List: list the nodes, then
     // pkg/storage/node.go GetMetrics, which `continue`s past a node with no
@@ -158,7 +159,7 @@ pub async fn list_node_metrics(
     }
     metrics.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
     // store.go ListPredicate: apply label/field selectors.
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut metrics,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -168,9 +169,14 @@ pub async fn list_node_metrics(
         ),
     )?;
     let mut list = List::new("NodeMetricsList", "metrics.k8s.io/v1beta1", metrics);
-    list.metadata.resource_version =
-        Some(crate::handlers::list_collection_resource_version(&state.storage, &list.items).await);
-    Ok(crate::audit::json_response(list))
+    list.metadata.resource_version = Some(
+        kubernetes_rs_apiserver_core::list_revision::list_collection_resource_version(
+            &state.storage,
+            &list.items,
+        )
+        .await,
+    );
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list))
 }
 
 /// Get metrics for a specific pod
@@ -198,7 +204,7 @@ pub async fn get_pod_metrics(
     // metrics-server pkg/api/pod.go Get: `len(ms) == 0` returns NotFound
     // (lines 134-136) -- no fabricated object.
     match pod_metrics(state.storage.as_ref(), &namespace, &pod).await {
-        Some(m) => Ok(crate::audit::json_response(m)),
+        Some(m) => Ok(kubernetes_rs_apiserver_core::audit::json_response(m)),
         None => Err(pod_metrics_not_found(&namespace, &name)),
     }
 }
@@ -215,7 +221,7 @@ pub async fn list_pod_metrics(
     // Check authorization
     let attrs = RequestAttributes::new(
         auth_ctx.user,
-        crate::request_scope::list_or_watch_verb(),
+        kubernetes_rs_apiserver_core::request_scope::list_or_watch_verb(),
         "pods",
     )
     .with_api_group("metrics.k8s.io")
@@ -225,7 +231,7 @@ pub async fn list_pod_metrics(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    crate::handlers::validate_synthesized_list_options(&params)?;
+    kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(&params)?;
 
     // Get all pods in namespace
     let pods_prefix = build_prefix("pods", Some(&namespace));
@@ -241,7 +247,7 @@ pub async fn list_pod_metrics(
     sort_pod_metrics(&mut metrics_list);
 
     // store.go ListPredicate: apply label/field selectors.
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut metrics_list,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -251,9 +257,14 @@ pub async fn list_pod_metrics(
         ),
     )?;
     let mut list = List::new("PodMetricsList", "metrics.k8s.io/v1beta1", metrics_list);
-    list.metadata.resource_version =
-        Some(crate::handlers::list_collection_resource_version(&state.storage, &list.items).await);
-    Ok(crate::audit::json_response(list))
+    list.metadata.resource_version = Some(
+        kubernetes_rs_apiserver_core::list_revision::list_collection_resource_version(
+            &state.storage,
+            &list.items,
+        )
+        .await,
+    );
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list))
 }
 
 /// List metrics for all pods across all namespaces
@@ -267,7 +278,7 @@ pub async fn list_all_pod_metrics(
     // Check authorization
     let attrs = RequestAttributes::new(
         auth_ctx.user,
-        crate::request_scope::list_or_watch_verb(),
+        kubernetes_rs_apiserver_core::request_scope::list_or_watch_verb(),
         "pods",
     )
     .with_api_group("metrics.k8s.io");
@@ -276,7 +287,7 @@ pub async fn list_all_pod_metrics(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    crate::handlers::validate_synthesized_list_options(&params)?;
+    kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(&params)?;
 
     // Get all namespaces first
     let ns_prefix = build_prefix("namespaces", None);
@@ -299,7 +310,7 @@ pub async fn list_all_pod_metrics(
     sort_pod_metrics(&mut metrics_list);
 
     // store.go ListPredicate: apply label/field selectors.
-    crate::handlers::filtering::apply_selectors(
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut metrics_list,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -309,16 +320,21 @@ pub async fn list_all_pod_metrics(
         ),
     )?;
     let mut list = List::new("PodMetricsList", "metrics.k8s.io/v1beta1", metrics_list);
-    list.metadata.resource_version =
-        Some(crate::handlers::list_collection_resource_version(&state.storage, &list.items).await);
-    Ok(crate::audit::json_response(list))
+    list.metadata.resource_version = Some(
+        kubernetes_rs_apiserver_core::list_revision::list_collection_resource_version(
+            &state.storage,
+            &list.items,
+        )
+        .await,
+    );
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list))
 }
 
 #[cfg(test)]
 #[cfg(feature = "integration-tests")] // Disable tests that require full setup
 mod tests {
     use super::*;
-    use crate::state::ApiServerState;
+    use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
     use kubernetes_rs_common::auth::UserInfo;
     use kubernetes_rs_common::authz::AlwaysAllowAuthorizer;
     use kubernetes_rs_common::resources::{Namespace, Node, NodeSpec, Pod, PodSpec};

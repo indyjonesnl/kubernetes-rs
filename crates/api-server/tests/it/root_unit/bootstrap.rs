@@ -1,4 +1,4 @@
-//! Unit tests moved from `src/bootstrap.rs`.
+//! Unit tests moved from `crates/apiserver-bootstrap/src/lib.rs`.
 #![allow(unused_imports, dead_code)]
 
 mod __parent {

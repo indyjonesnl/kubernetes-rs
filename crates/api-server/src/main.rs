@@ -1101,7 +1101,8 @@ async fn main() -> Result<()> {
         args.upstream.proxy_client_key_file.as_deref(),
     )?;
 
-    let crd_controllers = Default::default();
+    let crd_controllers: Arc<registry::apiextensions::controller_queue::CrdControllers> =
+        Default::default();
     kubernetes_rs_api_server::startup::register_post_start_hooks(
         storage.clone(),
         api_port,
@@ -1227,7 +1228,7 @@ async fn main() -> Result<()> {
             .with_mutating_admission_policy(mutating_admission_policy)
             .with_service_cluster_ip_ranges(&service_ranges)
             .with_ca_cert(ca_cert_pem)
-            .with_crd_controllers(crd_controllers)
+            .with_extension(crd_controllers)
             .with_service_node_port_range(registry::core::service::portallocator::PortRange {
                 base: args.service_node_port_range.base,
                 size: args.service_node_port_range.size,

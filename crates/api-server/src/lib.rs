@@ -579,7 +579,8 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     // `storage-object-count-tracker-hook` (server/config.go:961-970) is
     // registered with APF off too, as `main.rs` does.
     flow_control_filter::register_object_count_tracker_hook_without_apf(post_start_hooks::global());
-    let crd_controllers = Default::default();
+    let crd_controllers: Arc<registry::apiextensions::controller_queue::CrdControllers> =
+        Default::default();
     startup::register_post_start_hooks(
         storage.clone(),
         api_port,
@@ -632,7 +633,7 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
         .with_mutating_admission_policy(mutating_admission_policy)
         .with_service_cluster_ip_ranges(&service_ranges)
         .with_ca_cert(ca_cert_pem)
-        .with_crd_controllers(crd_controllers)
+        .with_extension(crd_controllers)
         .with_service_node_port_range(config.service_node_port_range)
         .with_event_ttl(config.event_ttl)
         .with_prometheus_client(prom_client)

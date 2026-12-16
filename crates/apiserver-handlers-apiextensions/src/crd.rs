@@ -17,6 +17,7 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::apiextensions::controller_queue::CrdControllers;
 use kubernetes_rs_apiserver_registry::apiextensions::customresourcedefinition;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
@@ -43,11 +44,11 @@ fn scope(
     > = match subresource {
         Some(_) => Box::new(customresourcedefinition::CrdStatusRest::with_controllers(
             state.storage.clone(),
-            state.crd_controllers.clone(),
+            state.extension::<CrdControllers>(),
         )),
         None => Box::new(customresourcedefinition::CrdRest::with_controllers(
             state.storage.clone(),
-            state.crd_controllers.clone(),
+            state.extension::<CrdControllers>(),
         )),
     };
     RequestScope {

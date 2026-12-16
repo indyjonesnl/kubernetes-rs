@@ -1,7 +1,7 @@
 //! Custom resources — port of
 //! `staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/`
 //! (`strategy.go`, `status_strategy.go`, `validator.go`, `etcd.go`) over
-//! [`crate::generic::Store`].
+//! [`kubernetes_rs_apiserver_registry::generic::Store`].
 //!
 //! Upstream builds one `customResourceStrategy` per served version of a CRD
 //! (`customresource_handler.go: getOrCreateServingInfoFor`) and keeps the
@@ -71,20 +71,20 @@ use kubernetes_rs_common::validation::structural::Structural;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::StorageBackend;
 
-use crate::apiextensions::crd_schema::{
+use crate::crd_schema::{
     apply_schema_defaults, has_cel_rules, validate_custom_resource_phase,
     validate_field_selector_paths, CrPhase,
 };
-use crate::generic::store::{BeginUpdate, Finish};
-use crate::generic::{CreateOptions, Deleted, Store, UpdateOptions};
-use crate::rest::{
+use kubernetes_rs_apiserver_registry::generic::store::{BeginUpdate, Finish};
+use kubernetes_rs_apiserver_registry::generic::{CreateOptions, Deleted, Store, UpdateOptions};
+use kubernetes_rs_apiserver_registry::rest::{
     with_group_kind, GroupResource, NamespaceScopedStrategy, RequestContext, RestCreateStrategy,
     RestDeleteStrategy, RestStorage, RestUpdateStrategy, UpdatedObjectInfo, ValidateObject,
     ValidateObjectUpdate,
 };
 use kubernetes_rs_common::fieldmanager::ResetFields;
 
-pub use crate::generic::storage_prefix;
+pub use kubernetes_rs_apiserver_registry::generic::storage_prefix;
 
 /// `validateKubeFinalizerName` (validator.go:81-98) as a list of warnings.
 fn validate_kube_finalizer_name(value: &str, fld_path: &Path) -> Vec<String> {
@@ -488,7 +488,7 @@ impl Strategy {
 
     /// The served version's structural schema (`structuralSchemas[gv.Version]`).
     fn structural_schema(&self) -> Option<Structural> {
-        crate::apiextensions::crd_schema::serving_structural_schema(&self.crd, &self.version)
+        crate::crd_schema::serving_structural_schema(&self.crd, &self.version)
     }
 
     /// `schemaobjectmeta.CoerceWithOptions(nil, u.Object,
@@ -1204,7 +1204,7 @@ impl RestStorage<CustomResource> for CustomResourceRest {
         &self,
         ctx: &RequestContext,
         name: &str,
-        options: &crate::generic::GetOptions,
+        options: &kubernetes_rs_apiserver_registry::generic::GetOptions,
     ) -> Result<CustomResource> {
         let cr = self.store.get(ctx, name, options).await?;
         self.serve(ctx, cr).await
@@ -1268,7 +1268,7 @@ impl RestStorage<CustomResource> for CustomResourceRest {
         delete_validation: Option<&dyn ValidateObject<CustomResource>>,
         options: &DeleteOptions,
         list_options: &std::collections::HashMap<String, String>,
-    ) -> Result<crate::rest::DeletedCollection<CustomResource>> {
+    ) -> Result<kubernetes_rs_apiserver_registry::rest::DeletedCollection<CustomResource>> {
         if let Some(fs) = list_options.get("fieldSelector").filter(|s| !s.is_empty()) {
             validate_field_selector_paths(self.crd(), &self.strategy.version, fs)?;
         }
@@ -1279,7 +1279,11 @@ impl RestStorage<CustomResource> for CustomResourceRest {
         let revision = kubernetes_rs_storage::Storage::current_revision(&*self.store.storage)
             .await
             .unwrap_or(0);
-        crate::generic::reject_compacted_continue(&*self.store.storage, list_options).await?;
+        kubernetes_rs_apiserver_registry::generic::reject_compacted_continue(
+            &*self.store.storage,
+            list_options,
+        )
+        .await?;
         let mut items: Vec<CustomResource> = self.store.read_list(&prefix).await?;
         for item in &mut items {
             self.repair.repair(ctx, item);
@@ -1296,12 +1300,16 @@ impl RestStorage<CustomResource> for CustomResourceRest {
             &mut items,
             list_options,
         )?;
-        let page = crate::generic::page_for_delete_collection(items, list_options, revision)?;
+        let page = kubernetes_rs_apiserver_registry::generic::page_for_delete_collection(
+            items,
+            list_options,
+            revision,
+        )?;
         let items = self
             .store
             .delete_collection(ctx, page.items, delete_validation, options)
             .await?;
-        Ok(crate::rest::DeletedCollection {
+        Ok(kubernetes_rs_apiserver_registry::rest::DeletedCollection {
             items,
             continue_token: page.continue_token,
             remaining_item_count: page.remaining_item_count,
@@ -1526,7 +1534,10 @@ impl UpdatedObjectInfo<CustomResource> for CrScaleUpdatedObjectInfo<'_> {
         old: Option<&CustomResource>,
     ) -> Result<CustomResource> {
         let Some(old) = old else {
-            return Err(crate::rest::not_found(&self.rest.scale_resource, self.name));
+            return Err(kubernetes_rs_apiserver_registry::rest::not_found(
+                &self.rest.scale_resource,
+                self.name,
+            ));
         };
         let spec_path = &self.rest.scale.spec_replicas_path;
         let (mut old_scale, found) = self.rest.scale_from(old)?;
@@ -1613,7 +1624,7 @@ impl RestStorage<Scale> for CustomResourceScaleRest {
         &self,
         ctx: &RequestContext,
         name: &str,
-        options: &crate::generic::GetOptions,
+        options: &kubernetes_rs_apiserver_registry::generic::GetOptions,
     ) -> Result<Scale> {
         let cr = self.rest.get(ctx, name, options).await?;
         let (scale, found) = self.scale_from(&cr)?;

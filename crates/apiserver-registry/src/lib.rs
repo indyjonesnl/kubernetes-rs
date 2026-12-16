@@ -19,8 +19,6 @@
 //! instead, and they drifted (#1990). Resources move onto this Store one at a
 //! time; each migration deletes its bespoke handler code.
 
-pub mod apiextensions;
-pub mod conversion;
 pub mod fieldmanager;
 pub mod flowcontrol;
 pub mod generic;

@@ -452,7 +452,7 @@ impl<T: Object, S: Storage> Store<T, S> {
     }
 
     /// `storage.list`, decoded the way [`Store::read`] decodes.
-    pub(crate) async fn read_list(&self, prefix: &str) -> Result<Vec<T>> {
+    pub async fn read_list(&self, prefix: &str) -> Result<Vec<T>> {
         let Some(repair) = self.decode_value else {
             return self.storage.list::<T>(prefix).await;
         };
@@ -558,7 +558,7 @@ impl<T: Object, S: Storage> Store<T, S> {
         crate::rest::not_found(&self.qualified_resource, name)
     }
 
-    pub(crate) fn conflict(&self, name: &str, reason: impl std::fmt::Display) -> Error {
+    pub fn conflict(&self, name: &str, reason: impl std::fmt::Display) -> Error {
         crate::rest::conflict(&self.qualified_resource, name, reason)
     }
 
@@ -740,7 +740,7 @@ impl<T: Object, S: Storage> Store<T, S> {
     /// `REST.Delete` does (pkg/registry/core/namespace/storage/storage.go:
     /// 180-245). Errors come back interpreted as by `InterpretGetError` and
     /// `InterpretUpdateError`.
-    pub(crate) async fn guaranteed_update_for_delete(
+    pub async fn guaranteed_update_for_delete(
         &self,
         ctx: &RequestContext,
         name: &str,
@@ -1904,7 +1904,7 @@ impl<T: Object, S: Storage + Send + Sync + 'static> crate::rest::RestStorage<T> 
 /// An `rv=-1` token (`INCONSISTENT_CONTINUE_RV`) reads at the latest revision
 /// and is never rejected (storage/interfaces.go `ValidateListOptions`).
 /// A malformed token is left for [`page_for_delete_collection`] to report.
-pub(crate) async fn reject_compacted_continue<S: Storage>(
+pub async fn reject_compacted_continue<S: Storage>(
     storage: &S,
     list_options: &std::collections::HashMap<String, String>,
 ) -> Result<()> {
@@ -1938,7 +1938,7 @@ pub(crate) async fn reject_compacted_continue<S: Storage>(
 /// without `limit` deletes everything after the token.
 ///
 /// The token's pinned revision is checked by [`reject_compacted_continue`].
-pub(crate) fn page_for_delete_collection<T: Object>(
+pub fn page_for_delete_collection<T: Object>(
     mut items: Vec<T>,
     list_options: &std::collections::HashMap<String, String>,
     revision: i64,

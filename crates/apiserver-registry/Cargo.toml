@@ -14,8 +14,6 @@ path = "src/lib.rs"
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-middleware = { path = "../middleware" }
-kubernetes-rs-discovery = { path = "../discovery" }
-kubernetes-rs-admission-webhook = { path = "../admission-webhook" }
 kubernetes-rs-storage = { path = "../storage" }
 async-trait.workspace = true
 serde.workspace = true
@@ -25,10 +23,6 @@ tokio.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 futures.workspace = true
-rand = "0.9"
 uuid.workspace = true
-ipnet = "2"
 axum = { workspace = true, features = ["ws"] }
 thiserror.workspace = true
-cel.workspace = true
-base64 = "0.22"

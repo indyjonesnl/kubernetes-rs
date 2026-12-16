@@ -1260,9 +1260,13 @@ impl Kubelet {
         )
         .map_err(|e| anyhow::anyhow!("create user namespace manager: {e}"))?
         .map(Arc::new);
+        // Shared with the runtime so it can translate a mirror pod's UID to the
+        // static pod's (`podManager.TranslatePodUID`).
+        let static_pods: Arc<Mutex<HashMap<String, Pod>>> = Arc::new(Mutex::new(HashMap::new()));
         let runtime = CriContainerRuntime::connect(&socket, log_root)
             .await
             .map_err(|e| anyhow::anyhow!("connecting to CRI runtime at {socket}: {e}"))?
+            .with_static_pods(static_pods.clone())
             .with_volumes(volumes)
             .with_userns_manager(userns_manager)
             .with_event_recorder(storage.clone())
@@ -1383,7 +1387,7 @@ impl Kubelet {
             resource_analyzer: std::sync::OnceLock::new(),
             node_status_max_images: 50,
             status_report_state: Mutex::new(StatusReportState::default()),
-            static_pods: Arc::new(Mutex::new(HashMap::new())),
+            static_pods,
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
             node_ips,
             external_cloud_provider,

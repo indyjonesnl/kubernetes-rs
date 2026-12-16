@@ -18,12 +18,21 @@ on:
         required: false
         default: ""
 
+# Least privilege: checkout and artifact upload need no write scope.
+permissions:
+  contents: read
+
 concurrency:
   group: testkube-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   HELM_VERSION: v3.16.4
+  # SHA-256 of helm-v3.16.4-linux-amd64.tar.gz, pinned HERE rather than fetched
+  # next to the tarball: a checksum served by the same host as the archive
+  # cannot detect that host being compromised. Bump with HELM_VERSION
+  # (`curl -fsSL https://get.helm.sh/helm-<ver>-linux-amd64.tar.gz.sha256sum`).
+  HELM_SHA256_AMD64: fc307327959aa38ed8f9f7e66d45492bb022a66c3e5da6063958254b9767d179
 
 jobs:
   testkube:
@@ -64,16 +73,14 @@ jobs:
 
       - name: Install Helm
         # The runner image does not bake helm. Drop a pinned, checksum-verified
-        # release into $HOME/.local/bin (no sudo).
+        # release (digest pinned in env above) into $HOME/.local/bin (no sudo).
         run: |
           set -euo pipefail
           tarball="helm-${HELM_VERSION}-linux-amd64.tar.gz"
           tmp="$(mktemp -d)"
           curl -fSL --retry 5 --retry-all-errors --retry-delay 5 \
             "https://get.helm.sh/${tarball}" -o "${tmp}/${tarball}"
-          curl -fSL --retry 5 --retry-all-errors --retry-delay 5 \
-            "https://get.helm.sh/${tarball}.sha256sum" -o "${tmp}/${tarball}.sha256sum"
-          (cd "${tmp}" && sha256sum -c "${tarball}.sha256sum")
+          echo "${HELM_SHA256_AMD64}  ${tmp}/${tarball}" | sha256sum -c -
           tar -xzf "${tmp}/${tarball}" -C "${tmp}"
           mkdir -p "$HOME/.local/bin"
           install -m 0755 "${tmp}/linux-amd64/helm" "$HOME/.local/bin/helm"

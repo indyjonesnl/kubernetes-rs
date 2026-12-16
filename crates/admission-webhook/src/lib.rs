@@ -2897,7 +2897,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             .get::<kubernetes_rs_common::resources::CustomResourceDefinition>(&key)
             .await
         {
-            kubernetes_rs_common::resources::crd::default_custom_resource_value(
+            kubernetes_rs_common::validation::structural::defaulting::default_custom_resource_value(
                 &crd,
                 &gvr.version,
                 object,

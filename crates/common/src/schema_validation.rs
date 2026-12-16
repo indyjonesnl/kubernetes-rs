@@ -1003,14 +1003,4 @@ impl SchemaValidator {
             Value::Null => "null",
         }
     }
-
-    /// Apply default values from a JSONSchemaProps to a JSON value:
-    /// `structuraldefaulting.Default(x, structural)`
-    /// (schema/defaulting/algorithm.go:30-72), which operates on the
-    /// structural form of the schema (`schema.NewStructural`).
-    pub fn apply_defaults(schema: &JSONSchemaProps, value: &mut Value) {
-        if let Ok(structural) = crate::validation::structural::new_structural(schema) {
-            crate::validation::structural::defaulting::default(value, Some(&structural));
-        }
-    }
 }

@@ -40,7 +40,8 @@ use super::objectmeta::{coerce_without_paths, validate as object_meta_validate};
 use super::prune::prune_with_options;
 use super::{new_structural, validate_structural, Structural};
 use crate::resources::crd::{
-    CustomResourceDefinitionSpec, JSONSchemaProps, JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
+    CustomResourceDefinition, CustomResourceDefinitionSpec, JSONSchemaProps,
+    JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
 };
 use crate::schema_validation::{PathSeg, SchemaValidator};
 use crate::validation::field::{BadValue, Error, ErrorList, Path};
@@ -548,6 +549,52 @@ pub fn default(x: &mut Value, s: Option<&Structural>) {
         }
         // scalars, do nothing
         _ => {}
+    }
+}
+
+/// `unstructuredDefaulter.Default` for a CR held as a raw JSON [`Value`]:
+/// `structuraldefaulting.Default(u.UnstructuredContent(),
+/// structuralSchemas[gv.Version])`.
+///
+/// Upstream runs it on the object a mutating webhook's (or mutating admission
+/// policy's) patch produced, so the next plugin sees a defaulted object
+/// (`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/mutating/dispatcher.go:390`,
+/// `.../policy/mutating/dispatcher.go:274`).
+///
+/// K8s ref: `staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/customresource_handler.go:1240-1249`
+pub fn default_custom_resource_value(
+    crd: &CustomResourceDefinition,
+    version: &str,
+    value: &mut Value,
+) {
+    let Some(schema) = crd
+        .spec
+        .versions
+        .iter()
+        .find(|v| v.name == version)
+        .and_then(|v| v.schema.as_ref())
+        .and_then(|s| s.open_apiv3_schema.as_ref())
+    else {
+        return;
+    };
+    let Ok(mut structural) = new_structural(schema) else {
+        return;
+    };
+    // `structuralSchemas[v.Name]` has its defaults pruned unless the CRD
+    // preserves unknown fields (customresource_handler.go:665-681).
+    if crd.spec.preserve_unknown_fields != Some(true) && prune_defaults(&mut structural).is_err() {
+        return;
+    }
+    default(value, Some(&structural));
+}
+
+/// Apply default values from a JSONSchemaProps to a JSON value:
+/// `structuraldefaulting.Default(x, structural)`
+/// (schema/defaulting/algorithm.go:30-72), which operates on the
+/// structural form of the schema (`schema.NewStructural`).
+pub fn apply_defaults(schema: &JSONSchemaProps, value: &mut Value) {
+    if let Ok(structural) = new_structural(schema) {
+        default(value, Some(&structural));
     }
 }
 

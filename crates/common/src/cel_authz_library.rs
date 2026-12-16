@@ -38,8 +38,8 @@ use cel::{Context, ExecutionError, Value};
 use crate::auth::UserInfo;
 use crate::authz::{Authorizer, Opinion, RequestAttributes};
 use crate::feature_gates::{self, Feature};
-use crate::validation::objectmeta::{name_is_dns_label, name_is_dns_subdomain};
 use crate::Error;
+use kubernetes_rs_validation_base::objectmeta::{name_is_dns_label, name_is_dns_subdomain};
 
 /// `AuthorizerVarName` (`admission/plugin/cel/compile.go:39`).
 pub const AUTHORIZER_VAR: &str = "authorizer";

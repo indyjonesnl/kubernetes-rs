@@ -323,6 +323,55 @@ runs:
         curl -kv --max-time 5 https://localhost:6443/healthz || true
         exit 1
 
+    - name: Fail early on node disk pressure
+      # The kubelet marks a node DiskPressure=True when nodefs or imagefs free space
+      # is under the hard eviction thresholds (upstream defaults nodefs.available<10%,
+      # imagefs.available<15%: pkg/kubelet/eviction/defaults_linux.go). The node
+      # lifecycle controller then adds node.kubernetes.io/disk-pressure:NoSchedule
+      # (node_lifecycle_controller.go:95-96), no pod can be scheduled, and every
+      # later wait (CoreDNS, local-path-provisioner, the workload itself) spins for
+      # its full timeout and fails with an unrelated message. A runner host whose
+      # disk is more than 85% full does exactly this. Say so now, with the numbers.
+      shell: bash
+      env:
+        COMPOSE_STACK: ${{ inputs.compose-file }}
+      run: |
+        set +e
+        # Kubelet services in the stack (kubelet, kubelet2, ...); the all-in-one
+        # stack has none and runs one node.
+        expected=$(docker compose -f "$COMPOSE_STACK" config --services 2>/dev/null | grep -c '^kubelet')
+        [ "$expected" -ge 1 ] || expected=1
+        stable=0
+        for i in $(seq 1 45); do
+          out=$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="DiskPressure")].status}{"\t"}{.status.conditions[?(@.type=="DiskPressure")].message}{"\n"}{end}' 2>/dev/null)
+          if printf '%s\n' "$out" | grep -q "$(printf '\tTrue\t')"; then
+            echo "::error::A node reports DiskPressure=True, so it is tainted node.kubernetes.io/disk-pressure:NoSchedule and nothing can be scheduled. Free disk space on the runner host."
+            echo "--- node DiskPressure conditions"
+            printf '%s\n' "$out"
+            echo "--- host disk"
+            df -h / 2>&1 | head -5
+            echo "--- docker disk usage"
+            docker system df 2>&1 | head -8
+            kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.taints}{"\n"}{end}' 2>&1
+            exit 1
+          fi
+          nodes=$(printf '%s\n' "$out" | grep -c .)
+          clear=$(printf '%s\n' "$out" | grep -c "$(printf '\tFalse\t')")
+          if [ "$nodes" -ge "$expected" ] && [ "$nodes" -eq "$clear" ]; then
+            stable=$((stable + 1))
+          else
+            stable=0
+          fi
+          if [ "$stable" -ge 3 ]; then
+            echo "$nodes node(s) report DiskPressure=False"
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "::warning::did not see DiskPressure=False on $expected node(s) within 90s; continuing"
+        printf '%s\n' "$out"
+        exit 0
+
     - name: Bootstrap cluster (CoreDNS, services, SA tokens)
       shell: bash
       run: bash scripts/bootstrap-cluster.sh

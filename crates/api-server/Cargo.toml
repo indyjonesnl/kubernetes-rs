@@ -42,6 +42,7 @@ kubernetes-rs-apiserver-handlers-core-pod = { path = "../apiserver-handlers-core
 kubernetes-rs-apiserver-handlers-workloads = { path = "../apiserver-handlers-workloads" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
 kubernetes-rs-apiserver-registry-core = { path = "../apiserver-registry-core" }
+kubernetes-rs-apiserver-registry-apiextensions = { path = "../apiserver-registry-apiextensions" }
 x509-parser.workspace = true
 rustls.workspace = true # client-cert verification for front-proxy authn (#3414)
 pem.workspace = true

@@ -3,7 +3,7 @@
 //! Writes, and the `/status` subresource, go through the generic endpoint
 //! handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
 //! CustomResourceDefinition strategies
-//! ([`kubernetes_rs_apiserver_registry::apiextensions::customresourcedefinition`]) — the
+//! ([`kubernetes_rs_apiserver_registry_apiextensions::customresourcedefinition`]) — the
 //! apiextensions-apiserver's `pkg/registry/customresourcedefinition` wired
 //! into `endpoints/handlers/{create,update,patch,delete}.go`. Lists and
 //! watches are still served here directly.
@@ -17,8 +17,8 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::apiextensions::controller_queue::CrdControllers;
-use kubernetes_rs_apiserver_registry::apiextensions::customresourcedefinition;
+use kubernetes_rs_apiserver_registry_apiextensions::controller_queue::CrdControllers;
+use kubernetes_rs_apiserver_registry_apiextensions::customresourcedefinition;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

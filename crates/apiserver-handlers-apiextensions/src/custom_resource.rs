@@ -3,7 +3,7 @@
 //! Create, get, update, patch, delete, deletecollection and the `/status`
 //! subresource go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the custom resource strategies
-//! ([`kubernetes_rs_apiserver_registry::apiextensions::customresource`]) — the
+//! ([`kubernetes_rs_apiserver_registry_apiextensions::customresource`]) — the
 //! apiextensions-apiserver's `pkg/registry/customresource` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go` by
 //! `pkg/apiserver/customresource_handler.go`. Lists, watches and `/scale` are
@@ -18,10 +18,10 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::apiextensions::controllers::{
+use kubernetes_rs_apiserver_registry_apiextensions::controllers::{
     find_crd_condition, ESTABLISHED, NAMES_ACCEPTED, TERMINATING,
 };
-use kubernetes_rs_apiserver_registry::apiextensions::customresource::{
+use kubernetes_rs_apiserver_registry_apiextensions::customresource::{
     new_scale_rest, CustomResourceRest, StrictMode,
 };
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info};
 
-pub use kubernetes_rs_apiserver_registry::apiextensions::crd_schema::{
+pub use kubernetes_rs_apiserver_registry_apiextensions::crd_schema::{
     apply_schema_defaults, has_cel_rules, serving_structural_schema, validate_custom_resource,
     validate_custom_resource_phase, validate_custom_resource_with_old,
     validate_field_selector_paths, CrPhase,
@@ -287,7 +287,7 @@ async fn table_response(
     params: &HashMap<String, String>,
     resp: Response,
 ) -> Result<Response> {
-    use kubernetes_rs_apiserver_registry::apiextensions::tableconvertor::{
+    use kubernetes_rs_apiserver_registry_apiextensions::tableconvertor::{
         columns_for_version, TableConvertor,
     };
     let is_json = resp
@@ -387,7 +387,7 @@ pub async fn list_custom_resources(
     .await?
     .into_iter()
     .map(|mut value| {
-        kubernetes_rs_apiserver_registry::apiextensions::customresource::drop_invalid_root_metadata(
+        kubernetes_rs_apiserver_registry_apiextensions::customresource::drop_invalid_root_metadata(
             &mut value,
         );
         serde_json::from_value(value).map_err(kubernetes_rs_common::Error::Serialization)
@@ -395,7 +395,7 @@ pub async fn list_custom_resources(
     .collect::<kubernetes_rs_common::Result<_>>()?;
 
     // Apply schema defaults on read (K8s "defaulting on read")
-    let strategy = kubernetes_rs_apiserver_registry::apiextensions::customresource::Strategy::new(
+    let strategy = kubernetes_rs_apiserver_registry_apiextensions::customresource::Strategy::new(
         std::sync::Arc::new((*crd).clone()),
         &version,
     );
@@ -407,7 +407,7 @@ pub async fn list_custom_resources(
     // Convert any CR whose stored version differs from the request version.
     // `convert_custom_resources` batches Webhook calls into a single
     // ConversionReview round-trip (mirrors upstream non-homogeneous list path).
-    crs = kubernetes_rs_apiserver_registry::conversion::convert_custom_resources(
+    crs = kubernetes_rs_apiserver_registry_apiextensions::conversion::convert_custom_resources(
         &crd,
         crs,
         &version,
@@ -546,14 +546,14 @@ pub async fn watch_custom_resources(
                 // runs `dropInvalidMetadata` on the root `metadata`
                 // (customresource_handler.go:1280-1283, 1415-1421) (#3950).
                 let mut val = val;
-                kubernetes_rs_apiserver_registry::apiextensions::customresource::drop_invalid_root_metadata(
+                kubernetes_rs_apiserver_registry_apiextensions::customresource::drop_invalid_root_metadata(
                     &mut val,
                 );
                 let cr: CustomResource = match serde_json::from_value(val.clone()) {
                     Ok(c) => c,
                     Err(_) => return val,
                 };
-                match kubernetes_rs_apiserver_registry::conversion::convert_custom_resource(
+                match kubernetes_rs_apiserver_registry_apiextensions::conversion::convert_custom_resource(
                     &crd,
                     cr,
                     &target_version,

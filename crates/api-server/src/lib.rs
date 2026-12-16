@@ -53,6 +53,8 @@ pub mod registry {
     };
     pub use kubernetes_rs_apiserver_handlers_workloads::registry::{apps, autoscaling, batch};
     pub use kubernetes_rs_apiserver_registry::*;
+    pub use kubernetes_rs_apiserver_registry_apiextensions as apiextensions;
+    pub use kubernetes_rs_apiserver_registry_apiextensions::conversion;
     pub use kubernetes_rs_apiserver_registry_core as core;
 }
 pub use registry::{conversion, fieldmanager, ssa};

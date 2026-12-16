@@ -17,6 +17,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("integrati
 [dependencies]
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-registry-apiextensions = { path = "../apiserver-registry-apiextensions" }
 kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }

@@ -18,6 +18,7 @@ members = [
     "crates/apiserver-handlers-workloads",
     "crates/apiserver-registry",
     "crates/apiserver-registry-core",
+    "crates/apiserver-registry-apiextensions",
     "crates/apiserver-service-alloc",
     "crates/middleware",
     "crates/discovery",

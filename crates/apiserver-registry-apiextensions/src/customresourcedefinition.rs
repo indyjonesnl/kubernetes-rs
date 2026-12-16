@@ -47,8 +47,8 @@ use super::controllers::{
     TERMINATING,
 };
 use super::finalizer_queue;
-use crate::generic::{CreateOptions, Deleted, Store, UpdateOptions};
-use crate::rest::{
+use kubernetes_rs_apiserver_registry::generic::{CreateOptions, Deleted, Store, UpdateOptions};
+use kubernetes_rs_apiserver_registry::rest::{
     GroupResource, NamespaceScopedStrategy, RequestContext, RestCreateStrategy, RestDeleteStrategy,
     RestStorage, RestUpdateStrategy, UpdatedObjectInfo, ValidateObject, ValidateObjectUpdate,
 };
@@ -766,7 +766,11 @@ impl CrdRest {
     pub async fn get_crd(&self, name: &str) -> Result<Option<CustomResourceDefinition>> {
         match self
             .store
-            .get(&Self::ctx(), name, &crate::generic::GetOptions::default())
+            .get(
+                &Self::ctx(),
+                name,
+                &kubernetes_rs_apiserver_registry::generic::GetOptions::default(),
+            )
             .await
         {
             Ok(crd) => Ok(Some(crd)),
@@ -1268,7 +1272,7 @@ impl RestStorage<CustomResourceDefinition> for CrdRest {
         &self,
         ctx: &RequestContext,
         name: &str,
-        options: &crate::generic::GetOptions,
+        options: &kubernetes_rs_apiserver_registry::generic::GetOptions,
     ) -> Result<CustomResourceDefinition> {
         RestStorage::get(&self.store, ctx, name, options).await
     }
@@ -1336,7 +1340,7 @@ impl RestStorage<CustomResourceDefinition> for CrdRest {
             &self.store,
             ctx,
             name,
-            &crate::generic::GetOptions::default(),
+            &kubernetes_rs_apiserver_registry::generic::GetOptions::default(),
         )
         .await?;
 
@@ -1410,7 +1414,8 @@ impl RestStorage<CustomResourceDefinition> for CrdRest {
         delete_validation: Option<&dyn ValidateObject<CustomResourceDefinition>>,
         options: &DeleteOptions,
         list_options: &std::collections::HashMap<String, String>,
-    ) -> Result<crate::rest::DeletedCollection<CustomResourceDefinition>> {
+    ) -> Result<kubernetes_rs_apiserver_registry::rest::DeletedCollection<CustomResourceDefinition>>
+    {
         let deleted = RestStorage::delete_collection(
             &self.store,
             ctx,
@@ -1453,7 +1458,7 @@ impl RestStorage<CustomResourceDefinition> for CrdStatusRest {
         &self,
         ctx: &RequestContext,
         name: &str,
-        options: &crate::generic::GetOptions,
+        options: &kubernetes_rs_apiserver_registry::generic::GetOptions,
     ) -> Result<CustomResourceDefinition> {
         RestStorage::get(&self.store, ctx, name, options).await
     }
@@ -1517,7 +1522,8 @@ impl RestStorage<CustomResourceDefinition> for CrdStatusRest {
         delete_validation: Option<&dyn ValidateObject<CustomResourceDefinition>>,
         options: &DeleteOptions,
         list_options: &std::collections::HashMap<String, String>,
-    ) -> Result<crate::rest::DeletedCollection<CustomResourceDefinition>> {
+    ) -> Result<kubernetes_rs_apiserver_registry::rest::DeletedCollection<CustomResourceDefinition>>
+    {
         RestStorage::delete_collection(&self.store, ctx, delete_validation, options, list_options)
             .await
     }
@@ -1545,7 +1551,7 @@ where
 
 pub const CRD_RESYNC_PERIOD: std::time::Duration = std::time::Duration::from_secs(300);
 
-pub use crate::workqueue::{
+pub use kubernetes_rs_apiserver_registry::workqueue::{
     BucketRateLimiter, ControllerRateLimiter, ItemExponentialFailureRateLimiter,
 };
 
@@ -1572,11 +1578,11 @@ pub fn start_controllers(
 ) -> tokio::task::JoinHandle<()> {
     // `start-apiextensions-informers` (apiserver.go:224) precedes the
     // controllers hook.
-    crate::post_start_hooks::register_apiextensions_informers_hook(
-        crate::post_start_hooks::global(),
+    kubernetes_rs_apiserver_registry::post_start_hooks::register_apiextensions_informers_hook(
+        kubernetes_rs_apiserver_registry::post_start_hooks::global(),
     );
-    crate::post_start_hooks::spawn_starting_hook(
-        crate::post_start_hooks::APIEXTENSIONS_CONTROLLERS_HOOK,
+    kubernetes_rs_apiserver_registry::post_start_hooks::spawn_starting_hook(
+        kubernetes_rs_apiserver_registry::post_start_hooks::APIEXTENSIONS_CONTROLLERS_HOOK,
         move || {
             start_controllers_loop(storage, controllers);
         },
@@ -1612,8 +1618,8 @@ pub fn spawn_crd_informer_synced_hook(
     storage: Arc<StorageBackend>,
     synced: kubernetes_rs_middleware::lifecycle::LifecycleSignal,
 ) -> tokio::task::JoinHandle<()> {
-    crate::post_start_hooks::spawn_hook(
-        crate::post_start_hooks::CRD_INFORMER_SYNCED_HOOK,
+    kubernetes_rs_apiserver_registry::post_start_hooks::spawn_hook(
+        kubernetes_rs_apiserver_registry::post_start_hooks::CRD_INFORMER_SYNCED_HOOK,
         async move {
             let rest = new_rest(storage);
             wait_for_crd_informer_synced(|| async { rest.all_names().await.is_ok() }).await;

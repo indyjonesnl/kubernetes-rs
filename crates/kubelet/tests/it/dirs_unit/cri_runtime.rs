@@ -236,18 +236,74 @@ mod fake_cri_tests {
         assert!(fake.sandboxes().is_empty() && fake.containers().is_empty());
     }
 
+    /// The id of the (single) sandbox the fake holds for a pod UID.
+    async fn sandbox_id_for_uid(cri: &mut CriClient, uid: &str) -> String {
+        let filter = v1::PodSandboxFilter {
+            label_selector: [(labels::POD_UID.to_string(), uid.to_string())].into(),
+            ..Default::default()
+        };
+        let found = cri.list_pod_sandbox(Some(filter)).await.unwrap();
+        assert_eq!(found.len(), 1, "one sandbox for {uid}");
+        found.into_iter().next().unwrap().id
+    }
+
+    /// Regression (#5560): the container GC used to stop and remove every
+    /// sandbox whose pod was not in the set it was given, and a failed pod list
+    /// became an empty set, so losing the API server killed every pod on the
+    /// node. kuberuntime_gc.go evictSandboxes never removes an active (READY or
+    /// container-holding) sandbox, whatever the set says.
     #[tokio::test]
-    async fn garbage_collect_containers_removes_only_undesired_sandboxes() {
+    async fn garbage_collect_containers_never_removes_active_sandboxes() {
         let fake = FakeCri::new();
         let (mut cri, rt, _tmp) = setup_client(&fake).await;
         run_pod_with_container(&mut cri, &pod("ns", "keep", "uid-keep")).await;
         run_pod_with_container(&mut cri, &pod("ns", "gone", "uid-gone")).await;
 
-        let existing = std::collections::HashSet::from(["keep".to_string()]);
+        // No pod exists at all: the worst case an empty list used to produce.
+        let none = std::collections::HashSet::new();
+        assert_eq!(rt.garbage_collect_containers(&none).await.unwrap(), 0);
+
+        assert!(rt.is_container_running("uid-keep", "app").await.unwrap());
+        assert!(rt.is_container_running("uid-gone", "app").await.unwrap());
+        assert_eq!(fake.sandboxes().len(), 2);
+    }
+
+    /// evictContainers + evictSandboxes: once the runtime pod of a deleted pod
+    /// is stopped (HandlePodCleanups), GC removes its dead containers and then
+    /// its now inactive sandbox; a pod that still exists is left alone.
+    #[tokio::test]
+    async fn garbage_collect_containers_removes_dead_pods_of_deleted_pods_only() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        run_pod_with_container(&mut cri, &pod("ns", "keep", "uid-keep")).await;
+        run_pod_with_container(&mut cri, &pod("ns", "gone", "uid-gone")).await;
+        let gone_sandbox = sandbox_id_for_uid(&mut cri, "uid-gone").await;
+        cri.stop_pod_sandbox(&gone_sandbox).await.unwrap();
+
+        let existing = std::collections::HashSet::from(["uid-keep".to_string()]);
         assert_eq!(rt.garbage_collect_containers(&existing).await.unwrap(), 1);
 
-        assert!(rt.container_exists("uid-keep", "app").await);
+        assert!(rt.is_container_running("uid-keep", "app").await.unwrap());
         assert!(!rt.container_exists("uid-gone", "app").await);
+        assert_eq!(fake.sandboxes().len(), 1);
+    }
+
+    /// The keep-set is keyed by UID: a same-named pod (a StatefulSet
+    /// replacement) must not protect, or doom, the other incarnation.
+    #[tokio::test]
+    async fn garbage_collect_containers_is_keyed_by_uid_not_name() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        run_pod_with_container(&mut cri, &pod("ns", "web-0", "uid-old")).await;
+        run_pod_with_container(&mut cri, &pod("ns", "web-0", "uid-new")).await;
+        let old_sandbox = sandbox_id_for_uid(&mut cri, "uid-old").await;
+        cri.stop_pod_sandbox(&old_sandbox).await.unwrap();
+
+        let existing = std::collections::HashSet::from(["uid-new".to_string()]);
+        assert_eq!(rt.garbage_collect_containers(&existing).await.unwrap(), 1);
+
+        assert!(rt.is_container_running("uid-new", "app").await.unwrap());
+        assert!(!rt.container_exists("uid-old", "app").await);
     }
 
     // ---- start_container against the fake (#3884) ------------------------------

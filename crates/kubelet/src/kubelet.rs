@@ -3772,20 +3772,32 @@ impl Kubelet {
     ///
     /// K8s ref: pkg/kubelet/kuberuntime/kuberuntime_gc.go — GarbageCollect
     async fn container_gc(&self) {
-        // Get pod names from etcd to distinguish deleted vs existing pods
-        // K8s ref: evictContainers checks allSourcesReady
-        let existing_pods: HashSet<String> = self
-            .storage
-            .list::<Pod>("/registry/pods/")
-            .await
-            .unwrap_or_default()
-            .iter()
-            .map(|p| p.metadata.name.clone())
-            .collect();
+        // The pods that still exist, by UID, to tell deleted pods from live ones.
+        // K8s ref: kuberuntime_gc.go GarbageCollect(allSourcesReady): the dead
+        // containers of deleted pods are only evicted once every pod source has
+        // synced. A failed list is NOT "no pods exist" (it used to be, through
+        // unwrap_or_default, and every sandbox on the node was removed when the
+        // API server went away), so skip the pass.
+        let mut existing_pod_uids: HashSet<String> =
+            match self.storage.list::<Pod>("/registry/pods/").await {
+                Ok(pods) => pods.iter().map(|p| p.metadata.uid.clone()).collect(),
+                Err(e) => {
+                    warn!("Skipping container GC: the pod sources are not ready: {e}");
+                    return;
+                }
+            };
+        // Static pods are a source of their own (the file/URL sources).
+        existing_pod_uids.extend(
+            self.static_pods
+                .lock()
+                .unwrap()
+                .values()
+                .map(|p| p.metadata.uid.clone()),
+        );
 
         match self
             .runtime
-            .garbage_collect_containers(&existing_pods)
+            .garbage_collect_containers(&existing_pod_uids)
             .await
         {
             Ok(removed) => {

@@ -3814,24 +3814,88 @@ impl CriContainerRuntime {
         (cpu, mem)
     }
 
-    /// Remove sandboxes (and their containers) for pods that are no longer
-    /// desired — any sandbox whose pod name is not in `existing_pods`. Returns
-    /// the number of sandboxes removed.
+    /// `containerGC.GarbageCollect` with `allSourcesReady` true
+    /// (`pkg/kubelet/kuberuntime/kuberuntime_gc.go:411-430`): the caller must
+    /// only run it with a pod set it actually read, and skip it otherwise.
+    /// `existing_pod_uids` are the UIDs of the pods that still exist
+    /// (`podStateProvider.ShouldPodContentBeRemoved` is false for them).
+    ///
+    /// 1. `evictContainers` (:229-244): remove the dead containers of pods that
+    ///    no longer exist.
+    /// 2. `evictSandboxes` (:281-326): group sandboxes by pod UID; a sandbox is
+    ///    *active* when it is `SANDBOX_READY` or still holds a container, and
+    ///    `removeOldestNSandboxes` (:197-212) only ever removes inactive ones: a
+    ///    deleted pod loses all of its inactive sandboxes, a pod that still
+    ///    exists keeps its newest one.
+    ///
+    /// Stopping the runtime pods of deleted pods is not GC's job (that is
+    /// `HandlePodCleanups`, see `Kubelet::cleanup_orphaned_containers`), so a
+    /// live sandbox is never touched here. Returns the number of sandboxes
+    /// removed.
     pub async fn garbage_collect_containers(
         &self,
-        existing_pods: &std::collections::HashSet<String>,
+        existing_pod_uids: &std::collections::HashSet<String>,
     ) -> Result<usize> {
+        use std::collections::{HashMap, HashSet};
         let mut cri = self.cri.clone();
         let sandboxes = cri.list_pod_sandbox(None).await?;
-        let mut removed = 0;
-        for sb in sandboxes {
-            let name = sb.metadata.as_ref().map(|m| m.name.as_str()).unwrap_or("");
-            if name.is_empty() || existing_pods.contains(name) {
+        let containers = cri.list_containers(None).await?;
+
+        let uid_of_sandbox: HashMap<&str, &str> = sandboxes
+            .iter()
+            .filter_map(|sb| Some((sb.id.as_str(), sb.metadata.as_ref()?.uid.as_str())))
+            .collect();
+
+        // evictContainers: a deleted pod's dead containers all go. Running and
+        // created containers are never evictable (evictableContainers :170-172).
+        let mut sandboxes_with_containers: HashSet<String> = HashSet::new();
+        for c in &containers {
+            let dead = c.state != v1::ContainerState::ContainerRunning as i32
+                && c.state != v1::ContainerState::ContainerCreated as i32;
+            let pod_deleted = uid_of_sandbox
+                .get(c.pod_sandbox_id.as_str())
+                .is_some_and(|uid| !existing_pod_uids.contains(*uid));
+            if dead && pod_deleted && cri.remove_container(&c.id).await.is_ok() {
                 continue;
             }
-            let _ = cri.stop_pod_sandbox(&sb.id).await;
-            if cri.remove_pod_sandbox(&sb.id).await.is_ok() {
-                removed += 1;
+            sandboxes_with_containers.insert(c.pod_sandbox_id.clone());
+        }
+
+        // evictSandboxes.
+        struct SandboxGcInfo {
+            id: String,
+            created_at: i64,
+            active: bool,
+        }
+        let mut by_pod: HashMap<String, Vec<SandboxGcInfo>> = HashMap::new();
+        for sb in &sandboxes {
+            let Some(uid) = sb.metadata.as_ref().map(|m| m.uid.clone()) else {
+                continue;
+            };
+            by_pod.entry(uid).or_default().push(SandboxGcInfo {
+                id: sb.id.clone(),
+                created_at: sb.created_at,
+                active: sb.state == v1::PodSandboxState::SandboxReady as i32
+                    || sandboxes_with_containers.contains(&sb.id),
+            });
+        }
+        let mut removed = 0;
+        for (uid, mut group) in by_pod {
+            // "Keep latest one if the pod still exists"; "Remove all evictable
+            // sandboxes if the pod has been removed" (:314-323).
+            let to_remove = if existing_pod_uids.contains(&uid) {
+                group.len() - 1
+            } else {
+                group.len()
+            };
+            // removeOldestNSandboxes: newest first, drop from the oldest end,
+            // skipping the active ones.
+            group.sort_by_key(|sb| std::cmp::Reverse(sb.created_at));
+            let num_to_keep = group.len() - to_remove;
+            for sb in group.iter().skip(num_to_keep).rev() {
+                if !sb.active && cri.remove_pod_sandbox(&sb.id).await.is_ok() {
+                    removed += 1;
+                }
             }
         }
         Ok(removed)

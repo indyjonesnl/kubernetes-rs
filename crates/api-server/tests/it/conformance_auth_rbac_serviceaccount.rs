@@ -849,7 +849,7 @@ async fn subject_access_review_agrees_with_the_impersonated_request() {
     // Upstream's framework client is cluster-admin; under the real
     // RBACAuthorizer the harness's `admin` / `system:masters` caller needs the
     // same bootstrap binding the api-server seeds at startup
-    // (crates/api-server/src/bootstrap.rs `bootstrap_default_rbac`).
+    // (crates/apiserver-bootstrap/src/lib.rs `bootstrap_default_rbac`).
     // A second StorageBackend handle over the same MemoryStorage — the data,
     // not the wrapper, is what the authorizer reads.
     kubernetes_rs_api_server::bootstrap::bootstrap_default_rbac(Arc::new(

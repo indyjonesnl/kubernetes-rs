@@ -2692,6 +2692,7 @@ dependencies = [
  "kubernetes-rs-admission-webhook",
  "kubernetes-rs-apiserver-admission",
  "kubernetes-rs-apiserver-aggregator",
+ "kubernetes-rs-apiserver-bootstrap",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-endpoints",
@@ -2820,6 +2821,30 @@ dependencies = [
  "tower 0.4.13",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-bootstrap"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures",
+ "get_if_addrs",
+ "kubernetes-rs-apiserver-aggregator",
+ "kubernetes-rs-apiserver-core",
+ "kubernetes-rs-apiserver-endpoints",
+ "kubernetes-rs-apiserver-plumbing",
+ "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-apiserver-registry-core",
+ "kubernetes-rs-common",
+ "kubernetes-rs-controller-core",
+ "kubernetes-rs-storage",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

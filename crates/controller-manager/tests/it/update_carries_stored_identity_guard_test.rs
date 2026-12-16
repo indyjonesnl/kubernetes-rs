@@ -159,27 +159,27 @@ fn rs_files(dir: &Path) -> Vec<std::path::PathBuf> {
 /// that match the rule but were read and are safe.
 const REVIEWED_ELSEWHERE: &[(&str, &str, &str)] = &[
     (
-        "api-server/src/bootstrap.rs",
+        "apiserver-bootstrap/src/lib.rs",
         "bootstrap_default_rbac",
         "the api-server holds the StorageBackend directly: no Store, no UID precondition",
     ),
     (
-        "api-server/src/bootstrap.rs",
+        "apiserver-bootstrap/src/lib.rs",
         "reconcile_endpoints",
         "direct StorageBackend write: no Store, no UID precondition",
     ),
     (
-        "api-server/src/bootstrap.rs",
+        "apiserver-bootstrap/src/lib.rs",
         "reconcile_endpointslice",
         "direct StorageBackend write: no Store, no UID precondition",
     ),
     (
-        "api-server/src/bootstrap.rs",
+        "apiserver-bootstrap/src/lib.rs",
         "sync",
         "direct StorageBackend write: no Store, no UID precondition",
     ),
     (
-        "api-server/src/bootstrap.rs",
+        "apiserver-bootstrap/src/lib.rs",
         "sync_cluster_authentication_trust",
         "direct StorageBackend write of a re-read ConfigMap; no Store in front",
     ),
@@ -198,7 +198,7 @@ fn other_components_that_build_fresh_and_update_adopt_the_stored_identity() {
     files.extend(rs_files(&crates.join("dns/src")));
     files.push(crates.join("storage/src/event_recorder.rs"));
     for (dir, f) in [
-        ("api-server/src", "bootstrap.rs"),
+        ("apiserver-bootstrap/src", "lib.rs"),
         ("apiserver-core/src", "apiserver_identity.rs"),
         ("apiserver-plumbing/src", "legacy_token_tracking.rs"),
     ] {

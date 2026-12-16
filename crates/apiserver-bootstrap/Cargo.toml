@@ -1,0 +1,32 @@
+[package]
+name = "kubernetes-rs-apiserver-bootstrap"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Cluster bootstrap of the kubernetes-rs api-server: default RBAC and namespaces, the kubernetes service/endpoints reconciler, ServiceCIDR and service IP repair controllers"
+
+[lib]
+name = "kubernetes_rs_apiserver_bootstrap"
+path = "src/lib.rs"
+test = false
+
+[dependencies]
+kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-storage = { path = "../storage" }
+kubernetes-rs-controller-core = { path = "../controller-core" }
+kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
+kubernetes-rs-apiserver-plumbing = { path = "../apiserver-plumbing" }
+kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
+kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-registry-core = { path = "../apiserver-registry-core" }
+kubernetes-rs-apiserver-aggregator = { path = "../apiserver-aggregator" }
+anyhow.workspace = true
+chrono.workspace = true
+futures.workspace = true
+get_if_addrs = "0.5"
+serde_json.workspace = true
+serde_yaml.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+tracing.workspace = true

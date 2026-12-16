@@ -35,6 +35,7 @@ kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }
 kubernetes-rs-apiserver-handlers-admissionregistration = { path = "../apiserver-handlers-admissionregistration" }
 kubernetes-rs-apiserver-handlers-core-misc = { path = "../apiserver-handlers-core-misc" }
 kubernetes-rs-apiserver-handlers-openapi = { path = "../apiserver-handlers-openapi" }
+kubernetes-rs-apiserver-bootstrap = { path = "../apiserver-bootstrap" }
 kubernetes-rs-apiserver-handlers-ops = { path = "../apiserver-handlers-ops" }
 kubernetes-rs-apiserver-aggregator = { path = "../apiserver-aggregator" }
 kubernetes-rs-apiserver-handlers-apiextensions = { path = "../apiserver-handlers-apiextensions" }

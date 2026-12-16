@@ -1,4 +1,4 @@
-//! Unit tests moved from `src/bootstrap.rs`.
+//! Unit tests moved from `crates/apiserver-bootstrap/src/lib.rs`.
 #![allow(unused_imports, dead_code)]
 
 mod __parent {
@@ -290,7 +290,7 @@ mod tests {
             .collect();
         got.sort_by_key(|i| i["metadata"]["name"].as_str().unwrap().to_string());
         let want = load_policy_items(include_str!(
-            "../../../src/bootstrap_policy/cluster-roles-featuregates.yaml"
+            "../../../../apiserver-bootstrap/src/bootstrap_policy/cluster-roles-featuregates.yaml"
         ))
         .unwrap();
         assert_eq!(got.len(), want.len(), "role set differs");
@@ -312,7 +312,7 @@ mod tests {
             .collect();
         got.sort_by_key(|i| i["metadata"]["name"].as_str().unwrap().to_string());
         let want = load_policy_items(include_str!(
-            "../../../src/bootstrap_policy/cluster-roles.yaml"
+            "../../../../apiserver-bootstrap/src/bootstrap_policy/cluster-roles.yaml"
         ))
         .unwrap();
         assert_eq!(got, want);
@@ -504,11 +504,11 @@ mod tests {
         for (kind, yaml) in [
             (
                 "ClusterRole",
-                include_str!("../../../src/bootstrap_policy/controller-roles.yaml"),
+                include_str!("../../../../apiserver-bootstrap/src/bootstrap_policy/controller-roles.yaml"),
             ),
             (
                 "ClusterRoleBinding",
-                include_str!("../../../src/bootstrap_policy/controller-role-bindings.yaml"),
+                include_str!("../../../../apiserver-bootstrap/src/bootstrap_policy/controller-role-bindings.yaml"),
             ),
         ] {
             let mut got: Vec<_> = bootstrap_policy_items()
@@ -1580,15 +1580,15 @@ mod bootstrap_policy_tests {
         for (kind, yaml) in [
             (
                 "ClusterRoleBinding",
-                include_str!("../../../src/bootstrap_policy/cluster-role-bindings.yaml"),
+                include_str!("../../../../apiserver-bootstrap/src/bootstrap_policy/cluster-role-bindings.yaml"),
             ),
             (
                 "Role",
-                include_str!("../../../src/bootstrap_policy/namespace-roles.yaml"),
+                include_str!("../../../../apiserver-bootstrap/src/bootstrap_policy/namespace-roles.yaml"),
             ),
             (
                 "RoleBinding",
-                include_str!("../../../src/bootstrap_policy/namespace-role-bindings.yaml"),
+                include_str!("../../../../apiserver-bootstrap/src/bootstrap_policy/namespace-role-bindings.yaml"),
             ),
         ] {
             let key = |i: &serde_json::Value| {

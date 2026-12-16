@@ -14,6 +14,7 @@ pub mod priorityclass;
 pub mod resourceclaim;
 pub mod resourceclaimtemplate;
 pub mod resourceslice;
+pub mod routes;
 pub mod runtimeclass;
 pub mod servicecidr;
 pub mod watches;

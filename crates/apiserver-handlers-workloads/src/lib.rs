@@ -10,5 +10,6 @@ pub mod horizontalpodautoscaler;
 pub mod job;
 pub mod poddisruptionbudget;
 pub mod replicaset;
+pub mod routes;
 pub mod statefulset;
 pub mod watches;

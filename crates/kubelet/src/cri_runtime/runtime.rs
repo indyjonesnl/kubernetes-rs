@@ -1935,6 +1935,18 @@ impl CriContainerRuntime {
                 container.name
             )
         })?;
+        // `determineEffectiveSecurityContext` sets the container's
+        // `NamespaceOptions` from `NamespacesForPod` (security_context.go:60-64),
+        // the same user namespace the sandbox carries; the runtime rejects a
+        // container whose userns config differs from its sandbox's (#5552). An
+        // error is `ErrCreateContainerConfig`, like the rest of the config build.
+        let userns = self.sandbox_user_namespace(pod).await.map_err(|e| {
+            anyhow::anyhow!(
+                "CreateContainerConfigError: container {}: {e}",
+                container.name
+            )
+        })?;
+        translate::set_container_user_namespace(&mut cfg, userns);
         // `getImageUser` + `verifyRunAsNonRoot` (`generateContainerConfig`,
         // kuberuntime_container.go:350-358), then the image-user fallback for
         // `RunAsUser`/`RunAsUsername` (`security_context.go:51-57`). Errors here

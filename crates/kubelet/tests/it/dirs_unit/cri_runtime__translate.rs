@@ -59,6 +59,95 @@ mod tests {
         assert_eq!(got.gids, vec![m]);
     }
 
+    fn container_userns(cfg: &v1::ContainerConfig) -> Option<v1::UserNamespace> {
+        cfg.linux
+            .as_ref()?
+            .security_context
+            .as_ref()?
+            .namespace_options
+            .as_ref()?
+            .userns_options
+            .clone()
+    }
+
+    fn container_cfg(pod: &Pod) -> v1::ContainerConfig {
+        container_config(
+            pod,
+            &Container {
+                name: "c".to_string(),
+                image: "img".to_string(),
+                ..Default::default()
+            },
+            "img",
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .unwrap()
+    }
+
+    /// The sandbox and the container carry the SAME userns config
+    /// (`NamespacesForPod`, `security_context.go:60-64`); containerd rejects a
+    /// container that differs from its sandbox (#5552), e.g. sandbox
+    /// `mode: NODE` with a container that has none.
+    #[test]
+    fn container_user_namespace_matches_the_sandbox() {
+        let pod = pod_with(PodSpec::default());
+        let node = Some(v1::UserNamespace {
+            mode: v1::NamespaceMode::Node as i32,
+            ..Default::default()
+        });
+        let mut sandbox = sandbox_config(&pod, "/var/log/pods/web");
+        let mut cfg = container_cfg(&pod);
+        assert!(container_userns(&cfg).is_none());
+
+        set_sandbox_user_namespace(&mut sandbox, node.clone());
+        set_container_user_namespace(&mut cfg, node.clone());
+
+        let sandbox_ns = sandbox
+            .linux
+            .unwrap()
+            .security_context
+            .unwrap()
+            .namespace_options
+            .unwrap()
+            .userns_options;
+        assert_eq!(container_userns(&cfg), node);
+        assert_eq!(container_userns(&cfg), sandbox_ns);
+    }
+
+    #[test]
+    fn container_user_namespace_pod_mode_carries_mappings() {
+        let pod = pod_with(PodSpec::default());
+        let mut cfg = container_cfg(&pod);
+        let m = v1::IdMapping {
+            host_id: 131072,
+            container_id: 0,
+            length: 65536,
+        };
+        set_container_user_namespace(
+            &mut cfg,
+            Some(v1::UserNamespace {
+                mode: v1::NamespaceMode::Pod as i32,
+                uids: vec![m],
+                gids: vec![m],
+            }),
+        );
+        let got = container_userns(&cfg).unwrap();
+        assert_eq!(got.mode, v1::NamespaceMode::Pod as i32);
+        assert_eq!(got.uids, vec![m]);
+        assert_eq!(got.gids, vec![m]);
+    }
+
+    /// Gate off: the sandbox has no userns config, so the container has none.
+    #[test]
+    fn container_user_namespace_none_leaves_it_unset() {
+        let pod = pod_with(PodSpec::default());
+        let mut cfg = container_cfg(&pod);
+        set_container_user_namespace(&mut cfg, None);
+        assert!(container_userns(&cfg).is_none());
+    }
+
     fn cgroup_parent_of(pod: &Pod, root: &str, per_qos: bool, driver: &str) -> String {
         let parent = PodCgroupParent::new(root, per_qos, driver).unwrap();
         sandbox_config_with_cgroup_parent(pod, "/log", parent.as_ref())

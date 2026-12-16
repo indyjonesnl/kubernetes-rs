@@ -86,6 +86,7 @@ mod server_extended_test;
 mod server_stats_volume_unit;
 mod sidecar_containers_test;
 mod static_pod_defaults_test;
+mod static_pod_mirror_uid_test;
 mod static_pods_test;
 mod status_idempotency_test;
 mod swap_wire_test;

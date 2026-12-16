@@ -721,10 +721,15 @@ pub async fn handle_exec(Path(p): Path<ExecPath3>, req: axum::extract::Request) 
 }
 
 /// `POST /exec/:namespace/:pod/:uid/:container`
-pub async fn handle_exec_uid(Path(p): Path<ExecPath4>, req: axum::extract::Request) -> Response {
+pub async fn handle_exec_uid(
+    axum::extract::State(state): axum::extract::State<RunState>,
+    Path(p): Path<ExecPath4>,
+    req: axum::extract::Request,
+) -> Response {
     let query = req.uri().query().unwrap_or("").to_string();
     let params = ExecParams::from_query(&query);
-    exec_proxy(&p.namespace, &p.pod, &p.uid, &p.container, &params, req).await
+    let uid = request_pod_uid(&state, &p.namespace, &p.pod, &p.uid).await;
+    exec_proxy(&p.namespace, &p.pod, &uid, &p.container, &params, req).await
 }
 
 /// `POST /attach/:namespace/:pod/:container`
@@ -735,10 +740,15 @@ pub async fn handle_attach(Path(p): Path<ExecPath3>, req: axum::extract::Request
 }
 
 /// `POST /attach/:namespace/:pod/:uid/:container`
-pub async fn handle_attach_uid(Path(p): Path<ExecPath4>, req: axum::extract::Request) -> Response {
+pub async fn handle_attach_uid(
+    axum::extract::State(state): axum::extract::State<RunState>,
+    Path(p): Path<ExecPath4>,
+    req: axum::extract::Request,
+) -> Response {
     let query = req.uri().query().unwrap_or("").to_string();
     let params = ExecParams::from_query(&query);
-    attach_proxy(&p.namespace, &p.pod, &p.uid, &p.container, &params, req).await
+    let uid = request_pod_uid(&state, &p.namespace, &p.pod, &p.uid).await;
+    attach_proxy(&p.namespace, &p.pod, &uid, &p.container, &params, req).await
 }
 
 /// `GET|POST /portForward/:namespace/:pod`
@@ -751,10 +761,12 @@ pub async fn handle_portforward(
 
 /// `GET|POST /portForward/:namespace/:pod/:uid`
 pub async fn handle_portforward_uid(
+    axum::extract::State(state): axum::extract::State<RunState>,
     Path(p): Path<PortForwardPath3>,
     req: axum::extract::Request,
 ) -> Response {
-    portforward_proxy(&p.namespace, &p.pod, &p.uid, req).await
+    let uid = request_pod_uid(&state, &p.namespace, &p.pod, &p.uid).await;
+    portforward_proxy(&p.namespace, &p.pod, &uid, req).await
 }
 
 /// `GET /containerLogs/:namespace/:pod/:container`
@@ -795,6 +807,7 @@ pub async fn handle_container_logs(
             format!("container {:?} not found in pod {:?}", p.container, p.pod),
         );
     }
+    let runtime_uid = runtime_pod_uid(&state, &pod);
     // GetKubeletContainerLogs: validateContainerLogStatus, errors are 400.
     let pod_status = pod.status.clone().unwrap_or_default();
     let container_id = match validate_container_log_status(
@@ -821,7 +834,8 @@ pub async fn handle_container_logs(
         }
     };
 
-    let pod = pod_for_resolve(&p.namespace, &p.pod, "");
+    // The runtime's log directory is named by the UID it knows the pod by.
+    let pod = pod_for_resolve(&p.namespace, &p.pod, &runtime_uid);
     let log_path =
         match kubernetes_rs_cri::stream::resolve_log_path(&mut cri, &pod, &container_id).await {
             Ok(Some(p)) => p,
@@ -942,6 +956,7 @@ fn query_values(query: &str, key: &str) -> Vec<String> {
 /// `(*Kubelet).findContainer` (kubelet_pods.go): the container of the pod
 /// matching `podFullName` (and `podUID` when given), as a CRI container id.
 async fn find_container(
+    state: &RunState,
     pod: &Pod,
     pod_uid: &str,
     container: &str,
@@ -949,8 +964,41 @@ async fn find_container(
     if !pod_uid.is_empty() && pod.metadata.uid != pod_uid {
         return Ok(None);
     }
+    // `podUID = kl.podManager.TranslatePodUID(podUID)` (kubelet_pods.go:2703):
+    // the runtime holds a static pod's containers under the static pod's UID.
+    let runtime_pod = pod_for_resolve(
+        pod.metadata.namespace.as_deref().unwrap_or(""),
+        &pod.metadata.name,
+        &runtime_pod_uid(state, pod),
+    );
     let mut cri = kubernetes_rs_cri::stream::connect().await?;
-    kubernetes_rs_cri::stream::resolve_container_id(&mut cri, pod, container).await
+    kubernetes_rs_cri::stream::resolve_container_id(&mut cri, &runtime_pod, container).await
+}
+
+/// `kl.podManager.TranslatePodUID` for a stored pod: the UID the runtime records
+/// its containers under (the static pod's, for a mirror pod). The association
+/// lives in [`crate::static_pods::translate_pod_uid`]; this only reaches it
+/// through the kubelet.
+fn runtime_pod_uid(state: &RunState, pod: &Pod) -> String {
+    match &state.server.kubelet {
+        Some(kubelet) => kubelet.translate_pod_uid(pod).into_owned(),
+        None => pod.metadata.uid.clone(),
+    }
+}
+
+/// The runtime UID for the `uid` a request names (the 4-segment exec / attach /
+/// portForward routes). Upstream translates the request's UID in
+/// `findContainer` (kubelet_pods.go:2703) and `GetPortForward` (:2767); the
+/// stored pod of that name supplies the mirror annotations the translation needs.
+/// A UID that is not that pod's (a stale one), or no uid, is passed on as is.
+async fn request_pod_uid(state: &RunState, namespace: &str, name: &str, uid: &str) -> String {
+    if uid.is_empty() {
+        return String::new();
+    }
+    match get_pod_by_name(state, namespace, name).await {
+        Some(pod) if pod.metadata.uid == uid => runtime_pod_uid(state, &pod),
+        _ => uid.to_string(),
+    }
 }
 
 /// `(*Server).getRun` (server.go:992-1008): run a command synchronously and
@@ -976,7 +1024,7 @@ async fn run_in_container(
         .map(String::from)
         .collect();
     // `kl.RunInContainer` (kubelet_pods.go:2698-2708): timeout 0.
-    let container_id = match find_container(&pod, uid, container).await {
+    let container_id = match find_container(&state, &pod, uid, container).await {
         Ok(Some(id)) => id,
         Ok(None) => {
             return write_error(
@@ -1084,7 +1132,7 @@ pub async fn handle_checkpoint(
             ),
         )
     };
-    let container_id = match find_container(&pod, "", &container).await {
+    let container_id = match find_container(&state, &pod, "", &container).await {
         Ok(Some(id)) => id,
         Ok(None) => return failed(format!("container {container} not found")),
         Err(e) => return failed(e.to_string()),

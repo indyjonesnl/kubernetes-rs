@@ -1547,10 +1547,20 @@ impl Kubelet {
         {
             warn!("static pods: mirror reconcile failed: {}", e);
         }
+        // Keyed by the namespace-qualified full name (`GetPodFullName`,
+        // pod_manager.go:174-192): two static pods of one name in different
+        // namespaces are different pods.
         *self.static_pods.lock().unwrap() = pods
             .iter()
-            .map(|p| (p.metadata.name.clone(), p.clone()))
+            .map(|p| (crate::static_pods::pod_full_name(p), p.clone()))
             .collect();
+    }
+
+    /// `podManager.TranslatePodUID` for `pod` (see
+    /// [`crate::static_pods::translate_pod_uid`]): the UID the runtime records its
+    /// containers under.
+    pub fn translate_pod_uid<'a>(&self, pod: &'a Pod) -> std::borrow::Cow<'a, str> {
+        crate::static_pods::translate_pod_uid(&self.static_pods.lock().unwrap(), pod)
     }
 
     /// Apply `crashLoopBackOff.maxContainerRestartPeriod` (already validated to
@@ -3906,7 +3916,16 @@ impl Kubelet {
                     // File-sourced static pods are authoritative: consult the
                     // cache first so a static pod keeps running even if its
                     // mirror was deleted from storage.
-                    let cached = kubelet.static_pods.lock().unwrap().get(&name).cloned();
+                    // The pod workers are keyed by pod name, so the cache is
+                    // searched by name (its key is the namespace-qualified
+                    // full name).
+                    let cached = kubelet
+                        .static_pods
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .find(|p| p.metadata.name == name)
+                        .cloned();
                     if let Some(p) = cached {
                         Some(Arc::new(p))
                     } else if let Some(p) =

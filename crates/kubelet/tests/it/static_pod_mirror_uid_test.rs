@@ -1,0 +1,223 @@
+//! A static pod's mirror pod is known to the API by a UID of its own, while the
+//! runtime records the pod's containers under the static pod's UID. Upstream
+//! bridges the two with `podManager.TranslatePodUID`
+//! (pkg/kubelet/pod/pod_manager.go:266-278), filled by `updatePodsInternal`
+//! (:174-208) from indexes keyed by `GetPodFullName`, and the kubelet's
+//! `findContainer` / `GetPortForward` call it (kubelet_pods.go:2703, :2767).
+
+use axum::http::{Method, Request};
+use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_cri::fake::FakeCri;
+use kubernetes_rs_cri::v1::ContainerState;
+use kubernetes_rs_kubelet::cri_runtime::translate::labels;
+use kubernetes_rs_kubelet::kubelet::Kubelet;
+use kubernetes_rs_kubelet::server::ServerState;
+use kubernetes_rs_kubelet::static_pods::{
+    make_mirror_pod, pod_full_name, translate_pod_uid, CONFIG_HASH_ANNOTATION,
+};
+use kubernetes_rs_kubelet::streaming_server::{run_router, RunState};
+use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tower::ServiceExt;
+
+fn static_pod(name: &str, ns: &str, uid: &str) -> Pod {
+    serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": {
+            "name": name, "namespace": ns, "uid": uid,
+            "annotations": {CONFIG_HASH_ANNOTATION: format!("hash-{ns}")},
+        },
+        "spec": {"nodeName": "n", "containers": [{"name": "c", "image": "busybox"}]},
+    }))
+    .unwrap()
+}
+
+fn mirror_of(sp: &Pod, uid: &str) -> Pod {
+    let mut m = make_mirror_pod(sp);
+    m.metadata.uid = uid.to_string();
+    m
+}
+
+/// `GetPodFullName` is `name_namespace`, so the table keeps two static pods of one
+/// name in different namespaces apart, and a mirror is translated only to the
+/// static pod of its own namespace.
+#[test]
+fn translation_is_namespace_qualified() {
+    let a = static_pod("web", "ns-a", "static-a");
+    let b = static_pod("web", "ns-b", "static-b");
+    let table: HashMap<String, Pod> = [&a, &b]
+        .into_iter()
+        .map(|p| (pod_full_name(p), p.clone()))
+        .collect();
+    assert_eq!(table.len(), 2, "same name, different namespaces");
+
+    assert_eq!(
+        translate_pod_uid(&table, &mirror_of(&a, "mirror-a")),
+        "static-a"
+    );
+    assert_eq!(
+        translate_pod_uid(&table, &mirror_of(&b, "mirror-b")),
+        "static-b"
+    );
+}
+
+/// `IsMirrorPodOf` also compares the config hash: the mirror of an older manifest
+/// of the same name, a plain pod of that name, and an unknown mirror keep their UID.
+#[test]
+fn only_the_current_static_pods_mirror_is_translated() {
+    let current = static_pod("web", "ns-a", "static-new");
+    let table: HashMap<String, Pod> = [(pod_full_name(&current), current.clone())]
+        .into_iter()
+        .collect();
+
+    let mut stale = mirror_of(&current, "mirror-old");
+    stale.metadata.annotations.as_mut().unwrap().insert(
+        "kubernetes.io/config.mirror".into(),
+        "hash-of-old-manifest".into(),
+    );
+    assert_eq!(translate_pod_uid(&table, &stale), "mirror-old");
+
+    let mut plain = static_pod("web", "ns-a", "plain-uid");
+    plain.metadata.annotations = None;
+    assert_eq!(translate_pod_uid(&table, &plain), "plain-uid");
+
+    let other = mirror_of(&static_pod("other", "ns-a", "s"), "mirror-other");
+    assert_eq!(translate_pod_uid(&table, &other), "mirror-other");
+}
+
+async fn kubelet_with_manifests(dir: &std::path::Path, files: &[(&str, &str)]) -> Arc<Kubelet> {
+    let manifests = dir.join("manifests");
+    std::fs::create_dir_all(&manifests).unwrap();
+    for (file, body) in files {
+        std::fs::write(manifests.join(file), body).unwrap();
+    }
+    let k = Kubelet::new(
+        "node-x".into(),
+        Arc::new(StorageBackend::new_memory()),
+        10,
+        dir.join("vols").display().to_string(),
+        "10.96.0.10".into(),
+        "cluster.local".into(),
+        "bridge".into(),
+        String::new(),
+    )
+    .await
+    .unwrap()
+    .with_pod_manifest_path(Some(manifests));
+    Arc::new(k)
+}
+
+fn manifest(ns: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n  namespace: {ns}\nspec:\n  containers:\n  - name: c\n    image: busybox\n"
+    )
+}
+
+/// The cache `publish_static_pods` fills was keyed by pod name alone, so two static
+/// pods of one name in different namespaces overwrote each other.
+#[tokio::test]
+#[serial_test::serial]
+async fn published_static_pods_are_keyed_by_namespace_and_name() {
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var(
+        "CONTAINER_RUNTIME_ENDPOINT",
+        format!("unix://{}", dir.path().join("absent.sock").display()),
+    );
+    let k = kubelet_with_manifests(
+        dir.path(),
+        &[("a.yaml", &manifest("ns-a")), ("b.yaml", &manifest("ns-b"))],
+    )
+    .await;
+
+    k.poll_static_pods().await;
+
+    let table = k.static_pods.lock().unwrap();
+    assert_eq!(table.len(), 2, "{:?}", table.keys().collect::<Vec<_>>());
+    assert!(table.contains_key("web-node-x_ns-a"));
+    assert!(table.contains_key("web-node-x_ns-b"));
+}
+
+/// End to end through the kubelet's own HTTP route: `POST /run/<ns>/<pod>/<uid>/<c>`
+/// names the mirror pod by its API UID, and the container the runtime holds is
+/// labelled with the static pod's UID (`findContainer`, kubelet_pods.go:2696-2706).
+#[tokio::test]
+#[serial_test::serial]
+async fn run_resolves_a_mirror_pods_container_under_the_static_pod_uid() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("cri.sock");
+    let fake = FakeCri::new();
+    let _server = fake.serve(&sock);
+    std::env::set_var(
+        "CONTAINER_RUNTIME_ENDPOINT",
+        format!("unix://{}", sock.display()),
+    );
+    let k = kubelet_with_manifests(dir.path(), &[("web.yaml", &manifest("ns-a"))]).await;
+    k.poll_static_pods().await; // publishes the table and creates the mirror pod
+
+    let static_uid = k
+        .static_pods
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .metadata
+        .uid
+        .clone();
+    // The API server gives the mirror a UID of its own.
+    let key = build_key("pods", Some("ns-a"), "web-node-x");
+    let mut mirror: Pod = k.storage.get(&key).await.unwrap();
+    mirror.metadata.uid = "mirror-uid".into();
+    k.storage.update(&key, &mirror).await.unwrap();
+    assert_ne!(static_uid, "mirror-uid");
+
+    fake.add_sandbox("sb-1", &[(labels::POD_UID, &static_uid)]);
+    fake.add_container_in_sandbox(
+        "c-1",
+        "sb-1",
+        &[
+            (labels::POD_UID, &static_uid),
+            (labels::CONTAINER_NAME, "c"),
+        ],
+        ContainerState::ContainerRunning,
+    );
+
+    let app = run_router(
+        RunState {
+            server: ServerState {
+                node_name: "node-x".into(),
+                storage: k.storage.clone(),
+                kubelet: Some(k.clone()),
+            },
+            checkpoints_dir: dir.path().join("checkpoints"),
+        },
+        false,
+    );
+    let run = |uid: &'static str| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/run/ns-a/web-node-x/{uid}/c?cmd=true"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+        }
+    };
+    assert_eq!(
+        run("mirror-uid").await,
+        200,
+        "the mirror's UID is translated"
+    );
+    assert_eq!(
+        run("not-the-pods-uid").await,
+        500,
+        "a UID that is not the pod's is passed on as is: container not found"
+    );
+}

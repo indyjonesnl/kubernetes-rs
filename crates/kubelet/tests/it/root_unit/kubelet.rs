@@ -539,8 +539,13 @@ mod tests {
         assert_eq!(k.static_pod_url_poll_interval(), Duration::from_secs(7));
         k.poll_static_pods().await;
         assert!(k.poll_static_pod_url().await);
-        let names: std::collections::BTreeSet<String> =
-            k.static_pods.lock().unwrap().keys().cloned().collect();
+        let names: std::collections::BTreeSet<String> = k
+            .static_pods
+            .lock()
+            .unwrap()
+            .values()
+            .map(|p| p.metadata.name.clone())
+            .collect();
         assert_eq!(
             names,
             ["remote-node-hc".to_string(), "web-node-hc".to_string()].into()

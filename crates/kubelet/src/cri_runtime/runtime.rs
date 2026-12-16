@@ -686,23 +686,12 @@ impl CriContainerRuntime {
     /// pod of that name (`IsMirrorPodOf`, pod_manager.go:306); any other pod keeps
     /// its own UID.
     pub fn pod_uid<'a>(&self, pod: &'a Pod) -> std::borrow::Cow<'a, str> {
-        if let Some(static_pods) = &self.static_pods {
-            if crate::static_pods::is_mirror_pod(pod) {
-                // Namespace-qualified, like the pod manager's full-name indexes
-                // (`GetPodFullName`, pod_manager.go:174-192): the table's key
-                // is only the pod name, so match by `IsMirrorPodOf` (namespace,
-                // name and config hash) rather than by looking the name up.
-                if let Some(sp) = static_pods
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .find(|sp| crate::static_pods::is_mirror_pod_of(pod, sp))
-                {
-                    return std::borrow::Cow::Owned(sp.metadata.uid.clone());
-                }
+        match &self.static_pods {
+            Some(static_pods) => {
+                crate::static_pods::translate_pod_uid(&static_pods.lock().unwrap(), pod)
             }
+            None => std::borrow::Cow::Borrowed(pod.metadata.uid.as_str()),
         }
-        std::borrow::Cow::Borrowed(pod.metadata.uid.as_str())
     }
 
     /// Select the puller from `serializeImagePulls` / `maxParallelImagePulls`

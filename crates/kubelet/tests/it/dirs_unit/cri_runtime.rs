@@ -195,7 +195,11 @@ mod fake_cri_tests {
         assert!(rt.sandbox_id_for_pod(&mirror).await.unwrap().is_none());
 
         let static_pods = std::sync::Arc::new(std::sync::Mutex::new(
-            [(sp.metadata.name.clone(), sp.clone())].into(),
+            [(
+                kubernetes_rs_kubelet::static_pods::pod_full_name(&sp),
+                sp.clone(),
+            )]
+            .into(),
         ));
         let rt = rt.with_static_pods(static_pods);
         assert_eq!(
@@ -218,7 +222,11 @@ mod fake_cri_tests {
         let (sp, mirror) = static_and_mirror();
         run_pod_with_container(&mut cri, &sp).await;
         let static_pods = std::sync::Arc::new(std::sync::Mutex::new(
-            [(sp.metadata.name.clone(), sp.clone())].into(),
+            [(
+                kubernetes_rs_kubelet::static_pods::pod_full_name(&sp),
+                sp.clone(),
+            )]
+            .into(),
         ));
         let rt = rt.with_static_pods(static_pods);
 
@@ -245,7 +253,7 @@ mod fake_cri_tests {
 
     /// Two static pods can share a name across namespaces (pod identity is
     /// `(namespace, name)`, `GetPodFullName`); a mirror must translate to the
-    /// static pod of ITS namespace, whatever the table's keys are.
+    /// static pod of ITS namespace (the table is keyed by `GetPodFullName`).
     #[tokio::test]
     async fn mirror_translation_is_namespace_qualified() {
         use kubernetes_rs_kubelet::static_pods::{
@@ -262,10 +270,7 @@ mod fake_cri_tests {
             sp
         };
         let (a, b) = (mk("ns-a", "uid-a"), mk("ns-b", "uid-b"));
-        let table = [
-            ("ns-a/agent-node-1".to_string(), a),
-            ("ns-b/agent-node-1".to_string(), b),
-        ];
+        let table = [a, b].map(|p| (kubernetes_rs_kubelet::static_pods::pod_full_name(&p), p));
         let rt = rt.with_static_pods(std::sync::Arc::new(std::sync::Mutex::new(table.into())));
 
         let mirror = |ns: &str| {

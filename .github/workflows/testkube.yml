@@ -97,4 +97,5 @@ jobs:
       - name: Tear down stack
         if: always()
         run: |
+          # shellcheck disable=SC2086  # GHCR_OVERLAY is "-f compose.ghcr.yml" or empty, deliberately word-split
           docker compose -f compose.sqlite.yml ${GHCR_OVERLAY:-} down -v --remove-orphans || true

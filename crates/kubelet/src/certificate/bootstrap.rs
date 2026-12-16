@@ -17,20 +17,19 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use kubernetes_rs_client::http::{header_key_escape, ApiClient};
 use kubernetes_rs_client::kubeconfig::LoadingRules;
-use kubernetes_rs_common::resources::{
-    CertificateSigningRequest, CertificateSigningRequestSpec, KeyUsage,
-};
-use kubernetes_rs_common::types::ObjectMeta;
+use kubernetes_rs_common::resources::{CertificateSigningRequest, KeyUsage};
 use rcgen::PublicKeyData as _;
 use rcgen::{CertificateParams, CertificateSigningRequestParams, DnType, KeyPair};
 use sha2::{Digest, Sha512_256};
+
+use super::csr::{request_certificate, wait_for_certificate, CsrClient};
+use kubernetes_rs_client::watch_until::Context as WaitContext;
 
 /// `tmpPrivateKeyFile` (bootstrap.go:51).
 pub const TMP_PRIVATE_KEY_FILE: &str = "kubelet-client.key.tmp";
 /// `certificatesv1.KubeAPIServerClientKubeletSignerName`.
 pub const KUBE_APISERVER_CLIENT_KUBELET_SIGNER: &str =
     "kubernetes.io/kube-apiserver-client-kubelet";
-const CSR_PATH: &str = "/apis/certificates.k8s.io/v1/certificatesigningrequests";
 const STORE_PREFIX: &str = "kubelet-client";
 
 // ---- file store (certificate_store.go) ----
@@ -441,8 +440,22 @@ fn certs_unexpired(pem_data: &[u8]) -> Result<bool> {
 
 // ---- CSR (bootstrap.go requestNodeCertificate / digestedName) ----
 
-fn usages_for_ecdsa() -> Vec<KeyUsage> {
-    vec![KeyUsage::DigitalSignature, KeyUsage::ClientAuth]
+/// The usages of `requestNodeCertificate` (bootstrap.go:332-338): digital
+/// signature and client auth, plus key encipherment for an RSA private key
+/// (`privateKey.(*rsa.PrivateKey)`).
+fn node_usages(key: &KeyPair) -> Vec<KeyUsage> {
+    let mut usages = vec![KeyUsage::DigitalSignature, KeyUsage::ClientAuth];
+    let is_rsa = [
+        &rcgen::PKCS_RSA_SHA256,
+        &rcgen::PKCS_RSA_SHA384,
+        &rcgen::PKCS_RSA_SHA512,
+    ]
+    .into_iter()
+    .any(|alg| key.is_compatible(alg));
+    if is_rsa {
+        usages.push(KeyUsage::KeyEncipherment);
+    }
+    usages
 }
 
 fn usage_str(u: &KeyUsage) -> String {
@@ -591,73 +604,38 @@ pub fn check_csr(csr: &CertificateSigningRequest, req_uid: &str) -> Result<Optio
     Ok(None)
 }
 
-/// `RequestCertificateWithContext` (csr.go:61): create the CSR, or reuse a
-/// compatible existing one of the same name. Returns `(name, uid)`.
-async fn request_certificate(
-    client: &ApiClient,
-    csr_pem: &str,
-    name: &str,
-    usages: Vec<KeyUsage>,
-    key: &KeyPair,
-) -> Result<(String, String)> {
-    let csr = CertificateSigningRequest {
-        api_version: "certificates.k8s.io/v1".into(),
-        kind: "CertificateSigningRequest".into(),
-        metadata: ObjectMeta {
-            name: name.to_string(),
-            ..Default::default()
-        },
-        spec: CertificateSigningRequestSpec {
-            request: STANDARD.encode(csr_pem),
-            signer_name: KUBE_APISERVER_CLIENT_KUBELET_SIGNER.into(),
-            usages,
-            ..Default::default()
-        },
-        status: None,
-    };
-    let (code, res) = client
-        .post_with_status::<_, CertificateSigningRequest>(CSR_PATH, &csr)
-        .await;
-    match res {
-        Ok(created) => Ok((created.metadata.name, created.metadata.uid)),
-        Err(_) if code == 409 => {
-            tracing::info!("csr for this node already exists, reusing");
-            let req: CertificateSigningRequest = client
-                .get(&format!("{CSR_PATH}/{name}"))
-                .await
-                .map_err(|e| anyhow!("cannot retrieve certificate signing request: {e}"))?;
-            ensure_compatible(&req, csr_pem, KUBE_APISERVER_CLIENT_KUBELET_SIGNER, key)
-                .map_err(|e| anyhow!("retrieved csr is not compatible: {e}"))?;
-            Ok((req.metadata.name, req.metadata.uid))
-        }
-        Err(e) => Err(anyhow!("cannot create certificate signing request: {e}")),
-    }
-}
-
-/// `WaitForCertificate` (csr.go:177): poll the CSR until `check_csr` yields a
-/// certificate. (Upstream uses list+watch; polling is equivalent for the
-/// single named object.)
-async fn wait_for_certificate(
-    client: &ApiClient,
-    name: &str,
-    uid: &str,
-    timeout: Duration,
+/// `requestNodeCertificate` (bootstrap.go:317): build the node CSR from the
+/// PEM private key, request it (reusing a compatible existing one) and wait up
+/// to 3600s for the issued certificate.
+pub async fn request_node_certificate(
+    client: &dyn CsrClient,
+    private_key_pem: &str,
+    node_name: &str,
 ) -> Result<Vec<u8>> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if let Ok(csr) = client
-            .get::<CertificateSigningRequest>(&format!("{CSR_PATH}/{name}"))
-            .await
-        {
-            if let Some(cert) = check_csr(&csr, uid)? {
-                return Ok(cert);
-            }
-        }
-        if tokio::time::Instant::now() >= deadline {
-            bail!("timed out waiting for the condition");
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let key = KeyPair::from_pem(private_key_pem)
+        .map_err(|e| anyhow!("invalid private key for certificate request: {e}"))?;
+    let csr_pem = node_csr_pem(&key, node_name)
+        .map_err(|e| anyhow!("unable to generate certificate request: {e}"))?;
+    let usages = node_usages(&key);
+    let name = digested_name(
+        &key.public_key_der(),
+        &format!("system:node:{node_name}"),
+        &["system:nodes"],
+        &usages,
+    );
+    let (req_name, req_uid) = request_certificate(
+        client,
+        &csr_pem,
+        &name,
+        KUBE_APISERVER_CLIENT_KUBELET_SIGNER,
+        None,
+        usages,
+        &key,
+    )
+    .await?;
+    // `context.WithTimeout(ctx, 3600*time.Second)` (bootstrap.go requestNodeCertificate).
+    let ctx = WaitContext::background().with_timeout(Duration::from_secs(3600));
+    wait_for_certificate(client, &req_name, &req_uid, ctx).await
 }
 
 /// `waitForServer` (bootstrap.go): poll `/healthz` for up to `deadline`.
@@ -930,25 +908,13 @@ pub async fn load_client_cert(
             }
         },
     };
-    let key = KeyPair::from_pem(&key_pem)
-        .map_err(|e| anyhow!("invalid private key for certificate request: {e}"))?;
 
     if let Err(e) = wait_for_server(&client, Duration::from_secs(60)).await {
         tracing::info!("Error waiting for apiserver to come up: {e}");
     }
 
-    let usages = usages_for_ecdsa();
-    let csr_pem = node_csr_pem(&key, node_name)?;
-    let name = digested_name(
-        &key.public_key_der(),
-        &format!("system:node:{node_name}"),
-        &["system:nodes"],
-        &usages,
-    );
-    let (req_name, req_uid) = request_certificate(&client, &csr_pem, &name, usages, &key).await?;
     tracing::debug!("Waiting for client certificate to be issued");
-    let cert =
-        wait_for_certificate(&client, &req_name, &req_uid, Duration::from_secs(3600)).await?;
+    let cert = request_node_certificate(&client, &key_pem, node_name).await?;
     store.update(&cert, &key_pem)?;
     if let Err(e) = std::fs::remove_file(&priv_key_path) {
         if e.kind() != std::io::ErrorKind::NotFound {

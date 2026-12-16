@@ -83,7 +83,7 @@ pub enum StoreEvent<T> {
 }
 
 /// `isWatchErrorRetriable` (reflector.go:1093): connection refused or 429.
-fn is_watch_error_retriable(err: &anyhow::Error) -> bool {
+pub fn is_watch_error_retriable(err: &anyhow::Error) -> bool {
     is_too_many_requests(err)
         || err.chain().any(|c| {
             c.downcast_ref::<std::io::Error>()

@@ -10,6 +10,7 @@ members = [
     "crates/apiserver-handlers-core",
     "crates/apiserver-handlers-admissionregistration",
     "crates/apiserver-handlers-core-misc",
+    "crates/apiserver-handlers-apiextensions",
     "crates/apiserver-handlers-sched-net",
     "crates/apiserver-handlers-auth",
     "crates/apiserver-handlers-storage",

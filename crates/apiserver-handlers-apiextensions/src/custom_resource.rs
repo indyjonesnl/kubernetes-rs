@@ -2,27 +2,27 @@
 //!
 //! Create, get, update, patch, delete, deletecollection and the `/status`
 //! subresource go through the generic endpoint handlers and
-//! [`crate::registry::generic::Store`] with the custom resource strategies
-//! ([`crate::registry::apiextensions::customresource`]) — the
+//! [`kubernetes_rs_apiserver_registry::generic::Store`] with the custom resource strategies
+//! ([`kubernetes_rs_apiserver_registry::apiextensions::customresource`]) — the
 //! apiextensions-apiserver's `pkg/registry/customresource` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go` by
 //! `pkg/apiserver/customresource_handler.go`. Lists, watches and `/scale` are
 //! still served here directly.
 
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::registry::apiextensions::controllers::{
-    find_crd_condition, ESTABLISHED, NAMES_ACCEPTED, TERMINATING,
-};
-use crate::registry::apiextensions::customresource::{
-    new_scale_rest, CustomResourceRest, StrictMode,
-};
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::response::IntoResponse;
 use axum::{
     body::Bytes,
     extract::{Path, State},
     response::Response,
     Extension, Json,
+};
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::apiextensions::controllers::{
+    find_crd_condition, ESTABLISHED, NAMES_ACCEPTED, TERMINATING,
+};
+use kubernetes_rs_apiserver_registry::apiextensions::customresource::{
+    new_scale_rest, CustomResourceRest, StrictMode,
 };
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
 use kubernetes_rs_common::validation::crd::is_crd_condition_true;
@@ -31,12 +31,13 @@ use kubernetes_rs_common::{
     resources::{CustomResource, CustomResourceDefinition, Scale},
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_key, build_prefix, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info};
 
-pub use crate::registry::apiextensions::crd_schema::{
+pub use kubernetes_rs_apiserver_registry::apiextensions::crd_schema::{
     apply_schema_defaults, has_cel_rules, serving_structural_schema, validate_custom_resource,
     validate_custom_resource_phase, validate_custom_resource_with_old,
     validate_field_selector_paths, CrPhase,
@@ -154,7 +155,7 @@ fn scope(
             subresource.is_some(),
             strict,
         )),
-        apply: Some(crate::ssa::apply_legacy::<CustomResource>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<CustomResource>),
         convert_to_internal: None,
         patch_conversion: None,
         // customresource_handler.go:388-401: `terminating :=
@@ -272,7 +273,7 @@ fn requests_table(headers: &axum::http::HeaderMap) -> bool {
     let accept = headers
         .get(axum::http::header::ACCEPT)
         .and_then(|v| v.to_str().ok());
-    crate::handlers::table::wants_table(accept)
+    kubernetes_rs_middleware::table::wants_table(accept)
 }
 
 /// `tableconvertor.New(getColumnsForVersion(crd, version))` +
@@ -286,7 +287,9 @@ async fn table_response(
     params: &HashMap<String, String>,
     resp: Response,
 ) -> Result<Response> {
-    use crate::registry::apiextensions::tableconvertor::{columns_for_version, TableConvertor};
+    use kubernetes_rs_apiserver_registry::apiextensions::tableconvertor::{
+        columns_for_version, TableConvertor,
+    };
     let is_json = resp
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
@@ -373,24 +376,26 @@ pub async fn list_custom_resources(
     };
 
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     // The storage codec drops a malformed root `metadata` field before the
     // typed decode (#3468).
-    let mut crs: Vec<CustomResource> = crate::handlers::list_options::list_items::<
+    let mut crs: Vec<CustomResource> = kubernetes_rs_apiserver_core::list_options::list_items::<
         serde_json::Value,
         _,
     >(&*state.storage, &prefix, &params)
     .await?
     .into_iter()
     .map(|mut value| {
-        crate::registry::apiextensions::customresource::drop_invalid_root_metadata(&mut value);
+        kubernetes_rs_apiserver_registry::apiextensions::customresource::drop_invalid_root_metadata(
+            &mut value,
+        );
         serde_json::from_value(value).map_err(kubernetes_rs_common::Error::Serialization)
     })
     .collect::<kubernetes_rs_common::Result<_>>()?;
 
     // Apply schema defaults on read (K8s "defaulting on read")
-    let strategy = crate::registry::apiextensions::customresource::Strategy::new(
+    let strategy = kubernetes_rs_apiserver_registry::apiextensions::customresource::Strategy::new(
         std::sync::Arc::new((*crd).clone()),
         &version,
     );
@@ -402,13 +407,21 @@ pub async fn list_custom_resources(
     // Convert any CR whose stored version differs from the request version.
     // `convert_custom_resources` batches Webhook calls into a single
     // ConversionReview round-trip (mirrors upstream non-homogeneous list path).
-    crs = crate::conversion::convert_custom_resources(&crd, crs, &version, &state.storage).await?;
+    crs = kubernetes_rs_apiserver_registry::conversion::convert_custom_resources(
+        &crd,
+        crs,
+        &version,
+        &state.storage,
+    )
+    .await?;
 
     // Filter by field selector (e.g. spec.color=red, driven by the version's
     // x-kubernetes-selectable-fields) and label selector. The shared helper
     // serialises each CR exactly once. Runs AFTER conversion so the selector
     // sees the requested-version field layout.
-    crate::handlers::filtering::apply_custom_resource_selectors(&mut crs, &params)?;
+    kubernetes_rs_apiserver_defaults::filtering::apply_custom_resource_selectors(
+        &mut crs, &params,
+    )?;
 
     // The list envelope MUST carry the typed list kind + the CRD's
     // group/version (e.g. CertificateList / cert-manager.io/v1), not the
@@ -426,14 +439,18 @@ pub async fn list_custom_resources(
     let list_api_version = format!("{group}/{version}");
     let mut list = List::new(&list_kind, &list_api_version, crs);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
     if requests_table(&headers) {
-        let resp = crate::audit::json_response(list).into_response();
+        let resp = kubernetes_rs_apiserver_core::audit::json_response(list).into_response();
         return table_response(&crd, &version, &params, resp).await;
     }
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
 /// DELETE on a custom-resource collection (`deletecollection`).
@@ -489,7 +506,7 @@ pub async fn watch_custom_resources(
     version: &str,
     plural: &str,
     namespace: Option<String>,
-    watch_params: crate::handlers::watch::WatchParams,
+    watch_params: kubernetes_rs_apiserver_handlers_core::watch::WatchParams,
 ) -> Result<axum::response::Response> {
     let crd = serving_crd(&state, group, version, plural, None).await?;
 
@@ -519,8 +536,8 @@ pub async fn watch_custom_resources(
     let crd = Arc::new(crd);
     let target_version = version.to_string();
     let storage = state.storage.clone();
-    let converter: crate::handlers::watch::WatchObjectConverter =
-        Arc::new(move |val: serde_json::Value| {
+    let converter: kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter = Arc::new(
+        move |val: serde_json::Value| {
             let crd = crd.clone();
             let target_version = target_version.clone();
             let storage = storage.clone();
@@ -529,14 +546,14 @@ pub async fn watch_custom_resources(
                 // runs `dropInvalidMetadata` on the root `metadata`
                 // (customresource_handler.go:1280-1283, 1415-1421) (#3950).
                 let mut val = val;
-                crate::registry::apiextensions::customresource::drop_invalid_root_metadata(
+                kubernetes_rs_apiserver_registry::apiextensions::customresource::drop_invalid_root_metadata(
                     &mut val,
                 );
                 let cr: CustomResource = match serde_json::from_value(val.clone()) {
                     Ok(c) => c,
                     Err(_) => return val,
                 };
-                match crate::conversion::convert_custom_resource(
+                match kubernetes_rs_apiserver_registry::conversion::convert_custom_resource(
                     &crd,
                     cr,
                     &target_version,
@@ -548,11 +565,12 @@ pub async fn watch_custom_resources(
                     Err(_) => val,
                 }
             })
-        });
+        },
+    );
 
     match namespace {
         Some(ns) => {
-            crate::handlers::watch::watch_namespaced_custom::<CustomResource>(
+            kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_custom::<CustomResource>(
                 state,
                 auth_ctx,
                 ns,
@@ -565,7 +583,9 @@ pub async fn watch_custom_resources(
             .await
         }
         None => {
-            crate::handlers::watch::watch_cluster_scoped_custom::<CustomResource>(
+            kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_custom::<
+                CustomResource,
+            >(
                 state,
                 auth_ctx,
                 &resource_type,
@@ -820,7 +840,7 @@ fn scale_scope(
         },
         subresource: Some("scale"),
         store: Box::new(store),
-        apply: Some(crate::ssa::apply_legacy::<Scale>),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Scale>),
         convert_to_internal: None,
         patch_conversion: None,
         forbid_create: is_crd_condition_true(crd, TERMINATING),

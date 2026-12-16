@@ -1,13 +1,13 @@
-use crate::handlers::metric_selectors::{
+use crate::metric_selectors::{
     decode_list_options, decode_metric_label_selector, metric_not_found, metric_selector_echo,
     unknown_error,
 };
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     extract::{Path, Query, State},
     Extension, Json,
 };
 use chrono::Utc;
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     label_selector::LabelSelector,
@@ -17,6 +17,7 @@ use kubernetes_rs_common::{
     Result,
 };
 use kubernetes_rs_discovery::restmapper::{is_builtin_group, Gvr};
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_key, build_prefix, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,7 +37,7 @@ fn metric_value_type_meta(kind: &str) -> kubernetes_rs_common::types::TypeMeta {
 /// requirement is an error (kubernetes-rs-only mapping, see
 /// `prometheus_client::promql_matchers`).
 fn matchers_for(metric_selector: &LabelSelector) -> Result<Vec<String>> {
-    crate::prometheus_client::promql_matchers(metric_selector)
+    kubernetes_rs_apiserver_core::prometheus_client::promql_matchers(metric_selector)
         .map_err(|e| unknown_error(e.to_string()))
 }
 
@@ -80,7 +81,7 @@ impl std::fmt::Display for GroupResource {
     }
 }
 
-pub use crate::served_rest_mapper::{
+pub use kubernetes_rs_apiserver_core::served_rest_mapper::{
     new_served_rest_mapper, spawn_periodic_reset, ServedRestMapper, StorageDiscovery,
 };
 
@@ -295,7 +296,7 @@ async fn list_op(
     metric_name: &str,
     params: &HashMap<String, String>,
 ) -> Result<MetricValueList> {
-    crate::handlers::validate_synthesized_list_options(params)?;
+    kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(params)?;
     // get.go:84-126 decode, then reststorage.go List.
     let opts = decode_list_options(params, route_name)?;
     let metric_selector = decode_metric_label_selector(params)?;
@@ -415,7 +416,7 @@ pub async fn get_custom_metric(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    Ok(crate::audit::json_response(
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(
         list_op(
             &state,
             Some(&namespace),
@@ -453,7 +454,7 @@ pub async fn list_custom_metrics(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    Ok(crate::audit::json_response(
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(
         list_op(
             &state,
             Some(&namespace),
@@ -490,7 +491,7 @@ pub async fn get_namespace_metric(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    Ok(crate::audit::json_response(
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(
         list_op(
             &state,
             None,
@@ -525,7 +526,7 @@ pub async fn get_cluster_metric(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    Ok(crate::audit::json_response(
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(
         list_op(
             &state,
             None,
@@ -542,7 +543,7 @@ pub async fn get_cluster_metric(
 #[cfg(feature = "integration-tests")] // Disable tests that require full setup
 mod tests {
     use super::*;
-    use crate::state::ApiServerState;
+    use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
     use kubernetes_rs_common::auth::UserInfo;
     use kubernetes_rs_common::authz::AlwaysAllowAuthorizer;
     use kubernetes_rs_common::storage::MemoryStorage;

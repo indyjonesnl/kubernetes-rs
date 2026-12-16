@@ -42,21 +42,7 @@ pub use kubernetes_rs_apiserver_handlers_sched_net::watches::{
     watch_runtimeclasses, watch_servicecidrs,
 };
 
-/// Watch customresourcedefinitions (cluster-scoped)
-pub async fn watch_crds(
-    State(state): State<Arc<ApiServerState>>,
-    Extension(auth_ctx): Extension<AuthContext>,
-    Query(params): Query<WatchParams>,
-) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::CustomResourceDefinition>(
-        state,
-        auth_ctx,
-        "customresourcedefinitions",
-        "apiextensions.k8s.io",
-        params,
-    )
-    .await
-}
+pub use kubernetes_rs_apiserver_handlers_apiextensions::watches::watch_crds;
 
 /// Watch validatingwebhookconfigurations (cluster-scoped)
 pub async fn watch_validatingwebhookconfigurations(

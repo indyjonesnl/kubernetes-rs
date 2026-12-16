@@ -468,7 +468,11 @@ async fn informer(
         tokio::time::sleep(Duration::from_secs(1)).await;
     };
 
-    // `r.backoffManager` (reflector.go:282): 800ms..30s, factor 2.
+    // `r.backoffManager` (reflector.go:282): 800ms..30s, factor 2, jitter 1.0.
+    // Like upstream it is ONE manager for the whole lifecycle: `RunWithContext`
+    // (reflector.go:351-365) runs `ListAndWatch` under `wait.BackoffUntil`
+    // (sliding), so every return to LIST waits on it, and `watch` waits on the
+    // same manager for 429 / connection refused.
     let backoff = InformerBackoff::new();
     // The informer's store: the object, once known.
     let mut known: Option<CertificateSigningRequest> = None;
@@ -481,7 +485,8 @@ async fn informer(
             Ok(list) => list,
             Err(e) => {
                 tracing::debug!("Failed to list certificate signing request: {e}");
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                // ListAndWatch returned an error: BackoffUntil waits.
+                backoff.backoff().await;
                 continue;
             }
         };
@@ -528,7 +533,14 @@ async fn informer(
             // allows retrying (zero by default, so it relists too). Expired,
             // too-large resourceVersion and every other error relist.
             let mut relist = false;
+            let mut too_many_requests = false;
+            // handleWatch's `start` and `eventCount` (reflector.go:987-990).
+            let watch_start = tokio::time::Instant::now();
+            let mut events = 0usize;
             while let Some(ev) = stream.next().await {
+                if ev.is_ok() {
+                    events += 1;
+                }
                 let item: WatchItem<CertificateSigningRequest> = match ev {
                     Ok(WatchEvent::Added(o)) | Ok(WatchEvent::Modified(o)) => {
                         rv = o.0.metadata.resource_version.clone().unwrap_or(rv);
@@ -554,7 +566,8 @@ async fn informer(
                     }
                     Err(e) => {
                         tracing::debug!("certificate signing request watch ended: {e}");
-                        relist = !is_too_many_requests(&e);
+                        too_many_requests = is_too_many_requests(&e);
+                        relist = !too_many_requests;
                         break;
                     }
                 };
@@ -565,11 +578,23 @@ async fn informer(
             if relist {
                 break;
             }
-            // The watch ended normally (server timeout) or with a 429: watch again
-            // from the last seen resourceVersion. A failure to start the watch
-            // breaks out to a relist above.
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            if too_many_requests {
+                // reflector.go:566-573: back off and watch again from the last
+                // seen resourceVersion.
+                backoff.backoff().await;
+                continue;
+            }
+            // handleWatch: a watch closed within a second without an event is
+            // `VeryShortWatchError` (reflector.go:987-990); `watch` returns and
+            // ListAndWatch goes back to LIST.
+            if events == 0 && watch_start.elapsed() < Duration::from_secs(1) {
+                break;
+            }
+            // The watch ended normally (server timeout): `watch` loops and
+            // watches again at once from the last seen resourceVersion.
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // ListAndWatch returned: `BackoffUntil` (sliding) waits before the
+        // next run.
+        backoff.backoff().await;
     }
 }

@@ -44,6 +44,9 @@ mod kubelet_csr_request {
         first_watch_error: Option<ApiStatusError>,
         /// The first WATCH fails to START with this error.
         first_watch_start_error: Mutex<Option<anyhow::Error>>,
+        /// Number of LISTs after the probe that fail, and the successful count.
+        list_failures: AtomicUsize,
+        ok_lists: AtomicUsize,
         watch_calls: AtomicUsize,
     }
 
@@ -62,6 +65,8 @@ mod kubelet_csr_request {
                 list_versions: Mutex::new(vec![]),
                 first_watch_error: None,
                 first_watch_start_error: Mutex::new(None),
+                list_failures: AtomicUsize::new(0),
+                ok_lists: AtomicUsize::new(0),
                 watch_calls: AtomicUsize::new(0),
             }
         }
@@ -143,11 +148,22 @@ mod kubelet_csr_request {
         }
 
         async fn list(&self, version: CsrVersion, name: &str) -> Result<CsrList, CsrApiError> {
-            self.list_versions.lock().unwrap().push(version);
+            let calls = {
+                let mut v = self.list_versions.lock().unwrap();
+                v.push(version);
+                v.len()
+            };
             if !self.available(version) {
                 return Err(CsrApiError::NotFound);
             }
-            let first_list = self.list_versions.lock().unwrap().len() <= 2;
+            // LISTs after the probe fail while `list_failures` lasts.
+            let failures = self.list_failures.load(Ordering::SeqCst);
+            if calls >= 2 && failures > 0 {
+                self.list_failures.store(failures - 1, Ordering::SeqCst);
+                return Err(CsrApiError::Other("list failed".into()));
+            }
+            // The probe is successful LIST 0; the informer's first is 1.
+            let first_list = self.ok_lists.fetch_add(1, Ordering::SeqCst) <= 1;
             let armed = self.first_watch_error.is_some()
                 || self.first_watch_start_error.lock().unwrap().is_some();
             let item = if armed && first_list {
@@ -447,6 +463,37 @@ mod kubelet_csr_request {
             .unwrap();
         assert_eq!(cert, b"issued certificate");
         assert_eq!(f.list_versions.lock().unwrap().len(), 3);
+    }
+
+    /// `RunWithContext` (reflector.go:351-365): every return to LIST waits on
+    /// the reflector's one exponential backoff manager (800ms, 1.6s, 3.2s, ...),
+    /// not a fixed second.
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_certificate_backs_off_across_failed_lists() {
+        let f = Fake::new(Failure::None);
+        f.list_failures.store(3, Ordering::SeqCst);
+        let start = tokio::time::Instant::now();
+        let cert = wait_for_certificate(&f, "x", "fake-uid", ctx(60))
+            .await
+            .unwrap();
+        assert_eq!(cert, b"issued certificate");
+        assert_eq!(start.elapsed(), Duration::from_millis(800 + 1600 + 3200));
+    }
+
+    /// The same manager serves LIST failures and the return to LIST after an
+    /// in-stream watch error: 800ms for the failed LIST, then 1.6s for the
+    /// relist, instead of two fixed seconds.
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_certificate_shares_backoff_between_list_and_watch_failures() {
+        let mut f = Fake::new(Failure::None);
+        f.list_failures.store(1, Ordering::SeqCst);
+        f.first_watch_error = Some(status(500, "InternalError", "boom", &[]));
+        let start = tokio::time::Instant::now();
+        let cert = wait_for_certificate(&f, "x", "fake-uid", ctx(60))
+            .await
+            .unwrap();
+        assert_eq!(cert, b"issued certificate");
+        assert_eq!(start.elapsed(), Duration::from_millis(800 + 1600));
     }
 
     /// The context's cancellation interrupts the wait.

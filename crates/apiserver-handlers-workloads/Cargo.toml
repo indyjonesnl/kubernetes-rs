@@ -14,6 +14,7 @@ test = false
 [dependencies]
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-registry-core = { path = "../apiserver-registry-core" }
 kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }

@@ -1,0 +1,25 @@
+[package]
+name = "kubernetes-rs-apiserver-registry-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Core-group registry (stores and strategies) of the kubernetes-rs api-server"
+
+[lib]
+name = "kubernetes_rs_apiserver_registry_core"
+path = "src/lib.rs"
+
+[dependencies]
+kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-storage = { path = "../storage" }
+kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-service-alloc = { path = "../apiserver-service-alloc" }
+async-trait.workspace = true
+chrono.workspace = true
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
+rand = "0.9"
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

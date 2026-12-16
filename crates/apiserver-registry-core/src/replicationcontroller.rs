@@ -18,12 +18,12 @@ use kubernetes_rs_common::validation::replicationcontroller::{
 };
 use kubernetes_rs_storage::StorageBackend;
 
-use crate::generic::Store;
-use crate::rest::{
+use kubernetes_rs_apiserver_registry::generic::Store;
+use kubernetes_rs_apiserver_registry::rest::{
     GarbageCollectionPolicy, GroupResource, NamespaceScopedStrategy, RequestContext,
     RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
 };
-use crate::scale::{Scalable, ScaleRest};
+use kubernetes_rs_apiserver_registry::scale::{Scalable, ScaleRest};
 
 /// `core.NonConvertibleAnnotationPrefix`
 /// (pkg/apis/core/annotation_key_constants.go:78).

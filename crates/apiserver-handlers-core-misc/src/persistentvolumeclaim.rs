@@ -3,7 +3,7 @@
 //! Writes, and the `/status` subresource, go through the
 //! generic endpoint handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
 //! PersistentVolumeClaim strategies
-//! ([`kubernetes_rs_apiserver_registry::core::persistentvolumeclaim`]) — upstream's
+//! ([`kubernetes_rs_apiserver_registry_core::persistentvolumeclaim`]) — upstream's
 //! `pkg/registry/core/persistentvolumeclaim/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
@@ -17,7 +17,7 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::core::persistentvolumeclaim;
+use kubernetes_rs_apiserver_registry_core::persistentvolumeclaim;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

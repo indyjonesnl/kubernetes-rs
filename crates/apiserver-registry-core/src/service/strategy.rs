@@ -10,7 +10,7 @@ use kubernetes_rs_common::validation::service::{
     validate_service_update,
 };
 
-use crate::rest::{
+use kubernetes_rs_apiserver_registry::rest::{
     NamespaceScopedStrategy, RequestContext, RestCreateStrategy, RestDeleteStrategy,
     RestUpdateStrategy,
 };

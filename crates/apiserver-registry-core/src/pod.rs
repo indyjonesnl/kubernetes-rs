@@ -27,8 +27,8 @@ use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, valida
 use kubernetes_rs_common::Status;
 use kubernetes_rs_storage::StorageBackend;
 
-use crate::generic::{Store, UpdateOptions};
-use crate::rest::{
+use kubernetes_rs_apiserver_registry::generic::{Store, UpdateOptions};
+use kubernetes_rs_apiserver_registry::rest::{
     reset_object_meta_for_status, DefaultUpdatedObjectInfo, GroupResource, NamespaceScopedStrategy,
     RequestContext, RestCreateStrategy, RestDeleteStrategy, RestGracefulDeleteStrategy,
     RestUpdateStrategy, TransformFunc, UpdatedObjectInfo,
@@ -828,7 +828,9 @@ impl BindingRest {
         ctx: &RequestContext,
         name: &str,
         binding: &Binding,
-        create_validation: Option<&dyn crate::rest::ValidateObject<Binding>>,
+        create_validation: Option<
+            &dyn kubernetes_rs_apiserver_registry::rest::ValidateObject<Binding>,
+        >,
         dry_run: bool,
     ) -> kubernetes_rs_common::Result<()> {
         use kubernetes_rs_common::Error;
@@ -879,8 +881,9 @@ impl BindingRest {
         let labels = binding.metadata.labels.clone();
         let binding_resource = GroupResource::new("", "pods/binding");
         let mutate = move |pod: &mut Pod| -> kubernetes_rs_common::Result<()> {
-            set_pod_node_and_metadata(pod, &node, &annotations, &labels)
-                .map_err(|reason| crate::rest::conflict(&binding_resource, name, reason))
+            set_pod_node_and_metadata(pod, &node, &annotations, &labels).map_err(|reason| {
+                kubernetes_rs_apiserver_registry::rest::conflict(&binding_resource, name, reason)
+            })
         };
         self.store
             .guaranteed_update_checked(ctx, name, preconditions.as_ref(), dry_run, &mutate)
@@ -1065,7 +1068,7 @@ fn propagate_dry_run(
     eviction: &mut kubernetes_rs_common::resources::Eviction,
     options: &kubernetes_rs_common::validation::metav1::CreateOptions,
 ) -> kubernetes_rs_common::Result<kubernetes_rs_common::deletion::DeleteOptions> {
-    use crate::rest::zero_delete_options;
+    use kubernetes_rs_apiserver_registry::rest::zero_delete_options;
     let request = options.dry_run.clone().filter(|d| !d.is_empty());
     let Some(delete_options) = eviction.delete_options.as_mut() else {
         return Ok(kubernetes_rs_common::deletion::DeleteOptions {
@@ -1173,7 +1176,13 @@ pub trait EvictionPodStore: Send + Sync {
 #[async_trait]
 impl<S: kubernetes_rs_storage::Storage + 'static> EvictionPodStore for Store<Pod, S> {
     async fn get(&self, ctx: &RequestContext, name: &str) -> kubernetes_rs_common::Result<Pod> {
-        Store::get(self, ctx, name, &crate::generic::GetOptions::default()).await
+        Store::get(
+            self,
+            ctx,
+            name,
+            &kubernetes_rs_apiserver_registry::generic::GetOptions::default(),
+        )
+        .await
     }
 
     async fn update(
@@ -1190,7 +1199,7 @@ impl<S: kubernetes_rs_storage::Storage + 'static> EvictionPodStore for Store<Pod
             None,
             None,
             false,
-            &crate::generic::UpdateOptions::default(),
+            &kubernetes_rs_apiserver_registry::generic::UpdateOptions::default(),
         )
         .await
         .map(|(pod, _created)| pod)
@@ -1263,7 +1272,7 @@ impl PdbClient for StorePdbClient {
             .await?;
         // The storage codec's defaulting, as `Store::get` applies it.
         for pdb in &mut pdbs {
-            crate::policy::poddisruptionbudget::convert_to_internal(pdb);
+            kubernetes_rs_apiserver_registry::policy::poddisruptionbudget::convert_to_internal(pdb);
         }
         Ok(pdbs)
     }
@@ -1273,13 +1282,15 @@ impl PdbClient for StorePdbClient {
         namespace: &str,
         name: &str,
     ) -> kubernetes_rs_common::Result<kubernetes_rs_common::resources::PodDisruptionBudget> {
-        crate::policy::poddisruptionbudget::new_store(self.storage.clone())
-            .get(
-                &Self::ctx(namespace),
-                name,
-                &crate::generic::GetOptions::default(),
-            )
-            .await
+        kubernetes_rs_apiserver_registry::policy::poddisruptionbudget::new_store(
+            self.storage.clone(),
+        )
+        .get(
+            &Self::ctx(namespace),
+            name,
+            &kubernetes_rs_apiserver_registry::generic::GetOptions::default(),
+        )
+        .await
     }
 
     async fn update_status(
@@ -1296,17 +1307,19 @@ impl PdbClient for StorePdbClient {
         // Conflict, which `RetryOnConflict` re-reads on.
         let info = DefaultUpdatedObjectInfo::new(Some(pdb.clone()), Vec::new());
         let (updated, _) =
-            crate::policy::poddisruptionbudget::new_status_store(self.storage.clone())
-                .update(
-                    &Self::ctx(namespace),
-                    &pdb.metadata.name,
-                    &info,
-                    None,
-                    None,
-                    false,
-                    &UpdateOptions::default(),
-                )
-                .await?;
+            kubernetes_rs_apiserver_registry::policy::poddisruptionbudget::new_status_store(
+                self.storage.clone(),
+            )
+            .update(
+                &Self::ctx(namespace),
+                &pdb.metadata.name,
+                &info,
+                None,
+                None,
+                false,
+                &UpdateOptions::default(),
+            )
+            .await?;
         Ok(updated)
     }
 }
@@ -1354,7 +1367,7 @@ impl TransformFunc<Pod> for GetLatestPod {
         if let Some(preconditions) = &self.preconditions {
             if let Some(uid) = preconditions.uid.as_deref().filter(|u| !u.is_empty()) {
                 if uid != latest.metadata.uid {
-                    return Err(crate::rest::conflict(
+                    return Err(kubernetes_rs_apiserver_registry::rest::conflict(
                         &pod_resource,
                         &latest.metadata.name,
                         format!(
@@ -1371,7 +1384,7 @@ impl TransformFunc<Pod> for GetLatestPod {
             {
                 let latest_rv = latest.metadata.resource_version.as_deref().unwrap_or("");
                 if rv != latest_rv {
-                    return Err(crate::rest::conflict(
+                    return Err(kubernetes_rs_apiserver_registry::rest::conflict(
                         &pod_resource,
                         &latest.metadata.name,
                         format!(
@@ -1435,7 +1448,9 @@ impl<P: EvictionPodStore, C: PdbClient> EvictionRest<P, C> {
         name: &str,
         mut eviction: kubernetes_rs_common::resources::Eviction,
         create_validation: Option<
-            &dyn crate::rest::ValidateObject<kubernetes_rs_common::resources::Eviction>,
+            &dyn kubernetes_rs_apiserver_registry::rest::ValidateObject<
+                kubernetes_rs_common::resources::Eviction,
+            >,
         >,
         options: &kubernetes_rs_common::validation::metav1::CreateOptions,
     ) -> kubernetes_rs_common::Result<Status> {

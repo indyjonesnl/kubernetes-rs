@@ -2,7 +2,7 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the Event strategy
-//! ([`kubernetes_rs_apiserver_registry::core::event`]) -- upstream's
+//! ([`kubernetes_rs_apiserver_registry_core::event`]) -- upstream's
 //! `pkg/registry/core/event/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
@@ -22,7 +22,7 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::core::event;
+use kubernetes_rs_apiserver_registry_core::event;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
 use kubernetes_rs_common::dump::decode_request_body;
 use kubernetes_rs_common::{
@@ -666,5 +666,5 @@ pub async fn list_all_events_v1(
 /// One stored core-Event JSON object in the `events.k8s.io/v1` shape, for the
 /// watch path, which hands its converter raw JSON rather than a typed object.
 fn core_event_json_to_events_v1(value: serde_json::Value) -> serde_json::Value {
-    kubernetes_rs_apiserver_registry::core::event::core_event_json_to_events_v1(&value)
+    kubernetes_rs_apiserver_registry_core::event::core_event_json_to_events_v1(&value)
 }

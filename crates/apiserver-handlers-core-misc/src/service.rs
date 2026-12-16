@@ -2,7 +2,7 @@
 //!
 //! Writes and the `/status` subresource go through the generic endpoint
 //! handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the Service
-//! strategies and storage hooks ([`kubernetes_rs_apiserver_registry::core::service`]) —
+//! strategies and storage hooks ([`kubernetes_rs_apiserver_registry_core::service`]) —
 //! upstream's `pkg/registry/core/service/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly, but every item they emit runs through the
@@ -20,7 +20,7 @@ use axum::{
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_handlers_core::watch::WatchParams;
-use kubernetes_rs_apiserver_registry::core::service::storage as service_storage;
+use kubernetes_rs_apiserver_registry_core::service::storage as service_storage;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

@@ -2,7 +2,7 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the Secret strategy
-//! ([`kubernetes_rs_apiserver_registry::core::secret`]) — upstream's
+//! ([`kubernetes_rs_apiserver_registry_core::secret`]) — upstream's
 //! `pkg/registry/core/secret/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Reads (get, list,
 //! watch) are still served here directly.
@@ -91,12 +91,12 @@ fn scope(state: &ApiServerState) -> RequestScope<Secret> {
             resource: "secrets".to_string(),
         },
         subresource: None,
-        store: Box::new(kubernetes_rs_apiserver_registry::core::secret::new_store(
+        store: Box::new(kubernetes_rs_apiserver_registry_core::secret::new_store(
             state.storage.clone(),
         )),
         apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_secret),
         convert_to_internal: Some(
-            kubernetes_rs_apiserver_registry::core::secret::convert_to_internal,
+            kubernetes_rs_apiserver_registry_core::secret::convert_to_internal,
         ),
         patch_conversion: None,
         forbid_create: false,

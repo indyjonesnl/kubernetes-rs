@@ -12,7 +12,6 @@ path = "src/lib.rs"
 
 [dependencies]
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
-kubernetes-rs-apiserver-service-alloc = { path = "../apiserver-service-alloc" }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-middleware = { path = "../middleware" }
 kubernetes-rs-discovery = { path = "../discovery" }

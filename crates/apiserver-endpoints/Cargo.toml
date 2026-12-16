@@ -14,6 +14,7 @@ test = false
 [dependencies]
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-service-alloc = { path = "../apiserver-service-alloc" }
 kubernetes-rs-apiserver-admission = { path = "../apiserver-admission" }
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 async-trait.workspace = true

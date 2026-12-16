@@ -2,10 +2,10 @@ use kubernetes_rs_admission_webhook::AdmissionWebhookManager;
 use kubernetes_rs_apiserver_admission::policy_plugin::MutatingPolicyPlugin;
 use kubernetes_rs_apiserver_core::prometheus_client::PrometheusClient;
 use kubernetes_rs_apiserver_core::watch_cache::WatchCache;
-use kubernetes_rs_apiserver_registry::core::service::alloc::ClusterIpAllocators;
-use kubernetes_rs_apiserver_registry::core::service::allocator::{storage::Etcd, AllocationBitmap};
-use kubernetes_rs_apiserver_registry::core::service::ipranges::ServiceIpRanges;
-use kubernetes_rs_apiserver_registry::core::service::portallocator::{
+use kubernetes_rs_apiserver_service_alloc::alloc::ClusterIpAllocators;
+use kubernetes_rs_apiserver_service_alloc::allocator::{storage::Etcd, AllocationBitmap};
+use kubernetes_rs_apiserver_service_alloc::ipranges::ServiceIpRanges;
+use kubernetes_rs_apiserver_service_alloc::portallocator::{
     PortAllocator, PortRange, DEFAULT_SERVICE_NODE_PORT_RANGE,
 };
 use kubernetes_rs_common::auth::{BootstrapTokenManager, TokenManager};
@@ -93,8 +93,7 @@ fn new_node_port_allocator(
     storage: &Arc<StorageBackend>,
     pr: PortRange,
 ) -> (Arc<Etcd<StorageBackend>>, Arc<PortAllocator>) {
-    let offset =
-        kubernetes_rs_apiserver_registry::core::service::portallocator::calculate_range_offset(pr);
+    let offset = kubernetes_rs_apiserver_service_alloc::portallocator::calculate_range_offset(pr);
     let registry = Arc::new(Etcd::new(
         AllocationBitmap::with_offset(pr.size, pr.to_string(), offset),
         storage.clone(),
@@ -184,7 +183,7 @@ impl ApiServerState {
             watch_cache,
             ca_cert_pem: None,
             prometheus_client: None,
-            event_ttl: kubernetes_rs_apiserver_registry::core::event::DEFAULT_EVENT_TTL_SECONDS,
+            event_ttl: kubernetes_rs_storage::event_recorder::DEFAULT_EVENT_TTL_SECONDS,
             mutating_admission_policy: None,
             crd_controllers: Default::default(),
             custom_metrics_mapper,

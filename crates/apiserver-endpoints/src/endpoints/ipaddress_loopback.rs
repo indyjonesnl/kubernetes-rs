@@ -7,9 +7,9 @@
 //! [`IpAddressClient`] contract, and needs nothing from `state` or the
 //! admission chain.
 
-use kubernetes_rs_apiserver_registry::core::service::ipallocator::IpAddressClient;
 use kubernetes_rs_apiserver_registry::networking::ipaddress::new_store;
 use kubernetes_rs_apiserver_registry::rest::RequestContext;
+use kubernetes_rs_apiserver_service_alloc::ipallocator::IpAddressClient;
 use kubernetes_rs_common::resources::IPAddress;
 use std::sync::Arc;
 

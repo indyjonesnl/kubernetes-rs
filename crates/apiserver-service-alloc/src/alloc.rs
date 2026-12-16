@@ -26,7 +26,7 @@ use super::ipallocator::cidr::MetaAllocator;
 use super::ipallocator::IpError;
 use super::portallocator::operation::PortAllocationOperation;
 use super::portallocator::{PortAllocator, PortError};
-use crate::rest::internal_error;
+use crate::internal_error;
 
 fn is_node_port_type(t: Option<&ServiceType>) -> bool {
     matches!(

@@ -60,8 +60,6 @@ use crate::aggregated_discovery::{
 use crate::aggregator_mux::{
     install_handler_manager, serve_api_group, ApiGroupResponse, ProxyHandler,
 };
-use crate::autoregister::{APIServiceClient, StorageAPIServiceClient};
-use crate::crdregistration::WorkQueue;
 use crate::openapi_aggregator::{
     register_openapi_hook_with, AggregationController as OpenAPIAggregationController,
     Downloader as OpenAPIDownloader, SpecAggregator,
@@ -69,8 +67,10 @@ use crate::openapi_aggregator::{
 use crate::openapiv3_aggregator::{
     register_openapiv3_hook_with, AggregationController, Downloader, ProxySpecServer, SpecProxier,
 };
-use crate::post_start_hooks::{spawn_hook_with, PostStartHooks};
-use crate::registry::apiextensions::customresourcedefinition::ControllerRateLimiter;
+use kubernetes_rs_apiserver_core::post_start_hooks::{spawn_hook_with, PostStartHooks};
+use kubernetes_rs_apiserver_plumbing::autoregister::{APIServiceClient, StorageAPIServiceClient};
+use kubernetes_rs_apiserver_plumbing::crdregistration::WorkQueue;
+use kubernetes_rs_apiserver_registry::workqueue::ControllerRateLimiter;
 
 /// `apiserver.go:372`.
 pub const APISERVICE_REGISTRATION_HOOK: &str = "apiservice-registration-controller";
@@ -1007,7 +1007,7 @@ pub fn register_apiservice_hooks_with(
 /// `Enqueue` lists every APIService and re-adds it.
 struct EnqueueAllAPIServices(Arc<APIServiceRegistrationController>);
 
-impl crate::dynamic_certificates::Listener for EnqueueAllAPIServices {
+impl kubernetes_rs_apiserver_core::dynamic_certificates::Listener for EnqueueAllAPIServices {
     fn enqueue(&self) {
         let controller = self.0.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1063,12 +1063,12 @@ pub fn spawn_apiservice_registration_hooks<S: Storage + 'static>(storage: Arc<S>
     let c = controller.clone();
     tokio::spawn(async move { spawn_apiservice_event_handlers(storage, c).await });
     register_openapi_hook_with(
-        crate::post_start_hooks::global(),
+        kubernetes_rs_apiserver_core::post_start_hooks::global(),
         openapi_v2,
         stop_rx.clone(),
     );
     register_openapiv3_hook_with(
-        crate::post_start_hooks::global(),
+        kubernetes_rs_apiserver_core::post_start_hooks::global(),
         openapi_v3,
         stop_rx.clone(),
     );
@@ -1077,14 +1077,16 @@ pub fn spawn_apiservice_registration_hooks<S: Storage + 'static>(storage: Arc<S>
     let initiated = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new(
         "APIServiceRegistrationControllerInitiated",
     );
-    if let Err(e) = crate::lifecycle::register_mux_and_discovery_complete_signal(
-        "APIServiceRegistrationControllerInitiated",
-        initiated.clone(),
-    ) {
+    if let Err(e) =
+        kubernetes_rs_apiserver_plumbing::lifecycle::register_mux_and_discovery_complete_signal(
+            "APIServiceRegistrationControllerInitiated",
+            initiated.clone(),
+        )
+    {
         tracing::error!("{e}");
     }
     register_apiservice_hooks_with(
-        crate::post_start_hooks::global(),
+        kubernetes_rs_apiserver_core::post_start_hooks::global(),
         controller,
         discovery,
         stop_rx,

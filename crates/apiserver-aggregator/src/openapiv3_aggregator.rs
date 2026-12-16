@@ -20,7 +20,7 @@
 //!   fallback: an APIService answering 404 on `/openapi/v3` is marked
 //!   `isLegacyAPIService`, its `/openapi/v2` is downloaded
 //!   ([`crate::openapi_aggregator::Downloader`]), converted with
-//!   `openapiconv.ConvertV2ToV3` ([`crate::openapiconv`]) and published by the
+//!   `openapiconv.ConvertV2ToV3` ([`kubernetes_rs_apiserver_plumbing::openapiconv`]) and published by the
 //!   `openapiv2converter` service.
 //!
 //! Deviations (each a deliberate scope decision, not an equivalent):
@@ -53,8 +53,8 @@ use tokio::sync::watch;
 
 use crate::aggregated_discovery::{HandlerRequest, HandlerResponse};
 use crate::aggregator_mux::ProxyHandler;
-use crate::crdregistration::WorkQueue;
-use crate::registry::apiextensions::customresourcedefinition::ItemExponentialFailureRateLimiter;
+use kubernetes_rs_apiserver_plumbing::crdregistration::WorkQueue;
+use kubernetes_rs_apiserver_registry::workqueue::ItemExponentialFailureRateLimiter;
 
 /// `apiserver.go:477`.
 pub const APISERVICE_OPENAPIV3_HOOK: &str = "apiservice-openapiv3-controller";
@@ -291,7 +291,7 @@ impl SpecProxier {
         }
         if status == 200 {
             if let Some(v2) = v2_spec {
-                let v3 = crate::openapiconv::convert_v2_to_v3(&v2);
+                let v3 = kubernetes_rs_apiserver_plumbing::openapiconv::convert_v2_to_v3(&v2);
                 self.converted
                     .write()
                     .unwrap()
@@ -594,9 +594,9 @@ impl<S: kubernetes_rs_storage::Storage + Send + Sync + 'static> SpecServer for P
 pub async fn forward_handler_request(
     target: &crate::aggregator::AggregatorTarget,
     req: &HandlerRequest,
-    dialer: Option<Option<crate::egress_selector::Dialer>>,
+    dialer: Option<Option<kubernetes_rs_apiserver_core::egress_selector::Dialer>>,
 ) -> HandlerResponse {
-    let auth_ctx = crate::middleware::AuthContext {
+    let auth_ctx = kubernetes_rs_middleware::AuthContext {
         user: kubernetes_rs_common::auth::UserInfo {
             username: req.user.clone(),
             uid: String::new(),
@@ -647,11 +647,11 @@ pub async fn forward_handler_request(
 /// (apiserver.go:476-480): `go s.openAPIV3AggregationController.Run(...)`,
 /// then return.
 pub fn register_openapiv3_hook_with(
-    registry: &crate::post_start_hooks::PostStartHooks,
+    registry: &kubernetes_rs_apiserver_core::post_start_hooks::PostStartHooks,
     controller: Arc<AggregationController>,
     stop: watch::Receiver<bool>,
 ) {
-    crate::post_start_hooks::spawn_hook_with(
+    kubernetes_rs_apiserver_core::post_start_hooks::spawn_hook_with(
         registry,
         APISERVICE_OPENAPIV3_HOOK,
         async move {

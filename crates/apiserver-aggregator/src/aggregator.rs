@@ -3,14 +3,15 @@
 //! reachable host/port, and forwarding the request to that backend while
 //! preserving auth/impersonation headers.
 //!
-//! The APIService resource itself is served by [`crate::handlers::apiservice`].
+//! The APIService resource itself is served by `handlers::apiservice` (in `kubernetes-rs-apiserver-handlers-apiextensions`).
 
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderValue, Method, StatusCode},
     response::Response,
 };
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_prefix, Storage};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -152,7 +153,7 @@ pub(crate) async fn resolve_backend_target<S: Storage + Send + Sync>(
     // `rloc, err := r.serviceResolver.ResolveEndpoint(ns, name, port)`; an
     // error is logged and answered with the fixed "service unavailable" 503
     // (handler_proxy.go:141-146).
-    let resolver = crate::service_resolver::service_resolver();
+    let resolver = kubernetes_rs_admission_webhook::service_resolver::service_resolver();
     // `SetDefaults_ServiceReference`: an unset port is 443.
     let port = i32::from(svc_port.unwrap_or(443));
     match resolver
@@ -264,7 +265,7 @@ fn proxy_error_response(message: &str) -> Response {
 /// startup by [`install_proxy_client_certs`]) and every proxied request reads
 /// it, so a rotated pair is what the next connection presents.
 static PROXY_CURRENT_CERT_KEY: std::sync::OnceLock<
-    Arc<crate::dynamic_certificates::DynamicCertKeyPairContent>,
+    Arc<kubernetes_rs_apiserver_core::dynamic_certificates::DynamicCertKeyPairContent>,
 > = std::sync::OnceLock::new();
 
 /// `NewDynamicServingContentFromFiles("aggregator-proxy-cert", ...)` followed
@@ -282,7 +283,7 @@ pub fn install_proxy_client_certs(
     ) else {
         return Ok(false);
     };
-    let certs = crate::dynamic_certificates::DynamicCertKeyPairContent::new(
+    let certs = kubernetes_rs_apiserver_core::dynamic_certificates::DynamicCertKeyPairContent::new(
         "aggregator-proxy-cert",
         cert,
         key,
@@ -292,8 +293,9 @@ pub fn install_proxy_client_certs(
 }
 
 /// The installed `aggregatorProxyCerts`, if `--proxy-client-*-file` were set.
-pub fn proxy_client_certs(
-) -> Option<&'static Arc<crate::dynamic_certificates::DynamicCertKeyPairContent>> {
+pub fn proxy_client_certs() -> Option<
+    &'static Arc<kubernetes_rs_apiserver_core::dynamic_certificates::DynamicCertKeyPairContent>,
+> {
     PROXY_CURRENT_CERT_KEY.get()
 }
 
@@ -426,8 +428,8 @@ pub async fn forward_to_aggregator(
     // NewWithDelegate (kube-aggregator/pkg/apiserver/apiserver.go:235-246):
     // with an egress selector, `Lookup(Cluster)` is the proxy's dialer; a
     // selector with no Cluster selection leaves the default dialer.
-    let dialer = crate::egress_selector::egress_selector()
-        .and_then(|s| s.lookup(crate::egress_selector::EgressType::Cluster));
+    let dialer = kubernetes_rs_apiserver_core::egress_selector::egress_selector()
+        .and_then(|s| s.lookup(kubernetes_rs_apiserver_core::egress_selector::EgressType::Cluster));
     forward_to_aggregator_with_dialer(
         target,
         auth_ctx,
@@ -450,7 +452,7 @@ pub async fn forward_to_aggregator_with_dialer(
     path_and_query: &str,
     request_headers: &HeaderMap,
     body_bytes: Vec<u8>,
-    dialer: Option<crate::egress_selector::Dialer>,
+    dialer: Option<kubernetes_rs_apiserver_core::egress_selector::Dialer>,
 ) -> Response {
     // The URL host (and thus TLS SNI + cert verification name) is the service
     // DNS name when set; we then pin DNS resolution of that name to the backend
@@ -578,8 +580,8 @@ pub async fn proxy_request(
     auth_ctx: &AuthContext,
     req: axum::extract::Request,
 ) -> Response {
-    let dialer = crate::egress_selector::egress_selector()
-        .and_then(|s| s.lookup(crate::egress_selector::EgressType::Cluster));
+    let dialer = kubernetes_rs_apiserver_core::egress_selector::egress_selector()
+        .and_then(|s| s.lookup(kubernetes_rs_apiserver_core::egress_selector::EgressType::Cluster));
     crate::upgrade_aware::serve_proxy(target, &auth_ctx.user, req, dialer).await
 }
 
@@ -636,13 +638,13 @@ pub(crate) fn proxy_tls_config(target: &AggregatorTarget) -> anyhow::Result<rust
     // rejected as in `TLSConfigFor`.
     ca_trust(target)?;
     if target.insecure_skip_tls_verify {
-        return crate::egress_http::tls_client_config(
+        return kubernetes_rs_apiserver_core::egress_http::tls_client_config(
             None,
             true,
             proxy_client_identity_pem().as_deref(),
         );
     }
-    crate::egress_http::tls_client_config(
+    kubernetes_rs_apiserver_core::egress_http::tls_client_config(
         target.ca_bundle.as_deref(),
         false,
         proxy_client_identity_pem().as_deref(),
@@ -656,7 +658,7 @@ pub(crate) fn proxy_tls_config(target: &AggregatorTarget) -> anyhow::Result<rust
 /// The connection is made to the resolved endpoint (`target.host`), exactly
 /// as the reqwest path pins it; TLS verifies `server_name`.
 async fn forward_via_dialer(
-    dialer: crate::egress_selector::Dialer,
+    dialer: kubernetes_rs_apiserver_core::egress_selector::Dialer,
     target: &AggregatorTarget,
     target_url: &str,
     auth_ctx: &AuthContext,
@@ -683,7 +685,7 @@ async fn forward_via_dialer(
             1,
         )
     };
-    let client = crate::egress_http::EgressHttpClient::with_server_name(
+    let client = kubernetes_rs_apiserver_core::egress_http::EgressHttpClient::with_server_name(
         dialer,
         tls,
         std::time::Duration::from_secs(30),
@@ -1090,14 +1092,20 @@ pub async fn availability_discovery_request(
     };
     let url = format!("{}://{}:{}{}", target.scheme, host, target.port, path);
 
-    let dialer = crate::egress_selector::egress_selector()
-        .and_then(|s| s.lookup(crate::egress_selector::EgressType::Cluster))
-        .unwrap_or(crate::egress_selector::Dialer::Direct);
-    let tls =
-        crate::egress_http::tls_client_config(None, true, proxy_client_identity_pem().as_deref())
-            .map_err(|e| e.to_string())?;
-    let client =
-        crate::egress_http::EgressHttpClient::new(dialer, tls, std::time::Duration::from_secs(5));
+    let dialer = kubernetes_rs_apiserver_core::egress_selector::egress_selector()
+        .and_then(|s| s.lookup(kubernetes_rs_apiserver_core::egress_selector::EgressType::Cluster))
+        .unwrap_or(kubernetes_rs_apiserver_core::egress_selector::Dialer::Direct);
+    let tls = kubernetes_rs_apiserver_core::egress_http::tls_client_config(
+        None,
+        true,
+        proxy_client_identity_pem().as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    let client = kubernetes_rs_apiserver_core::egress_http::EgressHttpClient::new(
+        dialer,
+        tls,
+        std::time::Duration::from_secs(5),
+    );
 
     // transport.SetAuthProxyHeaders(newReq, "system:kube-aggregator", "",
     // []string{"system:masters"}, nil)

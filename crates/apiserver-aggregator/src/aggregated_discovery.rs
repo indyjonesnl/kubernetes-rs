@@ -357,7 +357,7 @@ pub struct ProxyDiscoveryHandler<S: Storage + Send + Sync + 'static> {
     storage: Arc<S>,
     /// `proxyTransportDial`: `None` looks the egress selector's `Cluster`
     /// dialer up per request.
-    dialer: Option<Option<crate::egress_selector::Dialer>>,
+    dialer: Option<Option<kubernetes_rs_apiserver_core::egress_selector::Dialer>>,
 }
 
 impl<S: Storage + Send + Sync + 'static> ProxyDiscoveryHandler<S> {
@@ -370,7 +370,10 @@ impl<S: Storage + Send + Sync + 'static> ProxyDiscoveryHandler<S> {
 
     /// A handler whose proxy transport dials through `dialer` (`None` is the
     /// default dial), as a `proxyHandler` built with a fixed `proxyTransportDial`.
-    pub fn with_dialer(storage: Arc<S>, dialer: Option<crate::egress_selector::Dialer>) -> Self {
+    pub fn with_dialer(
+        storage: Arc<S>,
+        dialer: Option<kubernetes_rs_apiserver_core::egress_selector::Dialer>,
+    ) -> Self {
         Self {
             storage,
             dialer: Some(dialer),

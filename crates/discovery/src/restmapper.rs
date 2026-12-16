@@ -1966,7 +1966,14 @@ mod tests {
             }
             seen += 1;
             let gr = GroupResource::new(&k.group, &k.resource);
-            if discovery_storage_version_hash(&config, &gr, &k.kind).is_none() {
+            if discovery_storage_version_hash(
+                &config,
+                &gr,
+                &k.kind,
+                &crate::any_resource_for_group_enabled,
+            )
+            .is_none()
+            {
                 missing.push(format!("{}/{} {}", k.group, k.version, k.resource));
             }
         }

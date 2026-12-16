@@ -360,7 +360,10 @@ async fn discovery_reflects_served_versions_only() {
             .any(|x| x.get("name").and_then(|n| n.as_str()) == Some("multis")))
         .unwrap_or(false));
 
-    // ...while the not-served v1beta1 group/version exposes no resources.
+    // ...while the not-served v1beta1 group/version has no discovery document:
+    // the controller unsets it and `versionDiscoveryHandler.ServeHTTP` hands the
+    // request to the delegate, which has no such path
+    // (customresource_discovery.go:36-50, customresource_discovery_controller.go).
     let (s, rl) = send(
         &router,
         Method::GET,
@@ -368,14 +371,8 @@ async fn discovery_reflects_served_versions_only() {
         None,
     )
     .await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(
-        rl.pointer("/resources")
-            .and_then(|r| r.as_array())
-            .map(|r| r.len()),
-        Some(0),
-        "not-served version must expose zero resources: {rl}"
-    );
+    assert_eq!(s, StatusCode::NOT_FOUND, "{rl}");
+    assert_eq!(rl["reason"], "NotFound", "{rl}");
 }
 
 /// #2546: `GET /apis/{group}` (no trailing slash) must answer with the same

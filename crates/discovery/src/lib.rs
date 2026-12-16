@@ -23,7 +23,14 @@ pub use kubernetes_rs_common::compatibility::VersionInfo;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct APIVersions {
     pub kind: String,
-    #[serde(rename = "apiVersion")]
+    /// Empty for `/api`: `stripVersionEncoder` clears the group and version of
+    /// the legacy group's discovery documents (util.go:35-87, applied when
+    /// `keepUnversioned(group)`, util.go:31-33), so no `apiVersion` is written.
+    #[serde(
+        rename = "apiVersion",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
     pub api_version: String,
     pub versions: Vec<String>,
     #[serde(rename = "serverAddressByClientCIDRs")]
@@ -120,6 +127,14 @@ fn serve_aggregated_discovery(
 /// GET /api
 /// Returns the list of API versions available at /api/v1
 pub async fn get_core_api(headers: HeaderMap) -> Response {
+    get_core_api_at(headers, "").await
+}
+
+/// `GET /api` advertising `server_address` as the default address of
+/// `discovery.DefaultAddresses{DefaultAddress: c.ExternalAddress}`
+/// (server/config.go:725), the `serverAddress` of the `0.0.0.0/0` entry
+/// (addresses.go:48-60).
+pub async fn get_core_api_at(headers: HeaderMap, server_address: &str) -> Response {
     if let Some(disc_version) = aggregated_discovery_version(&headers) {
         // Return aggregated discovery format for /api (core API)
         let core_resources = get_aggregated_resources_for_group("", "v1");
@@ -130,9 +145,9 @@ pub async fn get_core_api(headers: HeaderMap) -> Response {
             "metadata": {},
             "items": [
                 {
-                    "metadata": {
-                        "name": ""
-                    },
+                    // `ObjectMeta.Name` is `omitempty`: the legacy group's
+                    // name is "" and so is not written (handler.go:297).
+                    "metadata": {},
                     "versions": [
                         {
                             "version": "v1",
@@ -152,11 +167,11 @@ pub async fn get_core_api(headers: HeaderMap) -> Response {
 
     let api_versions = APIVersions {
         kind: "APIVersions".to_string(),
-        api_version: "v1".to_string(),
+        api_version: String::new(),
         versions: vec!["v1".to_string()],
         server_address_by_client_cidrs: vec![ServerAddressByClientCIDR {
             client_cidr: "0.0.0.0/0".to_string(),
-            server_address: "".to_string(),
+            server_address: server_address.to_string(),
         }],
     };
 
@@ -2818,7 +2833,12 @@ pub async fn get_version() -> (StatusCode, Json<VersionInfo>) {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct APIResourceList {
     pub kind: String,
-    #[serde(rename = "apiVersion")]
+    /// Empty for `/api/v1`, as for [`APIVersions`] (`keepUnversioned`, util.go:31-33).
+    #[serde(
+        rename = "apiVersion",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
     pub api_version: String,
     #[serde(rename = "groupVersion")]
     pub group_version: String,
@@ -2849,6 +2869,14 @@ pub struct APIResource {
     pub version: Option<String>,
 }
 
+/// `APIResourceConfigSource.AnyResourceForGroupEnabled` (resource_config.go:175-193)
+/// over the kinds this server registers and `--runtime-config`.
+pub fn any_resource_for_group_enabled(group: &str) -> bool {
+    registered_kinds()
+        .iter()
+        .any(|k| k.group == group && runtime_config_serves_version(&k.group, &k.version))
+}
+
 impl APIResourceList {
     /// installer.go:488-498: stamp `storageVersionHash` on every top-level
     /// resource whose storage is a `genericregistry.Store`, hashing the
@@ -2872,6 +2900,7 @@ impl APIResourceList {
                 &config,
                 &GroupResource::new(&group, &r.name),
                 &r.kind,
+                &any_resource_for_group_enabled,
             );
         }
         self
@@ -2956,7 +2985,7 @@ pub async fn get_core_resources() -> (StatusCode, Json<APIResourceList>) {
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
-        api_version: "v1".to_string(),
+        api_version: String::new(),
         group_version: "v1".to_string(),
         resources,
     };
@@ -4795,8 +4824,8 @@ mod tests {
         let items = discovery["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "core API should have exactly 1 group item");
 
-        // Core group has empty name
-        assert_eq!(items[0]["metadata"]["name"], "");
+        // The core group's name is empty, and `ObjectMeta.Name` is `omitempty`.
+        assert_eq!(items[0]["metadata"], serde_json::json!({}));
         let versions = items[0]["versions"].as_array().unwrap();
         assert_eq!(versions.len(), 1);
         assert_eq!(versions[0]["version"], "v1");

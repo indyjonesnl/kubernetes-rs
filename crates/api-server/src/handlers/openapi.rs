@@ -146,10 +146,15 @@ fn serve_with_etag(
 /// K8s ref: staging/src/k8s.io/client-go/openapi3/root.go
 pub async fn get_openapi_spec(State(state): State<Arc<ApiServerState>>) -> Response {
     let mut paths = local_root_paths(&state).await;
+    // The CRDs are listed ONCE for the whole root: listing and serialising them
+    // per path key (~60 keys) cost seconds with large CRDs installed and
+    // stalled the server (#5568). handler3 serves the root from a cache that is
+    // rebuilt only when a group's spec changes (handler.go:150-166).
+    let crds = list_crds(&state).await;
     // `constructServerRelativeURL(gvName, result.Etag)` (handler.go:128-134):
     // the entry carries the content hash of the document it points at.
     for (key, entry) in paths.iter_mut() {
-        if let Some(doc) = local_document(&state, key).await {
+        if let Some(doc) = local_document_from(key, &crds) {
             *entry = serde_json::json!({"serverRelativeURL": construct_server_relative_url(key, &doc.1)});
         }
     }
@@ -190,32 +195,72 @@ async fn local_document(
     if !openapi_path_served(gv) {
         return None;
     }
-    let crds = state
+    let crds = list_crds(state).await;
+    local_document_from(gv, &crds)
+}
+
+/// Every stored CustomResourceDefinition.
+async fn list_crds(state: &Arc<ApiServerState>) -> Vec<serde_json::Value> {
+    state
         .storage
         .list::<serde_json::Value>(&build_prefix("customresourcedefinitions", None))
         .await
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The identity of the CRDs that feed `gv`'s document: their uid and
+/// resourceVersion, not their serialised bytes. The document only has to be
+/// rebuilt when a CRD changes, which bumps its resourceVersion
+/// (`OpenAPIService.UpdateGroupVersion` runs on a CRD update, handler.go:
+/// 76-91), so hashing the whole CRD set's JSON on every request (1.9 MB with
+/// Testkube installed, #5568) bought nothing. A CRD without a resourceVersion
+/// (not stored, as in unit tests) falls back to its serialised form.
+fn crds_fingerprint(gv: &str, crds: &[serde_json::Value]) -> u64 {
+    use std::hash::{Hash, Hasher};
     // Only the CRDs of the requested group are injected (all of them for the
     // core group).
     let (group, _) = parse_gv_path(gv);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(&gv, &mut hasher);
-    for crd in &crds {
+    gv.hash(&mut hasher);
+    for crd in crds {
         let g = crd
             .pointer("/spec/group")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if group.is_empty() || g == group {
-            std::hash::Hash::hash(&crd.to_string(), &mut hasher);
+        if !(group.is_empty() || g == group) {
+            continue;
+        }
+        let uid = crd.pointer("/metadata/uid").and_then(|v| v.as_str());
+        let rv = crd
+            .pointer("/metadata/resourceVersion")
+            .and_then(|v| v.as_str());
+        match (uid, rv) {
+            (Some(uid), Some(rv)) => {
+                uid.hash(&mut hasher);
+                rv.hash(&mut hasher);
+            }
+            _ => crd.to_string().hash(&mut hasher),
         }
     }
-    let fingerprint = std::hash::Hasher::finish(&hasher);
+    hasher.finish()
+}
+
+/// [`local_document`] over an already listed CRD set.
+fn local_document_from(
+    gv: &str,
+    crds: &[serde_json::Value],
+) -> Option<Arc<(serde_json::Value, String)>> {
+    let gv = gv.trim_matches('/');
+    if !openapi_path_served(gv) {
+        return None;
+    }
+    let fingerprint = crds_fingerprint(gv, crds);
     if let Some((fp, doc)) = doc_cache().lock().unwrap().get(gv) {
         if *fp == fingerprint {
             return Some(doc.clone());
         }
     }
-    let mut doc = build_local_document(gv, &crds)?;
+    let mut doc = build_local_document(gv, crds)?;
     kubernetes_rs_discovery::filter_openapi_paths(
         &mut doc,
         crate::request_scope::runtime_config_serves_path,
@@ -1363,6 +1408,62 @@ mod gv_path_tests {
         assert!(paths.keys().all(|p| p.starts_with("/apis/apps/v1/")));
         let core = build_local_document("api/v1", &[]).expect("api/v1 document");
         assert!(core["paths"]["/api/v1/namespaces/{namespace}/pods/{name}/exec"].is_object());
+    }
+
+    fn stored_crd(group: &str, uid: &str, rv: &str) -> serde_json::Value {
+        serde_json::json!({
+            "metadata": {"uid": uid, "resourceVersion": rv},
+            "spec": {"group": group},
+        })
+    }
+
+    /// #5568: the document cache is keyed by the CRDs' identity (uid +
+    /// resourceVersion), not their serialised bytes: stable while nothing
+    /// changes, new when a CRD of the group changes, untouched by another
+    /// group's CRD, and independent of the (large) CRD body.
+    #[test]
+    fn crds_fingerprint_follows_uid_and_resource_version() {
+        let a1 = stored_crd("a.example.com", "u-a", "10");
+        let b1 = stored_crd("b.example.com", "u-b", "11");
+        let base = crds_fingerprint("apis/a.example.com/v1", &[a1.clone(), b1.clone()]);
+        assert_eq!(
+            base,
+            crds_fingerprint("apis/a.example.com/v1", &[a1.clone(), b1.clone()]),
+            "unchanged CRDs, same fingerprint"
+        );
+
+        let a2 = stored_crd("a.example.com", "u-a", "12");
+        assert_ne!(
+            base,
+            crds_fingerprint("apis/a.example.com/v1", &[a2.clone(), b1.clone()]),
+            "the group's CRD changed"
+        );
+        let b2 = stored_crd("b.example.com", "u-b", "99");
+        assert_eq!(
+            base,
+            crds_fingerprint("apis/a.example.com/v1", &[a1.clone(), b2.clone()]),
+            "another group's CRD does not invalidate this group's document"
+        );
+        // The core group's document is fed by every CRD.
+        assert_ne!(
+            crds_fingerprint("api/v1", &[a1.clone(), b1.clone()]),
+            crds_fingerprint("api/v1", &[a1.clone(), b2]),
+        );
+
+        // The body is not part of the fingerprint when the identity is known.
+        let mut fat = a1.clone();
+        fat["spec"]["versions"] = serde_json::json!("x".repeat(1 << 20));
+        assert_eq!(
+            crds_fingerprint("apis/a.example.com/v1", &[a1]),
+            crds_fingerprint("apis/a.example.com/v1", &[fat]),
+        );
+
+        // An object with no resourceVersion falls back to its serialised form.
+        let bare = |x: &str| serde_json::json!({"spec": {"group": "a.example.com", "x": x}});
+        assert_ne!(
+            crds_fingerprint("apis/a.example.com/v1", &[bare("1")]),
+            crds_fingerprint("apis/a.example.com/v1", &[bare("2")]),
+        );
     }
 
     /// A CRD sharing a built-in group/version keeps its paths next to the

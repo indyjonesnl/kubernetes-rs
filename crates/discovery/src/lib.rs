@@ -1733,6 +1733,39 @@ fn resource_categories(group: &str, resource: &str) -> &'static [&'static str] {
     }
 }
 
+/// The `ConnectMethods()` of the proxy subresources (pkg/registry/core/pod/rest/
+/// subresources.go:50, core/service/proxy.go:42, core/node/rest/proxy.go:46).
+const PROXY_METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+/// The `ConnectMethods()` of the attach, exec and portforward subresources
+/// (pkg/registry/core/pod/rest/subresources.go:89).
+const UPGRADEABLE_METHODS: &[&str] = &["GET", "POST"];
+
+/// A connecter's `ConnectMethods()` as the kube verbs discovery lists
+/// (installer.go:1078-1083): each method goes through `toDiscoveryKubeVerb`
+/// (installer.go:180-192), and one it has no entry for (HEAD, OPTIONS) adds no verb.
+fn connect_verbs(methods: &[&str]) -> Vec<&'static str> {
+    methods
+        .iter()
+        .filter_map(|m| match *m {
+            "GET" => Some("get"),
+            "POST" => Some("create"),
+            "PUT" => Some("update"),
+            "PATCH" => Some("patch"),
+            "DELETE" => Some("delete"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `apiResource.Verbs` is the set of kube verbs, sorted (installer.go:1099-1103).
+fn sorted_verbs(verbs: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = verbs.iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 fn get_aggregated_resources_for_group_unfiltered(
     group: &str,
     version: &str,
@@ -1755,7 +1788,7 @@ fn get_aggregated_resources_for_group_unfiltered(
                 "version": "",
                 "kind": kind
             },
-            "verbs": verbs
+            "verbs": sorted_verbs(verbs)
         })
     };
 
@@ -1769,7 +1802,7 @@ fn get_aggregated_resources_for_group_unfiltered(
         serde_json::json!({
             "subresource": name,
             "responseKind": { "group": kgroup, "version": kversion, "kind": kind },
-            "verbs": verbs
+            "verbs": sorted_verbs(verbs)
         })
     };
 
@@ -1791,9 +1824,13 @@ fn get_aggregated_resources_for_group_unfiltered(
             },
             "scope": scope,
             "singularResource": singular,
-            "verbs": verbs
+            "verbs": sorted_verbs(verbs)
         });
         if !subresources.is_empty() {
+            // Upstream sorts the registered paths (installer.go:208), so a
+            // resource's subresources come out ordered by name.
+            let mut subresources = subresources;
+            subresources.sort_by(|a, b| a["subresource"].as_str().cmp(&b["subresource"].as_str()));
             entry
                 .as_object_mut()
                 .unwrap()
@@ -1830,14 +1867,23 @@ fn get_aggregated_resources_for_group_unfiltered(
     ];
     let status_verbs: &[&str] = &["get", "patch", "update"];
 
-    match group {
+    // Upstream sorts the registered paths (installer.go:208), so resources come
+    // out ordered by name and each resource's subresources by name.
+    let mut entries = match group {
         "" => vec![
+            // BindingREST (pkg/registry/core/pod/storage/storage.go): the
+            // top-level `bindings` collection (create only).
+            res("bindings", "binding", "Binding", true, &["create"], vec![]),
             res_with_short(
                 "namespaces",
                 "namespace",
                 "Namespace",
                 false,
-                all_verbs,
+                // NamespaceStorage has no DeleteCollection (pkg/registry/core/
+                // namespace/storage/storage.go), so no `deletecollection`.
+                &[
+                    "create", "delete", "get", "list", "patch", "update", "watch",
+                ],
                 vec![
                     sub("status", "Namespace", status_verbs),
                     sub("finalize", "Namespace", &["update"]),
@@ -1853,13 +1899,28 @@ fn get_aggregated_resources_for_group_unfiltered(
                 vec![
                     sub("status", "Pod", status_verbs),
                     sub("log", "Pod", &["get"]),
-                    sub("exec", "PodExecOptions", &["get", "create"]),
-                    sub("attach", "PodAttachOptions", &["get", "create"]),
-                    sub("portforward", "PodPortForwardOptions", &["get", "create"]),
+                    sub(
+                        "exec",
+                        "PodExecOptions",
+                        &connect_verbs(UPGRADEABLE_METHODS),
+                    ),
+                    sub(
+                        "attach",
+                        "PodAttachOptions",
+                        &connect_verbs(UPGRADEABLE_METHODS),
+                    ),
+                    sub(
+                        "portforward",
+                        "PodPortForwardOptions",
+                        &connect_verbs(UPGRADEABLE_METHODS),
+                    ),
                     sub("binding", "Binding", &["create"]),
                     sub_gvk("eviction", "policy", "v1", "Eviction", &["create"]),
                     sub("ephemeralcontainers", "Pod", &["get", "patch", "update"]),
-                    sub("proxy", "Pod", &["get", "put", "post", "delete", "patch"]),
+                    // ResizeREST (pkg/registry/core/pod/storage/storage.go).
+                    sub("resize", "Pod", &["get", "patch", "update"]),
+                    // ProxyREST.New() is a PodProxyOptions (pkg/registry/core/pod/rest/subresources.go:53).
+                    sub("proxy", "PodProxyOptions", &connect_verbs(PROXY_METHODS)),
                 ],
                 Some(vec!["po"]),
             ),
@@ -1871,10 +1932,11 @@ fn get_aggregated_resources_for_group_unfiltered(
                 all_verbs,
                 vec![
                     sub("status", "Service", status_verbs),
+                    // ServiceProxyOptions (pkg/registry/core/service/proxy.go:45).
                     sub(
                         "proxy",
-                        "Service",
-                        &["get", "put", "post", "delete", "patch"],
+                        "ServiceProxyOptions",
+                        &connect_verbs(PROXY_METHODS),
                     ),
                 ],
                 Some(vec!["svc"]),
@@ -1896,7 +1958,8 @@ fn get_aggregated_resources_for_group_unfiltered(
                 all_verbs,
                 vec![
                     sub("status", "Node", status_verbs),
-                    sub("proxy", "Node", &["get", "put", "post", "delete", "patch"]),
+                    // NodeProxyOptions (pkg/registry/core/node/rest/proxy.go:49).
+                    sub("proxy", "NodeProxyOptions", &connect_verbs(PROXY_METHODS)),
                 ],
                 Some(vec!["no"]),
             ),
@@ -2154,6 +2217,24 @@ fn get_aggregated_resources_for_group_unfiltered(
             ),
         ],
         "networking.k8s.io" => vec![
+            // pkg/registry/networking/{ipaddress,servicecidr}/storage/storage.go.
+            res_with_short(
+                "ipaddresses",
+                "ipaddress",
+                "IPAddress",
+                false,
+                all_verbs,
+                vec![],
+                Some(vec!["ip"]),
+            ),
+            res(
+                "servicecidrs",
+                "servicecidr",
+                "ServiceCIDR",
+                false,
+                all_verbs,
+                vec![sub("status", "ServiceCIDR", status_verbs)],
+            ),
             res_with_short(
                 "networkpolicies",
                 "networkpolicy",
@@ -2209,6 +2290,15 @@ fn get_aggregated_resources_for_group_unfiltered(
             ),
         ],
         "storage.k8s.io" => vec![
+            res_with_short(
+                "volumeattributesclasses",
+                "volumeattributesclass",
+                "VolumeAttributesClass",
+                false,
+                all_verbs,
+                vec![],
+                Some(vec!["vac"]),
+            ),
             res_with_short(
                 "storageclasses",
                 "storageclass",
@@ -2338,14 +2428,25 @@ fn get_aggregated_resources_for_group_unfiltered(
             all_verbs,
             vec![],
         )],
-        "authentication.k8s.io" => vec![res(
-            "tokenreviews",
-            "tokenreview",
-            "TokenReview",
-            false,
-            &["create"],
-            vec![],
-        )],
+        "authentication.k8s.io" => vec![
+            res(
+                "tokenreviews",
+                "tokenreview",
+                "TokenReview",
+                false,
+                &["create"],
+                vec![],
+            ),
+            // pkg/registry/authentication/selfsubjectreview/rest.go.
+            res(
+                "selfsubjectreviews",
+                "selfsubjectreview",
+                "SelfSubjectReview",
+                false,
+                &["create"],
+                vec![],
+            ),
+        ],
         "authorization.k8s.io" => vec![
             res(
                 "subjectaccessreviews",
@@ -2448,7 +2549,7 @@ fn get_aggregated_resources_for_group_unfiltered(
                 "VolumeSnapshot",
                 true,
                 all_verbs,
-                vec![],
+                vec![sub("status", "VolumeSnapshot", status_verbs)],
             ),
             res(
                 "volumesnapshotclasses",
@@ -2464,7 +2565,7 @@ fn get_aggregated_resources_for_group_unfiltered(
                 "VolumeSnapshotContent",
                 false,
                 all_verbs,
-                vec![],
+                vec![sub("status", "VolumeSnapshotContent", status_verbs)],
             ),
         ],
         "metrics.k8s.io" => vec![
@@ -2538,7 +2639,9 @@ fn get_aggregated_resources_for_group_unfiltered(
             vec![sub("status", "APIService", status_verbs)],
         )],
         _ => vec![],
-    }
+    };
+    entries.sort_by(|a, b| a["resource"].as_str().cmp(&b["resource"].as_str()));
+    entries
 }
 
 /// GET /apis/{group}/
@@ -2775,496 +2878,81 @@ impl APIResourceList {
     }
 }
 
+/// The `[]metav1.APIResource` the installer builds for a group version
+/// (installer.go:287-1100): the typed `APIResourceList` is that list, and
+/// aggregated discovery is its conversion (`ConvertGroupVersionIntoToDiscovery`,
+/// installer.go:77). Both are read off the one table in
+/// [`get_aggregated_resources_for_group`], so they cannot disagree.
+///
+/// Each resource is followed by its subresources (`name/sub`), the order of the
+/// sorted registered paths (installer.go:208).
+fn typed_resources(group: &str, version: &str) -> Vec<APIResource> {
+    let strings = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str().map(str::to_string))
+            .collect()
+    };
+    let non_empty = |v: Vec<String>| if v.is_empty() { None } else { Some(v) };
+    // `APIResource.Group`/`Version` are set only for a GroupVersionKindProvider
+    // (installer.go:1119-1124), which is what a non-empty `responseKind` group
+    // or version means.
+    let gv = |kind: &serde_json::Value| {
+        let text = |k: &str| {
+            kind[k]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        (text("group"), text("version"))
+    };
+    let mut out = Vec::new();
+    for entry in get_aggregated_resources_for_group(group, version) {
+        let name = entry["resource"].as_str().unwrap_or("").to_string();
+        let namespaced = entry["scope"] == "Namespaced";
+        let (g, v) = gv(&entry["responseKind"]);
+        out.push(APIResource {
+            name: name.clone(),
+            singular_name: entry["singularResource"].as_str().unwrap_or("").to_string(),
+            namespaced,
+            kind: entry["responseKind"]["kind"]
+                .as_str()
+                .unwrap_or("")
+                .to_string(),
+            verbs: strings(&entry["verbs"]),
+            short_names: non_empty(strings(&entry["shortNames"])),
+            categories: non_empty(strings(&entry["categories"])),
+            storage_version_hash: None,
+            group: g,
+            version: v,
+        });
+        for sub in entry["subresources"].as_array().into_iter().flatten() {
+            let (g, v) = gv(&sub["responseKind"]);
+            out.push(APIResource {
+                name: format!("{name}/{}", sub["subresource"].as_str().unwrap_or("")),
+                singular_name: String::new(),
+                namespaced,
+                kind: sub["responseKind"]["kind"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+                verbs: strings(&sub["verbs"]),
+                short_names: None,
+                categories: None,
+                storage_version_hash: None,
+                group: g,
+                version: v,
+            });
+        }
+    }
+    out
+}
+
 /// GET /api/v1
 /// Returns the list of resources available in the core v1 API
 pub async fn get_core_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "namespaces".to_string(),
-            singular_name: "namespace".to_string(),
-            namespaced: false,
-            kind: "Namespace".to_string(),
-            verbs: [
-                "create", "delete", "get", "list", "patch", "update", "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["ns".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "namespaces/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "Namespace".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "pods".to_string(),
-            singular_name: "pod".to_string(),
-            namespaced: true,
-            kind: "Pod".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["po".to_string()]),
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "pods/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Pod".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "pods/log".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Pod".to_string(),
-            verbs: ["get"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "pods/exec".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "PodExecOptions".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "pods/attach".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "PodAttachOptions".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "pods/portforward".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "PodPortForwardOptions".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "pods/binding".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Binding".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "pods/eviction".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Eviction".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: Some("policy".to_string()),
-            version: Some("v1".to_string()),
-        },
-        APIResource {
-            name: "services".to_string(),
-            singular_name: "service".to_string(),
-            namespaced: true,
-            kind: "Service".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["svc".to_string()]),
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "services/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Service".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "nodes".to_string(),
-            singular_name: "node".to_string(),
-            namespaced: false,
-            kind: "Node".to_string(),
-            verbs: [
-                "create", "delete", "get", "list", "patch", "update", "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["no".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "nodes/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "Node".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "configmaps".to_string(),
-            singular_name: "configmap".to_string(),
-            namespaced: true,
-            kind: "ConfigMap".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["cm".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "secrets".to_string(),
-            singular_name: "secret".to_string(),
-            namespaced: true,
-            kind: "Secret".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "serviceaccounts".to_string(),
-            singular_name: "serviceaccount".to_string(),
-            namespaced: true,
-            kind: "ServiceAccount".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["sa".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "persistentvolumes".to_string(),
-            singular_name: "persistentvolume".to_string(),
-            namespaced: false,
-            kind: "PersistentVolume".to_string(),
-            verbs: [
-                "create", "delete", "get", "list", "patch", "update", "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["pv".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "persistentvolumeclaims".to_string(),
-            singular_name: "persistentvolumeclaim".to_string(),
-            namespaced: true,
-            kind: "PersistentVolumeClaim".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["pvc".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "endpoints".to_string(),
-            singular_name: "endpoints".to_string(),
-            namespaced: true,
-            kind: "Endpoints".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["ep".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "events".to_string(),
-            singular_name: "event".to_string(),
-            namespaced: true,
-            kind: "Event".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["ev".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "resourcequotas".to_string(),
-            singular_name: "resourcequota".to_string(),
-            namespaced: true,
-            kind: "ResourceQuota".to_string(),
-            verbs: [
-                "create", "delete", "get", "list", "patch", "update", "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["quota".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "limitranges".to_string(),
-            singular_name: "limitrange".to_string(),
-            namespaced: true,
-            kind: "LimitRange".to_string(),
-            verbs: [
-                "create", "delete", "get", "list", "patch", "update", "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["limits".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "replicationcontrollers".to_string(),
-            singular_name: "replicationcontroller".to_string(),
-            namespaced: true,
-            kind: "ReplicationController".to_string(),
-            verbs: [
-                "create", "delete", "get", "list", "patch", "update", "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["rc".to_string()]),
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "replicationcontrollers/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "ReplicationController".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "replicationcontrollers/scale".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Scale".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: Some("autoscaling".to_string()),
-            version: Some("v1".to_string()),
-        },
-        APIResource {
-            name: "podtemplates".to_string(),
-            singular_name: "podtemplate".to_string(),
-            namespaced: true,
-            kind: "PodTemplate".to_string(),
-            verbs: [
-                "create", "delete", "get", "list", "patch", "update", "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "componentstatuses".to_string(),
-            singular_name: "componentstatus".to_string(),
-            namespaced: false,
-            kind: "ComponentStatus".to_string(),
-            verbs: ["get", "list"].iter().map(|s| s.to_string()).collect(),
-            short_names: Some(vec!["cs".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -3282,226 +2970,7 @@ pub async fn get_core_resources() -> (StatusCode, Json<APIResourceList>) {
 /// GET /apis/apps/v1
 /// Returns the list of resources available in the apps/v1 API
 pub async fn get_apps_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "deployments".to_string(),
-            singular_name: "deployment".to_string(),
-            namespaced: true,
-            kind: "Deployment".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["deploy".to_string()]),
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "deployments/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Deployment".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "deployments/scale".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Scale".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: Some("autoscaling".to_string()),
-            version: Some("v1".to_string()),
-        },
-        APIResource {
-            name: "replicasets".to_string(),
-            singular_name: "replicaset".to_string(),
-            namespaced: true,
-            kind: "ReplicaSet".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["rs".to_string()]),
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "replicasets/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "ReplicaSet".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "replicasets/scale".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Scale".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: Some("autoscaling".to_string()),
-            version: Some("v1".to_string()),
-        },
-        APIResource {
-            name: "statefulsets".to_string(),
-            singular_name: "statefulset".to_string(),
-            namespaced: true,
-            kind: "StatefulSet".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["sts".to_string()]),
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "statefulsets/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "StatefulSet".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "statefulsets/scale".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Scale".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: Some("autoscaling".to_string()),
-            version: Some("v1".to_string()),
-        },
-        APIResource {
-            name: "daemonsets".to_string(),
-            singular_name: "daemonset".to_string(),
-            namespaced: true,
-            kind: "DaemonSet".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["ds".to_string()]),
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "daemonsets/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "DaemonSet".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "controllerrevisions".to_string(),
-            singular_name: "controllerrevision".to_string(),
-            namespaced: true,
-            kind: "ControllerRevision".to_string(),
-            verbs: [
-                "create", "delete", "get", "list", "patch", "update", "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("apps", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -3519,86 +2988,7 @@ pub async fn get_apps_v1_resources() -> (StatusCode, Json<APIResourceList>) {
 /// GET /apis/batch/v1
 /// Returns the list of resources available in the batch/v1 API
 pub async fn get_batch_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "jobs".to_string(),
-            singular_name: "job".to_string(),
-            namespaced: true,
-            kind: "Job".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "jobs/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Job".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "cronjobs".to_string(),
-            singular_name: "cronjob".to_string(),
-            namespaced: true,
-            kind: "CronJob".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["cj".to_string()]),
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "cronjobs/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "CronJob".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("batch", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -3616,158 +3006,7 @@ pub async fn get_batch_v1_resources() -> (StatusCode, Json<APIResourceList>) {
 /// GET /apis/networking.k8s.io/v1
 /// Returns the list of resources available in the networking.k8s.io/v1 API
 pub async fn get_networking_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "ingresses".to_string(),
-            singular_name: "ingress".to_string(),
-            namespaced: true,
-            kind: "Ingress".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["ing".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "ingresses/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "Ingress".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "ingressclasses".to_string(),
-            singular_name: "ingressclass".to_string(),
-            namespaced: false,
-            kind: "IngressClass".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "networkpolicies".to_string(),
-            singular_name: "networkpolicy".to_string(),
-            namespaced: true,
-            kind: "NetworkPolicy".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["netpol".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "servicecidrs".to_string(),
-            singular_name: "servicecidr".to_string(),
-            namespaced: false,
-            kind: "ServiceCIDR".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "servicecidrs/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "ServiceCIDR".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "ipaddresses".to_string(),
-            singular_name: "ipaddress".to_string(),
-            namespaced: false,
-            kind: "IPAddress".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["ip".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("networking.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -3785,104 +3024,7 @@ pub async fn get_networking_v1_resources() -> (StatusCode, Json<APIResourceList>
 /// GET /apis/rbac.authorization.k8s.io/v1
 /// Returns the list of resources available in the rbac.authorization.k8s.io/v1 API
 pub async fn get_rbac_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "roles".to_string(),
-            singular_name: "role".to_string(),
-            namespaced: true,
-            kind: "Role".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "rolebindings".to_string(),
-            singular_name: "rolebinding".to_string(),
-            namespaced: true,
-            kind: "RoleBinding".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "clusterroles".to_string(),
-            singular_name: "clusterrole".to_string(),
-            namespaced: false,
-            kind: "ClusterRole".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "clusterrolebindings".to_string(),
-            singular_name: "clusterrolebinding".to_string(),
-            namespaced: false,
-            kind: "ClusterRoleBinding".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("rbac.authorization.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -3900,167 +3042,7 @@ pub async fn get_rbac_v1_resources() -> (StatusCode, Json<APIResourceList>) {
 /// GET /apis/storage.k8s.io/v1
 /// Returns the list of resources available in the storage.k8s.io/v1 API
 pub async fn get_storage_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "storageclasses".to_string(),
-            singular_name: "storageclass".to_string(),
-            namespaced: false,
-            kind: "StorageClass".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["sc".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "csidrivers".to_string(),
-            singular_name: "csidriver".to_string(),
-            namespaced: false,
-            kind: "CSIDriver".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "csinodes".to_string(),
-            singular_name: "csinode".to_string(),
-            namespaced: false,
-            kind: "CSINode".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "csistoragecapacities".to_string(),
-            singular_name: "csistoragecapacity".to_string(),
-            namespaced: true,
-            kind: "CSIStorageCapacity".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "volumeattachments".to_string(),
-            singular_name: "volumeattachment".to_string(),
-            namespaced: false,
-            kind: "VolumeAttachment".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "volumeattachments/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "VolumeAttachment".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "volumeattributesclasses".to_string(),
-            singular_name: "volumeattributesclass".to_string(),
-            namespaced: false,
-            kind: "VolumeAttributesClass".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("storage.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -4078,30 +3060,7 @@ pub async fn get_storage_v1_resources() -> (StatusCode, Json<APIResourceList>) {
 /// GET /apis/scheduling.k8s.io/v1
 /// Returns the list of resources available in the scheduling.k8s.io/v1 API
 pub async fn get_scheduling_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![APIResource {
-        name: "priorityclasses".to_string(),
-        singular_name: "priorityclass".to_string(),
-        namespaced: false,
-        kind: "PriorityClass".to_string(),
-        verbs: [
-            "create",
-            "delete",
-            "deletecollection",
-            "get",
-            "list",
-            "patch",
-            "update",
-            "watch",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect(),
-        short_names: Some(vec!["pc".to_string()]),
-        categories: None,
-        storage_version_hash: None,
-        group: None,
-        version: None,
-    }];
+    let resources = typed_resources("scheduling.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -4119,47 +3078,7 @@ pub async fn get_scheduling_v1_resources() -> (StatusCode, Json<APIResourceList>
 /// GET /apis/apiextensions.k8s.io/v1
 /// Returns the list of resources available in the apiextensions.k8s.io/v1 API
 pub async fn get_apiextensions_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "customresourcedefinitions".to_string(),
-            singular_name: "customresourcedefinition".to_string(),
-            namespaced: false,
-            kind: "CustomResourceDefinition".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["crd".to_string(), "crds".to_string()]),
-            categories: Some(vec!["api-extensions".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "customresourcedefinitions/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "CustomResourceDefinition".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("apiextensions.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -4177,119 +3096,7 @@ pub async fn get_apiextensions_v1_resources() -> (StatusCode, Json<APIResourceLi
 /// GET /apis/admissionregistration.k8s.io/v1
 /// Returns the list of resources available in the admissionregistration.k8s.io/v1 API
 pub async fn get_admissionregistration_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "validatingwebhookconfigurations".to_string(),
-            singular_name: "validatingwebhookconfiguration".to_string(),
-            namespaced: false,
-            kind: "ValidatingWebhookConfiguration".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: Some(vec!["api-extensions".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "mutatingwebhookconfigurations".to_string(),
-            singular_name: "mutatingwebhookconfiguration".to_string(),
-            namespaced: false,
-            kind: "MutatingWebhookConfiguration".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: Some(vec!["api-extensions".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "validatingadmissionpolicies".to_string(),
-            singular_name: "validatingadmissionpolicy".to_string(),
-            namespaced: false,
-            kind: "ValidatingAdmissionPolicy".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: Some(vec!["api-extensions".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "validatingadmissionpolicies/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "ValidatingAdmissionPolicy".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "validatingadmissionpolicybindings".to_string(),
-            singular_name: "validatingadmissionpolicybinding".to_string(),
-            namespaced: false,
-            kind: "ValidatingAdmissionPolicyBinding".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: Some(vec!["api-extensions".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("admissionregistration.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -4307,30 +3114,7 @@ pub async fn get_admissionregistration_v1_resources() -> (StatusCode, Json<APIRe
 /// GET /apis/coordination.k8s.io/v1
 /// Returns the list of resources available in the coordination.k8s.io/v1 API
 pub async fn get_coordination_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![APIResource {
-        name: "leases".to_string(),
-        singular_name: "lease".to_string(),
-        namespaced: true,
-        kind: "Lease".to_string(),
-        verbs: [
-            "create",
-            "delete",
-            "deletecollection",
-            "get",
-            "list",
-            "patch",
-            "update",
-            "watch",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect(),
-        short_names: None,
-        categories: None,
-        storage_version_hash: None,
-        group: None,
-        version: None,
-    }];
+    let resources = typed_resources("coordination.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -4348,86 +3132,7 @@ pub async fn get_coordination_v1_resources() -> (StatusCode, Json<APIResourceLis
 /// GET /apis/flowcontrol.apiserver.k8s.io/v1
 /// Returns the list of resources available in the flowcontrol.apiserver.k8s.io/v1 API
 pub async fn get_flowcontrol_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "flowschemas".to_string(),
-            singular_name: "flowschema".to_string(),
-            namespaced: false,
-            kind: "FlowSchema".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "flowschemas/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "FlowSchema".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "prioritylevelconfigurations".to_string(),
-            singular_name: "prioritylevelconfiguration".to_string(),
-            namespaced: false,
-            kind: "PriorityLevelConfiguration".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "prioritylevelconfigurations/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "PriorityLevelConfiguration".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("flowcontrol.apiserver.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -4445,59 +3150,7 @@ pub async fn get_flowcontrol_v1_resources() -> (StatusCode, Json<APIResourceList
 /// GET /apis/certificates.k8s.io/v1
 /// Returns the list of resources available in the certificates.k8s.io/v1 API
 pub async fn get_certificates_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "certificatesigningrequests".to_string(),
-            singular_name: "certificatesigningrequest".to_string(),
-            namespaced: false,
-            kind: "CertificateSigningRequest".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["csr".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "certificatesigningrequests/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "CertificateSigningRequest".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "certificatesigningrequests/approval".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "CertificateSigningRequest".to_string(),
-            verbs: ["patch", "update"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("certificates.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -4893,110 +3546,7 @@ pub async fn get_admissionregistration_v1beta1_resources() -> Response {
 /// GET /apis/snapshot.storage.k8s.io/v1
 /// Returns the list of resources available in the snapshot.storage.k8s.io/v1 API
 pub async fn get_snapshot_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "volumesnapshotclasses".to_string(),
-            singular_name: "volumesnapshotclass".to_string(),
-            namespaced: false,
-            kind: "VolumeSnapshotClass".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "volumesnapshots".to_string(),
-            singular_name: "volumesnapshot".to_string(),
-            namespaced: true,
-            kind: "VolumeSnapshot".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "volumesnapshots/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "VolumeSnapshot".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "volumesnapshotcontents".to_string(),
-            singular_name: "volumesnapshotcontent".to_string(),
-            namespaced: false,
-            kind: "VolumeSnapshotContent".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "volumesnapshotcontents/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "VolumeSnapshotContent".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("snapshot.storage.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5014,36 +3564,7 @@ pub async fn get_snapshot_v1_resources() -> (StatusCode, Json<APIResourceList>) 
 /// GET /apis/discovery.k8s.io/v1
 /// Returns the list of resources available in the discovery.k8s.io/v1 API
 pub async fn get_discovery_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![APIResource {
-        name: "endpointslices".to_string(),
-        singular_name: "endpointslice".to_string(),
-        namespaced: true,
-        kind: "EndpointSlice".to_string(),
-        // The endpointslice registry is a `genericregistry.Store`
-        // (pkg/registry/discovery/endpointslice/storage/storage.go:37), a
-        // `rest.CollectionDeleter`, so the installer advertises
-        // `deletecollection` (staging/src/k8s.io/apiserver/pkg/endpoints/
-        // installer.go:343, :573, :183). The aggregated document already did;
-        // this per-GV one did not (#3741, endpointslice.go:272).
-        verbs: [
-            "create",
-            "delete",
-            "deletecollection",
-            "get",
-            "list",
-            "patch",
-            "update",
-            "watch",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect(),
-        short_names: None,
-        categories: None,
-        storage_version_hash: None,
-        group: None,
-        version: None,
-    }];
+    let resources = typed_resources("discovery.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5061,30 +3582,7 @@ pub async fn get_discovery_v1_resources() -> (StatusCode, Json<APIResourceList>)
 /// GET /apis/node.k8s.io/v1
 /// Returns the list of resources available in the node.k8s.io/v1 API
 pub async fn get_node_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![APIResource {
-        name: "runtimeclasses".to_string(),
-        singular_name: "runtimeclass".to_string(),
-        namespaced: false,
-        kind: "RuntimeClass".to_string(),
-        verbs: [
-            "create",
-            "delete",
-            "deletecollection",
-            "get",
-            "list",
-            "patch",
-            "update",
-            "watch",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect(),
-        short_names: None,
-        categories: None,
-        storage_version_hash: None,
-        group: None,
-        version: None,
-    }];
+    let resources = typed_resources("node.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5102,32 +3600,7 @@ pub async fn get_node_v1_resources() -> (StatusCode, Json<APIResourceList>) {
 /// GET /apis/authentication.k8s.io/v1
 /// Returns the list of resources available in the authentication.k8s.io/v1 API
 pub async fn get_authentication_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "tokenreviews".to_string(),
-            singular_name: "tokenreview".to_string(),
-            namespaced: false,
-            kind: "TokenReview".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "selfsubjectreviews".to_string(),
-            singular_name: "selfsubjectreview".to_string(),
-            namespaced: false,
-            kind: "SelfSubjectReview".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("authentication.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5145,56 +3618,7 @@ pub async fn get_authentication_v1_resources() -> (StatusCode, Json<APIResourceL
 /// GET /apis/authorization.k8s.io/v1
 /// Returns the list of resources available in the authorization.k8s.io/v1 API
 pub async fn get_authorization_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "subjectaccessreviews".to_string(),
-            singular_name: "subjectaccessreview".to_string(),
-            namespaced: false,
-            kind: "SubjectAccessReview".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "selfsubjectaccessreviews".to_string(),
-            singular_name: "selfsubjectaccessreview".to_string(),
-            namespaced: false,
-            kind: "SelfSubjectAccessReview".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "localsubjectaccessreviews".to_string(),
-            singular_name: "localsubjectaccessreview".to_string(),
-            namespaced: true,
-            kind: "LocalSubjectAccessReview".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "selfsubjectrulesreviews".to_string(),
-            singular_name: "selfsubjectrulesreview".to_string(),
-            namespaced: false,
-            kind: "SelfSubjectRulesReview".to_string(),
-            verbs: ["create"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("authorization.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5212,32 +3636,7 @@ pub async fn get_authorization_v1_resources() -> (StatusCode, Json<APIResourceLi
 /// GET /apis/metrics.k8s.io/v1beta1
 /// Returns the list of resources available in the metrics.k8s.io/v1beta1 API
 pub async fn get_metrics_v1beta1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "nodes".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "NodeMetrics".to_string(),
-            verbs: ["get", "list"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "pods".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "PodMetrics".to_string(),
-            verbs: ["get", "list"].iter().map(|s| s.to_string()).collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("metrics.k8s.io", "v1beta1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5315,119 +3714,7 @@ pub async fn get_external_metrics_v1beta1_resources() -> (StatusCode, Json<APIRe
 /// GET /apis/resource.k8s.io/v1
 /// Returns the list of resources available in the resource.k8s.io/v1 API
 pub async fn get_resource_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "resourceclaims".to_string(),
-            singular_name: "resourceclaim".to_string(),
-            namespaced: true,
-            kind: "ResourceClaim".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "resourceclaims/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "ResourceClaim".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "resourceclaimtemplates".to_string(),
-            singular_name: "resourceclaimtemplate".to_string(),
-            namespaced: true,
-            kind: "ResourceClaimTemplate".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "deviceclasses".to_string(),
-            singular_name: "deviceclass".to_string(),
-            namespaced: false,
-            kind: "DeviceClass".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "resourceslices".to_string(),
-            singular_name: "resourceslice".to_string(),
-            namespaced: false,
-            kind: "ResourceSlice".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("resource.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5445,47 +3732,7 @@ pub async fn get_resource_v1_resources() -> (StatusCode, Json<APIResourceList>) 
 /// GET /apis/autoscaling/v1
 /// Returns the list of resources available in the autoscaling/v1 API
 pub async fn get_autoscaling_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "horizontalpodautoscalers".to_string(),
-            singular_name: "horizontalpodautoscaler".to_string(),
-            namespaced: true,
-            kind: "HorizontalPodAutoscaler".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["hpa".to_string()]),
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "horizontalpodautoscalers/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "HorizontalPodAutoscaler".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("autoscaling", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5503,47 +3750,7 @@ pub async fn get_autoscaling_v1_resources() -> (StatusCode, Json<APIResourceList
 /// GET /apis/autoscaling/v2
 /// Returns the list of resources available in the autoscaling/v2 API
 pub async fn get_autoscaling_v2_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "horizontalpodautoscalers".to_string(),
-            singular_name: "horizontalpodautoscaler".to_string(),
-            namespaced: true,
-            kind: "HorizontalPodAutoscaler".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["hpa".to_string()]),
-            categories: Some(vec!["all".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "horizontalpodautoscalers/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "HorizontalPodAutoscaler".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("autoscaling", "v2");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5561,47 +3768,7 @@ pub async fn get_autoscaling_v2_resources() -> (StatusCode, Json<APIResourceList
 /// GET /apis/policy/v1
 /// Returns the list of resources available in the policy/v1 API
 pub async fn get_policy_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "poddisruptionbudgets".to_string(),
-            singular_name: "poddisruptionbudget".to_string(),
-            namespaced: true,
-            kind: "PodDisruptionBudget".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: Some(vec!["pdb".to_string()]),
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "poddisruptionbudgets/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: true,
-            kind: "PodDisruptionBudget".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("policy", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5619,30 +3786,7 @@ pub async fn get_policy_v1_resources() -> (StatusCode, Json<APIResourceList>) {
 /// GET /apis/events.k8s.io/v1
 /// Returns the list of resources available in the events.k8s.io/v1 API group
 pub async fn get_events_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![APIResource {
-        name: "events".to_string(),
-        singular_name: "event".to_string(),
-        namespaced: true,
-        kind: "Event".to_string(),
-        verbs: [
-            "create",
-            "delete",
-            "deletecollection",
-            "get",
-            "list",
-            "patch",
-            "update",
-            "watch",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect(),
-        short_names: Some(vec!["ev".to_string()]),
-        categories: None,
-        storage_version_hash: None,
-        group: None,
-        version: None,
-    }];
+    let resources = typed_resources("events.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -5660,48 +3804,7 @@ pub async fn get_events_v1_resources() -> (StatusCode, Json<APIResourceList>) {
 /// GET /apis/apiregistration.k8s.io/v1
 /// Returns the list of resources available in the apiregistration.k8s.io/v1 API group
 pub async fn get_apiregistration_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![
-        APIResource {
-            name: "apiservices".to_string(),
-            singular_name: "apiservice".to_string(),
-            namespaced: false,
-            kind: "APIService".to_string(),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            short_names: None,
-            // etcd.go:75-78 `REST.Categories`.
-            categories: Some(vec!["api-extensions".to_string()]),
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-        APIResource {
-            name: "apiservices/status".to_string(),
-            singular_name: "".to_string(),
-            namespaced: false,
-            kind: "APIService".to_string(),
-            verbs: ["get", "patch", "update"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            short_names: None,
-            categories: None,
-            storage_version_hash: None,
-            group: None,
-            version: None,
-        },
-    ];
+    let resources = typed_resources("apiregistration.k8s.io", "v1");
 
     let resource_list = APIResourceList {
         kind: "APIResourceList".to_string(),
@@ -6247,6 +4350,57 @@ mod tests {
             kind_of(&token["responseKind"]),
             t("authentication.k8s.io", "v1", "TokenRequest")
         );
+    }
+
+    /// Typed resource lists are read off the aggregated table
+    /// ([`typed_resources`]), as upstream builds both from one installer list
+    /// (installer.go:287-1100, ConvertGroupVersionIntoToDiscovery installer.go:77).
+    #[tokio::test]
+    async fn typed_lists_agree_with_aggregated_discovery() {
+        let (_, core) = get_core_resources().await;
+        let names: Vec<&str> = core.0.resources.iter().map(|r| r.name.as_str()).collect();
+        // Sorted registered paths (installer.go:208): a resource, then its
+        // subresources, then the next resource.
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+        assert_eq!(names.first(), Some(&"bindings"));
+        let by = |n: &str| core.0.resources.iter().find(|r| r.name == n).unwrap();
+        // ConnectMethods through toDiscoveryKubeVerb (installer.go:180-192, :1078).
+        assert_eq!(
+            by("pods/proxy").verbs,
+            ["create", "delete", "get", "patch", "update"]
+        );
+        assert_eq!(by("pods/exec").verbs, ["create", "get"]);
+        assert_eq!(
+            by("namespaces").verbs,
+            ["create", "delete", "get", "list", "patch", "update", "watch"]
+        );
+        assert_eq!(by("pods/resize").kind, "Pod");
+        let tok = by("serviceaccounts/token");
+        assert_eq!(
+            (
+                tok.group.as_deref(),
+                tok.version.as_deref(),
+                tok.kind.as_str()
+            ),
+            (Some("authentication.k8s.io"), Some("v1"), "TokenRequest")
+        );
+        assert_eq!(by("pods").singular_name, "pod");
+        assert_eq!(by("pods/status").singular_name, "");
+        assert_eq!(
+            by("pods").categories.as_deref(),
+            Some(&["all".to_string()][..])
+        );
+        // Every aggregated resource and subresource is in the typed list.
+        for entry in get_aggregated_resources_for_group("", "v1") {
+            let name = entry["resource"].as_str().unwrap();
+            assert!(names.contains(&name), "{name}");
+            for sub in entry["subresources"].as_array().into_iter().flatten() {
+                let n = format!("{name}/{}", sub["subresource"].as_str().unwrap());
+                assert!(names.contains(&n.as_str()), "{n}");
+            }
+        }
     }
 
     #[test]
@@ -6943,11 +5097,13 @@ mod emulation_tests {
     fn only_kinds_introduced_after_the_emulation_version_are_dropped() {
         // DeviceClass, ResourceClaim, ResourceClaimTemplate and ResourceSlice
         // are introduced in resource.k8s.io/v1 at 1.34 (zz_generated
-        // .prerelease-lifecycle.go); a group whose kinds all predate 1.30 is
-        // untouched.
+        // .prerelease-lifecycle.go), and so is VolumeAttributesClass in
+        // storage.k8s.io/v1; a group whose kinds all predate 1.30 is untouched.
         let emulation = Version::major_minor(1, 30);
         assert!(names("resource.k8s.io", "v1", emulation).is_empty());
-        for (group, version) in [("apps", "v1"), ("storage.k8s.io", "v1")] {
+        assert!(!names("storage.k8s.io", "v1", emulation)
+            .contains(&"volumeattributesclasses".to_string()));
+        for (group, version) in [("apps", "v1"), ("batch", "v1")] {
             assert_eq!(
                 names(group, version, emulation),
                 get_aggregated_resources_for_group_unfiltered(group, version)

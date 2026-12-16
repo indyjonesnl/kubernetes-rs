@@ -1795,38 +1795,9 @@ pub fn build_router_with_lifecycle(
     }
 
     // Combine routes and add shared state.
-    // K8s (Go) treats /path and /path/ identically. Axum doesn't, so we
-    // normalize URIs by stripping trailing slashes before routing.
     let app = Router::new().merge(public_routes).merge(protected_routes);
 
     let app = app
-        .layer(axum_middleware::map_request(
-            |mut req: axum::extract::Request| async move {
-                let path = req.uri().path();
-                // Strip trailing slash for non-root paths (but not /debug/pprof or
-                // /debug/flags: the upstream debug routes
-                // distinguish the bare path (302 to the trailing-slash form) from
-                // the trailing-slash form (the index), so the slash carries meaning)
-                if path.len() > 1
-                    && path.ends_with('/')
-                    && !path.starts_with("/debug/pprof")
-                    && !path.starts_with("/debug/flags")
-                {
-                    let new_path = path.trim_end_matches('/');
-                    if let Ok(new_uri) = axum::http::Uri::builder()
-                        .path_and_query(if let Some(q) = req.uri().query() {
-                            format!("{}?{}", new_path, q)
-                        } else {
-                            new_path.to_string()
-                        })
-                        .build()
-                    {
-                        *req.uri_mut() = new_uri;
-                    }
-                }
-                req
-            },
-        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone())
         // `WithCORS` (server/config.go:1056-1059), inside the warning recorder and
@@ -1882,61 +1853,101 @@ pub fn build_router_with_lifecycle(
             crate::lifecycle::retry_after_middleware,
         ));
     }
-    app.layer(axum::middleware::from_fn(
-        crate::middleware::capture_payload,
-    ))
-    // `WithHSTS` (server/config.go:1076), outside the timeout filters; absent
-    // when `--strict-transport-security-directives` is empty.
-    .layer(axum::middleware::from_fn_with_state(
-        state.hsts.clone(),
-        |axum::extract::State(hsts): axum::extract::State<Option<Arc<axum::http::HeaderValue>>>,
-         req: axum::extract::Request,
-         next: axum::middleware::Next| async move {
-            kubernetes_rs_middleware::hsts::with_hsts(hsts, req, next).await
-        },
-    ))
-    // `request.WithRequestInfo`: the request's RequestInfo for the authorizers
-    // (#3159).
-    .layer(axum::middleware::from_fn(
-        crate::request_scope::request_info_middleware,
-    ))
-    // The first value of `watch` / `fieldSelector` / `labelSelector` is the
-    // one both RequestInfo and the handlers see (requestinfo.go:225-275).
-    .layer(axum::middleware::from_fn(
-        crate::request_scope::first_value_query_middleware,
-    ))
-    // Carries the revision a LIST was read at to the RV it stamps (#3078).
-    .layer(axum::middleware::from_fn(
-        crate::handlers::list_options::list_snapshot_middleware,
-    ))
-    // `WithMuxAndDiscoveryComplete` (server/config.go:1093).
-    .layer(axum::middleware::from_fn(move |r, n| {
-        crate::lifecycle::mux_and_discovery_complete_with(mux_lifecycle, r, n)
-    }))
-    // `WithPanicRecovery` (apiserver/pkg/server/filters/wrap.go:30-58): the
-    // outermost recovery; a panicking handler answers `http.Error(w,
-    // "This request caused apiserver to panic. Look in the logs for
-    // details.", 500)` instead of dropping the connection.
-    // `responsewriters.ErrorNegotiated` for every `Error::into_response`
-    // body (#3578): re-encode per the request's Accept.
-    .layer(axum::middleware::from_fn(
-        crate::negotiated_error::negotiate_error_middleware,
-    ))
-    .layer(tower_http::catch_panic::CatchPanicLayer::custom(
-        |_panic: Box<dyn std::any::Any + Send + 'static>| {
-            tracing::error!("apiserver panic'd");
-            // `http.Error`: text/plain body plus a trailing newline.
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                [(
-                    axum::http::header::CONTENT_TYPE,
-                    "text/plain; charset=utf-8",
-                )],
-                "This request caused apiserver to panic. Look in the logs for details.\n",
-            )
-                .into_response()
-        },
-    ))
+    let app = app
+        .layer(axum::middleware::from_fn(
+            crate::middleware::capture_payload,
+        ))
+        // `WithHSTS` (server/config.go:1076), outside the timeout filters; absent
+        // when `--strict-transport-security-directives` is empty.
+        .layer(axum::middleware::from_fn_with_state(
+            state.hsts.clone(),
+            |axum::extract::State(hsts): axum::extract::State<
+                Option<Arc<axum::http::HeaderValue>>,
+            >,
+             req: axum::extract::Request,
+             next: axum::middleware::Next| async move {
+                kubernetes_rs_middleware::hsts::with_hsts(hsts, req, next).await
+            },
+        ))
+        // `request.WithRequestInfo`: the request's RequestInfo for the authorizers
+        // (#3159).
+        .layer(axum::middleware::from_fn(
+            crate::request_scope::request_info_middleware,
+        ))
+        // The first value of `watch` / `fieldSelector` / `labelSelector` is the
+        // one both RequestInfo and the handlers see (requestinfo.go:225-275).
+        .layer(axum::middleware::from_fn(
+            crate::request_scope::first_value_query_middleware,
+        ))
+        // Carries the revision a LIST was read at to the RV it stamps (#3078).
+        .layer(axum::middleware::from_fn(
+            crate::handlers::list_options::list_snapshot_middleware,
+        ))
+        // `WithMuxAndDiscoveryComplete` (server/config.go:1093).
+        .layer(axum::middleware::from_fn(move |r, n| {
+            crate::lifecycle::mux_and_discovery_complete_with(mux_lifecycle, r, n)
+        }))
+        // `WithPanicRecovery` (apiserver/pkg/server/filters/wrap.go:30-58): the
+        // outermost recovery; a panicking handler answers `http.Error(w,
+        // "This request caused apiserver to panic. Look in the logs for
+        // details.", 500)` instead of dropping the connection.
+        // `responsewriters.ErrorNegotiated` for every `Error::into_response`
+        // body (#3578): re-encode per the request's Accept.
+        .layer(axum::middleware::from_fn(
+            crate::negotiated_error::negotiate_error_middleware,
+        ))
+        .layer(tower_http::catch_panic::CatchPanicLayer::custom(
+            |_panic: Box<dyn std::any::Any + Send + 'static>| {
+                tracing::error!("apiserver panic'd");
+                // `http.Error`: text/plain body plus a trailing newline.
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        "text/plain; charset=utf-8",
+                    )],
+                    "This request caused apiserver to panic. Look in the logs for details.\n",
+                )
+                    .into_response()
+            },
+        ));
+
+    // go-restful routes `/path` and `/path/` to the same handler (its router
+    // matches on the cleaned path), so `/apis/apps/v1/` is `/apis/apps/v1`. Axum
+    // does not, and a layer on a `Router` runs *after* it has routed, so the
+    // slash is stripped by a layer on an outer router whose only route is the
+    // fallback to the real one: it runs before the real router matches.
+    Router::new()
+        .fallback_service(app)
+        .layer(axum_middleware::map_request(strip_trailing_slash))
+}
+
+/// Strip trailing slashes from a non-root path before routing (but not under
+/// `/debug/pprof` or `/debug/flags`: the upstream debug routes distinguish the
+/// bare path (302 to the trailing-slash form) from the trailing-slash form (the
+/// index), so the slash carries meaning there).
+async fn strip_trailing_slash(mut req: axum::extract::Request) -> axum::extract::Request {
+    let path = req.uri().path();
+    if path.len() > 1
+        && path.ends_with('/')
+        && !path.starts_with("/debug/pprof")
+        && !path.starts_with("/debug/flags")
+    {
+        let new_path = path.trim_end_matches('/');
+        // A path of only slashes trims to empty: keep the root.
+        let new_path = if new_path.is_empty() { "/" } else { new_path };
+        if let Ok(new_uri) = axum::http::Uri::builder()
+            .path_and_query(if let Some(q) = req.uri().query() {
+                format!("{new_path}?{q}")
+            } else {
+                new_path.to_string()
+            })
+            .build()
+        {
+            *req.uri_mut() = new_uri;
+        }
+    }
+    req
 }
 
 /// 404 for requests naming a version or resource disabled by `--runtime-config`.

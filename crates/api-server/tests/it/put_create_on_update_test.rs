@@ -435,6 +435,12 @@ async fn updatable_subresources(s: &TestApiServer) -> BTreeMap<Gvr, (bool, Strin
             if !name.contains('/') {
                 continue;
             }
+            // A `proxy` is a connecter (installer.go:1078-1083 lists its
+            // ConnectMethods as kube verbs): a PUT is proxied to the backend, it
+            // is not an update of a stored object.
+            if name.ends_with("/proxy") {
+                continue;
+            }
             let verbs: BTreeSet<&str> = r["verbs"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|x| x.as_str()).collect())

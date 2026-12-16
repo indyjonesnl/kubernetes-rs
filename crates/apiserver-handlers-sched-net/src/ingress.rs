@@ -1,7 +1,5 @@
-//! Generic Store endpoints for NetworkPolicy; list/watch retain their existing implementation.
-//! Port of pkg/registry/networking/networkpolicy/storage/storage.go and apiserver endpoints/handlers.
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::{middleware::AuthContext, state::ApiServerState};
+//! Generic Store endpoints for Ingress; list/watch retain their existing implementation.
+//! Port of pkg/registry/networking/ingress/storage/storage.go and apiserver endpoints/handlers.
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -9,32 +7,42 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    resources::NetworkPolicy,
+    resources::Ingress,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::{collections::HashMap, sync::Arc};
 use tracing::debug;
-fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestScope<NetworkPolicy> {
-    let store = crate::registry::networking::networkpolicy::new_store(state.storage.clone());
+fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestScope<Ingress> {
+    let store = match subresource {
+        Some(_) => kubernetes_rs_apiserver_registry::networking::ingress::new_status_store(
+            state.storage.clone(),
+        ),
+        None => {
+            kubernetes_rs_apiserver_registry::networking::ingress::new_store(state.storage.clone())
+        }
+    };
     RequestScope {
         kind: GroupVersionKind {
             group: "networking.k8s.io".to_string(),
             version: "v1".to_string(),
-            kind: "NetworkPolicy".to_string(),
+            kind: "Ingress".to_string(),
         },
         resource: GroupVersionResource {
             group: "networking.k8s.io".to_string(),
             version: "v1".to_string(),
-            resource: "networkpolicies".to_string(),
+            resource: "ingresses".to_string(),
         },
         subresource,
         store: Box::new(store),
-        apply: Some(crate::ssa::apply_legacy::<NetworkPolicy>),
-        convert_to_internal: Some(crate::registry::networking::networkpolicy::convert_to_internal),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Ingress>),
+        convert_to_internal: None,
         patch_conversion: None,
         forbid_create: false,
     }
@@ -122,7 +130,7 @@ pub async fn patch(
     .await
 }
 
-pub async fn delete_networkpolicy(
+pub async fn delete_ingress(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, name)): Path<(String, String)>,
@@ -141,7 +149,7 @@ pub async fn delete_networkpolicy(
     .await
 }
 
-pub async fn deletecollection_networkpolicies(
+pub async fn deletecollection_ingresses(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(namespace): Path<String>,
@@ -159,6 +167,66 @@ pub async fn deletecollection_networkpolicies(
     .await
 }
 
+/// GET `/status`: `StatusREST.Get` is the store's `Get` (storage.go:144-147).
+pub async fn get_status(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Path((namespace, name)): Path<(String, String)>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Response> {
+    endpoints::get_resource(
+        &state,
+        &scope(&state, Some("status")),
+        &auth_ctx.user,
+        Some(&namespace),
+        &name,
+        &params,
+    )
+    .await
+}
+
+/// PUT `/status`: `StatusREST.Update` (storage.go:149-154).
+pub async fn update_status(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Path((namespace, name)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Response> {
+    endpoints::update_resource(
+        &state,
+        &scope(&state, Some("status")),
+        &auth_ctx.user,
+        Some(&namespace),
+        &name,
+        &params,
+        &body,
+    )
+    .await
+}
+
+/// PATCH `/status`: a patch into `StatusREST.Update`.
+pub async fn patch_status(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Path((namespace, name)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    endpoints::patch_resource(
+        &state,
+        &scope(&state, Some("status")),
+        &auth_ctx.user,
+        Some(&namespace),
+        &name,
+        &params,
+        patch_content_type(&headers),
+        &body,
+    )
+    .await
+}
+
 pub async fn list(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
@@ -168,13 +236,14 @@ pub async fn list(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -188,20 +257,21 @@ pub async fn list(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_namespaced::<NetworkPolicy>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Ingress>(
             state,
             auth_ctx,
             namespace,
-            "networkpolicies",
+            "ingresses",
             "networking.k8s.io",
             watch_params,
         )
         .await;
     }
 
-    debug!("Listing networkpolicies in namespace: {}", namespace);
+    debug!("Listing ingresses in namespace: {}", namespace);
 
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "networkpolicies")
+    // Check authorization
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "ingresses")
         .with_namespace(&namespace)
         .with_api_group("networking.k8s.io");
 
@@ -212,37 +282,34 @@ pub async fn list(
         }
     }
 
-    let prefix = build_prefix("networkpolicies", Some(&namespace));
+    let prefix = build_prefix("ingresses", Some(&namespace));
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut network_policies: Vec<NetworkPolicy> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
+    let mut ingresses: Vec<Ingress> =
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut network_policies,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut ingresses,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new(
-            "networking.k8s.io",
-            "v1",
-            "NetworkPolicy",
-        ),
+        kubernetes_rs_common::field_label::ResourceType::new("networking.k8s.io", "v1", "Ingress"),
     )?;
 
-    let mut list = List::new(
-        "NetworkPolicyList",
-        "networking.k8s.io/v1",
-        network_policies,
-    );
+    let mut list = List::new("IngressList", "networking.k8s.io/v1", ingresses);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
 
-pub async fn list_all_networkpolicies(
+pub async fn list_all_ingresses(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
@@ -250,13 +317,14 @@ pub async fn list_all_networkpolicies(
     // Check if this is a watch request
     if params
         .get("watch")
-        .and_then(|v| crate::handlers::watch::parse_k8s_bool(v))
+        .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = crate::handlers::watch::WatchParams {
-            resource_version: crate::handlers::watch::normalize_resource_version(
-                params.get("resourceVersion").cloned(),
-            ),
+        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
+            resource_version:
+                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
+                    params.get("resourceVersion").cloned(),
+                ),
             timeout_seconds: params
                 .get("timeoutSeconds")
                 .and_then(|v| v.parse::<u64>().ok()),
@@ -270,20 +338,20 @@ pub async fn list_all_networkpolicies(
                 .get("sendInitialEvents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
         };
-        return crate::handlers::watch::watch_cluster_scoped::<NetworkPolicy>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Ingress>(
             state,
             auth_ctx,
-            "networkpolicies",
+            "ingresses",
             "networking.k8s.io",
             watch_params,
         )
         .await;
     }
 
-    debug!("Listing all networkpolicies");
+    debug!("Listing all ingresses");
 
     // Check authorization (cluster-wide list)
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "networkpolicies")
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "ingresses")
         .with_api_group("networking.k8s.io");
 
     match state.authorizer.authorize(&attrs).await? {
@@ -293,11 +361,11 @@ pub async fn list_all_networkpolicies(
         }
     }
 
-    let prefix = build_prefix("networkpolicies", None);
+    let prefix = build_prefix("ingresses", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut network_policies = crate::handlers::list_options::list_items::<NetworkPolicy, _>(
+    let mut ingresses = kubernetes_rs_apiserver_core::list_options::list_items::<Ingress, _>(
         &*state.storage,
         &prefix,
         &params,
@@ -305,24 +373,20 @@ pub async fn list_all_networkpolicies(
     .await?;
 
     // Apply field and label selector filtering
-    crate::handlers::filtering::apply_selectors(
-        &mut network_policies,
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
+        &mut ingresses,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new(
-            "networking.k8s.io",
-            "v1",
-            "NetworkPolicy",
-        ),
+        kubernetes_rs_common::field_label::ResourceType::new("networking.k8s.io", "v1", "Ingress"),
     )?;
 
-    let mut list = List::new(
-        "NetworkPolicyList",
-        "networking.k8s.io/v1",
-        network_policies,
-    );
+    let mut list = List::new("IngressList", "networking.k8s.io/v1", ingresses);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

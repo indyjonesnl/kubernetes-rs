@@ -1,7 +1,5 @@
 //! Generic Store endpoints for IngressClass; list/watch retain their existing implementation.
 //! Port of pkg/registry/networking/ingressclass/storage/storage.go and apiserver endpoints/handlers.
-use crate::endpoints::handlers::{self as endpoints, RequestScope};
-use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -9,17 +7,22 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
     resources::IngressClass,
     List, Result,
 };
+use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::build_prefix;
 use std::{collections::HashMap, sync::Arc};
 use tracing::debug;
 fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestScope<IngressClass> {
-    let store = crate::registry::networking::ingressclass::new_store(state.storage.clone());
+    let store = kubernetes_rs_apiserver_registry::networking::ingressclass::new_store(
+        state.storage.clone(),
+    );
     RequestScope {
         kind: GroupVersionKind {
             group: "networking.k8s.io".to_string(),
@@ -33,8 +36,10 @@ fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestSc
         },
         subresource,
         store: Box::new(store),
-        apply: Some(crate::ssa::apply_legacy::<IngressClass>),
-        convert_to_internal: Some(crate::registry::networking::ingressclass::convert_to_internal),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<IngressClass>),
+        convert_to_internal: Some(
+            kubernetes_rs_apiserver_registry::networking::ingressclass::convert_to_internal,
+        ),
         patch_conversion: None,
         forbid_create: false,
     }
@@ -162,9 +167,10 @@ pub async fn list_ingressclasses(
     Extension(auth_ctx): Extension<AuthContext>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<axum::response::Response> {
-    if crate::handlers::watch::is_watch_request(&params) {
-        let watch_params = crate::handlers::watch::watch_params_from_query(&params);
-        return crate::handlers::watch::watch_cluster_scoped::<IngressClass>(
+    if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<IngressClass>(
             state,
             auth_ctx,
             "ingressclasses",
@@ -188,11 +194,12 @@ pub async fn list_ingressclasses(
 
     let prefix = build_prefix("ingressclasses", None);
     // ValidateListOptions + the resourceVersion floor (#2683).
-    crate::handlers::list_options::prepare_list(&*state.storage, &params).await?;
+    kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
     let mut ingress_classes: Vec<IngressClass> =
-        crate::handlers::list_options::list_items(&*state.storage, &prefix, &params).await?;
-    crate::handlers::filtering::apply_selectors(
+        kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
+            .await?;
+    kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut ingress_classes,
         &params,
         kubernetes_rs_common::field_label::ResourceType::new(
@@ -204,8 +211,12 @@ pub async fn list_ingressclasses(
 
     let mut list = List::new("IngressClassList", "networking.k8s.io/v1", ingress_classes);
     list.metadata.resource_version = Some(
-        crate::handlers::list_options::list_resource_version(&state.storage, &params, &list.items)
-            .await,
+        kubernetes_rs_apiserver_core::list_options::list_resource_version(
+            &state.storage,
+            &params,
+            &list.items,
+        )
+        .await,
     );
-    Ok(crate::audit::json_response(list).into_response())
+    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

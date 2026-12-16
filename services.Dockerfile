@@ -183,6 +183,7 @@ COPY crates/apiserver-endpoints/Cargo.toml crates/apiserver-endpoints/Cargo.toml
 COPY crates/apiserver-handlers-core/Cargo.toml crates/apiserver-handlers-core/Cargo.toml
 COPY crates/apiserver-handlers-admissionregistration/Cargo.toml crates/apiserver-handlers-admissionregistration/Cargo.toml
 COPY crates/apiserver-handlers-core-misc/Cargo.toml crates/apiserver-handlers-core-misc/Cargo.toml
+COPY crates/apiserver-handlers-sched-net/Cargo.toml crates/apiserver-handlers-sched-net/Cargo.toml
 COPY crates/apiserver-handlers-auth/Cargo.toml crates/apiserver-handlers-auth/Cargo.toml
 COPY crates/apiserver-handlers-storage/Cargo.toml crates/apiserver-handlers-storage/Cargo.toml
 COPY crates/apiserver-handlers-core-pod/Cargo.toml crates/apiserver-handlers-core-pod/Cargo.toml
@@ -218,7 +219,7 @@ COPY crates/kubelet/proto        crates/kubelet/proto
 #                 kube-proxy, scheduler
 # `echo "fn main(){}"` in every main.rs; empty lib.rs is fine.
 RUN set -eux; \
-    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
+    for c in client common controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubernetes-rs; do \
@@ -279,6 +280,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-apiserver-handlers-core \
         -p kubernetes-rs-apiserver-handlers-admissionregistration \
         -p kubernetes-rs-apiserver-handlers-core-misc \
+        -p kubernetes-rs-apiserver-handlers-sched-net \
         -p kubernetes-rs-apiserver-handlers-auth \
         -p kubernetes-rs-apiserver-handlers-storage \
         -p kubernetes-rs-apiserver-handlers-core-pod \
@@ -326,6 +328,7 @@ COPY crates/apiserver-endpoints/src        crates/apiserver-endpoints/src
 COPY crates/apiserver-handlers-core/src        crates/apiserver-handlers-core/src
 COPY crates/apiserver-handlers-admissionregistration/src        crates/apiserver-handlers-admissionregistration/src
 COPY crates/apiserver-handlers-core-misc/src        crates/apiserver-handlers-core-misc/src
+COPY crates/apiserver-handlers-sched-net/src        crates/apiserver-handlers-sched-net/src
 COPY crates/apiserver-handlers-auth/src        crates/apiserver-handlers-auth/src
 COPY crates/apiserver-handlers-storage/src        crates/apiserver-handlers-storage/src
 COPY crates/apiserver-handlers-core-pod/src        crates/apiserver-handlers-core-pod/src

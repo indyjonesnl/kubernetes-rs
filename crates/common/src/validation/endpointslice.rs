@@ -128,7 +128,8 @@ fn validate_port<'a>(
             errs.push(Error::not_supported(
                 &fld_path.child("protocol"),
                 other.to_string(),
-                &["TCP", "UDP", "SCTP"],
+                // `sets.List(supportedPortProtocols)` (discovery/validation/validation.go:196).
+                &["SCTP", "TCP", "UDP"],
             ));
         }
     }

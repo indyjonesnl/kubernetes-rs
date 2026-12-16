@@ -82,6 +82,18 @@ pub fn name_is_dns_subdomain(name: &str, prefix: bool) -> Vec<String> {
     is_dns1123_subdomain(&name)
 }
 
+/// `validate.LongName` (apimachinery/pkg/api/validate/strfmt.go:68-77) as a
+/// [`ValidateNameFunc`]: `content.IsDNS1123Subdomain`, which the declaratively
+/// validated kinds (ReplicationController) use for their names.
+pub fn name_is_long_name(name: &str, prefix: bool) -> Vec<String> {
+    let name = if prefix {
+        mask_trailing_dash(name)
+    } else {
+        name.to_string()
+    };
+    crate::validation::metav1::is_dns1123_subdomain_content(&name)
+}
+
 /// Upstream `NameIsDNSLabel`. A [`ValidateNameFunc`] for names that must be
 /// DNS-1123 labels.
 pub fn name_is_dns_label(name: &str, prefix: bool) -> Vec<String> {

@@ -29,17 +29,20 @@ pub const MAX_SECRET_SIZE: usize = 1024 * 1024;
 pub fn config_map_key_errors(key: &str) -> Vec<String> {
     let mut errs = Vec::new();
     if key.len() > 253 {
-        errs.push("must be no more than 253 characters".to_string());
+        errs.push(crate::validation::metav1::max_len_error(253));
     }
     if key.is_empty()
         || !key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
     {
-        errs.push(
-            "a valid config key must consist of alphanumeric characters, '-', '_' or '.'"
-                .to_string(),
-        );
+        // `RegexError(configMapKeyErrMsg, configMapKeyFmt, "key.name",
+        // "KEY_NAME", "key-name")` (validation.go:405-417).
+        errs.push(crate::validation::metav1::regex_error(
+            "a valid config key must consist of alphanumeric characters, '-', '_' or '.'",
+            "[-._a-zA-Z0-9]+",
+            &["key.name", "KEY_NAME", "key-name"],
+        ));
     }
     // Upstream `hasChDirPrefix`: distinct messages for `.`, `..`, and a `..`
     // prefix. The bare `.`/`..` cases and the leading-`..` case are mutually

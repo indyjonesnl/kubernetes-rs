@@ -124,7 +124,8 @@ fn validate_port(port: &EndpointPort, require_name: bool, fld_path: &Path) -> Er
             errs.push(Error::not_supported(
                 &fld_path.child("protocol"),
                 other.to_string(),
-                &["TCP", "UDP", "SCTP"],
+                // `sets.List(supportedPortProtocols)` (core/validation/validation.go:8351).
+                &["SCTP", "TCP", "UDP"],
             ));
         }
     }

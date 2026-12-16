@@ -106,7 +106,16 @@ pub fn regex_error(msg: &str, fmt: &str, examples: &[&str]) -> String {
     out
 }
 
-fn max_len_error(length: usize) -> String {
+/// `validation.MaxLenError` (apimachinery/pkg/util/validation/validation.go:425):
+/// the legacy validators (`IsDNS1123Subdomain`, `IsDNS1123Label`, ...).
+pub(crate) fn max_len_error(length: usize) -> String {
+    format!("must be no more than {length} characters")
+}
+
+/// `content.MaxLenError` (apimachinery/pkg/api/validate/content/errors.go:34):
+/// the `content` validators (`IsLabelKey`, `IsLabelValue`, and `LongName`,
+/// which declarative validation uses) count bytes.
+pub(crate) fn content_max_len_error(length: usize) -> String {
     format!("must be no more than {length} bytes")
 }
 
@@ -146,6 +155,24 @@ pub fn is_dns1123_subdomain(value: &str) -> Vec<String> {
     let mut errs = Vec::new();
     if value.len() > DNS1123_SUBDOMAIN_MAX_LENGTH {
         errs.push(max_len_error(DNS1123_SUBDOMAIN_MAX_LENGTH));
+    }
+    if !DNS1123_SUBDOMAIN_RE.is_match(value) {
+        errs.push(regex_error(
+            DNS1123_SUBDOMAIN_ERR_MSG,
+            DNS1123_SUBDOMAIN_FMT,
+            &["example.com"],
+        ));
+    }
+    errs
+}
+
+/// `content.IsDNS1123Subdomain` (api/validate/content/dns.go:64-98): the
+/// declarative-validation twin of [`is_dns1123_subdomain`], whose length
+/// message counts bytes.
+pub fn is_dns1123_subdomain_content(value: &str) -> Vec<String> {
+    let mut errs = Vec::new();
+    if value.len() > DNS1123_SUBDOMAIN_MAX_LENGTH {
+        errs.push(content_max_len_error(DNS1123_SUBDOMAIN_MAX_LENGTH));
     }
     if !DNS1123_SUBDOMAIN_RE.is_match(value) {
         errs.push(regex_error(
@@ -230,7 +257,8 @@ pub fn is_qualified_name(value: &str) -> Vec<String> {
             if prefix.is_empty() {
                 errs.push(format!("prefix part {}", empty_error()));
             } else {
-                for msg in is_dns1123_subdomain(prefix) {
+                // `content.IsDNS1123Subdomain` (content/kube.go:56).
+                for msg in is_dns1123_subdomain_content(prefix) {
                     errs.push(format!("prefix part {msg}"));
                 }
             }
@@ -246,7 +274,11 @@ pub fn is_qualified_name(value: &str) -> Vec<String> {
     if name.is_empty() {
         errs.push(format!("name part {}", empty_error()));
     } else if name.len() > LABEL_KEY_MAX_LENGTH {
-        errs.push(format!("name part {}", max_len_error(LABEL_KEY_MAX_LENGTH)));
+        // content/kube.go:66.
+        errs.push(format!(
+            "name part {}",
+            content_max_len_error(LABEL_KEY_MAX_LENGTH)
+        ));
     }
     if !LABEL_KEY_RE.is_match(name) {
         errs.push(format!(
@@ -345,7 +377,8 @@ pub fn get_warnings_for_ip(fld_path: &str, value: &str) -> Vec<String> {
 pub fn is_valid_label_value(value: &str) -> Vec<String> {
     let mut errs = Vec::new();
     if value.len() > LABEL_VALUE_MAX_LENGTH {
-        errs.push(max_len_error(LABEL_VALUE_MAX_LENGTH));
+        // content/kube.go:88.
+        errs.push(content_max_len_error(LABEL_VALUE_MAX_LENGTH));
     }
     if !LABEL_VALUE_RE.is_match(value) {
         errs.push(regex_error(

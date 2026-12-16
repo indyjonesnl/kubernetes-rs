@@ -228,6 +228,7 @@ mod kubelet_serving_ca_test;
 mod lease_candidate_test;
 mod lease_handler_test;
 mod lease_store_test;
+mod legacy_binding_test;
 mod legacy_sa_token_test;
 mod limited_read_body_test;
 mod limitrange_handler_test;

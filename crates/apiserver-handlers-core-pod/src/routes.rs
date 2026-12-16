@@ -52,6 +52,10 @@ pub fn routes() -> Router<Arc<ApiServerState>> {
             post(crate::pod::create_binding),
         )
         .route(
+            "/api/v1/namespaces/:namespace/bindings",
+            post(crate::pod::create_legacy_binding),
+        )
+        .route(
             "/api/v1/namespaces/:namespace/pods/:name/eviction",
             post(crate::pod::create_eviction),
         )

@@ -312,6 +312,16 @@ fn fixtures() -> Vec<Fixture> {
             p["spec"]["activeDeadlineSeconds"] = json!(300);
             p
         }),
+        // After pods: a Binding names an existing pod. `LegacyBindingREST` (pkg/registry/core/pod/storage/storage.go:318-352).
+        f(
+            "",
+            "v1",
+            "bindings",
+            json!({
+                "metadata": { "name": "sweep-pod" },
+                "target": { "kind": "Node", "name": "sweep-node" },
+            }),
+        ),
         f(
             "",
             "v1",

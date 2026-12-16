@@ -392,13 +392,54 @@ pub async fn create_binding(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
+    create_binding_for(state, auth_ctx, namespace, Some(name), params, body).await
+}
+
+/// POST `/api/v1/namespaces/{namespace}/bindings`: `LegacyBindingREST.Create`
+/// (pkg/registry/core/pod/storage/storage.go:341-348), a plain create
+/// (`handlers.CreateResource`) of a `Binding` on the `bindings` resource, which
+/// takes the pod's name from the object's metadata and delegates to the same
+/// `BindingREST.Create` as `pods/{name}/binding`.
+pub async fn create_legacy_binding(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Path(namespace): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Response> {
+    create_binding_for(state, auth_ctx, namespace, None, params, body).await
+}
+
+/// `name` is the URL's pod name for `pods/{name}/binding`; `None` is the legacy
+/// `bindings` resource, whose request has no name (the authorizer sees none and
+/// the audit ref has none) and whose pod is `binding.metadata.name`.
+async fn create_binding_for(
+    state: Arc<ApiServerState>,
+    auth_ctx: AuthContext,
+    namespace: String,
+    name: Option<String>,
+    params: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Response> {
     use kubernetes_rs_apiserver_endpoints::endpoints::handlers::admission::{
         Admission, CreateValidation, OperationOptions,
     };
     use kubernetes_rs_common::admission::Operation;
 
-    info!("Creating binding for pod {}/{}", namespace, name);
-    let scope = scope(&state, Some("binding"));
+    let legacy = name.is_none();
+    info!(
+        "Creating binding for pod {}/{}",
+        namespace,
+        name.as_deref().unwrap_or("(from body)")
+    );
+    let mut scope = scope(&state, Some("binding"));
+    if legacy {
+        // The legacy storage is registered as the `bindings` resource
+        // (installer.go: `"bindings": podStorage.LegacyBinding`), not as a
+        // subresource of pods.
+        scope.resource.resource = "bindings".to_string();
+        scope.subresource = None;
+    }
     endpoints::authorize(
         &state,
         &auth_ctx.user,
@@ -406,7 +447,7 @@ pub async fn create_binding(
         &scope.resource,
         scope.subresource,
         Some(&namespace),
-        Some(&name),
+        name.as_deref(),
     )
     .await?;
 
@@ -433,9 +474,28 @@ pub async fn create_binding(
     let decode_warnings = kubernetes_rs_apiserver_defaults::validation::validate_strict_fields(
         &params, &body, &binding,
     )?;
-    let ctx = RequestContext::new(Some(&namespace))
-        .with_user(&auth_ctx.user)
-        .with_name(&name);
+    // create.go:165-180: system fields are wiped unless the storage is a
+    // `SubresourceObjectMetaPreserver` serving a subresource. `BindingREST`
+    // (pods/binding) is, and keeps the UID and resourceVersion as the pod's
+    // preconditions (storage.go:207-212); `LegacyBindingREST` is neither a
+    // preserver nor a subresource, so its UID, creationTimestamp and deletion
+    // fields are cleared (`WipeObjectMetaSystemFields`, rest/meta.go:30-36;
+    // resourceVersion is left, so it stays a precondition).
+    if legacy {
+        kubernetes_rs_apiserver_registry::rest::wipe_object_meta_system_fields(
+            &mut binding.metadata,
+        );
+    }
+    // create.go:175: the object's namespace defaults to the request's, and a
+    // different one is a 400, before admission sees the object.
+    kubernetes_rs_apiserver_registry::rest::ensure_object_namespace_matches_request_namespace(
+        Some(&namespace),
+        &mut binding.metadata,
+    )?;
+    // `LegacyBindingREST.Create`: the pod is the Binding's own name.
+    let name = name.unwrap_or_else(|| binding.metadata.name.clone());
+    let ctx = RequestContext::new(Some(&namespace)).with_user(&auth_ctx.user);
+    let ctx = if legacy { ctx } else { ctx.with_name(&name) };
     for warning in decode_warnings {
         ctx.add_warning(warning);
     }

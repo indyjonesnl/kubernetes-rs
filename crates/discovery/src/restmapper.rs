@@ -1974,13 +1974,16 @@ mod tests {
         missing.sort();
         missing.dedup();
         // Upstream stamps no hash on these: not `genericregistry.Store`
-        // (tokenreviews, *accessreviews, componentstatuses: see `is_store_backed`)
-        // or not served by kube-apiserver at all (metrics.k8s.io is
-        // metrics-server's aggregated API).
+        // (bindings is `LegacyBindingREST`, storage.go:318; tokenreviews,
+        // selfsubjectreviews, *accessreviews, componentstatuses: see
+        // `is_store_backed`) or not served by kube-apiserver at all
+        // (metrics.k8s.io is metrics-server's aggregated API).
         assert_eq!(
             missing,
             vec![
+                "/v1 bindings",
                 "/v1 componentstatuses",
+                "authentication.k8s.io/v1 selfsubjectreviews",
                 "authentication.k8s.io/v1 tokenreviews",
                 "authorization.k8s.io/v1 localsubjectaccessreviews",
                 "authorization.k8s.io/v1 selfsubjectaccessreviews",

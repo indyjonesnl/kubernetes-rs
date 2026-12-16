@@ -474,6 +474,24 @@ async fn create_binding_for(
     let decode_warnings = kubernetes_rs_apiserver_defaults::validation::validate_strict_fields(
         &params, &body, &binding,
     )?;
+    // create.go:165-180: system fields are wiped unless the storage is a
+    // `SubresourceObjectMetaPreserver` serving a subresource. `BindingREST`
+    // (pods/binding) is, and keeps the UID and resourceVersion as the pod's
+    // preconditions (storage.go:207-212); `LegacyBindingREST` is neither a
+    // preserver nor a subresource, so its UID, creationTimestamp and deletion
+    // fields are cleared (`WipeObjectMetaSystemFields`, rest/meta.go:30-36;
+    // resourceVersion is left, so it stays a precondition).
+    if legacy {
+        kubernetes_rs_apiserver_registry::rest::wipe_object_meta_system_fields(
+            &mut binding.metadata,
+        );
+    }
+    // create.go:175: the object's namespace defaults to the request's, and a
+    // different one is a 400, before admission sees the object.
+    kubernetes_rs_apiserver_registry::rest::ensure_object_namespace_matches_request_namespace(
+        Some(&namespace),
+        &mut binding.metadata,
+    )?;
     // `LegacyBindingREST.Create`: the pod is the Binding's own name.
     let name = name.unwrap_or_else(|| binding.metadata.name.clone());
     let ctx = RequestContext::new(Some(&namespace)).with_user(&auth_ctx.user);

@@ -81,3 +81,91 @@ async fn an_undecodable_legacy_binding_is_a_bad_request() {
         .await;
     assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
 }
+
+async fn post_binding(api: &TestApiServer, path: &str, metadata: Value) -> (StatusCode, Value) {
+    api.post(
+        path,
+        &json!({"apiVersion": "v1", "kind": "Binding", "metadata": metadata,
+            "target": {"kind": "Node", "name": "node-a"}}),
+    )
+    .await
+}
+
+// create.go:165-173: `LegacyBindingREST` is not a `SubresourceObjectMetaPreserver`,
+// so a UID in the body is wiped and never becomes the pod's precondition.
+#[tokio::test]
+async fn a_legacy_binding_ignores_the_uid_in_the_object() {
+    let api = TestApiServer::new();
+    pod(&api, "legacy-uid").await;
+    let (code, body) = post_binding(
+        &api,
+        &format!("/api/v1/namespaces/{NS}/bindings"),
+        json!({"name": "legacy-uid", "uid": "not-the-pods-uid"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{body}");
+}
+
+// `BindingREST.PreserveRequestObjectMetaSystemFieldsOnSubresourceCreate`
+// (storage.go:207-212): pods/binding keeps the UID as a precondition.
+#[tokio::test]
+async fn the_pod_binding_subresource_keeps_the_uid_as_a_precondition() {
+    let api = TestApiServer::new();
+    pod(&api, "sub-uid").await;
+    let (code, body) = post_binding(
+        &api,
+        &format!("/api/v1/namespaces/{NS}/pods/sub-uid/binding"),
+        json!({"name": "sub-uid", "uid": "not-the-pods-uid"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+}
+
+// create.go:175: an omitted namespace is the request's, for both routes.
+#[tokio::test]
+async fn an_omitted_binding_namespace_is_the_request_namespace() {
+    let api = TestApiServer::new();
+    pod(&api, "legacy-ns").await;
+    pod(&api, "sub-ns").await;
+    let (code, body) = post_binding(
+        &api,
+        &format!("/api/v1/namespaces/{NS}/bindings"),
+        json!({"name": "legacy-ns"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{body}");
+    let (code, body) = post_binding(
+        &api,
+        &format!("/api/v1/namespaces/{NS}/pods/sub-ns/binding"),
+        json!({"name": "sub-ns"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{body}");
+}
+
+// create.go:175 / rest/meta.go:64-66: a different namespace is a 400, and the
+// pod is not bound.
+#[tokio::test]
+async fn a_conflicting_binding_namespace_is_a_bad_request() {
+    let api = TestApiServer::new();
+    pod(&api, "legacy-other-ns").await;
+    pod(&api, "sub-other-ns").await;
+    let (code, body) = post_binding(
+        &api,
+        &format!("/api/v1/namespaces/{NS}/bindings"),
+        json!({"name": "legacy-other-ns", "namespace": "elsewhere"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    let (code, body) = post_binding(
+        &api,
+        &format!("/api/v1/namespaces/{NS}/pods/sub-other-ns/binding"),
+        json!({"name": "sub-other-ns", "namespace": "elsewhere"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    for n in ["legacy-other-ns", "sub-other-ns"] {
+        let (_, p) = api.get(&format!("/api/v1/namespaces/{NS}/pods/{n}")).await;
+        assert!(p["spec"]["nodeName"].is_null(), "{n} was bound: {p}");
+    }
+}

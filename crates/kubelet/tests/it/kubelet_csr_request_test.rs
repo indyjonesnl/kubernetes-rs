@@ -466,8 +466,8 @@ mod kubelet_csr_request {
     }
 
     /// `RunWithContext` (reflector.go:351-365): every return to LIST waits on
-    /// the reflector's one exponential backoff manager (800ms, 1.6s, 3.2s, ...),
-    /// not a fixed second.
+    /// the reflector's one exponential backoff manager (800ms, 1.6s, 3.2s, ...,
+    /// each jittered by up to 100%), not a fixed second.
     #[tokio::test(start_paused = true)]
     async fn wait_for_certificate_backs_off_across_failed_lists() {
         let f = Fake::new(Failure::None);
@@ -477,12 +477,14 @@ mod kubelet_csr_request {
             .await
             .unwrap();
         assert_eq!(cert, b"issued certificate");
-        assert_eq!(start.elapsed(), Duration::from_millis(800 + 1600 + 3200));
+        let min = Duration::from_millis(800 + 1600 + 3200);
+        let elapsed = start.elapsed();
+        assert!(elapsed >= min && elapsed < 2 * min, "{elapsed:?}");
     }
 
     /// The same manager serves LIST failures and the return to LIST after an
-    /// in-stream watch error: 800ms for the failed LIST, then 1.6s for the
-    /// relist, instead of two fixed seconds.
+    /// in-stream watch error: 800ms (+ jitter) for the failed LIST, then 1.6s
+    /// (+ jitter) for the relist, instead of two fixed seconds.
     #[tokio::test(start_paused = true)]
     async fn wait_for_certificate_shares_backoff_between_list_and_watch_failures() {
         let mut f = Fake::new(Failure::None);
@@ -493,7 +495,9 @@ mod kubelet_csr_request {
             .await
             .unwrap();
         assert_eq!(cert, b"issued certificate");
-        assert_eq!(start.elapsed(), Duration::from_millis(800 + 1600));
+        let min = Duration::from_millis(800 + 1600);
+        let elapsed = start.elapsed();
+        assert!(elapsed >= min && elapsed < 2 * min, "{elapsed:?}");
     }
 
     /// The context's cancellation interrupts the wait.

@@ -79,8 +79,10 @@ const NONCHARACTERS: &str = "\\x{FDD0}-\\x{FDEF}\\x{FFFE}\\x{FFFF}\\x{1FFFE}\\x{
 /// * U+1171E is `Mn` in 15.0 and `Mc` in 16;
 /// * `Any` needs no filter.
 fn unicode_class(neg: bool, name: &str) -> String {
-    let canon = String::from_utf8(crate::validation::go_regexp::canonical_name(name))
-        .unwrap_or_else(|_| name.to_string());
+    let canon = String::from_utf8(kubernetes_rs_validation_base::go_regexp::canonical_name(
+        name,
+    ))
+    .unwrap_or_else(|_| name.to_string());
     let unassigned = format!("[^\\p{{Age=15.0}}]{NONCHARACTERS}");
     let assigned = format!("[\\p{{Age=15.0}}--[{NONCHARACTERS}]]");
     // (positive class, complement when it cannot be a plain `[^..]`).
@@ -233,7 +235,8 @@ fn compile(func: &str, pattern: &str) -> Result<Regex, ExecutionError> {
         return Ok(re);
     }
     let illegal = |e: String| ExecutionError::function_error(func, format!("Illegal regex: {e}"));
-    crate::validation::go_regexp::compile(pattern).map_err(|e| illegal(e.to_string()))?;
+    kubernetes_rs_validation_base::go_regexp::compile(pattern)
+        .map_err(|e| illegal(e.to_string()))?;
     let re = Regex::new(&translate(pattern)).map_err(|e| illegal(e.to_string()))?;
     if let Ok(mut c) = CACHE.write() {
         if c.len() >= CACHE_MAX {

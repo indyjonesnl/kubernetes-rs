@@ -1,0 +1,17 @@
+[package]
+name = "kubernetes-rs-validation-base"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Dependency-free validation primitives shared by kubernetes-rs-common: field errors and paths, name and label checks, the Go regexp engine."
+
+[dependencies]
+once_cell = "1.19"
+serde.workspace = true
+serde_json.workspace = true
+regex = "1.10"
+
+[lib]
+# Unit tests live in kubernetes-rs-common's tests/it, next to the validators.
+test = false

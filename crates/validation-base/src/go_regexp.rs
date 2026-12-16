@@ -338,7 +338,7 @@ const POSIX_CLASSES: [&str; 14] = [
 
 /// `canonicalName` (parse.go): a leading uppercase letter, then lowercase
 /// letters, with `_`, `-` and space removed.
-pub(crate) fn canonical_name(name: &str) -> Vec<u8> {
+pub fn canonical_name(name: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(name.len());
     let mut first = true;
     for &c in name.as_bytes() {

@@ -5,6 +5,7 @@
 //! See [`field`] for the [`field::Error`] / [`field::Path`] types and
 //! [`metav1`] for the metav1 validators.
 
+pub use kubernetes_rs_validation_base::{field, go_regexp};
 pub mod apiservice;
 pub mod apps;
 pub mod authorization;
@@ -23,10 +24,8 @@ pub mod devicetaintrule;
 pub mod endpoints;
 pub mod endpointslice;
 pub mod events;
-pub mod field;
 pub mod flowcontrol_bootstrap;
 pub mod flowschema;
-pub mod go_regexp;
 pub mod gomail;
 pub mod helpers_extra;
 pub mod hpa;

@@ -12,8 +12,8 @@
 //   <set-based-restriction>   ::= "" | <inclusion-exclusion> <value-set>
 //   <exact-match-restriction> ::= ["="|"=="|"!="|">"|"<"] VALUE
 
-use crate::validation::field::{BadValue, Error as FieldError, Path};
-use crate::validation::metav1::{is_qualified_name, is_valid_label_value};
+use kubernetes_rs_validation_base::field::{BadValue, Error as FieldError, Path};
+use kubernetes_rs_validation_base::metav1::{is_qualified_name, is_valid_label_value};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;

@@ -8,7 +8,7 @@
 //! type `apiserver/pkg/cel/format.go` (`Format`, `Equal`: same `Name`).
 //!
 //! Validators are the existing ports of `apimachinery` validation
-//! ([`crate::validation::metav1`], [`crate::validation::objectmeta`]) and, for
+//! ([`kubernetes_rs_validation_base::metav1`], [`kubernetes_rs_validation_base::objectmeta`]) and, for
 //! the CRD formats, of `kube-openapi/pkg/validation/strfmt` (`IsUUID`,
 //! `IsDate`, `IsDateTime`, `govalidator.IsBase64`) and Go's
 //! `net/url.ParseRequestURI` (`parse`, `parseAuthority`, `parseHost`,
@@ -31,8 +31,12 @@ use cel::objects::{Opaque, OptionalValue};
 use cel::{Context, ExecutionError, Value};
 use regex::Regex;
 
-use crate::validation::metav1::{is_dns1035_label, is_qualified_name, is_valid_label_value};
-use crate::validation::objectmeta::{mask_trailing_dash, name_is_dns_label, name_is_dns_subdomain};
+use kubernetes_rs_validation_base::metav1::{
+    is_dns1035_label, is_qualified_name, is_valid_label_value,
+};
+use kubernetes_rs_validation_base::objectmeta::{
+    mask_trailing_dash, name_is_dns_label, name_is_dns_subdomain,
+};
 
 type R = Result<Value, ExecutionError>;
 

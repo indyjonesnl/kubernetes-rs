@@ -24,6 +24,7 @@ use crate::resources::crd::{
     JSONSchemaProps, JSONSchemaPropsOrArray, JSONSchemaPropsOrBool, JSONSchemaPropsOrStringArray,
 };
 use crate::validation::field::{BadValue, Error as FieldError, ErrorType, Path};
+use kubernetes_rs_validation_base::field::go_quote;
 use serde_json::Value;
 
 // ---------------------------------------------------------------------------
@@ -163,37 +164,6 @@ fn go_json_f64(f: f64) -> String {
     } else {
         fmt_f(f < 0.0, &digits, exp)
     }
-}
-
-/// `strconv.Quote`.
-pub(crate) fn go_quote(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{7}' => out.push_str("\\a"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{b}' => out.push_str("\\v"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02x}", c as u32))
-            }
-            c if c.is_control() => {
-                if (c as u32) < 0x10000 {
-                    out.push_str(&format!("\\u{:04x}", c as u32))
-                } else {
-                    out.push_str(&format!("\\U{:08x}", c as u32))
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// `json.Marshal` of a decoded value (map keys sorted, HTML-escaped strings,

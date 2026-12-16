@@ -261,7 +261,12 @@ mod fake_cri_tests {
 
         // No pod exists at all: the worst case an empty list used to produce.
         let none = std::collections::HashSet::new();
-        assert_eq!(rt.garbage_collect_containers(&none).await.unwrap(), 0);
+        assert_eq!(
+            rt.garbage_collect_containers(&Default::default(), Some(&none))
+                .await
+                .unwrap(),
+            0
+        );
 
         assert!(rt.is_container_running("uid-keep", "app").await.unwrap());
         assert!(rt.is_container_running("uid-gone", "app").await.unwrap());
@@ -281,7 +286,12 @@ mod fake_cri_tests {
         cri.stop_pod_sandbox(&gone_sandbox).await.unwrap();
 
         let existing = std::collections::HashSet::from(["uid-keep".to_string()]);
-        assert_eq!(rt.garbage_collect_containers(&existing).await.unwrap(), 1);
+        assert_eq!(
+            rt.garbage_collect_containers(&Default::default(), Some(&existing))
+                .await
+                .unwrap(),
+            2 // the dead container, then its now inactive sandbox
+        );
 
         assert!(rt.is_container_running("uid-keep", "app").await.unwrap());
         assert!(!rt.container_exists("uid-gone", "app").await);
@@ -300,10 +310,276 @@ mod fake_cri_tests {
         cri.stop_pod_sandbox(&old_sandbox).await.unwrap();
 
         let existing = std::collections::HashSet::from(["uid-new".to_string()]);
-        assert_eq!(rt.garbage_collect_containers(&existing).await.unwrap(), 1);
+        assert_eq!(
+            rt.garbage_collect_containers(&Default::default(), Some(&existing))
+                .await
+                .unwrap(),
+            2 // the dead container, then its now inactive sandbox
+        );
 
         assert!(rt.is_container_running("uid-new", "app").await.unwrap());
         assert!(!rt.container_exists("uid-old", "app").await);
+    }
+
+    /// Seed one container of `uid`'s pod (sandbox `sb`) in `state`, created
+    /// `age_secs` ago.
+    fn seed_container_aged(
+        fake: &FakeCri,
+        id: &str,
+        sb: &str,
+        uid: &str,
+        state: ContainerState,
+        age_secs: i64,
+    ) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as i64;
+        fake.add_container_created_at(
+            id,
+            sb,
+            &[(labels::POD_UID, uid), (labels::CONTAINER_NAME, "app")],
+            state,
+            now - age_secs * 1_000_000_000,
+        );
+    }
+
+    /// Seed one container of `uid`'s pod (sandbox `sb`) in `state`, a day old.
+    fn seed_container(fake: &FakeCri, id: &str, sb: &str, uid: &str, state: ContainerState) {
+        seed_container_aged(fake, id, sb, uid, state, 86_400);
+    }
+
+    /// evictableContainers excludes only RUNNING (kuberuntime_gc.go:192-207): a
+    /// container stuck in CREATED (create succeeded, start never did) is garbage
+    /// too, where the old filter kept it forever.
+    #[tokio::test]
+    async fn gc_removes_created_containers_of_deleted_pods() {
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        fake.add_sandbox("sb-1", &[(labels::POD_UID, "uid-gone")]);
+        seed_container(
+            &fake,
+            "c-created",
+            "sb-1",
+            "uid-gone",
+            ContainerState::ContainerCreated,
+        );
+        seed_container(
+            &fake,
+            "c-running",
+            "sb-1",
+            "uid-gone",
+            ContainerState::ContainerRunning,
+        );
+        let existing = std::collections::HashSet::new();
+
+        rt.garbage_collect_containers(&Default::default(), Some(&existing))
+            .await
+            .unwrap();
+
+        let left: Vec<String> = fake.containers().into_iter().map(|(id, _)| id).collect();
+        assert!(!left.contains(&"c-created".to_string()), "{left:?}");
+    }
+
+    /// MinAge (kuberuntime_gc.go:192-207): a container younger than it is not
+    /// evictable, deleted pod or not.
+    #[tokio::test]
+    async fn gc_honours_min_age_for_deleted_pods() {
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        fake.add_sandbox("sb-1", &[(labels::POD_UID, "uid-gone")]);
+        seed_container_aged(
+            &fake,
+            "c-exited",
+            "sb-1",
+            "uid-gone",
+            ContainerState::ContainerExited,
+            10,
+        );
+        let existing = std::collections::HashSet::new();
+        let policy = kubernetes_rs_kubelet::cri_runtime::runtime::ContainerGcPolicy {
+            min_age: std::time::Duration::from_secs(3600),
+            ..Default::default()
+        };
+
+        rt.garbage_collect_containers(&policy, Some(&existing))
+            .await
+            .unwrap();
+
+        assert_eq!(fake.containers().len(), 1, "too young to evict");
+    }
+
+    /// enforceMaxContainersPerEvictUnit (:136-145): with MaxPerPodContainer=1 a
+    /// (pod, container) pair keeps only its newest dead instance, for a pod that
+    /// still exists.
+    #[tokio::test]
+    async fn gc_keeps_max_per_pod_container_newest() {
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        fake.add_sandbox("sb-1", &[(labels::POD_UID, "uid-live")]);
+        // c-1 is the oldest, c-3 the newest.
+        for (id, age) in [("c-1", 300), ("c-2", 200), ("c-3", 100)] {
+            seed_container_aged(
+                &fake,
+                id,
+                "sb-1",
+                "uid-live",
+                ContainerState::ContainerExited,
+                age,
+            );
+        }
+        let existing = std::collections::HashSet::from(["uid-live".to_string()]);
+
+        let n = rt
+            .garbage_collect_containers(&Default::default(), Some(&existing))
+            .await
+            .unwrap();
+
+        assert_eq!(n, 2);
+        let left: Vec<String> = fake.containers().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(left, vec!["c-3".to_string()], "the newest survives");
+    }
+
+    /// A negative MaxPerPodContainer is "no limit" (GCPolicy docs).
+    #[tokio::test]
+    async fn gc_negative_max_per_pod_container_is_unlimited() {
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        fake.add_sandbox("sb-1", &[(labels::POD_UID, "uid-live")]);
+        for id in ["c-1", "c-2", "c-3"] {
+            seed_container(
+                &fake,
+                id,
+                "sb-1",
+                "uid-live",
+                ContainerState::ContainerExited,
+            );
+        }
+        let existing = std::collections::HashSet::from(["uid-live".to_string()]);
+        let policy = kubernetes_rs_kubelet::cri_runtime::runtime::ContainerGcPolicy {
+            max_per_pod_container: -1,
+            ..Default::default()
+        };
+
+        rt.garbage_collect_containers(&policy, Some(&existing))
+            .await
+            .unwrap();
+
+        assert_eq!(fake.containers().len(), 3);
+    }
+
+    /// MaxContainers (:252-275): over the global limit the per-unit share is
+    /// enforced first, then the oldest go.
+    #[tokio::test]
+    async fn gc_enforces_max_containers_globally() {
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        for (sb, uid) in [("sb-a", "uid-a"), ("sb-b", "uid-b")] {
+            fake.add_sandbox(sb, &[(labels::POD_UID, uid)]);
+        }
+        for (id, sb, uid, age) in [
+            ("a-1", "sb-a", "uid-a", 400),
+            ("a-2", "sb-a", "uid-a", 300),
+            ("b-1", "sb-b", "uid-b", 200),
+            ("b-2", "sb-b", "uid-b", 100),
+        ] {
+            seed_container_aged(&fake, id, sb, uid, ContainerState::ContainerExited, age);
+        }
+        let existing = std::collections::HashSet::from(["uid-a".to_string(), "uid-b".to_string()]);
+        let policy = kubernetes_rs_kubelet::cri_runtime::runtime::ContainerGcPolicy {
+            max_per_pod_container: -1,
+            max_containers: 2,
+            ..Default::default()
+        };
+
+        rt.garbage_collect_containers(&policy, Some(&existing))
+            .await
+            .unwrap();
+
+        let mut left: Vec<String> = fake.containers().into_iter().map(|(id, _)| id).collect();
+        left.sort();
+        assert_eq!(left, vec!["a-2".to_string(), "b-2".to_string()]);
+    }
+
+    /// A READY sandbox is never removed, container-less or not (evictSandboxes
+    /// only removes inactive ones, kuberuntime_gc.go:197-212).
+    #[tokio::test]
+    async fn gc_never_removes_a_ready_sandbox() {
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        fake.add_sandbox("sb-ready", &[(labels::POD_UID, "uid-gone")]);
+        let existing = std::collections::HashSet::new();
+
+        rt.garbage_collect_containers(&Default::default(), Some(&existing))
+            .await
+            .unwrap();
+
+        assert_eq!(fake.sandboxes().len(), 1);
+        assert!(!fake.called().contains(&"RemovePodSandbox".to_string()));
+    }
+
+    /// removeSandbox (:174-190): "try stopping the sandbox before removing it",
+    /// so the GC itself calls StopPodSandbox, then RemovePodSandbox.
+    #[tokio::test]
+    async fn gc_stops_a_sandbox_before_removing_it() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        run_pod_with_container(&mut cri, &pod("ns", "gone", "uid-gone")).await;
+        let sb = sandbox_id_for_uid(&mut cri, "uid-gone").await;
+        cri.stop_pod_sandbox(&sb).await.unwrap(); // the kubelet's own stop
+        let stops_before = fake
+            .called()
+            .iter()
+            .filter(|c| *c == "StopPodSandbox")
+            .count();
+        let existing = std::collections::HashSet::new();
+
+        rt.garbage_collect_containers(&Default::default(), Some(&existing))
+            .await
+            .unwrap();
+
+        let called = fake.called();
+        let stops = called.iter().filter(|c| *c == "StopPodSandbox").count();
+        assert_eq!(
+            stops,
+            stops_before + 1,
+            "GC stops the sandbox itself: {called:?}"
+        );
+        let pos = |n: &str| called.iter().rposition(|c| c == n).unwrap();
+        assert!(
+            pos("StopPodSandbox") < pos("RemovePodSandbox"),
+            "{called:?}"
+        );
+        assert!(fake.sandboxes().is_empty());
+    }
+
+    /// GarbageCollect with allSourcesReady false (:411-430): the dead
+    /// containers of "deleted" pods stay, but the per-container limit still runs.
+    #[tokio::test]
+    async fn gc_without_pod_set_skips_deleted_pod_eviction_only() {
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        fake.add_sandbox("sb-1", &[(labels::POD_UID, "uid-x")]);
+        for (id, age) in [("c-1", 200), ("c-2", 100)] {
+            seed_container_aged(
+                &fake,
+                id,
+                "sb-1",
+                "uid-x",
+                ContainerState::ContainerExited,
+                age,
+            );
+        }
+
+        let n = rt
+            .garbage_collect_containers(&Default::default(), None)
+            .await
+            .unwrap();
+
+        // Not removed as "deleted", but MaxPerPodContainer=1 still trims it.
+        assert_eq!(n, 1);
+        let left: Vec<String> = fake.containers().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(left, vec!["c-2".to_string()]);
     }
 
     // ---- start_container against the fake (#3884) ------------------------------

@@ -631,6 +631,9 @@ pub struct Kubelet {
     /// `imageGC{High,Low}ThresholdPercent` (kubelet.go:509-515). `None` keeps
     /// image GC off (tests / callers that do not configure it).
     pub image_gc_policy: Option<crate::image_gc::ImageGcPolicy>,
+    /// `kubecontainer.GCPolicy` of the container GC (`--minimum-container-ttl-duration`,
+    /// `--maximum-dead-containers-per-container`, `--maximum-dead-containers`).
+    pub container_gc_policy: crate::cri_runtime::runtime::ContainerGcPolicy,
     /// `containerLogMaxSize` / `MaxFiles` / `MaxWorkers` /
     /// `MonitorInterval` (kubelet.go:714-721). `None` keeps container log
     /// rotation off (tests / callers that do not configure it).
@@ -1375,6 +1378,7 @@ impl Kubelet {
             http_static_pods: Mutex::new(Vec::new()),
             node_status_report_frequency: Duration::from_secs(300),
             image_gc_policy: None,
+            container_gc_policy: Default::default(),
             container_log_config: None,
             system_reserved: None,
             kube_reserved: None,
@@ -1676,6 +1680,14 @@ impl Kubelet {
             .expect("runtime handle is unshared at construction time");
         rt.image_pull_manager = manager.map(|m| m as Arc<_>);
         Ok(self)
+    }
+
+    pub fn with_container_gc_policy(
+        mut self,
+        policy: crate::cri_runtime::runtime::ContainerGcPolicy,
+    ) -> Self {
+        self.container_gc_policy = policy;
+        self
     }
 
     pub fn with_image_gc_policy(mut self, policy: crate::image_gc::ImageGcPolicy) -> Self {
@@ -3777,27 +3789,35 @@ impl Kubelet {
         // containers of deleted pods are only evicted once every pod source has
         // synced. A failed list is NOT "no pods exist" (it used to be, through
         // unwrap_or_default, and every sandbox on the node was removed when the
-        // API server went away), so skip the pass.
-        let mut existing_pod_uids: HashSet<String> =
+        // API server went away), so the pass still runs (the container limits and
+        // the redundant-sandbox cleanup do not need the pod set) but with
+        // `allSourcesReady` false: nothing is evicted as "deleted".
+        let existing_pod_uids: Option<HashSet<String>> =
             match self.storage.list::<Pod>("/registry/pods/").await {
-                Ok(pods) => pods.iter().map(|p| p.metadata.uid.clone()).collect(),
+                Ok(pods) => {
+                    let mut uids: HashSet<String> =
+                        pods.iter().map(|p| p.metadata.uid.clone()).collect();
+                    // Static pods are a source of their own (the file/URL sources).
+                    uids.extend(
+                        self.static_pods
+                            .lock()
+                            .unwrap()
+                            .values()
+                            .map(|p| p.metadata.uid.clone()),
+                    );
+                    Some(uids)
+                }
                 Err(e) => {
-                    warn!("Skipping container GC: the pod sources are not ready: {e}");
-                    return;
+                    warn!(
+                    "Container GC: the pod sources are not ready, not evicting deleted pods: {e}"
+                );
+                    None
                 }
             };
-        // Static pods are a source of their own (the file/URL sources).
-        existing_pod_uids.extend(
-            self.static_pods
-                .lock()
-                .unwrap()
-                .values()
-                .map(|p| p.metadata.uid.clone()),
-        );
 
         match self
             .runtime
-            .garbage_collect_containers(&existing_pod_uids)
+            .garbage_collect_containers(&self.container_gc_policy, existing_pod_uids.as_ref())
             .await
         {
             Ok(removed) => {

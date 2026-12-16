@@ -158,6 +158,29 @@ impl FakeCri {
         });
     }
 
+    /// Seed a container of `sandbox_id` created at `created_at` (nanoseconds
+    /// since the epoch): garbage collection orders and ages containers by it.
+    pub fn add_container_created_at(
+        &self,
+        id: &str,
+        sandbox_id: &str,
+        labels: &[(&str, &str)],
+        state: v1::ContainerState,
+        created_at: i64,
+    ) {
+        self.state.lock().unwrap().containers.push(v1::Container {
+            id: id.to_string(),
+            pod_sandbox_id: sandbox_id.to_string(),
+            state: state as i32,
+            created_at,
+            labels: labels
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Default::default()
+        });
+    }
+
     /// Seed a container whose `ContainerStatus.LogPath` is `log_path`
     /// (upstream `FakeContainer{ContainerStatus: {Id, State, LogPath}}`).
     pub fn add_container_with_log_path(&self, id: &str, state: v1::ContainerState, log_path: &str) {

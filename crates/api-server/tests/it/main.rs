@@ -404,6 +404,7 @@ mod ssa_reset_fields_more_3728_test;
 mod ssa_reset_fields_svc_csr_3790_test;
 mod ssa_reset_fields_test;
 mod ssa_secret_apply_test;
+mod state_extensions_test;
 mod statefulset_generic_store_test;
 mod statefulset_handler_test;
 mod statefulset_pvc_retention_default_test;

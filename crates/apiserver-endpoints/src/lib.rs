@@ -4,4 +4,5 @@
 //! paths keep working.
 
 pub mod endpoints;
+pub mod extensions;
 pub mod state;

@@ -76,10 +76,10 @@ pub struct ApiServerState {
     /// `Admission::admit` while `Feature::MutatingAdmissionPolicy` is on.
     /// `None` until a policy source is installed.
     pub mutating_admission_policy: Option<Arc<MutatingPolicyPlugin>>,
-    /// The CRD naming/establishing/condition controllers' workqueue: a CRD
-    /// write queues its name, a worker (started on first use) drains it.
-    pub crd_controllers:
-        Arc<kubernetes_rs_apiserver_registry::apiextensions::controller_queue::CrdControllers>,
+    /// State owned by a handler group, kept out of this layer by type: the CRD
+    /// controllers' workqueue is one (`apiserver-handlers-apiextensions` reads
+    /// it back with [`Self::extension`]). See [`crate::extensions`].
+    pub extensions: crate::extensions::Extensions,
     /// The custom.metrics provider's RESTMapper: one per process, with the
     /// periodic `Reset` of the kube-controller-manager's mapper (#3595).
     pub custom_metrics_mapper:
@@ -185,7 +185,7 @@ impl ApiServerState {
             prometheus_client: None,
             event_ttl: kubernetes_rs_storage::event_recorder::DEFAULT_EVENT_TTL_SECONDS,
             mutating_admission_policy: None,
-            crd_controllers: Default::default(),
+            extensions: Default::default(),
             custom_metrics_mapper,
         }
     }
@@ -221,17 +221,18 @@ impl ApiServerState {
         self
     }
 
-    /// Share `controllers` with the post-start hook that resyncs them, so
-    /// the request path and the resync feed one queue (apiserver.go:244-252:
-    /// one set of controllers).
-    pub fn with_crd_controllers(
-        mut self,
-        controllers: Arc<
-            kubernetes_rs_apiserver_registry::apiextensions::controller_queue::CrdControllers,
-        >,
-    ) -> Self {
-        self.crd_controllers = controllers;
+    /// Install `value` as this state's slot of type `T`, replacing the lazily
+    /// created default. The CRD controllers use it to share one queue with the
+    /// post-start hook that resyncs them, so the request path and the resync
+    /// feed one set of controllers (apiserver.go:244-252).
+    pub fn with_extension<T: Send + Sync + 'static>(self, value: Arc<T>) -> Self {
+        self.extensions.insert(value);
         self
+    }
+
+    /// This state's slot of type `T`, created with `T::default()` on first use.
+    pub fn extension<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        self.extensions.get_or_default()
     }
 
     /// Use `pr` as the NodePort range (`--service-node-port-range`,

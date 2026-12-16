@@ -2,11 +2,12 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the ResourceClaimTemplate strategy
-//! ([`kubernetes_rs_apiserver_registry::resource::resourceclaimtemplate`]) — upstream's
+//! ([`crate::registry::resource::resourceclaimtemplate`]) — upstream's
 //! `pkg/registry/resource/resourceclaimtemplate/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
+use crate::registry::resource::resourceclaimtemplate;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -16,7 +17,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::resource::resourceclaimtemplate;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

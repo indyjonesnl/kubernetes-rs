@@ -2,12 +2,13 @@
 //!
 //! Writes go through the generic endpoint handlers and
 //! [`kubernetes_rs_apiserver_registry::generic::Store`] with the PriorityClass strategy
-//! ([`kubernetes_rs_apiserver_registry::scheduling::priorityclass`]) — upstream's
+//! ([`crate::registry::scheduling::priorityclass`]) — upstream's
 //! `pkg/registry/scheduling/priorityclass/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. The one-default rule
 //! is the Priority admission plugin, which runs in the Store's validating
 //! admission. Lists and watches are still served here directly.
 
+use crate::registry::scheduling::priorityclass;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -17,7 +18,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::scheduling::priorityclass;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

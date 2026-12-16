@@ -5,6 +5,7 @@
 
 pub mod admission_webhook;
 pub mod mutating_admission_policy;
+pub mod registry;
 pub mod routes;
 pub mod validating_admission_policy;
 pub mod validating_admission_policy_v1beta1;

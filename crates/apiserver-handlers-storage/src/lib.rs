@@ -5,6 +5,7 @@
 pub mod csidriver;
 pub mod csinode;
 pub mod csistoragecapacity;
+pub mod registry;
 pub mod routes;
 pub mod storageclass;
 pub mod storageversion;

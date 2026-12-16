@@ -2,11 +2,12 @@
 //!
 //! Writes, and the `/status` subresource, go through the generic endpoint
 //! handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the strategies of
-//! [`kubernetes_rs_apiserver_registry::snapshot::volumesnapshot`] — the apiextensions-apiserver's
+//! [`crate::registry::snapshot::volumesnapshot`] — the apiextensions-apiserver's
 //! custom-resource strategy wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
+use crate::registry::snapshot::volumesnapshot;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -16,7 +17,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::snapshot::volumesnapshot;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

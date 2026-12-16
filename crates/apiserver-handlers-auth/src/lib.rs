@@ -10,5 +10,6 @@ pub mod clustertrustbundle;
 pub mod clustertrustbundle_v1alpha1;
 pub mod podcertificaterequest;
 pub mod rbac;
+pub mod registry;
 pub mod routes;
 pub mod watches;

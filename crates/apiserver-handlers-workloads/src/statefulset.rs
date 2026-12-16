@@ -2,11 +2,12 @@
 //!
 //! Writes, and the `/status` and `/scale` subresources, go through the
 //! generic endpoint handlers and [`kubernetes_rs_apiserver_registry::generic::Store`] with the
-//! StatefulSet strategies ([`kubernetes_rs_apiserver_registry::apps::statefulset`]) — upstream's
+//! StatefulSet strategies ([`crate::registry::apps::statefulset`]) — upstream's
 //! `pkg/registry/apps/statefulset/storage` wired into
 //! `endpoints/handlers/{create,update,patch,delete}.go`. Lists and watches are
 //! still served here directly.
 
+use crate::registry::apps::statefulset;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -16,7 +17,6 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_registry::apps::statefulset;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},

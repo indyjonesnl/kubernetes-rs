@@ -9,6 +9,7 @@ pub mod deployment;
 pub mod horizontalpodautoscaler;
 pub mod job;
 pub mod poddisruptionbudget;
+pub mod registry;
 pub mod replicaset;
 pub mod routes;
 pub mod statefulset;

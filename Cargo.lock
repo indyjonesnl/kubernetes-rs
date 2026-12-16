@@ -2878,6 +2878,7 @@ dependencies = [
  "kubernetes-rs-apiserver-handlers-core",
  "kubernetes-rs-apiserver-registry",
  "kubernetes-rs-common",
+ "kubernetes-rs-discovery",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
  "serde_json",
@@ -2997,7 +2998,9 @@ dependencies = [
 name = "kubernetes-rs-apiserver-handlers-sched-net"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum 0.7.9",
+ "chrono",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-endpoints",
@@ -3014,6 +3017,7 @@ dependencies = [
 name = "kubernetes-rs-apiserver-handlers-storage"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum 0.7.9",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
@@ -3023,6 +3027,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
+ "serde",
  "serde_json",
  "tracing",
 ]
@@ -3031,6 +3036,7 @@ dependencies = [
 name = "kubernetes-rs-apiserver-handlers-workloads"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum 0.7.9",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",

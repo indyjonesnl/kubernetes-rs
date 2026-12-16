@@ -11,6 +11,7 @@ pub mod lease;
 pub mod leasecandidate;
 pub mod networkpolicy;
 pub mod priorityclass;
+pub mod registry;
 pub mod resourceclaim;
 pub mod resourceclaimtemplate;
 pub mod resourceslice;

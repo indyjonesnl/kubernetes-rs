@@ -241,6 +241,22 @@ struct Args {
     #[arg(long, value_parser = parse_go_duration_flag)]
     authorization_webhook_cache_unauthorized_ttl: Option<std::time::Duration>,
 
+    /// `--minimum-container-ttl-duration` (options.go:308, deprecated upstream),
+    /// default 0: the minimum age of a finished container before container GC
+    /// may remove it.
+    #[arg(long, value_parser = parse_go_duration_flag)]
+    minimum_container_ttl_duration: Option<std::time::Duration>,
+
+    /// `--maximum-dead-containers-per-container` (options.go:310, deprecated
+    /// upstream), default 1: old instances kept per (pod, container).
+    #[arg(long, default_value_t = 1, allow_hyphen_values = true)]
+    maximum_dead_containers_per_container: i32,
+
+    /// `--maximum-dead-containers` (options.go:312, deprecated upstream),
+    /// default -1: old container instances kept globally, negative disables.
+    #[arg(long, default_value_t = -1, allow_hyphen_values = true)]
+    maximum_dead_containers: i32,
+
     /// Hard eviction thresholds, upstream `<signal><op><value>` syntax.
     /// Empty string disables eviction. See module docs for details.
     #[arg(long, default_value = None)]
@@ -844,6 +860,15 @@ async fn main() -> Result<()> {
         .with_crash_loop_backoff_max(crash_loop_backoff_max)
         .with_image_pulls(serialize_image_pulls, max_parallel_image_pulls)
         .with_image_gc_policy(image_gc_policy)
+        // `kubecontainer.GCPolicy{MinAge, MaxPerPodContainer, MaxContainers}`
+        // (server.go:1306-1310).
+        .with_container_gc_policy(
+            kubernetes_rs_kubelet::cri_runtime::runtime::ContainerGcPolicy {
+                min_age: args.minimum_container_ttl_duration.unwrap_or_default(),
+                max_per_pod_container: i64::from(args.maximum_dead_containers_per_container),
+                max_containers: i64::from(args.maximum_dead_containers),
+            },
+        )
         .with_container_log_config(container_log_config)
         .with_node_reserved(
             config_file.as_ref().and_then(|c| c.system_reserved.clone()),

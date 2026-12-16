@@ -48,11 +48,12 @@ impl Finish for Noop {
 /// `errors.NewForbidden(groupResource, name, err)`
 /// (apimachinery/pkg/api/errors/errors.go:248-262).
 pub fn new_forbidden(qualified_resource: &GroupResource, name: &str, err: &str) -> Error {
-    Error::Forbidden(if name.is_empty() {
-        format!("{qualified_resource} is forbidden: {err}")
-    } else {
-        format!("{qualified_resource} \"{name}\" is forbidden: {err}")
-    })
+    kubernetes_rs_common::api_errors::new_forbidden(
+        &qualified_resource.group,
+        &qualified_resource.resource,
+        name,
+        err,
+    )
 }
 
 /// `rbac.Resource(resource)`: the group-qualified resource used in errors.

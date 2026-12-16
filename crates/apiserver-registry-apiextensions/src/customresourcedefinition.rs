@@ -742,7 +742,7 @@ impl CrdRest {
                 self.finalizer_event(old.as_ref(), &out);
                 Ok(Some(out))
             }
-            Err(Error::NotFound(_)) | Err(Error::Conflict(_)) => Ok(None),
+            Err(e) if e.is_not_found() || e.is_conflict() => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -774,7 +774,7 @@ impl CrdRest {
             .await
         {
             Ok(crd) => Ok(Some(crd)),
-            Err(Error::NotFound(_)) => Ok(None),
+            Err(e) if e.is_not_found() => Ok(None),
             Err(e) => Err(e),
         }
     }

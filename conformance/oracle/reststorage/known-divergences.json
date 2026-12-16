@@ -179,18 +179,6 @@
    "op": "create"
   }
  },
- "graceful-always-default#1": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
-    "status": "Failure"
-   },
-   "op": "delete"
-  }
- },
  "graceful-always-rv-mismatch#2": {
   "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
   "rust": {
@@ -335,30 +323,6 @@
    "op": "delete"
   }
  },
- "random-000#10": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
-    "status": "Failure"
-   },
-   "op": "delete"
-  }
- },
- "random-004#10": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
-    "status": "Failure"
-   },
-   "op": "delete"
-  }
- },
  "random-004#11": {
   "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
   "rust": {
@@ -369,42 +333,6 @@
     },
     "message": "Operation cannot be fulfilled on ConfigMap \"b\": the UID in the precondition () does not match the UID in record (uid-1). The object might have been deleted and then recreated",
     "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "delete"
-  }
- },
- "random-004#7": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
-    "status": "Failure"
-   },
-   "op": "delete"
-  }
- },
- "random-004#8": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
-    "status": "Failure"
-   },
-   "op": "delete"
-  }
- },
- "random-018#3": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
     "status": "Failure"
    },
    "op": "delete"
@@ -423,18 +351,6 @@
     "status": "Failure"
    },
    "op": "create"
-  }
- },
- "random-027#5": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
-    "status": "Failure"
-   },
-   "op": "deleteCollection"
   }
  },
  "random-031#10": {
@@ -467,21 +383,6 @@
    "op": "create"
   }
  },
- "random-036#3": {
-  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
-  "rust": {
-   "error": {
-    "code": 409,
-    "details": {
-     "name": "the object has been modified; please apply your changes to the latest version and try again"
-    },
-    "message": "Operation cannot be fulfilled on configmaps \"c\": the object has been modified; please apply your changes to the latest version and try again",
-    "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "update"
-  }
- },
  "random-039#11": {
   "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
   "rust": {
@@ -507,33 +408,6 @@
     },
     "message": "Operation cannot be fulfilled on ConfigMap \"c\": the UID in the precondition () does not match the UID in record (uid-0). The object might have been deleted and then recreated",
     "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "delete"
-  }
- },
- "random-046#5": {
-  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
-  "rust": {
-   "error": {
-    "code": 409,
-    "details": {
-     "name": "the object has been modified; please apply your changes to the latest version and try again"
-    },
-    "message": "Operation cannot be fulfilled on configmaps \"b\": the object has been modified; please apply your changes to the latest version and try again",
-    "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "update"
-  }
- },
- "random-065#5": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
     "status": "Failure"
    },
    "op": "delete"
@@ -629,30 +503,6 @@
    "op": "create"
   }
  },
- "random-085#2": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
-    "status": "Failure"
-   },
-   "op": "deleteCollection"
-  }
- },
- "random-096#3": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
-    "status": "Failure"
-   },
-   "op": "deleteCollection"
-  }
- },
  "random-101#4": {
   "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
   "rust": {
@@ -683,18 +533,6 @@
    "op": "delete"
   }
  },
- "random-116#2": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: options.GracePeriodSeconds should not be nil",
-    "reason": "InternalError",
-    "status": "Failure"
-   },
-   "op": "delete"
-  }
- },
  "random-118#8": {
   "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
   "rust": {
@@ -708,120 +546,6 @@
     "status": "Failure"
    },
    "op": "create"
-  }
- },
- "update-dry-run-stale#2": {
-  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
-  "rust": {
-   "error": {
-    "code": 409,
-    "details": {
-     "name": "the object has been modified; please apply your changes to the latest version and try again"
-    },
-    "message": "Operation cannot be fulfilled on configmaps \"a\": the object has been modified; please apply your changes to the latest version and try again",
-    "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "update"
-  }
- },
- "update-future-rv#1": {
-  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
-  "rust": {
-   "error": {
-    "code": 409,
-    "details": {
-     "name": "the object has been modified; please apply your changes to the latest version and try again"
-    },
-    "message": "Operation cannot be fulfilled on configmaps \"a\": the object has been modified; please apply your changes to the latest version and try again",
-    "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "update"
-  }
- },
- "update-missing-create-on-update-generate-name#0": {
-  "reason": "Rust InternalError Status has no details.causes; upstream NewInternalError carries [{message}]",
-  "rust": {
-   "error": {
-    "code": 500,
-    "message": "Internal error occurred: metadata.name was not generated",
-    "reason": "InternalError",
-    "status": "Failure"
-   },
-   "op": "update"
-  }
- },
- "update-missing-create-on-update-uid#0": {
-  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
-  "rust": {
-   "error": {
-    "code": 409,
-    "message": "Operation cannot be fulfilled on configmaps \"a\": StorageError: invalid object, Code: 4, Key: /registry/configmaps/test/a, ResourceVersion: 0, AdditionalErrorMsg: Precondition failed: UID in precondition: client-uid, UID in object meta: ",
-    "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "update"
-  }
- },
- "update-stale-rv#2": {
-  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
-  "rust": {
-   "error": {
-    "code": 409,
-    "details": {
-     "name": "the object has been modified; please apply your changes to the latest version and try again"
-    },
-    "message": "Operation cannot be fulfilled on configmaps \"a\": the object has been modified; please apply your changes to the latest version and try again",
-    "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "update"
-  }
- },
- "update-uid-precondition-after-recreate#3": {
-  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
-  "rust": {
-   "error": {
-    "code": 409,
-    "details": {
-     "name": "uid-1"
-    },
-    "message": "Operation cannot be fulfilled on configmaps \"a\": StorageError: invalid object, Code: 4, Key: /registry/configmaps/test/a, ResourceVersion: 0, AdditionalErrorMsg: Precondition failed: UID in precondition: uid-0, UID in object meta: uid-1",
-    "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "update"
-  }
- },
- "update-uid-precondition-mismatch#1": {
-  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
-  "rust": {
-   "error": {
-    "code": 409,
-    "details": {
-     "name": "uid-0"
-    },
-    "message": "Operation cannot be fulfilled on configmaps \"a\": StorageError: invalid object, Code: 4, Key: /registry/configmaps/test/a, ResourceVersion: 0, AdditionalErrorMsg: Precondition failed: UID in precondition: uid-1, UID in object meta: uid-0",
-    "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "update"
-  }
- },
- "update-uid-precondition-mismatch-uncond#1": {
-  "reason": "Conflict Status.details are scraped from the message in common::error (extract_resource_details: name = the message tail, no kind); upstream NewConflict (errors.go:232) sets details {kind, name} directly. Error rendering is owned by the errors oracle (#4800/#4798)",
-  "rust": {
-   "error": {
-    "code": 409,
-    "details": {
-     "name": "uid-0"
-    },
-    "message": "Operation cannot be fulfilled on configmaps \"a\": StorageError: invalid object, Code: 4, Key: /registry/configmaps/test/a, ResourceVersion: 0, AdditionalErrorMsg: Precondition failed: UID in precondition: uid-1, UID in object meta: uid-0",
-    "reason": "Conflict",
-    "status": "Failure"
-   },
-   "op": "update"
   }
  }
 }

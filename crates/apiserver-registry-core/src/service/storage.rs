@@ -319,7 +319,8 @@ impl AfterDelete<Service> for ServiceRest {
             .delete(&ctx, &svc.metadata.name, None, DeleteOptions::default())
             .await
         {
-            Ok(_) | Err(Error::NotFound(_)) => {}
+            Ok(_) => {}
+            Err(e) if e.is_not_found() => {}
             Err(e) => tracing::error!(
                 "delete service endpoints {}/{} failed: {}",
                 svc.metadata.name,

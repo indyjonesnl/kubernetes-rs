@@ -1542,5 +1542,5 @@ async fn the_pdb_status_write_runs_the_status_strategy() {
 
     // Conflict: the first read's resourceVersion is stale now.
     let err = client.update_status("default", &changed).await.unwrap_err();
-    assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+    assert!(err.is_conflict(), "{err:?}");
 }

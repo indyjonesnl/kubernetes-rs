@@ -12,15 +12,8 @@ path = "src/lib.rs"
 test = false
 
 [dependencies]
-kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
-kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
-kubernetes-rs-apiserver-registry-core = { path = "../apiserver-registry-core" }
+kubernetes-rs-apiserver-handlers-core-network = { path = "../apiserver-handlers-core-network" }
+kubernetes-rs-apiserver-handlers-core-config = { path = "../apiserver-handlers-core-config" }
+kubernetes-rs-apiserver-handlers-core-capacity = { path = "../apiserver-handlers-core-capacity" }
 kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
-kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
-kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }
-kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
-kubernetes-rs-middleware = { path = "../middleware" }
-kubernetes-rs-storage = { path = "../storage" }
-serde_json.workspace = true
-tracing.workspace = true
-axum = { workspace = true, features = ["ws"] }
+axum = { workspace = true }

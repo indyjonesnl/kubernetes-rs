@@ -289,3 +289,37 @@ fn binding_subject_apigroup_defaults_by_kind() {
     assert_eq!(crb.subjects[1].api_group.as_deref().unwrap_or(""), "");
     assert!(validate_cluster_role_binding(&crb).is_empty());
 }
+
+/// `field.Invalid(field.NewPath("roleRef"), roleBinding.RoleRef, ...)` (rbac
+/// validation.go:166, :210): the bad value is the whole `rbac.RoleRef`, which has no
+/// JSON tags, so it renders with the Go field names in declaration order.
+#[test]
+fn changing_a_role_ref_reports_the_whole_role_ref() {
+    use kubernetes_rs_common::validation::rbac::{
+        validate_cluster_role_binding_update, validate_role_binding_update,
+    };
+    let rr = |name: &str| RoleRef {
+        api_group: RBAC_GROUP.to_string(),
+        kind: "ClusterRole".to_string(),
+        name: name.to_string(),
+    };
+    let want = r#"roleRef: Invalid value: {"APIGroup":"rbac.authorization.k8s.io","Kind":"ClusterRole","Name":"other"}: cannot change roleRef"#;
+
+    let subj = || vec![subject("ServiceAccount", "default", None)];
+    let old = role_binding(rr("admin"), subj());
+    let new = role_binding(rr("other"), subj());
+    let errs = validate_role_binding_update(&new, &old);
+    assert!(errs.iter().any(|e| e.to_string() == want), "{errs:?}");
+
+    let crb = |name: &str| ClusterRoleBinding {
+        type_meta: Default::default(),
+        metadata: kubernetes_rs_common::types::ObjectMeta {
+            name: "crb".to_string(),
+            ..Default::default()
+        },
+        subjects: subj(),
+        role_ref: rr(name),
+    };
+    let errs = validate_cluster_role_binding_update(&crb("other"), &crb("admin"));
+    assert!(errs.iter().any(|e| e.to_string() == want), "{errs:?}");
+}

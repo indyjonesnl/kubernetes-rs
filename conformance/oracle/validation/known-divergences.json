@@ -1358,28 +1358,6 @@
    }
   }
  },
- "Job/create/backoff-per-index-nonindexed#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.backoffLimitPerIndex",
-      "message": "Invalid value: \"1\": requires indexed completion mode",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.backoffLimitPerIndex: Invalid value: \"1\": requires indexed completion mode",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Job/create/combo-11:restart-missing+selector-set-no-manual+podfailurepolicy-exitcode-zero#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1504,7 +1482,7 @@
     "causes": [
      {
       "field": "spec.backoffLimitPerIndex",
-      "message": "Invalid value: \"1\": requires indexed completion mode",
+      "message": "Invalid value: 1: requires indexed completion mode",
       "reason": "FieldValueInvalid"
      },
      {
@@ -1518,7 +1496,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.backoffLimitPerIndex: Invalid value: \"1\": requires indexed completion mode, spec.podFailurePolicy.rules[0]: Invalid value: \"\": specifying both OnExitCodes and OnPodConditions is not supported]",
+   "message": "Job.batch \"x\" is invalid: [spec.backoffLimitPerIndex: Invalid value: 1: requires indexed completion mode, spec.podFailurePolicy.rules[0]: Invalid value: \"\": specifying both OnExitCodes and OnPodConditions is not supported]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1635,33 +1613,6 @@
      }
     }
    }
-  }
- },
- "Job/create/combo-33:backoff-per-index-nonindexed+parallelism-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.parallelism",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.backoffLimitPerIndex",
-      "message": "Invalid value: \"1\": requires indexed completion mode",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.parallelism: Invalid value: -1: must be greater than or equal to 0, spec.backoffLimitPerIndex: Invalid value: \"1\": requires indexed completion mode]",
-   "reason": "Invalid",
-   "status": "Failure"
   }
  },
  "Job/create/combo-34:podfailurepolicy-container-bad+manual-selector+backoff-neg#status": {
@@ -1788,28 +1739,6 @@
    "status": "Failure"
   }
  },
- "Job/create/combo-8:suspend-true+backoff-per-index-nonindexed#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.backoffLimitPerIndex",
-      "message": "Invalid value: \"1\": requires indexed completion mode",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.backoffLimitPerIndex: Invalid value: \"1\": requires indexed completion mode",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Job/create/combo-9:backoff-per-index-nonindexed+managed-by-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1818,7 +1747,7 @@
     "causes": [
      {
       "field": "spec.backoffLimitPerIndex",
-      "message": "Invalid value: \"1\": requires indexed completion mode",
+      "message": "Invalid value: 1: requires indexed completion mode",
       "reason": "FieldValueInvalid"
      },
      {
@@ -1832,7 +1761,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.backoffLimitPerIndex: Invalid value: \"1\": requires indexed completion mode, spec.managedBy: Invalid value: \"Bad Controller\": must be a domain-prefixed path (such as \"acme.io/foo\")]",
+   "message": "Job.batch \"x\" is invalid: [spec.backoffLimitPerIndex: Invalid value: 1: requires indexed completion mode, spec.managedBy: Invalid value: \"Bad Controller\": must be a domain-prefixed path (such as \"acme.io/foo\")]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -4754,208 +4683,6 @@
    "status": "Failure"
   }
  },
- "PersistentVolumeClaim/create/combo-9:volumename-bad+storage-zero#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Invalid value: \"0\": must be greater than 0",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "PersistentVolumeClaim",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolumeClaim \"x\" is invalid: spec.resources.requests.storage: Invalid value: \"0\": must be greater than 0",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolumeClaim/create/no-resources#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "PersistentVolumeClaim",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolumeClaim \"x\" is invalid: spec.resources.requests.storage: Required value",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolumeClaim/create/storage-zero#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Invalid value: \"0\": must be greater than 0",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "PersistentVolumeClaim",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolumeClaim \"x\" is invalid: spec.resources.requests.storage: Invalid value: \"0\": must be greater than 0",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolumeClaim/update/combo-1:vac-bad+no-resources#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.volumeAttributesClassName",
-      "message": "Invalid value: \"Bad_VAC\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec",
-      "message": "Forbidden: spec is immutable after creation except resources.requests and volumeAttributesClassName for bound claims\n@@ -5,14 +5,12 @@\n  \"Selector\": null,\n  \"Resources\": {\n   \"Limits\": null,\n-  \"Requests\": {\n-   \"storage\": \"1Gi\"\n-  }\n+  \"Requests\": null\n  },\n  \"VolumeName\": \"\",\n  \"StorageClassName\": null,\n  \"VolumeMode\": \"Filesystem\",\n  \"DataSource\": null,\n  \"DataSourceRef\": null,\n- \"VolumeAttributesClassName\": null\n+ \"VolumeAttributesClassName\": \"Bad_VAC\"\n }\n",
-      "reason": "FieldValueForbidden"
-     },
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Forbidden: field can not be less than status.capacity",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "PersistentVolumeClaim",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolumeClaim \"x\" is invalid: [spec.resources.requests.storage: Required value, spec.volumeAttributesClassName: Invalid value: \"Bad_VAC\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), spec: Forbidden: spec is immutable after creation except resources.requests and volumeAttributesClassName for bound claims\n@@ -5,14 +5,12 @@\n  \"Selector\": null,\n  \"Resources\": {\n   \"Limits\": null,\n-  \"Requests\": {\n-   \"storage\": \"1Gi\"\n-  }\n+  \"Requests\": null\n  },\n  \"VolumeName\": \"\",\n  \"StorageClassName\": null,\n  \"VolumeMode\": \"Filesystem\",\n  \"DataSource\": null,\n  \"DataSourceRef\": null,\n- \"VolumeAttributesClassName\": null\n+ \"VolumeAttributesClassName\": \"Bad_VAC\"\n }\n, spec.resources.requests.storage: Forbidden: field can not be less than status.capacity]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolumeClaim/update/combo-3:no-access-modes+no-resources#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.accessModes",
-      "message": "Required value: at least 1 access mode is required",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec",
-      "message": "Forbidden: spec is immutable after creation except resources.requests and volumeAttributesClassName for bound claims\n@@ -1,13 +1,9 @@\n {\n- \"AccessModes\": [\n-  \"ReadWriteOnce\"\n- ],\n+ \"AccessModes\": [],\n  \"Selector\": null,\n  \"Resources\": {\n   \"Limits\": null,\n-  \"Requests\": {\n-   \"storage\": \"1Gi\"\n-  }\n+  \"Requests\": null\n  },\n  \"VolumeName\": \"\",\n  \"StorageClassName\": null,\n",
-      "reason": "FieldValueForbidden"
-     },
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Forbidden: field can not be less than status.capacity",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "PersistentVolumeClaim",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolumeClaim \"x\" is invalid: [spec.accessModes: Required value: at least 1 access mode is required, spec.resources.requests.storage: Required value, spec: Forbidden: spec is immutable after creation except resources.requests and volumeAttributesClassName for bound claims\n@@ -1,13 +1,9 @@\n {\n- \"AccessModes\": [\n-  \"ReadWriteOnce\"\n- ],\n+ \"AccessModes\": [],\n  \"Selector\": null,\n  \"Resources\": {\n   \"Limits\": null,\n-  \"Requests\": {\n-   \"storage\": \"1Gi\"\n-  }\n+  \"Requests\": null\n  },\n  \"VolumeName\": \"\",\n  \"StorageClassName\": null,\n, spec.resources.requests.storage: Forbidden: field can not be less than status.capacity]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolumeClaim/update/combo-6:status-phase+no-resources#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec",
-      "message": "Forbidden: spec is immutable after creation except resources.requests and volumeAttributesClassName for bound claims\n@@ -5,9 +5,7 @@\n  \"Selector\": null,\n  \"Resources\": {\n   \"Limits\": null,\n-  \"Requests\": {\n-   \"storage\": \"1Gi\"\n-  }\n+  \"Requests\": null\n  },\n  \"VolumeName\": \"\",\n  \"StorageClassName\": null,\n",
-      "reason": "FieldValueForbidden"
-     },
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Forbidden: field can not be less than status.capacity",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "PersistentVolumeClaim",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolumeClaim \"x\" is invalid: [spec.resources.requests.storage: Required value, spec: Forbidden: spec is immutable after creation except resources.requests and volumeAttributesClassName for bound claims\n@@ -5,9 +5,7 @@\n  \"Selector\": null,\n  \"Resources\": {\n   \"Limits\": null,\n-  \"Requests\": {\n-   \"storage\": \"1Gi\"\n-  }\n+  \"Requests\": null\n  },\n  \"VolumeName\": \"\",\n  \"StorageClassName\": null,\n, spec.resources.requests.storage: Forbidden: field can not be less than status.capacity]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolumeClaim/update/combo-7:no-access-modes+storage-zero#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.accessModes",
-      "message": "Required value: at least 1 access mode is required",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Invalid value: \"0\": must be greater than 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec",
-      "message": "Forbidden: spec is immutable after creation except resources.requests and volumeAttributesClassName for bound claims\n@@ -1,12 +1,10 @@\n {\n- \"AccessModes\": [\n-  \"ReadWriteOnce\"\n- ],\n+ \"AccessModes\": [],\n  \"Selector\": null,\n  \"Resources\": {\n   \"Limits\": null,\n   \"Requests\": {\n-   \"storage\": \"1Gi\"\n+   \"storage\": \"0\"\n   }\n  },\n  \"VolumeName\": \"\",\n",
-      "reason": "FieldValueForbidden"
-     },
-     {
-      "field": "spec.resources.requests.storage",
-      "message": "Forbidden: field can not be less than status.capacity",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "PersistentVolumeClaim",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolumeClaim \"x\" is invalid: [spec.accessModes: Required value: at least 1 access mode is required, spec.resources.requests.storage: Invalid value: \"0\": must be greater than 0, spec: Forbidden: spec is immutable after creation except resources.requests and volumeAttributesClassName for bound claims\n@@ -1,12 +1,10 @@\n {\n- \"AccessModes\": [\n-  \"ReadWriteOnce\"\n- ],\n+ \"AccessModes\": [],\n  \"Selector\": null,\n  \"Resources\": {\n   \"Limits\": null,\n   \"Requests\": {\n-   \"storage\": \"1Gi\"\n+   \"storage\": \"0\"\n   }\n  },\n  \"VolumeName\": \"\",\n, spec.resources.requests.storage: Forbidden: field can not be less than status.capacity]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Pod/create/ads-zero#status": {
   "rust": {
    "apiVersion": "v1",
@@ -6202,129 +5929,6 @@
    "status": "Failure"
   }
  },
- "RoleBinding/update/combo-1:no-subjects+roleref-apigroup-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "roleRef.apiGroup",
-      "message": "Unsupported value: \"bad\": supported values: \"rbac.authorization.k8s.io\"",
-      "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "subjects[0].name",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "subjects[0].kind",
-      "message": "Unsupported value: \"\": supported values: \"ServiceAccount\", \"User\", \"Group\"",
-      "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "roleRef",
-      "message": "Invalid value: \"r\": cannot change roleRef",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "RoleBinding",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "RoleBinding.rbac.authorization.k8s.io \"x\" is invalid: [roleRef.apiGroup: Unsupported value: \"bad\": supported values: \"rbac.authorization.k8s.io\", subjects[0].name: Required value, subjects[0].kind: Unsupported value: \"\": supported values: \"ServiceAccount\", \"User\", \"Group\", roleRef: Invalid value: \"r\": cannot change roleRef]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "RoleBinding/update/combo-5:subject-kind-bad+roleref-name-slash#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "roleRef.name",
-      "message": "Invalid value: \"a/b\": may not contain '/'",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "subjects[0].kind",
-      "message": "Unsupported value: \"Bogus\": supported values: \"ServiceAccount\", \"User\", \"Group\"",
-      "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "roleRef",
-      "message": "Invalid value: \"a/b\": cannot change roleRef",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "RoleBinding",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "RoleBinding.rbac.authorization.k8s.io \"x\" is invalid: [roleRef.name: Invalid value: \"a/b\": may not contain '/', subjects[0].kind: Unsupported value: \"Bogus\": supported values: \"ServiceAccount\", \"User\", \"Group\", roleRef: Invalid value: \"a/b\": cannot change roleRef]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "RoleBinding/update/combo-7:roleref-name-empty+roleref-apigroup-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "roleRef.apiGroup",
-      "message": "Unsupported value: \"bad\": supported values: \"rbac.authorization.k8s.io\"",
-      "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "roleRef.name",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "roleRef",
-      "message": "Invalid value: \"\": cannot change roleRef",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "RoleBinding",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "RoleBinding.rbac.authorization.k8s.io \"x\" is invalid: [roleRef.apiGroup: Unsupported value: \"bad\": supported values: \"rbac.authorization.k8s.io\", roleRef.name: Required value, roleRef: Invalid value: \"\": cannot change roleRef]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "RoleBinding/update/roleref-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "roleRef",
-      "message": "Invalid value: \"other\": cannot change roleRef",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "RoleBinding",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "RoleBinding.rbac.authorization.k8s.io \"x\" is invalid: roleRef: Invalid value: \"other\": cannot change roleRef",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Secret/update/data-change#outcome": {
   "rust": "ok"
  },
@@ -6360,38 +5964,6 @@
    "status": "Failure"
   }
  },
- "StatefulSet/create/combo-2:partition-neg+vct-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.updateStrategy.rollingUpdate.partition",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.volumeClaimTemplates[0].spec.accessModes",
-      "message": "Required value: at least 1 access mode is required",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.volumeClaimTemplates[0].spec.resources.requests.storage",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.updateStrategy.rollingUpdate.partition: Invalid value: -1: must be greater than or equal to 0, spec.volumeClaimTemplates[0].spec.accessModes: Required value: at least 1 access mode is required, spec.volumeClaimTemplates[0].spec.resources.requests.storage: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "StatefulSet/create/combo-3:selector-missing+template-volume-dup#status": {
   "rust": {
    "apiVersion": "v1",
@@ -6415,43 +5987,6 @@
    },
    "kind": "Status",
    "message": "StatefulSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for statefulset, spec.template.spec.volumes[1].name: Duplicate value: \"v\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/create/combo-4:vct-bad+selector-key-bad+maxunavail-zero#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.volumeClaimTemplates[0].spec.accessModes",
-      "message": "Required value: at least 1 access mode is required",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.volumeClaimTemplates[0].spec.resources.requests.storage",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector.matchLabels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {\"matchLabels\":{\"bad key!\":\"v\"}}",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.volumeClaimTemplates[0].spec.accessModes: Required value: at least 1 access mode is required, spec.volumeClaimTemplates[0].spec.resources.requests.storage: Required value, spec.selector.matchLabels: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.selector: Invalid value: {\"matchLabels\":{\"bad key!\":\"v\"}}]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -6594,33 +6129,6 @@
    },
    "kind": "Status",
    "message": "StatefulSet.apps \"x\" is invalid: spec.updateStrategy: Invalid value: \"Bogus\": must be 'RollingUpdate' or 'OnDelete'",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/create/vct-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.volumeClaimTemplates[0].spec.accessModes",
-      "message": "Required value: at least 1 access mode is required",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.volumeClaimTemplates[0].spec.resources.requests.storage",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.volumeClaimTemplates[0].spec.accessModes: Required value: at least 1 access mode is required, spec.volumeClaimTemplates[0].spec.resources.requests.storage: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }

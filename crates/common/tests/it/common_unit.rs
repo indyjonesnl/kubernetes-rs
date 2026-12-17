@@ -31,6 +31,7 @@ mod fieldmanager__apply;
 mod fieldmanager__filter;
 mod fieldmanager__last_applied;
 mod fieldmanager__schema;
+mod fieldmanager__validate;
 mod fieldmanager__versionconverter;
 mod flagz;
 mod go_duration;

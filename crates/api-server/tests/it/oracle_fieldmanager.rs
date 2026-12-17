@@ -150,7 +150,11 @@ fn rust_err_view(e: &UpdateFailure) -> Value {
             pairs.sort_by_key(|p| p.to_string());
             json!({"conflicts": pairs})
         }
-        UpdateFailure::Convert(m) => json!({"error": m}),
+        // Cut as `upstream_err_view` cuts it: Go's `%v` of a Go value is not
+        // reproduced.
+        UpdateFailure::Convert(m) | UpdateFailure::BadRequest(m) => {
+            json!({"error": m.split(", got ").next().unwrap_or(m)})
+        }
     }
 }
 
@@ -168,7 +172,12 @@ fn field_manager(case: &Value) -> FieldManager {
             kubernetes_rs_api_server::handlers::custom_resource::serving_structural_schema(
                 &crd, version,
             )
-            .map(|s| Arc::new(Type::from_structural(&s)))
+            .map(|s| {
+                Arc::new(Type::from_structural_preserving(
+                    &s,
+                    crd.spec.preserve_unknown_fields == Some(true),
+                ))
+            })
         }
         // `NewDeducedTypeConverter`: a custom resource without a schema.
         "deduced" => None,
@@ -203,6 +212,7 @@ fn field_manager(case: &Value) -> FieldManager {
         reset,
     )
     .with_schema(schema)
+    .with_gvk(api_version, kind)
 }
 
 fn entries_of(obj: Option<&Value>) -> Option<Vec<ManagedFieldsEntry>> {

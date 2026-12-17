@@ -324,8 +324,12 @@ impl Strategy {
     fn field_schema(&self) -> Option<Arc<FieldType>> {
         self.field_schema
             .get_or_init(|| {
-                self.structural_schema()
-                    .map(|s| Arc::new(FieldType::from_structural(&s)))
+                self.structural_schema().map(|s| {
+                    Arc::new(FieldType::from_structural_preserving(
+                        &s,
+                        self.crd.spec.preserve_unknown_fields == Some(true),
+                    ))
+                })
             })
             .clone()
     }

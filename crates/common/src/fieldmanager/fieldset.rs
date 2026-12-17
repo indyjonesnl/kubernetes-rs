@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::schema::{ListKind, Type};
+use super::schema::{ListKind, StructType, Type};
 
 /// `fieldpath.Set`, as a trie: a path is a member when `member` is set on the
 /// node it ends at. A node may be a member and have children (`"."` in
@@ -519,7 +519,7 @@ impl Fields {
             return;
         }
         match (ty, v) {
-            (Type::Scalar | Type::Legacy, _) => self.leaf(path, v),
+            (Type::Scalar(_) | Type::Legacy, _) => self.leaf(path, v),
             (_, Value::Object(m)) if m.is_empty() => self.leaf(path, v),
             (Type::Struct(s), Value::Object(m)) => {
                 if s.atomic {
@@ -557,9 +557,21 @@ impl Fields {
                             self.nodes.insert(path);
                             for (element, item) in elements.into_iter().zip(items) {
                                 path.push(element);
-                                self.set.insert(path);
-                                if let Some(m) = item.as_object() {
-                                    self.struct_children(path, m, elem);
+                                // `doMap` of an `ElementRelationship: Atomic` item
+                                // (typed/toset.go): the item is one leaf, no `.`
+                                // marker and no children (`ownerReferences`).
+                                let atomic_item = matches!(
+                                    &**elem,
+                                    Type::Struct(StructType { atomic: true, .. })
+                                        | Type::Map { atomic: true, .. }
+                                );
+                                if atomic_item {
+                                    self.leaf(path, item);
+                                } else {
+                                    self.set.insert(path);
+                                    if let Some(m) = item.as_object() {
+                                        self.struct_children(path, m, elem);
+                                    }
                                 }
                                 path.pop();
                             }

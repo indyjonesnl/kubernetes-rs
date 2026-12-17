@@ -277,6 +277,9 @@ pub enum UpdateFailure {
     Conflicts(Vec<ApplyConflict>),
     /// `failed to convert old object: ...` and the like.
     Convert(String),
+    /// `errors.NewBadRequest`: the applied configuration itself is refused
+    /// (`invalid object type`, `metadata.managedFields must be nil`).
+    BadRequest(String),
 }
 
 impl FieldManager {

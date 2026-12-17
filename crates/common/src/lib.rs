@@ -77,7 +77,6 @@ pub mod qos;
 pub mod query;
 pub mod quota;
 pub mod resource_encoding;
-pub mod resources;
 pub mod sa_keys;
 pub mod schema_validation;
 pub mod self_signed;
@@ -95,6 +94,8 @@ pub mod wait;
 
 // The base types live in `kubernetes-rs-types` (#5473); the modules keep their old paths here.
 pub use kubernetes_rs_types::{deletion, quantity, serde_helpers, types};
+// The resource types live in `kubernetes-rs-resources` (#5473); the module keeps its old path here.
+pub use kubernetes_rs_resources as resources;
 
 pub use cel::{CELContext, CELEvaluator};
 pub use error::{Error, Result};

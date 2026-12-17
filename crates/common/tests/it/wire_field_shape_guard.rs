@@ -58,6 +58,16 @@ fn common_src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
 
+/// The resource types live in their own crate, `crates/resources` (#5473).
+fn resources_src() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/src")
+}
+
+/// The base types (`ObjectMeta`, `Quantity`, ...) live in `crates/types` (#5473).
+fn types_src() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../types/src")
+}
+
 fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read_dir") {
         let path = entry.expect("dir entry").path();
@@ -138,6 +148,8 @@ fn field_decl(line: &str) -> Option<(&str, &str)> {
 fn every_wire_timestamp_declares_a_kubernetes_serializer() {
     let mut files = Vec::new();
     rust_sources(&common_src(), &mut files);
+    rust_sources(&resources_src(), &mut files);
+    rust_sources(&types_src(), &mut files);
     files.sort();
 
     let mut offenders: Vec<String> = Vec::new();
@@ -189,7 +201,7 @@ fn every_wire_timestamp_declares_a_kubernetes_serializer() {
 #[test]
 fn metadata_and_typemeta_decode_when_the_body_omits_them() {
     let mut files = Vec::new();
-    rust_sources(&common_src().join("resources"), &mut files);
+    rust_sources(&resources_src(), &mut files);
     files.sort();
 
     let mut offenders: Vec<String> = Vec::new();
@@ -281,7 +293,7 @@ fn metadata_and_typemeta_decode_when_the_body_omits_them() {
 #[test]
 fn every_field_of_an_object_struct_decodes_when_absent() {
     let mut files = Vec::new();
-    rust_sources(&common_src().join("resources"), &mut files);
+    rust_sources(&resources_src(), &mut files);
     files.sort();
 
     let mut offenders: Vec<String> = Vec::new();
@@ -361,7 +373,7 @@ fn every_field_of_an_object_struct_decodes_when_absent() {
 #[test]
 fn every_field_of_a_status_condition_decodes_when_absent() {
     let mut files = Vec::new();
-    rust_sources(&common_src().join("resources"), &mut files);
+    rust_sources(&resources_src(), &mut files);
     files.sort();
 
     let mut offenders: Vec<String> = Vec::new();
@@ -686,7 +698,7 @@ fn every_field_in_resources_decodes_when_absent() {
     );
 }
 
-/// Every module under `crates/common/src/resources/`.
+/// Every module under `crates/resources/src/`.
 ///
 /// This used to be a hand-maintained `AUDITED_MODULES` list that grew one #1939
 /// slice at a time, because most modules still had fields that could not decode
@@ -695,7 +707,7 @@ fn every_field_in_resources_decodes_when_absent() {
 /// *new* resource module is covered the moment it lands, with nobody having to
 /// remember to add it — which is the property the list could never have.
 fn resource_modules() -> Vec<std::path::PathBuf> {
-    let dir = common_src().join("resources");
+    let dir = resources_src();
     let mut out: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|entry| entry.expect("readable dir entry").path())

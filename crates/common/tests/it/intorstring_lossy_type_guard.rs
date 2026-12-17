@@ -85,17 +85,20 @@ fn is_intorstring_field(field: &str, line: &str) -> bool {
 }
 
 fn resource_files() -> Vec<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/resources");
+    // The resource types live in their own crate (#5473); its `lib.rs` is
+    // what used to be `resources.rs`, so one directory read covers both.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources/src");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .expect("resources dir")
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "rs"))
         .collect();
-    // include resources.rs itself if types live there too
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/resources.rs");
-    if top.exists() {
-        files.push(top);
-    }
+    assert!(
+        files.len() > 30,
+        "only {} file(s) found under {} — the scan broke",
+        files.len(),
+        dir.display()
+    );
     files.sort();
     files
 }
@@ -152,9 +155,14 @@ fn no_intorstring_field_uses_a_substitute_type() {
 /// discriminator; reintroducing it would reopen the whole class.
 #[test]
 fn the_lossy_int_or_string_deserializer_is_not_reintroduced() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    // `common` plus the crates split out of it (#5473).
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut hits = Vec::new();
-    let mut stack = vec![dir];
+    let mut stack = vec![
+        manifest.join("src"),
+        manifest.join("../types/src"),
+        manifest.join("../resources/src"),
+    ];
     while let Some(d) = stack.pop() {
         for entry in std::fs::read_dir(&d).expect("read dir").flatten() {
             let p = entry.path();

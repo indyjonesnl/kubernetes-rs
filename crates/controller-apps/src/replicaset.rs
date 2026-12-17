@@ -1,25 +1,25 @@
-use super::controller_ref_manager::{
+use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, ControllerKind, ControllerRefManager,
     StoragePatchControl,
 };
-use super::controller_utils::{
-    find_min_next_pod_availability_check, is_pod_available, is_pod_ready, is_pod_terminating,
-    node_of, pod_key, pods_on_node_counts, sort_active_pods_with_ranks, RankGates,
-};
-use super::expectations::ControllerExpectations;
-use super::pod_informer::{
-    apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
-    SharedPodInformer,
-};
-use crate::controllers::worker_pool::spawn_workers;
 use futures::StreamExt;
 use kubernetes_rs_common::{
     resources::{Pod, PodStatus, ReplicaSet, ReplicaSetStatus},
     types::{label_selector_as_selector, ObjectMeta, Phase, Selector},
 };
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+use kubernetes_rs_controller_support::controller_utils::{
+    find_min_next_pod_availability_check, is_pod_available, is_pod_ready, is_pod_terminating,
+    node_of, pod_key, pods_on_node_counts, sort_active_pods_with_ranks, RankGates,
+};
+use kubernetes_rs_controller_support::expectations::ControllerExpectations;
 use kubernetes_rs_controller_support::pod_creation::{
     generate_pod_name, is_namespace_terminating_rejection, slow_start_batches, BURST_REPLICAS,
     MAX_NAME_GENERATION_CREATE_ATTEMPTS, SLOW_START_INITIAL_BATCH_SIZE,
+};
+use kubernetes_rs_controller_support::pod_informer::{
+    apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
+    SharedPodInformer,
 };
 use kubernetes_rs_storage::WatchEvent;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
@@ -43,7 +43,7 @@ pub struct ReplicaSetController<S: Storage> {
     /// the storage backend. Without this, preemption churn made a replicas=1
     /// ReplicaSet spawn ~8 pods in 400ms (#542).
     ///
-    /// Shared implementation in [`super::expectations`], ported from upstream
+    /// Shared implementation in [`kubernetes_rs_controller_support::expectations`], ported from upstream
     /// `ControllerExpectations` (pkg/controller/controller_utils.go:150-300).
     /// This controller previously carried a private copy with the same
     /// semantics; it was extracted so the ReplicationController could use the
@@ -51,7 +51,7 @@ pub struct ReplicaSetController<S: Storage> {
     pub expectations: Arc<ControllerExpectations>,
     /// What the shared pod informer's indexer gives upstream's event handlers:
     /// add-versus-update, and the adds/deletes a watch gap hid
-    /// ([`super::pod_informer`]). The handlers, not the sync, lower
+    /// ([`kubernetes_rs_controller_support::pod_informer`]). The handlers, not the sync, lower
     /// `expectations` (replica_set.go:436, :568).
     pub pod_informer: Arc<SharedPodInformer<S>>,
 }

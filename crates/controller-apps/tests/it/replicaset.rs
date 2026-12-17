@@ -7,19 +7,19 @@ mod __parent {
         resources::{Pod, PodStatus, ReplicaSet, ReplicaSetStatus},
         types::{label_selector_as_selector, ObjectMeta, Phase, Selector},
     };
-    pub use kubernetes_rs_controller_manager::controllers::controller_utils::{
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_support::controller_utils::{
         find_min_next_pod_availability_check, is_pod_available, is_pod_ready, is_pod_terminating,
         node_of, pod_key, pods_on_node_counts, sort_active_pods_with_ranks, RankGates,
     };
-    pub use kubernetes_rs_controller_manager::controllers::expectations::ControllerExpectations;
-    pub use kubernetes_rs_controller_manager::controllers::pod_informer::{
-        apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
-        SharedPodInformer,
-    };
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_support::expectations::ControllerExpectations;
     pub use kubernetes_rs_controller_support::pod_creation::{
         generate_pod_name, is_namespace_terminating_rejection, slow_start_batches, BURST_REPLICAS,
         MAX_NAME_GENERATION_CREATE_ATTEMPTS, SLOW_START_INITIAL_BATCH_SIZE,
+    };
+    pub use kubernetes_rs_controller_support::pod_informer::{
+        apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
+        SharedPodInformer,
     };
     pub use kubernetes_rs_storage::WatchEvent;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
@@ -32,7 +32,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::PodSpec;
     use kubernetes_rs_common::types::{LabelSelector, OwnerReference, TypeMeta};
-    use kubernetes_rs_controller_manager::controllers::replicaset::*;
+    use kubernetes_rs_controller_apps::replicaset::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use kubernetes_rs_storage::Storage;
     use std::collections::HashMap;
@@ -166,8 +166,9 @@ mod tests {
     /// the Forbidden it gets back, then clear the condition once it clears.
     #[tokio::test]
     async fn test_rs_replica_failure_from_apiserver_quota_forbidden() {
-        let storage =
-            Arc::new(kubernetes_rs_controller_manager::controllers::quota_admission_double::QuotaAdmissionStorage::new());
+        let storage = Arc::new(
+            kubernetes_rs_controller_support::quota_admission_double::QuotaAdmissionStorage::new(),
+        );
         let controller = ReplicaSetController::new(storage.clone(), 10);
         let labels = make_labels(&[("app", "q")]);
         let rs = make_replicaset("q-rs", labels, 2);
@@ -598,10 +599,10 @@ mod tests {
     // replica_set_utils_test.go, TestCalculateStatusConditions.
     // ---------------------------------------------------------------------
 
-    use crate::z_unit::controllers__replicationcontroller::tests::{
+    use crate::replicationcontroller::tests::{
         ConcurrencyProbeStorage, TerminatingNamespaceStorage,
     };
-    use kubernetes_rs_controller_manager::controllers::quota_admission_double::QuotaAdmissionStorage;
+    use kubernetes_rs_controller_support::quota_admission_double::QuotaAdmissionStorage;
 
     fn rs_condition(
         rs: &ReplicaSet,

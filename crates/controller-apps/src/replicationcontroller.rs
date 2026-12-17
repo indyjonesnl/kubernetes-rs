@@ -1,22 +1,24 @@
-use super::controller_utils::{find_min_next_pod_availability_check, is_pod_active, pod_key};
-use super::expectations::ControllerExpectations;
-use super::pod_informer::{
-    apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
-    SharedPodInformer,
-};
-use super::replicaset::{
+use crate::replicaset::{
     count_pods, get_pods_to_delete, indirectly_related_pods, PodCounts, RelatedSet,
 };
-use crate::controllers::worker_pool::spawn_workers;
 use chrono::Utc;
 use futures::StreamExt;
 use kubernetes_rs_common::{
     resources::{Pod, PodStatus, ReplicationController, ReplicationControllerCondition},
     types::{label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector},
 };
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+use kubernetes_rs_controller_support::controller_utils::{
+    find_min_next_pod_availability_check, is_pod_active, pod_key,
+};
+use kubernetes_rs_controller_support::expectations::ControllerExpectations;
 use kubernetes_rs_controller_support::pod_creation::{
     generate_pod_name, is_namespace_terminating_rejection, slow_start_batches, BURST_REPLICAS,
     MAX_NAME_GENERATION_CREATE_ATTEMPTS, SLOW_START_INITIAL_BATCH_SIZE,
+};
+use kubernetes_rs_controller_support::pod_informer::{
+    apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
+    SharedPodInformer,
 };
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::collections::HashMap;
@@ -41,7 +43,7 @@ pub struct ReplicationControllerController<S: Storage> {
     /// not include them yet, and issues the batch again.
     pub expectations: Arc<ControllerExpectations>,
     /// The shared pod informer's indexer, as far as the event handlers need
-    /// it ([`super::pod_informer`]): the handlers, not the sync, lower
+    /// it ([`kubernetes_rs_controller_support::pod_informer`]): the handlers, not the sync, lower
     /// `expectations` (replica_set.go:436, :568).
     pub pod_informer: Arc<SharedPodInformer<S>>,
 }
@@ -460,7 +462,7 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
             rc,
             counts,
             manage_error.as_deref(),
-            super::replicaset::replica_failure_reason(current_replicas, desired_replicas),
+            crate::replicaset::replica_failure_reason(current_replicas, desired_replicas),
         )
         .await?;
 

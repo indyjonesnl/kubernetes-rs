@@ -9,7 +9,7 @@ use kubernetes_rs_common::types::{
     label_selector_as_selector, LabelSelector, ObjectMeta, OwnerReference,
 };
 use kubernetes_rs_common::{Error, Result};
-use kubernetes_rs_controller_manager::controllers::controller_ref_manager::*;
+use kubernetes_rs_controller_apps::controller_ref_manager::*;
 use serde_json::{json, Value};
 
 #[derive(Default)]

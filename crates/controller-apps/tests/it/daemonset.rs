@@ -14,12 +14,12 @@ mod __parent {
     pub use kubernetes_rs_common::types::{
         label_selector_as_selector, OwnerReference, Phase, Selector,
     };
-    pub use kubernetes_rs_controller_manager::controllers::expectations::ControllerExpectations;
-    pub use kubernetes_rs_controller_manager::controllers::pod_informer::{
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_support::expectations::ControllerExpectations;
+    pub use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
+    pub use kubernetes_rs_controller_support::pod_informer::{
         ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
     };
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
-    pub use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::collections::HashMap;
     pub use std::sync::Arc;
@@ -31,7 +31,7 @@ mod __parent {
 mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::PodSpec;
-    use kubernetes_rs_controller_manager::controllers::daemonset::*;
+    use kubernetes_rs_controller_apps::daemonset::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use std::collections::HashMap;
 
@@ -1312,7 +1312,7 @@ mod tests {
     impl DeliverPodEvent for DaemonSetController<MemoryStorage> {
         async fn deliver_pod_event(&self, event: &WatchEvent, queue: &WorkQueue) {
             if let Some(observation) = self.pod_informer.cache().on_event(event) {
-                kubernetes_rs_controller_manager::controllers::pod_informer::apply_pod_observation(
+                kubernetes_rs_controller_support::pod_informer::apply_pod_observation(
                     self,
                     queue,
                     &observation,

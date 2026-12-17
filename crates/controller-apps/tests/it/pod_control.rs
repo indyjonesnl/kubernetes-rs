@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use kubernetes_rs_common::resources::{Pod, PodTemplateSpec};
 use kubernetes_rs_common::types::{ObjectMeta, OwnerReference};
-use kubernetes_rs_controller_manager::controllers::pod_control::*;
+use kubernetes_rs_controller_apps::pod_control::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
 

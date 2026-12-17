@@ -8,19 +8,20 @@ mod __parent {
         resources::{Pod, PodStatus, ReplicationController, ReplicationControllerCondition},
         types::{label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector},
     };
-    pub use kubernetes_rs_controller_manager::controllers::controller_utils::{
+    pub use kubernetes_rs_controller_apps::replicaset::{
+        count_pods, get_pods_to_delete, indirectly_related_pods, PodCounts, RelatedSet,
+    };
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_support::controller_utils::{
         find_min_next_pod_availability_check, is_pod_active, pod_key,
     };
-    pub use kubernetes_rs_controller_manager::controllers::expectations::ControllerExpectations;
-    pub use kubernetes_rs_controller_manager::controllers::pod_informer::{
+    pub use kubernetes_rs_controller_support::expectations::ControllerExpectations;
+    pub use kubernetes_rs_controller_support::name_collision_double::NameCollisionStorage;
+    pub use kubernetes_rs_controller_support::pod_creation::BURST_REPLICAS;
+    pub use kubernetes_rs_controller_support::pod_informer::{
         apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
         SharedPodInformer,
     };
-    pub use kubernetes_rs_controller_manager::controllers::replicaset::{
-        count_pods, get_pods_to_delete, indirectly_related_pods, PodCounts, RelatedSet,
-    };
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
-    pub use kubernetes_rs_controller_support::pod_creation::BURST_REPLICAS;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::collections::HashMap;
     pub use std::{sync::Arc, time::Duration};
@@ -31,7 +32,7 @@ pub(crate) mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::workloads::{PodTemplateSpec, ReplicationControllerSpec};
     use kubernetes_rs_common::types::ObjectMeta;
-    use kubernetes_rs_controller_manager::controllers::replicationcontroller::*;
+    use kubernetes_rs_controller_apps::replicationcontroller::*;
     use kubernetes_rs_storage::MemoryStorage;
     use std::collections::HashMap;
 
@@ -268,7 +269,7 @@ pub(crate) mod tests {
     /// `update`), hence `StatusSubresourceStorage`.
     #[tokio::test]
     async fn rc_status_survives_an_apiserver_that_strips_status_on_put() {
-        use kubernetes_rs_controller_manager::controllers::status_subresource_double::StatusSubresourceStorage;
+        use kubernetes_rs_controller_support::status_subresource_double::StatusSubresourceStorage;
 
         let storage = Arc::new(StatusSubresourceStorage::new());
         let mut selector = HashMap::new();
@@ -534,8 +535,9 @@ pub(crate) mod tests {
     async fn test_rc_sets_replica_failure_on_quota_exceeded() {
         // The api-server's quota admission denies the create; the controller has
         // no client-side quota check (#3618).
-        let storage =
-            Arc::new(kubernetes_rs_controller_manager::controllers::quota_admission_double::QuotaAdmissionStorage::new());
+        let storage = Arc::new(
+            kubernetes_rs_controller_support::quota_admission_double::QuotaAdmissionStorage::new(),
+        );
         let controller = ReplicationControllerController::new(storage.clone(), 5);
 
         let mut selector = HashMap::new();
@@ -615,8 +617,9 @@ pub(crate) mod tests {
     async fn test_rc_clears_replica_failure_when_pods_created_successfully() {
         // The api-server's quota admission denies the create; the controller has
         // no client-side quota check (#3618).
-        let storage =
-            Arc::new(kubernetes_rs_controller_manager::controllers::quota_admission_double::QuotaAdmissionStorage::new());
+        let storage = Arc::new(
+            kubernetes_rs_controller_support::quota_admission_double::QuotaAdmissionStorage::new(),
+        );
         let controller = ReplicationControllerController::new(storage.clone(), 5);
 
         let mut selector = HashMap::new();
@@ -1152,8 +1155,9 @@ pub(crate) mod tests {
     /// (replica_set_test.go:281).
     #[tokio::test]
     async fn rc_returns_create_failure_after_updating_status_for_requeue() {
-        let storage =
-            Arc::new(kubernetes_rs_controller_manager::controllers::quota_admission_double::QuotaAdmissionStorage::new());
+        let storage = Arc::new(
+            kubernetes_rs_controller_support::quota_admission_double::QuotaAdmissionStorage::new(),
+        );
         let controller = ReplicationControllerController::new(storage.clone(), 5);
         let mut selector = HashMap::new();
         selector.insert("app".to_string(), "cf".to_string());
@@ -1514,105 +1518,6 @@ pub(crate) mod tests {
             desired as usize,
             "the following sync must create the remainder"
         );
-    }
-
-    /// Fails the first `n` pod creates with AlreadyExists, then behaves. Stands
-    /// in for a generated pod name colliding with one already in the namespace.
-    pub(crate) struct NameCollisionStorage {
-        inner: Arc<MemoryStorage>,
-        remaining_collisions: std::sync::atomic::AtomicUsize,
-    }
-
-    impl NameCollisionStorage {
-        pub(crate) fn new(inner: Arc<MemoryStorage>, collisions: usize) -> Self {
-            Self {
-                inner,
-                remaining_collisions: std::sync::atomic::AtomicUsize::new(collisions),
-            }
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl kubernetes_rs_storage::Storage for NameCollisionStorage {
-        async fn create<T>(&self, key: &str, value: &T) -> kubernetes_rs_common::Result<T>
-        where
-            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
-        {
-            use std::sync::atomic::Ordering;
-            if key.starts_with("/registry/pods/")
-                && self
-                    .remaining_collisions
-                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                        if n > 0 {
-                            Some(n - 1)
-                        } else {
-                            None
-                        }
-                    })
-                    .is_ok()
-            {
-                return Err(kubernetes_rs_common::Error::AlreadyExists(format!(
-                    "pods {key} already exists"
-                )));
-            }
-            self.inner.create(key, value).await
-        }
-
-        async fn get<T>(&self, key: &str) -> kubernetes_rs_common::Result<T>
-        where
-            T: serde::de::DeserializeOwned + Send + Sync,
-        {
-            self.inner.get(key).await
-        }
-
-        async fn update<T>(&self, key: &str, value: &T) -> kubernetes_rs_common::Result<T>
-        where
-            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
-        {
-            self.inner.update(key, value).await
-        }
-
-        async fn update_raw(
-            &self,
-            key: &str,
-            value: &serde_json::Value,
-        ) -> kubernetes_rs_common::Result<()> {
-            self.inner.update_raw(key, value).await
-        }
-
-        async fn delete(&self, key: &str) -> kubernetes_rs_common::Result<()> {
-            self.inner.delete(key).await
-        }
-
-        async fn list<T>(&self, prefix: &str) -> kubernetes_rs_common::Result<Vec<T>>
-        where
-            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
-        {
-            self.inner.list(prefix).await
-        }
-
-        async fn watch(
-            &self,
-            prefix: &str,
-        ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
-            self.inner.watch(prefix).await
-        }
-
-        async fn watch_from_revision(
-            &self,
-            prefix: &str,
-            revision: i64,
-        ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
-            self.inner.watch_from_revision(prefix, revision).await
-        }
-
-        async fn current_revision(&self) -> kubernetes_rs_common::Result<i64> {
-            self.inner.current_revision().await
-        }
-
-        async fn is_revision_compacted(&self, revision: i64) -> kubernetes_rs_common::Result<bool> {
-            self.inner.is_revision_compacted(revision).await
-        }
     }
 
     /// A generated pod name that collides must be retried with a new name, not

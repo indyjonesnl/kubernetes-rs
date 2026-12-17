@@ -2,7 +2,7 @@
 //! (TestFindEqualRevisions, TestSortControllerRevisions, name/hash helpers).
 
 use kubernetes_rs_common::resources::ControllerRevision;
-use kubernetes_rs_controller_manager::controllers::controller_history::*;
+use kubernetes_rs_controller_apps::controller_history::*;
 use serde_json::json;
 
 fn rev(name: &str, revision: i64, data: serde_json::Value) -> ControllerRevision {

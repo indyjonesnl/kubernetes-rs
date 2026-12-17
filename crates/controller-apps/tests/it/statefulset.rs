@@ -10,11 +10,11 @@ mod __parent {
     pub use kubernetes_rs_common::types::{
         label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector, TypeMeta,
     };
-    pub use kubernetes_rs_controller_manager::controllers::pod_informer::{
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
+    pub use kubernetes_rs_controller_support::pod_informer::{
         ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
     };
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
-    pub use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::collections::HashMap;
     pub use std::sync::Arc;
@@ -32,7 +32,7 @@ mod tests {
         Container, PodCondition, PodSpec, PodTemplateSpec, StatefulSetSpec,
     };
     use kubernetes_rs_common::types::LabelSelector;
-    use kubernetes_rs_controller_manager::controllers::statefulset::*;
+    use kubernetes_rs_controller_apps::statefulset::*;
     use kubernetes_rs_storage::MemoryStorage;
     use std::collections::HashMap;
 

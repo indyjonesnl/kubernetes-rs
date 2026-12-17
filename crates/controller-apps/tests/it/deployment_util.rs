@@ -5,7 +5,7 @@
 #![allow(clippy::type_complexity)]
 use kubernetes_rs_common::resources::deployment::{DeploymentCondition, DeploymentStatus};
 use kubernetes_rs_common::resources::policy::IntOrString;
-use kubernetes_rs_controller_manager::controllers::deployment_util::*;
+use kubernetes_rs_controller_apps::deployment_util::*;
 
 fn s(v: &str) -> IntOrString {
     IntOrString::String(v.to_string())

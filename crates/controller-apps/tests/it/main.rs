@@ -1,0 +1,13 @@
+//! Single integration-test binary for this crate (one link step; add a test as `tests/it/<name>.rs` plus a `mod` line).
+#![allow(non_snake_case)]
+mod controller_history;
+mod controller_ref_manager;
+mod daemonset;
+mod daemonset_util;
+mod deployment;
+mod deployment_util;
+mod pod_control;
+mod replicaset;
+mod replicationcontroller;
+mod stateful_set_utils;
+mod statefulset;

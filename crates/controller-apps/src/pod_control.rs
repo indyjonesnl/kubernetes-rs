@@ -4,16 +4,16 @@
 //! `CreatePodsWithGenerateName` (:539-555), `createPods` (:587-609) and
 //! `DeletePod` (:611-629), with the event reasons of :414-433. The API client
 //! and the event recorder are traits so the control can be driven by a fake;
-//! `GetPodFromTemplate` is [`super::controller_utils::get_pod_from_template`].
+//! `GetPodFromTemplate` is [`kubernetes_rs_controller_support::controller_utils::get_pod_from_template`].
 //!
 //! Not ported: `PatchPod` (adoption/release patches).
 //!
 //! `runtime.Object` (the controller whose events are recorded and whose
 //! `meta.Accessor` is checked) is [`ControllerObject`].
 
-use super::controller_utils::get_pod_from_template;
 use kubernetes_rs_common::resources::{Pod, PodTemplateSpec};
 use kubernetes_rs_common::types::{ObjectMeta, OwnerReference};
+use kubernetes_rs_controller_support::controller_utils::get_pod_from_template;
 use tracing::error;
 
 /// The `runtime.Object` a pod control acts for (the ReplicaSet, Job, ...):

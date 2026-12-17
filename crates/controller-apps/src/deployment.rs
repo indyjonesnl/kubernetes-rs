@@ -1,4 +1,3 @@
-use crate::controllers::worker_pool::spawn_workers;
 use chrono::Utc;
 use futures::StreamExt;
 use kubernetes_rs_common::{
@@ -7,6 +6,7 @@ use kubernetes_rs_common::{
     },
     types::{ObjectMeta, TypeMeta},
 };
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::{sync::Arc, time::Duration};
 use tracing::{debug, error, info, warn};
@@ -1359,7 +1359,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
             }
             Err(e) => {
                 // `case errors.IsAlreadyExists(err):` — deployment/sync.go:235.
-                if super::is_already_exists(&e) {
+                if kubernetes_rs_controller_support::controller_helpers::is_already_exists(&e) {
                     debug!(
                         "ReplicaSet {}/{} already exists, skipping creation",
                         namespace, rs_name

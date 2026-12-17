@@ -1,5 +1,3 @@
-use super::pod_informer::{ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer};
-use crate::controllers::worker_pool::spawn_workers;
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::{
@@ -8,7 +6,11 @@ use kubernetes_rs_common::resources::{
 use kubernetes_rs_common::types::{
     label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector, TypeMeta,
 };
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
+use kubernetes_rs_controller_support::pod_informer::{
+    ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
+};
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1576,7 +1578,12 @@ impl<S: Storage + 'static> StatefulSetController<S> {
 
         // Propagate the SA's imagePullSecrets (#1084) — controllers bypass the
         // api-server admission path that normally does this.
-        super::propagate_sa_image_pull_secrets(&*self.storage, namespace, &mut pod_spec).await;
+        kubernetes_rs_controller_support::controller_helpers::propagate_sa_image_pull_secrets(
+            &*self.storage,
+            namespace,
+            &mut pod_spec,
+        )
+        .await;
 
         // DefaultTolerationSeconds admission (#442): controllers bypass the
         // api-server admission path that adds these NoExecute tolerations.
@@ -1687,7 +1694,12 @@ impl<S: Storage + 'static> StatefulSetController<S> {
 
         // Propagate the SA's imagePullSecrets (#1084) — controllers bypass the
         // api-server admission path that normally does this.
-        super::propagate_sa_image_pull_secrets(&*self.storage, namespace, &mut pod_spec).await;
+        kubernetes_rs_controller_support::controller_helpers::propagate_sa_image_pull_secrets(
+            &*self.storage,
+            namespace,
+            &mut pod_spec,
+        )
+        .await;
 
         // DefaultTolerationSeconds admission (#442): controllers bypass the
         // api-server admission path that adds these NoExecute tolerations.

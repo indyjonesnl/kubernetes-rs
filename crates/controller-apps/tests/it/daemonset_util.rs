@@ -6,7 +6,7 @@ use kubernetes_rs_common::resources::pod::{
     Affinity, NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm, Pod, PodSpec,
     Toleration,
 };
-use kubernetes_rs_controller_manager::controllers::daemonset_util::*;
+use kubernetes_rs_controller_apps::daemonset_util::*;
 
 fn name_req(values: &[&str]) -> NodeSelectorRequirement {
     NodeSelectorRequirement {

@@ -113,10 +113,10 @@ mod tests {
             name,
             namespace,
             DaemonSetSpec {
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: None,
                     match_expressions: None,
-                },
+                }),
                 template: minimal_pod_template(),
                 update_strategy: None,
                 min_ready_seconds: None,
@@ -133,10 +133,10 @@ mod tests {
             namespace,
             StatefulSetSpec {
                 replicas: Some(replicas),
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: None,
                     match_expressions: None,
-                },
+                }),
                 service_name: "headless".to_string(),
                 template: minimal_pod_template(),
                 update_strategy: None,
@@ -191,10 +191,10 @@ mod tests {
             metadata: m,
             spec: ReplicaSetSpec {
                 replicas: 1,
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: None,
                     match_expressions: None,
-                },
+                }),
                 template: minimal_pod_template(),
                 min_ready_seconds: None,
             },

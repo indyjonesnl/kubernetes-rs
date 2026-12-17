@@ -153,10 +153,10 @@ mod tests {
             metadata: ObjectMeta::new("test-deploy").with_namespace("default"),
             spec: kubernetes_rs_common::resources::DeploymentSpec {
                 replicas: Some(2),
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: PodTemplateSpec {
                     metadata: Some(ObjectMeta::new("").with_labels(labels.clone())),
                     spec: kubernetes_rs_common::resources::PodSpec {
@@ -214,10 +214,10 @@ mod tests {
             },
             spec: ReplicaSetSpec {
                 replicas: 1,
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(rs_labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: old_template,
                 min_ready_seconds: None,
             },
@@ -266,10 +266,10 @@ mod tests {
             metadata: ObjectMeta::new("test-deploy").with_namespace("default"),
             spec: kubernetes_rs_common::resources::DeploymentSpec {
                 replicas: Some(3),
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: PodTemplateSpec {
                     metadata: Some(ObjectMeta::new("").with_labels(labels.clone())),
                     spec: kubernetes_rs_common::resources::PodSpec {
@@ -314,10 +314,10 @@ mod tests {
             },
             spec: ReplicaSetSpec {
                 replicas: 3,
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(rs_labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: deployment.spec.template.clone(),
                 min_ready_seconds: None,
             },
@@ -379,10 +379,10 @@ mod tests {
             metadata: ObjectMeta::new("test-deploy").with_namespace("default"),
             spec: kubernetes_rs_common::resources::DeploymentSpec {
                 replicas: Some(2),
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: PodTemplateSpec {
                     metadata: Some(ObjectMeta::new("").with_labels(labels.clone())),
                     spec: kubernetes_rs_common::resources::PodSpec {
@@ -427,10 +427,10 @@ mod tests {
             },
             spec: ReplicaSetSpec {
                 replicas: 2,
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(rs_labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: deployment.spec.template.clone(),
                 min_ready_seconds: None,
             },
@@ -519,10 +519,10 @@ mod tests {
             metadata: ObjectMeta::new("recreate-deploy").with_namespace("default"),
             spec: kubernetes_rs_common::resources::DeploymentSpec {
                 replicas: Some(1),
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: PodTemplateSpec {
                     metadata: Some(ObjectMeta::new("").with_labels(labels.clone())),
                     spec: kubernetes_rs_common::resources::PodSpec {
@@ -744,10 +744,10 @@ mod tests {
             metadata: ObjectMeta::new("test-deploy").with_namespace("default"),
             spec: kubernetes_rs_common::resources::DeploymentSpec {
                 replicas: Some(desired),
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: PodTemplateSpec {
                     metadata: Some(ObjectMeta::new("").with_labels(labels.clone())),
                     spec: kubernetes_rs_common::resources::PodSpec {
@@ -813,10 +813,10 @@ mod tests {
             },
             spec: ReplicaSetSpec {
                 replicas: rs_replicas,
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(rs_labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: rs_template,
                 min_ready_seconds: None,
             },

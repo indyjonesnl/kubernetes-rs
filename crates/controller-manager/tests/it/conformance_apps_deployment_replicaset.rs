@@ -74,10 +74,10 @@ fn make_deployment(
         },
         spec: DeploymentSpec {
             replicas: Some(replicas),
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(app_labels.clone()),
                 match_expressions: None,
-            },
+            }),
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta::new("").with_labels(app_labels)),
                 spec: PodSpec {
@@ -115,10 +115,10 @@ fn make_replicaset(name: &str, namespace: &str, replicas: i32, image: &str) -> R
         },
         spec: ReplicaSetSpec {
             replicas,
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(app_labels.clone()),
                 match_expressions: None,
-            },
+            }),
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta::new("").with_labels(app_labels)),
                 spec: PodSpec {

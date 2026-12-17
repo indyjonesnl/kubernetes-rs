@@ -96,12 +96,12 @@ impl Handle for CaseListers {
                 .replica_sets
                 .iter()
                 .find(|o| in_ns(&o.metadata) && o.metadata.name == name)
-                .map(|rs| OwnerSelector::Selector(Some(rs.spec.selector.clone()))),
+                .map(|rs| OwnerSelector::Selector(rs.spec.selector.clone())),
             Some((OwnerKind::StatefulSet, name)) => self
                 .stateful_sets
                 .iter()
                 .find(|o| in_ns(&o.metadata) && o.metadata.name == name)
-                .map(|ss| OwnerSelector::Selector(Some(ss.spec.selector.clone()))),
+                .map(|ss| OwnerSelector::Selector(ss.spec.selector.clone())),
         };
         Ok(DefaultSelectorInputs {
             service_selectors,

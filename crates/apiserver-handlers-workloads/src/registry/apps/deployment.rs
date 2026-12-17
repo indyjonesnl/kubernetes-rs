@@ -205,7 +205,12 @@ pub fn new_status_store(storage: Arc<StorageBackend>) -> Store<Deployment, Stora
 
 /// `scaleFromDeployment` (storage/storage.go:381-406).
 pub fn scale_from_deployment(deployment: &Deployment) -> Result<Scale, String> {
-    let selector = deployment.spec.selector.as_selector_string()?;
+    // `metav1.LabelSelectorAsSelector(nil)` is `labels.Nothing()`, whose `String()`
+    // is empty (labels/selector.go:104).
+    let selector = match deployment.spec.selector.as_ref() {
+        Some(selector) => selector.as_selector_string()?,
+        None => String::new(),
+    };
     let meta = &deployment.metadata;
     Ok(Scale {
         type_meta: TypeMeta {

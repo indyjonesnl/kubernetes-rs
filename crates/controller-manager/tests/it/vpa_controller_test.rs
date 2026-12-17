@@ -31,10 +31,10 @@ fn create_test_deployment_with_pods(
         },
         spec: DeploymentSpec {
             replicas: Some(replicas),
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             min_ready_seconds: None,
             revision_history_limit: None,
             template: PodTemplateSpec {
@@ -977,5 +977,55 @@ async fn test_vpa_history_accumulates_until_recommendation_threshold() {
     assert!(
         !recs.is_empty(),
         "After accumulating enough history, recommendations should be published"
+    );
+}
+
+/// `LabelSelectorAsSelector(nil)` is `labels.Nothing()`: a workload without a
+/// selector has no pods. The VPA must not fall back to "every labelled pod in
+/// the namespace" and compute recommendations from unrelated workloads.
+#[tokio::test]
+async fn test_vpa_target_without_a_selector_selects_no_pods() {
+    let storage = Arc::new(MemoryStorage::new());
+    let controller = VerticalPodAutoscalerController::new(storage.clone());
+
+    let (mut deployment, _) = create_test_deployment_with_pods(&storage, "web-app", "default", 0);
+    deployment.spec.selector = None;
+    storage
+        .create(
+            &build_key("deployments", Some("default"), "web-app"),
+            &deployment,
+        )
+        .await
+        .unwrap();
+
+    // Pods that belong to some other workload, carrying other labels.
+    let (_, other_pods) = create_test_deployment_with_pods(&storage, "other-app", "default", 3);
+    for (i, pod) in other_pods.iter().enumerate() {
+        storage
+            .create(
+                &build_key("pods", Some("default"), &format!("other-app-pod-{}", i)),
+                pod,
+            )
+            .await
+            .unwrap();
+    }
+
+    let vpa = create_test_vpa("web-vpa", "default", "web-app", "Deployment", Some("Off"));
+    let vpa_key = build_key("verticalpodautoscalers", Some("default"), "web-vpa");
+    storage.create(&vpa_key, &vpa).await.unwrap();
+
+    for _ in 0..15 {
+        controller.reconcile_all().await.unwrap();
+    }
+
+    let updated: VerticalPodAutoscaler = storage.get(&vpa_key).await.unwrap();
+    let containers = updated
+        .status
+        .and_then(|s| s.recommendation)
+        .and_then(|r| r.container_recommendations)
+        .unwrap_or_default();
+    assert!(
+        containers.is_empty(),
+        "a target with no selector must not pick up other workloads' pods: {containers:?}"
     );
 }

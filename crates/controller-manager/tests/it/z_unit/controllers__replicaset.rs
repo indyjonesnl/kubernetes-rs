@@ -53,10 +53,10 @@ mod tests {
             metadata: ObjectMeta::new(name).with_namespace("default"),
             spec: kubernetes_rs_common::resources::ReplicaSetSpec {
                 replicas,
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: kubernetes_rs_common::resources::PodTemplateSpec {
                     metadata: Some(ObjectMeta::new("").with_labels(labels)),
                     spec: PodSpec {
@@ -964,7 +964,12 @@ mod tests {
         phase: Phase,
         ready_since: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Pod {
-        let labels = rs.spec.selector.match_labels.clone().unwrap_or_default();
+        let labels = rs
+            .spec
+            .selector
+            .as_ref()
+            .and_then(|s| s.match_labels.clone())
+            .unwrap_or_default();
         let mut pod = owned_pod(name, labels, &rs.metadata.name, &rs.metadata.uid);
         if !node.is_empty() {
             pod.spec.as_mut().unwrap().node_name = Some(node.to_string());
@@ -1890,7 +1895,7 @@ mod tests {
         let storage = Arc::new(MemoryStorage::new());
         let controller = ReplicaSetController::new(Arc::clone(&storage), 30);
         let mut rs = make_replicaset("expr", make_labels(&[("app", "a")]), 1);
-        rs.spec.selector = expr("app", "In", &["a", "b"]);
+        rs.spec.selector = Some(expr("app", "In", &["a", "b"]));
         let orphan = make_pod("orphan", make_labels(&[("app", "a")]));
         seed_rs(&storage, &rs, &[orphan]).await;
 
@@ -1913,7 +1918,7 @@ mod tests {
         let storage = Arc::new(MemoryStorage::new());
         let controller = ReplicaSetController::new(Arc::clone(&storage), 30);
         let mut rs = make_replicaset("expr", make_labels(&[("app", "a")]), 1);
-        rs.spec.selector = expr("tier", "In", &["db"]);
+        rs.spec.selector = Some(expr("tier", "In", &["db"]));
         let uid = rs.metadata.uid.clone();
         let kept = owned_pod("kept", make_labels(&[("tier", "db")]), "expr", &uid);
         let dropped = owned_pod("dropped", make_labels(&[("tier", "web")]), "expr", &uid);
@@ -1947,7 +1952,7 @@ mod tests {
         let storage = Arc::new(MemoryStorage::new());
         let controller = ReplicaSetController::new(Arc::clone(&storage), 30);
         let mut rs = make_replicaset("bad", make_labels(&[("app", "a")]), 2);
-        rs.spec.selector = expr("app", "Bogus", &["a"]);
+        rs.spec.selector = Some(expr("app", "Bogus", &["a"]));
         seed_rs(&storage, &rs, &[]).await;
 
         let next = controller.reconcile_replicaset(&rs).await.unwrap();
@@ -2043,15 +2048,15 @@ mod tests {
         let queue = WorkQueue::new();
         let by_labels = make_replicaset("by-labels", make_labels(&[("app", "a")]), 1);
         let mut by_expr = make_replicaset("by-expr", make_labels(&[("app", "a")]), 1);
-        by_expr.spec.selector = expr("app", "In", &["a"]);
+        by_expr.spec.selector = Some(expr("app", "In", &["a"]));
         let other = make_replicaset("other", make_labels(&[("app", "z")]), 1);
         let mut invalid = make_replicaset("invalid", make_labels(&[("app", "a")]), 1);
-        invalid.spec.selector = expr("app", "Bogus", &["a"]);
+        invalid.spec.selector = Some(expr("app", "Bogus", &["a"]));
         let mut empty = make_replicaset("empty", make_labels(&[("app", "a")]), 1);
-        empty.spec.selector = kubernetes_rs_common::types::LabelSelector {
+        empty.spec.selector = Some(kubernetes_rs_common::types::LabelSelector {
             match_labels: None,
             match_expressions: None,
-        };
+        });
         for rs in [&by_labels, &by_expr, &other, &invalid, &empty] {
             put_rs(&storage, rs).await;
         }

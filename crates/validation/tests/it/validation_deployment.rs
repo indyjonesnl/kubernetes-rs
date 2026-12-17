@@ -85,7 +85,7 @@ fn make_deployment(
         },
         spec: DeploymentSpec {
             replicas,
-            selector,
+            selector: Some(selector),
             template: make_template(template_labels),
             strategy,
             ..DeploymentSpec::default()
@@ -231,7 +231,7 @@ fn test_validate_deployment_empty_selector() {
         &[("app", "nginx")],
         None,
     );
-    d.spec.selector = LabelSelector::default();
+    d.spec.selector = Some(LabelSelector::default());
     let errs = validate_deployment(&d);
     assert!(!errs.is_empty(), "expected error for empty selector");
     let agg = aggregate(&errs);
@@ -481,7 +481,7 @@ fn test_validate_deployment_update_selector_immutable() {
 
     let old = make_deployment(Some(1), make_selector(&old_labels), &old_labels, None);
     let mut new = make_deployment(Some(1), make_selector(&new_labels), &new_labels, None);
-    new.spec.selector = make_selector(&new_labels);
+    new.spec.selector = Some(make_selector(&new_labels));
 
     let errs = validate_deployment_update(&new, &old);
     assert!(!errs.is_empty(), "expected error for changed selector");
@@ -601,5 +601,66 @@ fn test_validate_deployment_status_update() {
     assert!(
         agg.contains("cannot be greater than readyReplicas"),
         "got: {agg}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A missing selector is `Required` AND fails the template match.
+// `ValidateDeploymentSpec` (apps validation.go:642-657): `spec.Selector` is a
+// pointer; nil is `Required`, and `LabelSelectorAsSelector(nil)` is
+// `labels.Nothing()`, which matches no template labels.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nil_selector_is_required_and_does_not_match_the_template() {
+    let mut d = make_deployment(Some(1), LabelSelector::default(), &[("app", "nginx")], None);
+    d.spec.selector = None;
+    let errs: Vec<String> = validate_deployment(&d)
+        .iter()
+        .map(|e| e.to_string())
+        .collect();
+    assert_eq!(
+        errs,
+        vec![
+            "spec.selector: Required value".to_string(),
+            "spec.template.metadata.labels: Invalid value: {\"app\":\"nginx\"}: `selector` does not match template `labels`".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn nil_selector_with_no_template_labels_renders_null() {
+    // A nil Go map marshals as `null`; an empty one as `{}`.
+    let mut d = make_deployment(Some(1), LabelSelector::default(), &[], None);
+    d.spec.selector = None;
+    d.spec.template.metadata = None;
+    let errs: Vec<String> = validate_deployment(&d)
+        .iter()
+        .map(|e| e.to_string())
+        .collect();
+    assert!(
+        errs.contains(
+            &"spec.template.metadata.labels: Invalid value: null: `selector` does not match template `labels`"
+                .to_string()
+        ),
+        "got: {errs:?}"
+    );
+}
+
+#[test]
+fn empty_selector_is_invalid_but_matches_every_template() {
+    // `{}` is `labels.Everything()`: only the "empty selector" error, no mismatch.
+    let mut d = make_deployment(Some(1), LabelSelector::default(), &[("app", "nginx")], None);
+    d.spec.selector = Some(LabelSelector::default());
+    let errs: Vec<String> = validate_deployment(&d)
+        .iter()
+        .map(|e| e.to_string())
+        .collect();
+    assert_eq!(
+        errs,
+        vec![
+            "spec.selector: Invalid value: {}: empty selector is invalid for deployment"
+                .to_string()
+        ]
     );
 }

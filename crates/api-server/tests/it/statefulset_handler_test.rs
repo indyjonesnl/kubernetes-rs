@@ -38,10 +38,10 @@ fn create_test_statefulset(name: &str, namespace: &str, replicas: i32) -> Statef
         },
         spec: StatefulSetSpec {
             replicas: Some(replicas),
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
                     name: format!("{}-pod", name),
@@ -386,10 +386,10 @@ async fn test_statefulset_label_selector() {
 
     let mut statefulset = create_test_statefulset("test-labels", "default", 3);
     statefulset.metadata.labels = Some(labels.clone());
-    statefulset.spec.selector = LabelSelector {
+    statefulset.spec.selector = Some(LabelSelector {
         match_labels: Some(labels),
         match_expressions: None,
-    };
+    });
 
     let key = build_key("statefulsets", Some("default"), "test-labels");
 

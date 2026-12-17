@@ -29,10 +29,10 @@ fn create_test_daemonset(name: &str, namespace: &str) -> DaemonSet {
             meta
         },
         spec: DaemonSetSpec {
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             template: PodTemplateSpec {
                 metadata: Some({
                     let mut meta = ObjectMeta::new(format!("{}-pod", name));
@@ -437,10 +437,10 @@ async fn test_daemonset_label_selector() {
 
     let mut daemonset = create_test_daemonset("test-labels", "default");
     daemonset.metadata.labels = Some(labels.clone());
-    daemonset.spec.selector = LabelSelector {
+    daemonset.spec.selector = Some(LabelSelector {
         match_labels: Some(labels),
         match_expressions: None,
-    };
+    });
 
     let key = build_key("daemonsets", Some("default"), "test-labels");
 

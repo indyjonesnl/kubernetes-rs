@@ -397,10 +397,10 @@ async fn preemption_execution_path_replicaset_available_replicas() {
         },
         spec: ReplicaSetSpec {
             replicas: desired,
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(selector_labels.clone()),
                 match_expressions: None,
-            },
+            }),
             template: kubernetes_rs_common::resources::PodTemplateSpec {
                 metadata: Some(ObjectMeta::new("").with_labels(selector_labels.clone())),
                 spec: pod_template_spec.clone(),

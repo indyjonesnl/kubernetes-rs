@@ -628,10 +628,10 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
             .iter()
             .map(|c| RelatedSet {
                 metadata: &c.metadata,
-                selector: kubernetes_rs_common::types::LabelSelector {
+                selector: Some(kubernetes_rs_common::types::LabelSelector {
                     match_labels: c.spec.selector.clone(),
                     match_expressions: None,
-                },
+                }),
             })
             .collect();
         indirectly_related_pods(&rc.metadata, &sets, pods)

@@ -76,10 +76,10 @@ fn make_daemonset(name: &str, ns: &str) -> DaemonSet {
             m
         },
         spec: DaemonSetSpec {
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
                     labels: Some(labels),

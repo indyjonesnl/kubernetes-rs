@@ -345,7 +345,7 @@ impl<S: Storage + 'static> ReplicaSetController<S> {
         // `metav1.LabelSelectorAsSelector(rs.Spec.Selector)`: an invalid
         // selector is logged and the sync returns nil (:729-733) — nothing is
         // claimed, created or deleted, and no status is written.
-        let selector = match label_selector_as_selector(Some(&replicaset.spec.selector)) {
+        let selector = match label_selector_as_selector(replicaset.spec.selector.as_ref()) {
             Ok(selector) => selector,
             Err(e) => {
                 error!(
@@ -830,7 +830,13 @@ impl<S: Storage + 'static> ReplicaSetController<S> {
             .metadata
             .as_ref()
             .and_then(|m| m.labels.clone())
-            .or_else(|| replicaset.spec.selector.match_labels.clone());
+            .or_else(|| {
+                replicaset
+                    .spec
+                    .selector
+                    .as_ref()
+                    .and_then(|s| s.match_labels.clone())
+            });
 
         // Set owner reference so pods are garbage collected when ReplicaSet is deleted
         metadata.owner_references = Some(vec![kubernetes_rs_common::types::OwnerReference {
@@ -1032,7 +1038,7 @@ impl<S: Storage + 'static> PodEventTarget for ReplicaSetController<S> {
             .into_iter()
             .filter(|rs| {
                 matches!(
-                    label_selector_as_selector(Some(&rs.spec.selector)),
+                    label_selector_as_selector(rs.spec.selector.as_ref()),
                     Ok(selector @ Selector::Requirements(_)) if selector.matches(Some(pod_labels))
                 )
             })
@@ -1208,7 +1214,9 @@ pub fn get_pods_to_delete<'a>(
 /// ReplicaSet (pkg/controller/replication/conversion.go `convertRCtoRS`).
 pub struct RelatedSet<'a> {
     pub metadata: &'a ObjectMeta,
-    pub selector: kubernetes_rs_common::types::LabelSelector,
+    /// `Spec.Selector` is a pointer upstream; `LabelSelectorAsSelector(nil)`
+    /// matches nothing.
+    pub selector: Option<kubernetes_rs_common::types::LabelSelector>,
 }
 
 fn controller_uid(metadata: &ObjectMeta) -> Option<&str> {
@@ -1241,7 +1249,7 @@ pub fn indirectly_related_pods<'a>(
     {
         // "This object has an invalid selector, it does not match any pods"
         let Ok(selector) =
-            kubernetes_rs_common::types::label_selector_as_selector(Some(&related_set.selector))
+            kubernetes_rs_common::types::label_selector_as_selector(related_set.selector.as_ref())
         else {
             continue;
         };

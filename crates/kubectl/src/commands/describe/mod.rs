@@ -441,7 +441,11 @@ pub fn describe_deployment(deployment: &Deployment) {
 
     println!(
         "Selector:     match_labels={:?}",
-        deployment.spec.selector.match_labels
+        deployment
+            .spec
+            .selector
+            .as_ref()
+            .and_then(|s| s.match_labels.as_ref())
     );
 
     if let Some(ts) = deployment.metadata.creation_timestamp {

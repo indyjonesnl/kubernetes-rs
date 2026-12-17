@@ -54,10 +54,10 @@ fn create_test_daemonset(name: &str, namespace: &str) -> DaemonSet {
             meta
         },
         spec: DaemonSetSpec {
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             template: PodTemplateSpec {
                 metadata: Some({
                     let mut meta = ObjectMeta::new(format!("{}-pod", name));

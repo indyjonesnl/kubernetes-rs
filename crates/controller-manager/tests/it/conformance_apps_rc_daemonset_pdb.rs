@@ -84,10 +84,10 @@ fn make_daemonset(name: &str, namespace: &str, image: &str) -> DaemonSet {
             meta
         },
         spec: DaemonSetSpec {
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             template: PodTemplateSpec {
                 metadata: Some({
                     let mut m = ObjectMeta::new("").with_labels(labels.clone());

@@ -70,10 +70,10 @@ fn create_deployment(
         },
         spec: DeploymentSpec {
             replicas: Some(replicas),
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             min_ready_seconds: None,
             revision_history_limit: None,
             template: PodTemplateSpec {
@@ -147,10 +147,10 @@ fn create_owned_rs(
         },
         spec: ReplicaSetSpec {
             replicas,
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(rs_labels.clone()),
                 match_expressions: None,
-            },
+            }),
             template: PodTemplateSpec {
                 metadata: Some({
                     let mut meta = ObjectMeta::new("");

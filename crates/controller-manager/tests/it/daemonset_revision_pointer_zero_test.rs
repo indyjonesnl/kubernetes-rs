@@ -60,10 +60,10 @@ fn daemonset(with_zeros: bool) -> DaemonSet {
             m
         },
         spec: DaemonSetSpec {
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels),
                 match_expressions: None,
-            },
+            }),
             template: template(with_zeros),
             update_strategy: None,
             min_ready_seconds: None,

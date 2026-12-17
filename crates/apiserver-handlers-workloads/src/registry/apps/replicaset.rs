@@ -201,7 +201,12 @@ pub fn new_status_store(storage: Arc<StorageBackend>) -> Store<ReplicaSet, Stora
 
 /// `scaleFromReplicaSet` (storage/storage.go:266-288).
 pub fn scale_from_replica_set(rs: &ReplicaSet) -> Result<Scale, String> {
-    let selector = rs.spec.selector.as_selector_string()?;
+    // `metav1.LabelSelectorAsSelector(nil)` is `labels.Nothing()`, whose `String()`
+    // is empty (labels/selector.go:104).
+    let selector = match rs.spec.selector.as_ref() {
+        Some(selector) => selector.as_selector_string()?,
+        None => String::new(),
+    };
     let meta = &rs.metadata;
     Ok(Scale {
         type_meta: TypeMeta {

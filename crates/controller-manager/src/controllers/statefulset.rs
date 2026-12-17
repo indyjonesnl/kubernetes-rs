@@ -1816,7 +1816,7 @@ impl<S: Storage + 'static> PodEventTarget for StatefulSetController<S> {
         sets.into_iter()
             .filter(|set| {
                 matches!(
-                    label_selector_as_selector(Some(&set.spec.selector)),
+                    label_selector_as_selector(set.spec.selector.as_ref()),
                     Ok(selector @ Selector::Requirements(_)) if selector.matches(Some(pod_labels))
                 )
             })

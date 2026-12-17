@@ -29,10 +29,10 @@ fn create_test_replicaset(name: &str, namespace: &str, replicas: i32) -> Replica
         },
         spec: ReplicaSetSpec {
             replicas,
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
                     name: format!("{}-pod", name),
@@ -339,10 +339,10 @@ async fn test_replicaset_label_selector() {
 
     let mut replicaset = create_test_replicaset("test-labels", "default", 3);
     replicaset.metadata.labels = Some(labels.clone());
-    replicaset.spec.selector = LabelSelector {
+    replicaset.spec.selector = Some(LabelSelector {
         match_labels: Some(labels),
         match_expressions: None,
-    };
+    });
 
     let key = build_key("replicasets", Some("default"), "test-labels");
 

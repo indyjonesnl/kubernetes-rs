@@ -147,10 +147,10 @@ mod tests {
             metadata: ObjectMeta::new(name).with_namespace(namespace.to_string()),
             spec: StatefulSetSpec {
                 replicas: Some(replicas),
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 service_name: format!("{}-svc", name),
                 template: PodTemplateSpec {
                     metadata: Some(ObjectMeta::new("").with_labels(labels)),

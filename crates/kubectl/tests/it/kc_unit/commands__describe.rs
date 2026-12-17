@@ -223,10 +223,10 @@ mod tests {
             },
             spec: DeploymentSpec {
                 replicas: Some(3),
-                selector: LabelSelector {
+                selector: Some(LabelSelector {
                     match_labels: Some(HashMap::from([("app".to_string(), "web".to_string())])),
                     ..Default::default()
-                },
+                }),
                 template: PodTemplateSpec {
                     metadata: None,
                     spec: PodSpec {

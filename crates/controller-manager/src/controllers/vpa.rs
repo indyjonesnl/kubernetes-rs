@@ -240,12 +240,12 @@ impl<S: Storage + 'static> VerticalPodAutoscalerController<S> {
                     &target_ref.name,
                 );
                 let deployment: Deployment = self.storage.get(&key).await?;
-                deployment
-                    .spec
-                    .selector
-                    .match_labels
-                    .clone()
-                    .unwrap_or_default()
+                // `LabelSelectorAsSelector(nil)` is `labels.Nothing()`: a workload
+                // without a selector has no pods, it does not select every pod.
+                let Some(selector) = deployment.spec.selector else {
+                    return Ok(Vec::new());
+                };
+                selector.match_labels.unwrap_or_default()
             }
             "ReplicaSet" => {
                 let key = kubernetes_rs_storage::build_key(
@@ -254,12 +254,12 @@ impl<S: Storage + 'static> VerticalPodAutoscalerController<S> {
                     &target_ref.name,
                 );
                 let replicaset: ReplicaSet = self.storage.get(&key).await?;
-                replicaset
-                    .spec
-                    .selector
-                    .match_labels
-                    .clone()
-                    .unwrap_or_default()
+                // `LabelSelectorAsSelector(nil)` is `labels.Nothing()`: a workload
+                // without a selector has no pods, it does not select every pod.
+                let Some(selector) = replicaset.spec.selector else {
+                    return Ok(Vec::new());
+                };
+                selector.match_labels.unwrap_or_default()
             }
             "StatefulSet" => {
                 let key = kubernetes_rs_storage::build_key(
@@ -268,12 +268,12 @@ impl<S: Storage + 'static> VerticalPodAutoscalerController<S> {
                     &target_ref.name,
                 );
                 let statefulset: StatefulSet = self.storage.get(&key).await?;
-                statefulset
-                    .spec
-                    .selector
-                    .match_labels
-                    .clone()
-                    .unwrap_or_default()
+                // `LabelSelectorAsSelector(nil)` is `labels.Nothing()`: a workload
+                // without a selector has no pods, it does not select every pod.
+                let Some(selector) = statefulset.spec.selector else {
+                    return Ok(Vec::new());
+                };
+                selector.match_labels.unwrap_or_default()
             }
             _ => {
                 return Err(anyhow::anyhow!(

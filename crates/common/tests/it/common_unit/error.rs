@@ -350,4 +350,87 @@ mod tests {
         )));
         assert_eq!(unset.status_code(), 500);
     }
+
+    fn rendered(e: Error) -> (String, serde_json::Value) {
+        use axum::response::IntoResponse;
+        let resp = e.into_response();
+        let st = resp
+            .extensions()
+            .get::<ErrorStatus>()
+            .expect("ErrorStatus extension")
+            .0
+            .clone();
+        (
+            st.message.clone().unwrap_or_default(),
+            serde_json::to_value(st.details.unwrap()).unwrap(),
+        )
+    }
+
+    /// `NewConflict` (errors.go:232-246): `Group = gr.Group`,
+    /// `Kind = gr.Resource`; `GroupResource.String()` is `resource.group`
+    /// (group_version.go:69-74), so the split is at the first dot.
+    #[test]
+    fn conflict_details_split_group_and_resource() {
+        let c = |q: &str| {
+            rendered(Error::Conflict(format!(
+                "Operation cannot be fulfilled on {q} \"d\": the object has been modified"
+            )))
+            .1
+        };
+        assert_eq!(
+            c("deployments.apps"),
+            serde_json::json!({"group": "apps", "kind": "deployments", "name": "d"})
+        );
+        assert_eq!(c("pods"), serde_json::json!({"kind": "pods", "name": "d"}));
+        assert_eq!(
+            c("foos.example.com"),
+            serde_json::json!({"group": "example.com", "kind": "foos", "name": "d"})
+        );
+    }
+
+    /// `NewAlreadyExists` and `NewGenerateNameConflict` (errors.go:160-191) set
+    /// the group too; `Store.Create` only prefixes the message
+    /// (store.go:538-541).
+    #[test]
+    fn already_exists_details_carry_group() {
+        let (m, d) = rendered(Error::AlreadyExists(
+            "deployments.apps \"d\" already exists".into(),
+        ));
+        assert_eq!(m, "deployments.apps \"d\" already exists");
+        assert_eq!(
+            d,
+            serde_json::json!({"group": "apps", "kind": "deployments", "name": "d"})
+        );
+
+        let (m, d) = rendered(Error::AlreadyExists(
+            "object is being deleted: deployments.apps \"d\" already exists".into(),
+        ));
+        assert_eq!(
+            m,
+            "object is being deleted: deployments.apps \"d\" already exists"
+        );
+        assert_eq!(
+            d,
+            serde_json::json!({"group": "apps", "kind": "deployments", "name": "d"})
+        );
+
+        let (m, d) = rendered(Error::AlreadyExists(
+            "foos.example.com \"d\" already exists, the server was not able to generate a unique name for the object".into(),
+        ));
+        assert!(m.ends_with("unique name for the object"), "{m}");
+        assert_eq!(
+            d,
+            serde_json::json!({"group": "example.com", "kind": "foos", "name": "d", "retryAfterSeconds": 1})
+        );
+    }
+
+    /// Only the exact `object is being deleted: ` prefix is recognised; any
+    /// other prefix is left untouched.
+    #[test]
+    fn arbitrary_prefix_is_not_rewritten() {
+        let (m, _) = rendered(Error::AlreadyExists(
+            "request failed: pods \"example\" is terminating".into(),
+        ));
+        assert_eq!(m, "request failed: pods \"example\" is terminating");
+    }
 }

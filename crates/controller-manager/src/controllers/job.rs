@@ -16,7 +16,7 @@ use super::job_tracking::{
     uncounted_has_succeeded, FinalizerExpectations, JOB_TRACKING_FINALIZER,
 };
 use super::pod_informer::{ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer};
-use super::replicationcontroller::{
+use kubernetes_rs_controller_support::pod_creation::{
     generate_pod_name, slow_start_batches_capped, MAX_NAME_GENERATION_CREATE_ATTEMPTS,
 };
 use std::collections::{HashMap, HashSet};

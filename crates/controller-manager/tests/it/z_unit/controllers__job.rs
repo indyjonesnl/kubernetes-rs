@@ -21,10 +21,10 @@ mod __parent {
     pub use kubernetes_rs_controller_manager::controllers::pod_informer::{
         ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
     };
-    pub use kubernetes_rs_controller_manager::controllers::replicationcontroller::{
+    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_support::pod_creation::{
         generate_pod_name, slow_start_batches_capped, MAX_NAME_GENERATION_CREATE_ATTEMPTS,
     };
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::collections::{HashMap, HashSet};
     pub use std::sync::Arc;

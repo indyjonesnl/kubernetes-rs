@@ -8,6 +8,7 @@ pub mod bootstrap_secret_util;
 pub mod controller_utils;
 pub mod expectations;
 pub mod job_tracking;
+pub mod pod_creation;
 pub mod pod_informer;
 pub mod storage_list_watch;
 pub mod test_support;

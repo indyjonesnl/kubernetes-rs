@@ -13,8 +13,8 @@ mod __parent {
     pub use kubernetes_rs_controller_manager::controllers::pod_informer::{
         ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
     };
-    pub use kubernetes_rs_controller_manager::controllers::replicationcontroller::slow_start_batches_capped;
     pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::collections::HashMap;
     pub use std::sync::Arc;

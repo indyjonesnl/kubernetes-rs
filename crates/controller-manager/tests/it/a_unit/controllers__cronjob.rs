@@ -8,8 +8,8 @@ mod __parent {
     pub use kubernetes_rs_common::resources::workloads::{CronJob, Job};
     pub use kubernetes_rs_common::resources::{EventSource, EventType};
     pub use kubernetes_rs_common::types::OwnerReference;
-    pub use kubernetes_rs_controller_manager::controllers::replicationcontroller::is_namespace_terminating_rejection;
     pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
     pub use kubernetes_rs_storage::{build_key, extract_key, EventRecorder, Storage, WorkQueue};
     pub use std::sync::Arc;
     pub use std::time::Duration;

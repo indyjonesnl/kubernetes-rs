@@ -3648,6 +3648,7 @@ dependencies = [
  "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-storage",
+ "rand 0.9.4",
  "serde",
  "serde_json",
  "serial_test",

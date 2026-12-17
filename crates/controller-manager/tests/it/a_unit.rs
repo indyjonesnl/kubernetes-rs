@@ -24,7 +24,6 @@ mod controllers__endpointslice;
 mod controllers__endpointslice_tracker;
 mod controllers__ephemeral_volume;
 mod controllers__events;
-mod controllers__garbage_collector;
 mod controllers__hpa;
 mod controllers__hpa_behavior;
 mod controllers__hpa_metrics_client;

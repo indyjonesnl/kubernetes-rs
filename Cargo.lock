@@ -3544,6 +3544,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "kubernetes-rs-controller-lifecycle"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "futures",
+ "kubernetes-rs-common",
+ "kubernetes-rs-controller-core",
+ "kubernetes-rs-discovery",
+ "kubernetes-rs-storage",
+ "kubernetes-rs-validation-base",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "kubernetes-rs-controller-manager"
 version = "0.1.0"
 dependencies = [
@@ -3566,6 +3585,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-controller-certs",
  "kubernetes-rs-controller-core",
+ "kubernetes-rs-controller-lifecycle",
  "kubernetes-rs-controller-support",
  "kubernetes-rs-csi",
  "kubernetes-rs-discovery",

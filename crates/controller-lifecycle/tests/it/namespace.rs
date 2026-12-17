@@ -18,7 +18,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::namespace::*;
+    use kubernetes_rs_controller_lifecycle::namespace::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
 
     fn set_namespace_finalizers(namespace: &mut Namespace, finalizers: Vec<String>) {

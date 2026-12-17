@@ -25,7 +25,7 @@
 //! single worker (as `Run`); `UpdateStatus` is `update_status_cas`, which
 //! keeps upstream's conflict-on-stale-resourceVersion behaviour.
 
-use super::storage_version_migrator::{
+use crate::storage_version_migrator::{
     has_required_verbs, set_status_conditions, MIGRATION_FAILED_STATUS_REASON,
     VERBS_REQUIRED_FOR_MIGRATION,
 };

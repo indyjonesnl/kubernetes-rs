@@ -18,7 +18,7 @@
 //! The API server and the REST mapper are behind [`GcApi`]. The queues are
 //! the [`DirtyQueue`]s of the graph; the worker functions return the
 //! [`WorkQueueItemAction`] the Go loop turns into `Forget` / `AddRateLimited`.
-//! Nothing here is wired into [`super::garbage_collector::GarbageCollector`]
+//! Nothing here is wired into [`crate::garbage_collector::GarbageCollector`]
 //! yet (cm-P1-10b); the legacy scan path stays until the conformance leg
 //! passes with the graph path.
 //!
@@ -26,7 +26,7 @@
 //! current node from the shared graph (upstream passes a `*node`, which the
 //! graph mutates in place).
 
-use super::gc_graph::{
+use crate::gc_graph::{
     EventType, Graph, GraphChange, Node, ObjectReference, FINALIZER_DELETE_DEPENDENTS,
     FINALIZER_ORPHAN_DEPENDENTS,
 };

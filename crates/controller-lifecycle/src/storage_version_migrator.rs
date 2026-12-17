@@ -107,12 +107,12 @@ pub fn feature_enabled() -> bool {
 pub async fn run_controllers<S: kubernetes_rs_storage::Storage + 'static>(
     storage: std::sync::Arc<S>,
 ) -> Result<()> {
-    let svm = std::sync::Arc::new(super::storage_version_migrator_svm::SvmController::new(
+    let svm = std::sync::Arc::new(crate::storage_version_migrator_svm::SvmController::new(
         storage.clone(),
         CONTROLLER_NAME,
     ));
     let rv = std::sync::Arc::new(
-        super::storage_version_migrator_rv::ResourceVersionController::new(storage),
+        crate::storage_version_migrator_rv::ResourceVersionController::new(storage),
     );
     tokio::try_join!(svm.run(), rv.run())?;
     Ok(())

@@ -7,7 +7,7 @@ mod __parent {
     pub use kubernetes_rs_common::quantity::{Format, Quantity};
     pub use kubernetes_rs_common::quota;
     pub use kubernetes_rs_common::resources::{Pod, ResourceQuota, ResourceQuotaStatus, Service};
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::collections::HashMap;
     pub use std::sync::Arc;
@@ -20,7 +20,7 @@ mod tests {
         Container, PodSpec, ResourceQuotaSpec, ScopeSelector, ScopedResourceSelectorRequirement,
     };
     use kubernetes_rs_common::types::{ObjectMeta, ResourceRequirements, TypeMeta};
-    use kubernetes_rs_controller_manager::controllers::resource_quota::*;
+    use kubernetes_rs_controller_lifecycle::resource_quota::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
 
     fn make_container(name: &str, resources: Option<ResourceRequirements>) -> Container {

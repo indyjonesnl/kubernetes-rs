@@ -3401,6 +3401,7 @@ dependencies = [
  "jsonwebtoken",
  "k8s-openapi",
  "kubernetes-rs-cel-checker",
+ "kubernetes-rs-types",
  "kubernetes-rs-validation-base",
  "once_cell",
  "p224",
@@ -3876,6 +3877,19 @@ dependencies = [
  "serde_json",
  "tokio",
  "tower 0.4.13",
+]
+
+[[package]]
+name = "kubernetes-rs-types"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "kubernetes-rs-validation-base",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "uuid",
 ]
 
 [[package]]

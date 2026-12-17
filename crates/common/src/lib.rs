@@ -44,7 +44,6 @@ pub mod crd_openapi_spec;
 pub mod csi_migration;
 pub mod csi_translation;
 pub mod defaults;
-pub mod deletion;
 pub mod diff;
 pub mod diff_schema;
 pub mod dump;
@@ -75,7 +74,6 @@ pub mod pod_warnings;
 pub mod podutil;
 pub mod protobuf;
 pub mod qos;
-pub mod quantity;
 pub mod query;
 pub mod quota;
 pub mod resource_encoding;
@@ -83,7 +81,6 @@ pub mod resources;
 pub mod sa_keys;
 pub mod schema_validation;
 pub mod self_signed;
-pub mod serde_helpers;
 pub mod service_ip_ranges;
 pub mod serviceaccount;
 pub mod signal;
@@ -93,9 +90,11 @@ pub mod strategic_diff;
 pub mod tls;
 pub mod tolerations;
 pub mod tracing;
-pub mod types;
 pub mod validation;
 pub mod wait;
+
+// The base types live in `kubernetes-rs-types` (#5473); the modules keep their old paths here.
+pub use kubernetes_rs_types::{deletion, quantity, serde_helpers, types};
 
 pub use cel::{CELContext, CELEvaluator};
 pub use error::{Error, Result};

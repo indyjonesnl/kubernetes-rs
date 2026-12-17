@@ -12,7 +12,7 @@ path = "src/lib.rs"
 test = false
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pprof", "integration-tests"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pprof"))'] }
 
 [dependencies]
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }

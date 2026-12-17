@@ -11,9 +11,6 @@ name = "kubernetes_rs_apiserver_handlers_apiextensions"
 path = "src/lib.rs"
 test = false
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("integration-tests"))'] }
-
 [dependencies]
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }

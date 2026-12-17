@@ -6,7 +6,7 @@
 | Upstream tests | `pruning/algorithm_test.go`, `defaulting/algorithm_test.go`, `listtype/validation_test.go`, `validation/validation_test.go` |
 | Pin | `UPSTREAM` |
 | Regenerate | `bash conformance/oracle/regen.sh crd` |
-| Rust under test | `crates/common/src/validation/structural/*`, `crates/common/src/schema_validation.rs` |
+| Rust under test | `crates/validation/src/structural/*`, `crates/common/src/schema_validation.rs` |
 | Rust test | `crates/common/tests/it/oracle_crd.rs` |
 
 ## Inputs

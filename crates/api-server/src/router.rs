@@ -490,9 +490,10 @@ async fn custom_resource_fallback_inner(
         let mut resources = Vec::new();
         // customresource_discovery_controller.go:105: only Established CRDs
         // are in discovery.
-        for crd in crds.iter().filter(|c| {
-            kubernetes_rs_common::validation::crd::is_crd_condition_true(c, "Established")
-        }) {
+        for crd in crds
+            .iter()
+            .filter(|c| kubernetes_rs_validation::crd::is_crd_condition_true(c, "Established"))
+        {
             if crd.spec.group != group_name {
                 continue;
             }

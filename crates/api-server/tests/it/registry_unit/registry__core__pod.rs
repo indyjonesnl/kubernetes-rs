@@ -19,13 +19,11 @@ mod __parent {
     pub use kubernetes_rs_common::resources::{Binding, Container, Pod, PodCondition, PodStatus};
     pub use kubernetes_rs_common::types::Phase;
     pub use kubernetes_rs_common::types::{LabelSelector, LabelSelectorRequirement};
-    pub use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
-    pub use kubernetes_rs_common::validation::metav1::{get_warnings_for_ip, is_dns1123_label};
-    pub use kubernetes_rs_common::validation::objectmeta::{
-        name_is_dns_subdomain, validate_object_meta,
-    };
     pub use kubernetes_rs_common::Status;
     pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+    pub use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
+    pub use kubernetes_rs_validation_base::metav1::{get_warnings_for_ip, is_dns1123_label};
     pub use std::collections::{HashMap, VecDeque};
     pub use std::sync::Arc;
 }

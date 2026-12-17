@@ -12,14 +12,14 @@ use std::sync::Arc;
 
 use kubernetes_rs_common::authz::Authorizer;
 use kubernetes_rs_common::resources::RoleBinding;
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::objectmeta::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::objectmeta::{
     name_is_path_segment, validate_object_meta, validate_object_meta_update,
 };
-use kubernetes_rs_common::validation::rbac::{
+use kubernetes_rs_validation::rbac::{
     default_role_binding, validate_role_binding, validate_role_binding_update,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use super::policybased::{PolicyBased, RoleBindingPolicyBased};
 use super::rule::DefaultRuleResolver;

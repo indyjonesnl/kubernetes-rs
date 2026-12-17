@@ -12,9 +12,9 @@
 use async_trait::async_trait;
 use kubernetes_rs_common::deletion::Preconditions;
 use kubernetes_rs_common::resources::Scale;
-use kubernetes_rs_common::validation::hpa::validate_scale;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::hpa::validate_scale;
 
 use crate::generic::{Store, UpdateOptions};
 use crate::rest::{

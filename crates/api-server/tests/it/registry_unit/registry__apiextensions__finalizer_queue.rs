@@ -8,7 +8,7 @@ mod __parent {
     };
     pub use kubernetes_rs_api_server::registry::apiextensions::customresourcedefinition::ControllerRateLimiter;
     pub use kubernetes_rs_common::resources::CustomResourceDefinition;
-    pub use kubernetes_rs_common::validation::crd::CUSTOM_RESOURCE_CLEANUP_FINALIZER;
+    pub use kubernetes_rs_validation::crd::CUSTOM_RESOURCE_CLEANUP_FINALIZER;
     pub use std::collections::{HashSet, VecDeque};
     pub use std::sync::{Arc, Mutex};
     pub use tokio::sync::Notify;

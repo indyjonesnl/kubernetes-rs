@@ -11,7 +11,7 @@
 
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
-use kubernetes_rs_common::validation::metav1::is_valid_label_value;
+use kubernetes_rs_validation_base::metav1::is_valid_label_value;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 

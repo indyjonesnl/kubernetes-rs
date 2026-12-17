@@ -9,11 +9,11 @@ mod __parent {
     };
     pub use kubernetes_rs_common::equality::semantic_equal;
     pub use kubernetes_rs_common::resources::PodTemplate;
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::podtemplate::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::podtemplate::{
         validate_pod_template, validate_pod_template_update,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

@@ -19,7 +19,7 @@
 //! defined (Go's `omitempty` does not detect zero-valued struct values), and
 //! our `ValidatePodUpdate` immutability fence compared the resulting JSON
 //! with a strict, structural equality. The fix lives in
-//! `crates/common/src/validation/pod.rs::strip_empty_objects` which mirrors
+//! `crates/validation/src/pod.rs::strip_empty_objects` which mirrors
 //! upstream's `apiequality.Semantic.DeepEqual` semantics by normalising
 //! empty `{}` objects to absent on both sides of the comparison before the
 //! diff.

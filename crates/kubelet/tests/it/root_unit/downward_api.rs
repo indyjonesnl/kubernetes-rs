@@ -4,7 +4,7 @@
 mod __parent {
     pub use kubernetes_rs_common::quantity::Quantity;
     pub use kubernetes_rs_common::resources::{Pod, ResourceFieldSelector};
-    pub use kubernetes_rs_common::validation::metav1::is_qualified_name;
+    pub use kubernetes_rs_validation_base::metav1::is_qualified_name;
 }
 
 mod tests {

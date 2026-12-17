@@ -12,7 +12,7 @@
 //! kubernetes-rs declared them as bare non-`Option` fields, so serde rejected the
 //! body first and the client got a 400 BadRequest with no `Status` details
 //! (#1939, the `admission_webhook.rs` slice). Every check the fields need
-//! already exists in `crates/common/src/validation/webhookconfiguration.rs`;
+//! already exists in `crates/validation/src/webhookconfiguration.rs`;
 //! they just could not be reached.
 
 use kubernetes_rs_test_support::harness::TestApiServer;

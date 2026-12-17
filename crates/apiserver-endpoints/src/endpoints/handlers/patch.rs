@@ -12,11 +12,11 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::Response;
 use kubernetes_rs_common::auth::UserInfo;
-use kubernetes_rs_common::validation::field::{Error as FieldError, Path};
-use kubernetes_rs_common::validation::metav1::{
+use kubernetes_rs_common::{Error, Result};
+use kubernetes_rs_validation::metav1::{
     validate_patch_options, PatchOptions, APPLY_YAML_PATCH_TYPE,
 };
-use kubernetes_rs_common::{Error, Result};
+use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 
 use super::admission::{
     Admission, CreateValidation, MutatingAdmission, OperationOptions, UpdateValidation,

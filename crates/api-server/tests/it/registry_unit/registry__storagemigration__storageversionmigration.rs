@@ -11,12 +11,12 @@ mod __parent {
     pub use kubernetes_rs_common::resources::storageversionmigration::{
         StorageVersionMigration, StorageVersionMigrationStatus,
     };
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::storageversionmigration::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::storageversionmigration::{
         validate_storage_version_migration, validate_storage_version_migration_status_update,
         validate_storage_version_migration_update,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

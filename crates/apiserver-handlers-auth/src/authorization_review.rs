@@ -262,7 +262,7 @@ pub async fn subject_access_review_status(
     authorizer: &dyn Authorizer,
     sar: &SubjectAccessReview,
 ) -> Result<SubjectAccessReviewStatus> {
-    let errs = kubernetes_rs_common::validation::authorization::validate_subject_access_review(sar);
+    let errs = kubernetes_rs_validation::authorization::validate_subject_access_review(sar);
     if !errs.is_empty() {
         // `NewInvalid(Kind(sar.Kind), ...)`: the decoded internal object has
         // no kind (WithoutVersionDecoder / setTargetKind clear it), so the
@@ -279,10 +279,9 @@ pub async fn local_subject_access_review_status(
     namespace: &str,
     lsar: &LocalSubjectAccessReview,
 ) -> Result<SubjectAccessReviewStatus> {
-    let errs =
-        kubernetes_rs_common::validation::authorization::validate_local_subject_access_review(
-            lsar, namespace,
-        );
+    let errs = kubernetes_rs_validation::authorization::validate_local_subject_access_review(
+        lsar, namespace,
+    );
     if !errs.is_empty() {
         return Err(Error::new_invalid("authorization.k8s.io", "", "", errs));
     }
@@ -306,8 +305,7 @@ pub async fn self_subject_access_review_status(
     user: &UserInfo,
     ssar: &SelfSubjectAccessReview,
 ) -> Result<SubjectAccessReviewStatus> {
-    let errs =
-        kubernetes_rs_common::validation::authorization::validate_self_subject_access_review(ssar);
+    let errs = kubernetes_rs_validation::authorization::validate_self_subject_access_review(ssar);
     if !errs.is_empty() {
         return Err(Error::new_invalid("authorization.k8s.io", "", "", errs));
     }

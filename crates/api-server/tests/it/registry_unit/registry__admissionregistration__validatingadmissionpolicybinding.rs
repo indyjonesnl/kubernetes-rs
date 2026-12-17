@@ -12,15 +12,13 @@ mod __parent {
     };
     pub use kubernetes_rs_common::authz::Authorizer;
     pub use kubernetes_rs_common::resources::ValidatingAdmissionPolicyBinding;
-    pub use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
-    pub use kubernetes_rs_common::validation::objectmeta::{
-        name_is_dns_subdomain, validate_object_meta,
-    };
-    pub use kubernetes_rs_common::validation::validating_admission_policy::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+    pub use kubernetes_rs_validation::validating_admission_policy::{
         set_defaults_validating_admission_policy_binding,
         validate_validating_admission_policy_binding,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
     pub use std::sync::Arc;
 }
 

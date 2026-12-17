@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::Response;
 use kubernetes_rs_common::auth::UserInfo;
-use kubernetes_rs_common::validation::metav1::{validate_update_options, UpdateOptions};
 use kubernetes_rs_common::{Error, Result};
+use kubernetes_rs_validation::metav1::{validate_update_options, UpdateOptions};
 
 use super::admission::{
     Admission, CreateValidation, MutatingAdmission, OperationOptions, UpdateValidation,

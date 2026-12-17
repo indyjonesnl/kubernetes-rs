@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use kubernetes_rs_common::resources::Lease;
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::lease::validate_lease;
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::lease::validate_lease;
+use kubernetes_rs_validation_base::field::ErrorList;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

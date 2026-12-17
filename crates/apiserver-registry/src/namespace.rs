@@ -9,13 +9,13 @@ use async_trait::async_trait;
 use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
 use kubernetes_rs_common::resources::{Namespace, NamespaceSpec, NamespaceStatus};
 use kubernetes_rs_common::types::{DeletionPropagation, Phase};
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::namespace::{
+use kubernetes_rs_common::Result;
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::namespace::{
     validate_namespace, validate_namespace_finalize_update, validate_namespace_status_update,
     validate_namespace_update,
 };
-use kubernetes_rs_common::Result;
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::ErrorList;
 
 use crate::generic::{CreateOptions, Deleted, Store, UpdateOptions};
 use crate::rest::{

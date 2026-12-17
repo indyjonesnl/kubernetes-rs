@@ -24,8 +24,8 @@ use chrono::{DateTime, Utc};
 use kubernetes_rs_common::event_correlator::TokenBucket;
 use kubernetes_rs_common::lru_expire_cache::LruExpireCache;
 use kubernetes_rs_common::resources::Event;
-use kubernetes_rs_common::validation::field;
 use kubernetes_rs_common::Error;
+use kubernetes_rs_validation_base::field;
 use serde::{Deserialize, Serialize};
 
 pub const PLUGIN_NAME: &str = "EventRateLimit";

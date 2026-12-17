@@ -55,10 +55,10 @@ use kubernetes_rs_common::resources::flowcontrol::{
     LimitResponseType, NonResourcePolicyRule, PolicyRulesWithSubjects, PriorityLevelConfiguration,
     PriorityLevelType, ResourcePolicyRule, SubjectKind,
 };
-use kubernetes_rs_common::validation::flowcontrol_bootstrap::{
+use kubernetes_rs_storage::{build_key, Storage};
+use kubernetes_rs_validation::flowcontrol_bootstrap::{
     mandatory_flow_schema, mandatory_priority_level_configuration,
 };
-use kubernetes_rs_storage::{build_key, Storage};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};

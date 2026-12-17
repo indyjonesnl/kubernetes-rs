@@ -13,12 +13,12 @@ mod __parent {
     };
     pub use kubernetes_rs_common::deletion::DeleteOptions;
     pub use kubernetes_rs_common::resources::PriorityClass;
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::priorityclass::{
-        validate_priority_class, validate_priority_class_update,
-    };
     pub use kubernetes_rs_common::{Error, Result};
     pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::priorityclass::{
+        validate_priority_class, validate_priority_class_update,
+    };
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::collections::HashMap;
     pub use std::sync::Arc;
 }

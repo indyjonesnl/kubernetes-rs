@@ -8,9 +8,9 @@ mod __parent {
         RestDeleteStrategy, RestUpdateStrategy,
     };
     pub use kubernetes_rs_common::resources::Lease;
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::lease::validate_lease;
     pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::lease::validate_lease;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

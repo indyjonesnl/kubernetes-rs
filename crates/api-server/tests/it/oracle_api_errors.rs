@@ -14,8 +14,8 @@
 use kubernetes_rs_client::api_status as client;
 use kubernetes_rs_common::api_errors as e;
 use kubernetes_rs_common::types::StatusCause;
-use kubernetes_rs_common::validation::field::{BadValue, Error as FieldError, ErrorList, Path};
 use kubernetes_rs_common::Error;
+use kubernetes_rs_validation_base::field::{BadValue, Error as FieldError, ErrorList, Path};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 

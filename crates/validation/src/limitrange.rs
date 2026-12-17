@@ -1,0 +1,318 @@
+//! LimitRange validation — port of upstream Kubernetes
+//! `pkg/apis/core/validation/validation.go::ValidateLimitRange` (release-1.35).
+//!
+//! Scope: limit `type` validity (`validateLimitRangeTypeName`: a qualified name,
+//! standard or fully qualified) + uniqueness, resource-name validity of every
+//! min/max/default/defaultRequest/maxLimitRequestRatio key
+//! (`validateLimitRangeResourceName`), the Pod-type default/defaultRequest
+//! ban, the PVC-type min/max-storage requirement, the per-resource
+//! min ≤ defaultRequest ≤ default ≤ max ordering, `maxLimitRequestRatio` ≥ 1 and
+//! its `ratio ≤ max/min` ceiling, plus the non-overcommittable-resource
+//! `default == defaultRequest` constraint.
+
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+
+use crate::field::{Error, ErrorList, Path};
+use crate::metav1::is_qualified_name;
+use crate::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use crate::runtimeclass::{validate_container_resource_name, validate_resource_name};
+use kubernetes_rs_resources::policy::{LimitRange, LimitRangeItem};
+use kubernetes_rs_types::quantity::Quantity;
+
+/// Parse a `name -> quantity-string` map into `name -> (raw, Quantity)`,
+/// skipping entries whose quantity doesn't parse (those are rejected at
+/// deserialization).
+fn parse_quantities(m: &Option<HashMap<String, String>>) -> HashMap<String, (String, Quantity)> {
+    let mut out = HashMap::new();
+    if let Some(map) = m {
+        for (k, v) in map {
+            if let Ok(q) = Quantity::parse(v) {
+                out.insert(k.clone(), (v.clone(), q));
+            }
+        }
+    }
+    out
+}
+
+/// Upstream `resource.MaxMilliValue = ((1 << 63) - 1) / 1000`. The
+/// `maxLimitRequestRatio` ceiling switches to milli-precision arithmetic only
+/// when the ratio and both bounds stay strictly below this.
+const MAX_MILLI_VALUE: i128 = ((1i128 << 63) - 1) / 1000;
+
+/// Port of `apis/core/helper.IsNativeResource`: a name is native when it has no
+/// `/` separator (implicitly `kubernetes.io/`) or is explicitly prefixed with
+/// `kubernetes.io/`.
+fn is_native_resource(name: &str) -> bool {
+    !name.contains('/') || name.contains("kubernetes.io/")
+}
+
+/// Port of `apis/core/helper.IsOvercommitAllowed`: native and not a hugepage
+/// resource. For these, `default` must equal `defaultRequest` when both are set.
+pub fn is_overcommit_allowed(name: &str) -> bool {
+    is_native_resource(name) && !name.starts_with("hugepages-")
+}
+
+fn validate_item(item: &LimitRangeItem, fld_path: &Path) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
+
+    // `validateLimitRangeResourceName` over each map's keys, in upstream's
+    // order: max, min, then (non-Pod) default and defaultRequest, then
+    // maxLimitRequestRatio below.
+    let name_errs = |errs: &mut ErrorList, m: &Option<HashMap<String, String>>, field: &str| {
+        for k in m.iter().flat_map(|m| m.keys()) {
+            errs.extend(validate_limit_range_resource_name(
+                &item.item_type,
+                k,
+                &fld_path.child(field).key(k),
+            ));
+        }
+    };
+    name_errs(&mut errs, &item.max, "max");
+    name_errs(&mut errs, &item.min, "min");
+
+    let min = parse_quantities(&item.min);
+    let max = parse_quantities(&item.max);
+
+    // Pod limits may not carry defaults; Container may.
+    if item.item_type == "Pod" {
+        if item.default.as_ref().is_some_and(|m| !m.is_empty()) {
+            errs.push(Error::forbidden(
+                &fld_path.child("default"),
+                "may not be specified when `type` is 'Pod'",
+            ));
+        }
+        if item.default_request.as_ref().is_some_and(|m| !m.is_empty()) {
+            errs.push(Error::forbidden(
+                &fld_path.child("defaultRequest"),
+                "may not be specified when `type` is 'Pod'",
+            ));
+        }
+    } else {
+        name_errs(&mut errs, &item.default, "default");
+        name_errs(&mut errs, &item.default_request, "defaultRequest");
+    }
+
+    // PVC limits require at least one of min/max storage.
+    if item.item_type == "PersistentVolumeClaim"
+        && !min.contains_key("storage")
+        && !max.contains_key("storage")
+    {
+        errs.push(Error::required(
+            &fld_path.child("limits"),
+            "either minimum or maximum storage value is required, but neither was provided",
+        ));
+    }
+
+    name_errs(
+        &mut errs,
+        &item.max_limit_request_ratio,
+        "maxLimitRequestRatio",
+    );
+
+    let defaults = parse_quantities(&item.default);
+    let default_requests = parse_quantities(&item.default_request);
+    let ratios = parse_quantities(&item.max_limit_request_ratio);
+
+    let mut keys: HashSet<&String> = HashSet::new();
+    keys.extend(min.keys());
+    keys.extend(max.keys());
+    keys.extend(defaults.keys());
+    keys.extend(default_requests.keys());
+    keys.extend(ratios.keys());
+
+    let gt = |a: &Quantity, b: &Quantity| a.cmp_value(b) == Ordering::Greater;
+
+    for k in keys {
+        let mn = min.get(k);
+        let mx = max.get(k);
+        let df = defaults.get(k);
+        let dr = default_requests.get(k);
+        let ratio = ratios.get(k);
+
+        if let (Some(mn), Some(mx)) = (mn, mx) {
+            if gt(&mn.1, &mx.1) {
+                errs.push(Error::invalid(
+                    &fld_path.child("min").key(k),
+                    mn.0.clone(),
+                    format!("min value {} is greater than max value {}", mn.0, mx.0),
+                ));
+            }
+        }
+        if let (Some(dr), Some(mn)) = (dr, mn) {
+            if gt(&mn.1, &dr.1) {
+                errs.push(Error::invalid(
+                    &fld_path.child("defaultRequest").key(k),
+                    dr.0.clone(),
+                    format!(
+                        "min value {} is greater than default request value {}",
+                        mn.0, dr.0
+                    ),
+                ));
+            }
+        }
+        if let (Some(dr), Some(mx)) = (dr, mx) {
+            if gt(&dr.1, &mx.1) {
+                errs.push(Error::invalid(
+                    &fld_path.child("defaultRequest").key(k),
+                    dr.0.clone(),
+                    format!(
+                        "default request value {} is greater than max value {}",
+                        dr.0, mx.0
+                    ),
+                ));
+            }
+        }
+        if let (Some(dr), Some(df)) = (dr, df) {
+            if gt(&dr.1, &df.1) {
+                errs.push(Error::invalid(
+                    &fld_path.child("defaultRequest").key(k),
+                    dr.0.clone(),
+                    format!(
+                        "default request value {} is greater than default limit value {}",
+                        dr.0, df.0
+                    ),
+                ));
+            }
+        }
+        if let (Some(df), Some(mn)) = (df, mn) {
+            if gt(&mn.1, &df.1) {
+                errs.push(Error::invalid(
+                    &fld_path.child("default").key(k),
+                    mn.0.clone(),
+                    format!("min value {} is greater than default value {}", mn.0, df.0),
+                ));
+            }
+        }
+        if let (Some(df), Some(mx)) = (df, mx) {
+            if gt(&df.1, &mx.1) {
+                errs.push(Error::invalid(
+                    &fld_path.child("default").key(k),
+                    mx.0.clone(),
+                    format!("default value {} is greater than max value {}", df.0, mx.0),
+                ));
+            }
+        }
+        if let Some(ratio) = ratio {
+            if ratio.1.cmp_value(&Quantity::parse("1").unwrap()) == Ordering::Less {
+                errs.push(Error::invalid(
+                    &fld_path.child("maxLimitRequestRatio").key(k),
+                    ratio.0.clone(),
+                    format!("ratio {} is less than 1", ratio.0),
+                ));
+            }
+            // ratio ≤ max/min ceiling. Mirrors upstream: use integer values,
+            // but drop to milli-precision when ratio and both bounds stay below
+            // MaxMilliValue (so e.g. cpu "100m"/"200m" compares correctly).
+            if let (Some(mn), Some(mx)) = (mn, mx) {
+                let mut max_ratio_value = ratio.1.value() as f64;
+                let mut min_value = mn.1.value();
+                let mut max_value = mx.1.value();
+                if ratio.1.value() < MAX_MILLI_VALUE
+                    && min_value < MAX_MILLI_VALUE
+                    && max_value < MAX_MILLI_VALUE
+                {
+                    max_ratio_value = ratio.1.milli_value() as f64 / 1000.0;
+                    min_value = mn.1.milli_value();
+                    max_value = mx.1.milli_value();
+                }
+                if min_value != 0 {
+                    let max_ratio_limit = max_value as f64 / min_value as f64;
+                    if max_ratio_value > max_ratio_limit {
+                        errs.push(Error::invalid(
+                            &fld_path.child("maxLimitRequestRatio").key(k),
+                            ratio.0.clone(),
+                            format!(
+                                "ratio {} is greater than max/min = {max_ratio_limit:.6}",
+                                ratio.0
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+
+        // For GPU, hugepages and other non-overcommittable resources, default
+        // and defaultRequest must match when both are specified.
+        if !is_overcommit_allowed(k) {
+            if let (Some(df), Some(dr)) = (df, dr) {
+                if df.1.cmp_value(&dr.1) != Ordering::Equal {
+                    errs.push(Error::invalid(
+                        &fld_path.child("defaultRequest").key(k),
+                        dr.0.clone(),
+                        format!(
+                            "default value {} must equal to defaultRequest value {} in {k}",
+                            df.0, dr.0
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    errs
+}
+
+/// `IsStandardLimitRangeType` (pkg/apis/core/helper/helpers.go:217).
+fn is_standard_limit_range_type(value: &str) -> bool {
+    matches!(value, "Pod" | "Container" | "PersistentVolumeClaim")
+}
+
+/// `validateLimitRangeTypeName` (validation.go:7484): a qualified name that,
+/// when unprefixed, is a standard limit type.
+fn validate_limit_range_type_name(value: &str, fld_path: &Path) -> ErrorList {
+    let mut errs: ErrorList = is_qualified_name(value)
+        .into_iter()
+        .map(|msg| Error::invalid(fld_path, value.to_string(), msg))
+        .collect();
+    if !errs.is_empty() {
+        return errs;
+    }
+    if !value.contains('/') && !is_standard_limit_range_type(value) {
+        errs.push(Error::invalid(
+            fld_path,
+            value.to_string(),
+            "must be a standard limit type or fully qualified",
+        ));
+    }
+    errs
+}
+
+/// `validateLimitRangeResourceName` (validation.go:7504): Pod and Container
+/// limits take container resource names; other types may carry storage and
+/// any `validateResourceName`-valid name.
+fn validate_limit_range_resource_name(limit_type: &str, value: &str, fld_path: &Path) -> ErrorList {
+    match limit_type {
+        "Pod" | "Container" => validate_container_resource_name(value, fld_path),
+        _ => validate_resource_name(value, fld_path),
+    }
+}
+
+/// Upstream `ValidateLimitRange` (`pkg/apis/core/validation/validation.go:7514`).
+/// `ValidateLimitRangeName` is `NameIsDNSSubdomain`. The registry uses it for
+/// both create and update (`pkg/registry/core/limitrange/strategy.go`).
+pub fn validate_limit_range(lr: &LimitRange) -> ErrorList {
+    let mut errs = validate_object_meta(
+        &lr.metadata,
+        true,
+        name_is_dns_subdomain,
+        &Path::new("metadata"),
+    );
+    let fld_path = Path::new("spec").child("limits");
+    let mut seen_types: HashSet<&str> = HashSet::new();
+    for (i, item) in lr.spec.limits.iter().enumerate() {
+        let idx_path = fld_path.index(i);
+        errs.extend(validate_limit_range_type_name(
+            &item.item_type,
+            &idx_path.child("type"),
+        ));
+        if !seen_types.insert(item.item_type.as_str()) {
+            errs.push(Error::duplicate(
+                &idx_path.child("type"),
+                item.item_type.clone(),
+            ));
+        }
+        errs.extend(validate_item(item, &idx_path));
+    }
+    errs
+}

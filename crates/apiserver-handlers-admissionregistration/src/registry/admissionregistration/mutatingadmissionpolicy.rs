@@ -15,14 +15,14 @@ use kubernetes_rs_common::cel_mutation_types::{observe_expression, PolicyExpress
 use kubernetes_rs_common::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::resources::mutating_admission_policy::PatchType;
 use kubernetes_rs_common::resources::MutatingAdmissionPolicy;
-use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
-use kubernetes_rs_common::validation::mutating_admission_policy::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::mutating_admission_policy::{
     find_mutating_policy_preexisting_expressions,
     ignore_mutating_admission_policy_match_conditions, set_defaults_mutating_admission_policy,
     validate_mutating_admission_policy, PreexistingExpressions,
 };
-use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
 
 use super::authz::{authorize_mutating_param_kind, ParamAuthz};
 use kubernetes_rs_apiserver_registry::generic::Store;

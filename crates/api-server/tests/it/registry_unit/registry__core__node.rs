@@ -10,10 +10,10 @@ mod __parent {
     pub use kubernetes_rs_api_server::ssa::ResetFields;
     pub use kubernetes_rs_common::feature_gates::{self, Feature};
     pub use kubernetes_rs_common::resources::Node;
-    pub use kubernetes_rs_common::validation::field::{ErrorList, Path};
-    pub use kubernetes_rs_common::validation::ipaddress::get_warnings_for_cidr;
-    pub use kubernetes_rs_common::validation::node::{validate_node, validate_node_update};
     pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::ipaddress::get_warnings_for_cidr;
+    pub use kubernetes_rs_validation::node::{validate_node, validate_node_update};
+    pub use kubernetes_rs_validation_base::field::{ErrorList, Path};
     pub use std::sync::Arc;
 }
 

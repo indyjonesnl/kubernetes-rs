@@ -13,15 +13,15 @@ use kubernetes_rs_common::resources::validating_admission_policy::{
     ValidatingAdmissionPolicySpec, ValidatingAdmissionPolicyStatus,
 };
 use kubernetes_rs_common::resources::ValidatingAdmissionPolicy;
-use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
-use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
-use kubernetes_rs_common::validation::validating_admission_policy::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_validation::validating_admission_policy::{
     find_validating_policy_preexisting_expressions,
     ignore_validating_admission_policy_match_conditions, set_defaults_validating_admission_policy,
     validate_validating_admission_policy, validate_validating_admission_policy_status_update,
     PreexistingExpressions, MAX_AUDIT_ANNOTATION_VALUE_EXPRESSION_LENGTH,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
 
 use super::authz::{authorize_param_kind, ParamAuthz};
 use kubernetes_rs_apiserver_registry::generic::Store;

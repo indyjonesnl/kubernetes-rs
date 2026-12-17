@@ -22,14 +22,14 @@ mod __parent {
         CustomResourceDefinition, JSONSchemaProps, JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
         JSONSchemaPropsOrStringArray,
     };
-    pub use kubernetes_rs_common::validation::crd::{
+    pub use kubernetes_rs_common::{Error, Result};
+    pub use kubernetes_rs_storage::{build_prefix, Storage, StorageBackend};
+    pub use kubernetes_rs_validation::crd::{
         is_crd_condition_true, validate_custom_resource_definition,
         validate_custom_resource_definition_update,
         validate_update_custom_resource_definition_status, CUSTOM_RESOURCE_CLEANUP_FINALIZER,
     };
-    pub use kubernetes_rs_common::validation::field::{ErrorList, Path};
-    pub use kubernetes_rs_common::{Error, Result};
-    pub use kubernetes_rs_storage::{build_prefix, Storage, StorageBackend};
+    pub use kubernetes_rs_validation_base::field::{ErrorList, Path};
     pub use std::sync::Arc;
     pub use tracing::warn;
 }

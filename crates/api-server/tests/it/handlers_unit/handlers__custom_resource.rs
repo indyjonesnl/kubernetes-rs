@@ -17,7 +17,6 @@ mod __parent {
     };
     pub use kubernetes_rs_api_server::{middleware::AuthContext, state::ApiServerState};
     pub use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
-    pub use kubernetes_rs_common::validation::crd::is_crd_condition_true;
     pub use kubernetes_rs_common::{
         authz::{Decision, RequestAttributes},
         resources::{CustomResource, CustomResourceDefinition, Scale},
@@ -25,6 +24,7 @@ mod __parent {
         List, Result,
     };
     pub use kubernetes_rs_storage::{build_key, build_prefix, Storage};
+    pub use kubernetes_rs_validation::crd::is_crd_condition_true;
     pub use std::collections::HashMap;
     pub use std::sync::Arc;
     pub use tracing::{debug, info, warn};

@@ -33,9 +33,9 @@ use kubernetes_rs_common::resources::{
     JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
 };
 use kubernetes_rs_common::schema_validation::PathSeg;
-use kubernetes_rs_common::validation::field::{Error as FieldError, Path};
 use kubernetes_rs_common::{cel_checker_shadow, cel_schema_types};
 use kubernetes_rs_common::{CELContext, CELEvaluator, Error, Result};
+use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 use std::collections::HashSet;
 
 /// `StaticEstimatedCostLimit` (apiextensions validation.go:56-58): the largest
@@ -447,7 +447,7 @@ pub fn find_preexisting_expressions(spec: &CustomResourceDefinitionSpec) -> Pree
     let found = RefCell::new(PreexistingExpressions::default());
     for v in &spec.versions {
         if let Some(schema) = v.schema.as_ref().and_then(|s| s.open_apiv3_schema.as_ref()) {
-            kubernetes_rs_common::validation::crd::schema_has(schema, &|s| {
+            kubernetes_rs_validation::crd::schema_has(schema, &|s| {
                 for raw in s.x_kubernetes_validations.iter().flatten() {
                     if let Some(rule) = raw.get("rule").and_then(|r| r.as_str()) {
                         found.borrow_mut().rules.insert(rule.to_string());
@@ -781,8 +781,7 @@ fn compile_schema_rules(
             ));
             schema_errors = true;
         }
-        if !field_path.is_empty()
-            && !kubernetes_rs_common::validation::crd::path_valid(schema, &field_path)
+        if !field_path.is_empty() && !kubernetes_rs_validation::crd::path_valid(schema, &field_path)
         {
             errs.push(FieldError::invalid(
                 &fp_path,
@@ -1468,7 +1467,7 @@ pub struct CelValidation {
     pub remaining_budget: i64,
 }
 
-use kubernetes_rs_common::validation::field::{BadValue, Path as FieldPath};
+use kubernetes_rs_validation_base::field::{BadValue, Path as FieldPath};
 
 use kubernetes_rs_common::correlated::{find_old_item, Corr};
 
@@ -1528,8 +1527,8 @@ fn bad_value_of(v: &serde_json::Value) -> BadValue {
 /// `ValidFieldPath(...).String()` applied with `Path.Child`. An invalid
 /// `fieldPath` leaves the rule on the node's own path.
 fn rule_field_path(schema: &JSONSchemaProps, base: &FieldPath, field_path: &str) -> FieldPath {
-    use kubernetes_rs_common::validation::crd::valid_field_path;
-    use kubernetes_rs_common::validation::structural::new_structural;
+    use kubernetes_rs_validation::crd::valid_field_path;
+    use kubernetes_rs_validation::structural::new_structural;
     if field_path.is_empty() {
         return base.clone();
     }

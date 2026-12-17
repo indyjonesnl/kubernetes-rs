@@ -35,13 +35,11 @@ pem = "3.0"
 # pulls in `ring`, which is already in the dependency tree.
 x509-parser = { version = "0.16", features = ["verify"] }
 regex = "1.10"
-semver = "1"
 once_cell = "1.19"
 # URL parsing for webhook clientConfig.url validation (upstream ValidateWebhookURL).
 url = "2.5"
 # `--service-cluster-ip-range` parsing shared by api-server and controller-manager.
 ipnet = "2"
-cron = "0.12"
 # IANA tz-DB lookup for CronJob spec.timeZone existence check (upstream
 # validateTimeZone's time.LoadLocation). Same crate/version the CronJob
 # controller resolves zones with, so create-validation and scheduling agree.
@@ -59,10 +57,8 @@ prost.workspace = true
 # ValidatePodCertificateRequestCreate: ed25519 / ECDSA P-256,384,521 / RSA-PSS).
 p256 = "0.13"
 p384 = "0.13"
-p224 = { version = "0.13", features = ["pkcs8"] }
 p521 = "0.13"
 rsa = { version = "0.9", features = ["sha2"] }
-ed25519-dalek = { version = "2", features = ["pkcs8"] }
 # Validity window of generated self-signed serving certs (rcgen takes `time` types).
 time = "0.3"
 cbc = { version = "0.1", features = ["alloc"] }

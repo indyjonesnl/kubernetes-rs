@@ -58,7 +58,6 @@ use kubernetes_rs_common::resources::{
     PersistentVolumeStatus, Secret,
 };
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-use kubernetes_rs_common::validation::metav1::{is_dns1123_label, is_dns1123_subdomain};
 use kubernetes_rs_csi::controller_client::{
     check_driver_capabilities, ControllerError, CsiControllerClient, DriverCapabilities,
     ProvisioningState, RequiredCapabilities,
@@ -76,6 +75,7 @@ use kubernetes_rs_csi::proto::{
 };
 use kubernetes_rs_storage::WorkQueueConfig;
 use kubernetes_rs_storage::{build_key, extract_key, EventRecorder, Storage, WorkQueue};
+use kubernetes_rs_validation_base::metav1::{is_dns1123_label, is_dns1123_subdomain};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

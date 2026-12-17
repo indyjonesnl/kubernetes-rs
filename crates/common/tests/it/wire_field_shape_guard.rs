@@ -454,7 +454,7 @@ fn every_field_of_a_status_condition_decodes_when_absent() {
 /// `pkg/apis/admissionregistration/validation/validation.go:250-330`), and
 /// `matchConditions[].name`/`.expression` at `:987,:992`. Every one of those
 /// checks is already ported in
-/// `crates/common/src/validation/webhookconfiguration.rs` and in
+/// `crates/validation/src/webhookconfiguration.rs` and in
 /// `handlers/admission_webhook.rs`, so the fields only had to become reachable.
 ///
 /// `workloads.rs` / `deployment.rs`: the `spec.template` of every workload, and
@@ -598,7 +598,7 @@ fn every_field_of_a_status_condition_decodes_when_absent() {
 /// `autoscaling.rs`: 41 fields — the whole HPA v2 metric surface plus the four
 /// VerticalPodAutoscaler ones. The HPA half needed no new validator: the port
 /// of `pkg/apis/autoscaling/validation/validation.go` in
-/// `crates/common/src/validation/hpa.rs` already answers every one of them, so
+/// `crates/validation/src/hpa.rs` already answers every one of them, so
 /// defaulting moved the answer from serde to that validator rather than to a
 /// silent accept (`maxReplicas` `must be greater than 0` at `:62`,
 /// `scaleTargetRef.kind`/`.name` `Required` at `:117-133`, `metrics[].type`
@@ -632,7 +632,7 @@ fn every_field_of_a_status_condition_decodes_when_absent() {
 /// Kubernetes API — `../kubernetes` has no validator for it, because the types
 /// are CRDs owned by `kubernetes-csi/external-snapshotter` and their *schema*
 /// is the contract. So the port in
-/// `crates/common/src/validation/volumesnapshot.rs` is of that repo's
+/// `crates/validation/src/volumesnapshot.rs` is of that repo's
 /// `client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml` and
 /// `…_volumesnapshotcontents.yaml`: the `required:` lists
 /// (`[source]`, and `[deletionPolicy, driver, source, volumeSnapshotRef]`) and

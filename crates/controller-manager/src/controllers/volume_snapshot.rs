@@ -11,12 +11,12 @@ use kubernetes_rs_common::resources::{
     VolumeSnapshotContentStatus, VolumeSnapshotStatus,
 };
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-use kubernetes_rs_common::validation::metav1::{is_dns1123_label, is_dns1123_subdomain};
 use kubernetes_rs_csi::controller_client::{ControllerError, CsiControllerClient};
 use kubernetes_rs_csi::proto::{CreateSnapshotRequest, DeleteSnapshotRequest};
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
 };
+use kubernetes_rs_validation_base::metav1::{is_dns1123_label, is_dns1123_subdomain};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;

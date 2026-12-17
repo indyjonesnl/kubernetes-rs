@@ -10,6 +10,7 @@ name = "kubernetes_rs_middleware"
 path = "src/lib.rs"
 
 [dependencies]
+kubernetes-rs-validation-base = { path = "../validation-base" }
 kubernetes-rs-common = { path = "../common", features = ["axum-support"] }
 kubernetes-rs-protobuf = { path = "../protobuf" }
 kubernetes-rs-storage = { path = "../storage" }

@@ -7,17 +7,17 @@ mod __parent {
     };
     pub use kubernetes_rs_api_server::authorizer::{AUTHORIZATION_MODE_CHOICES, MODE_WEBHOOK};
     pub use kubernetes_rs_common::go_duration::{format_go_duration, parse_go_duration};
-    pub use kubernetes_rs_common::validation::field::{
+    pub use kubernetes_rs_validation_base::field::{
         BadValue, Error as FieldError, ErrorList, Path,
     };
-    pub use kubernetes_rs_common::validation::metav1::is_dns1123_subdomain;
+    pub use kubernetes_rs_validation_base::metav1::is_dns1123_subdomain;
     pub use std::collections::BTreeSet;
 }
 
 mod tests {
     use super::__parent::*;
     use kubernetes_rs_api_server::authorization_config::*;
-    use kubernetes_rs_common::validation::field::{ErrorType, Path};
+    use kubernetes_rs_validation_base::field::{ErrorType, Path};
 
     const SEC: i64 = 1_000_000_000;
 

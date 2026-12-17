@@ -12,13 +12,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kubernetes_rs_common::resources::endpointslice::EndpointSlice;
-use kubernetes_rs_common::validation::endpointslice::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::endpointslice::{
     validate_endpoint_slice, validate_endpoint_slice_update,
 };
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::metav1::get_warnings_for_ip;
-use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
+use kubernetes_rs_validation_base::metav1::get_warnings_for_ip;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{
@@ -84,7 +84,7 @@ fn drop_topology_on_v1(old: Option<&EndpointSlice>, new: &mut EndpointSlice) {
         if let Some(node) = topology_node {
             if ep.node_name.is_none()
                 && prev_node_names.contains(&node)
-                && kubernetes_rs_common::validation::objectmeta::name_is_dns_subdomain(&node, false)
+                && kubernetes_rs_validation_base::objectmeta::name_is_dns_subdomain(&node, false)
                     .is_empty()
             {
                 ep.node_name = Some(node);

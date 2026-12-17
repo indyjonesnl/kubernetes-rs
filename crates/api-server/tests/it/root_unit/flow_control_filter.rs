@@ -475,8 +475,8 @@ mod tests {
             PriorityLevelConfiguration, QueuingConfiguration,
         };
         use kubernetes_rs_common::types::ObjectMeta;
-        use kubernetes_rs_common::validation::flowcontrol_bootstrap::mandatory_priority_level_configuration;
         use kubernetes_rs_storage::build_key;
+        use kubernetes_rs_validation::flowcontrol_bootstrap::mandatory_priority_level_configuration;
 
         let mut pl: PriorityLevelConfiguration =
             mandatory_priority_level_configuration("catch-all").unwrap();
@@ -555,8 +555,8 @@ mod tests {
             PriorityLevelConfiguration, QueuingConfiguration,
         };
         use kubernetes_rs_common::types::ObjectMeta;
-        use kubernetes_rs_common::validation::flowcontrol_bootstrap::mandatory_priority_level_configuration;
         use kubernetes_rs_storage::build_key;
+        use kubernetes_rs_validation::flowcontrol_bootstrap::mandatory_priority_level_configuration;
 
         let mut pl: PriorityLevelConfiguration =
             mandatory_priority_level_configuration("catch-all").unwrap();
@@ -641,10 +641,10 @@ mod tests {
             PriorityLevelConfiguration, QueuingConfiguration,
         };
         use kubernetes_rs_common::types::ObjectMeta;
-        use kubernetes_rs_common::validation::flowcontrol_bootstrap::{
+        use kubernetes_rs_storage::build_key;
+        use kubernetes_rs_validation::flowcontrol_bootstrap::{
             mandatory_flow_schema, mandatory_priority_level_configuration,
         };
-        use kubernetes_rs_storage::build_key;
 
         let mut pl: PriorityLevelConfiguration =
             mandatory_priority_level_configuration("catch-all").unwrap();
@@ -935,7 +935,7 @@ mod tests {
     }
 
     fn extra_pl(name: &str) -> kubernetes_rs_common::resources::PriorityLevelConfiguration {
-        use kubernetes_rs_common::validation::flowcontrol_bootstrap::mandatory_priority_level_configuration;
+        use kubernetes_rs_validation::flowcontrol_bootstrap::mandatory_priority_level_configuration;
         let mut pl = mandatory_priority_level_configuration("catch-all").unwrap();
         pl.metadata = kubernetes_rs_common::types::ObjectMeta::new(name);
         pl

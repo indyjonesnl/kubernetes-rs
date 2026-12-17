@@ -24,20 +24,18 @@ mod __parent {
         CustomResourceSubresourceScale, ResourceScope, Scale, ScaleSpec, ScaleStatus,
     };
     pub use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    pub use kubernetes_rs_common::validation::field::{
-        Error as FieldError, ErrorList, ErrorType, Path,
-    };
-    pub use kubernetes_rs_common::validation::metav1::is_qualified_name;
-    pub use kubernetes_rs_common::validation::objectmeta::{
-        name_is_dns_subdomain, validate_object_meta,
-    };
-    pub use kubernetes_rs_common::validation::structural::listtype::validate_list_sets_and_maps;
-    pub use kubernetes_rs_common::validation::structural::objectmeta::{
-        coerce_with_options, CoerceOptions,
-    };
-    pub use kubernetes_rs_common::validation::structural::{new_structural, Structural};
     pub use kubernetes_rs_common::{Error, Result};
     pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+    pub use kubernetes_rs_validation::structural::listtype::validate_list_sets_and_maps;
+    pub use kubernetes_rs_validation::structural::objectmeta::{
+        coerce_with_options, CoerceOptions,
+    };
+    pub use kubernetes_rs_validation::structural::{new_structural, Structural};
+    pub use kubernetes_rs_validation_base::field::{
+        Error as FieldError, ErrorList, ErrorType, Path,
+    };
+    pub use kubernetes_rs_validation_base::metav1::is_qualified_name;
     pub use std::sync::Arc;
 }
 

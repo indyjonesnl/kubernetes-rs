@@ -9,12 +9,12 @@ mod __parent {
     };
     pub use kubernetes_rs_common::quantity::Quantity;
     pub use kubernetes_rs_common::resources::{ResourceQuota, ResourceQuotaStatus};
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::resourcequota::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::resourcequota::{
         validate_resource_quota, validate_resource_quota_status_update,
         validate_resource_quota_update,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

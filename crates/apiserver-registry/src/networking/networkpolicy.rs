@@ -6,12 +6,12 @@ use crate::rest::{
 };
 use kubernetes_rs_common::resources::IPBlock;
 use kubernetes_rs_common::resources::NetworkPolicy;
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::networkpolicy::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::networkpolicy::{
     validate_network_policy, validate_network_policy_update,
 };
-use kubernetes_rs_common::validation::{field::Path, ipaddress::get_warnings_for_cidr};
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::{field::Path, ipaddress::get_warnings_for_cidr};
+use kubernetes_rs_validation_base::field::ErrorList;
 use std::sync::Arc;
 /// SetDefaults_NetworkPolicy (pkg/apis/networking/v1/defaults.go:38-45).
 /// SetDefaults_NetworkPolicyPort (:30-35) defaults nil protocol pointers only.

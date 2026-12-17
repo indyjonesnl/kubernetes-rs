@@ -90,7 +90,6 @@ pub mod structural;
 pub mod tls;
 pub mod tolerations;
 pub mod tracing;
-pub mod validation;
 pub mod wait;
 
 // The base types live in `kubernetes-rs-types` (#5473); the modules keep their old paths here.

@@ -5,12 +5,10 @@
 use std::sync::Arc;
 
 use kubernetes_rs_common::resources::Endpoints;
-use kubernetes_rs_common::validation::endpoints::{
-    validate_endpoints_create, validate_endpoints_update,
-};
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::metav1::get_warnings_for_ip;
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::endpoints::{validate_endpoints_create, validate_endpoints_update};
+use kubernetes_rs_validation_base::field::ErrorList;
+use kubernetes_rs_validation_base::metav1::get_warnings_for_ip;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

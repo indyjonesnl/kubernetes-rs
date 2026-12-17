@@ -8,11 +8,11 @@ mod __parent {
         RestDeleteStrategy, RestUpdateStrategy,
     };
     pub use kubernetes_rs_common::resources::ConfigMap;
-    pub use kubernetes_rs_common::validation::configmap::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::configmap::{
         validate_config_map, validate_config_map_update,
     };
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

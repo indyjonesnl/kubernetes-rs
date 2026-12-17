@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use kubernetes_rs_common::resources::volume::{PersistentVolumeReclaimPolicy, VolumeBindingMode};
 use kubernetes_rs_common::resources::StorageClass;
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::storageclass::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::storageclass::{
     get_warnings_for_storage_class, validate_storage_class, validate_storage_class_update,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::ErrorList;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

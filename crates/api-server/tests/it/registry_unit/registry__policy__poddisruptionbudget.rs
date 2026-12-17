@@ -11,15 +11,15 @@ mod __parent {
     pub use kubernetes_rs_common::equality::semantic_equal;
     pub use kubernetes_rs_common::resources::{PodDisruptionBudget, PodDisruptionBudgetStatus};
     pub use kubernetes_rs_common::types::{LabelSelector, LabelSelectorRequirement};
-    pub use kubernetes_rs_common::validation::field::{ErrorList, Path};
-    pub use kubernetes_rs_common::validation::metav1::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::metav1::{
         validate_label_selector, LabelSelectorValidationOptions,
     };
-    pub use kubernetes_rs_common::validation::pdb::{
+    pub use kubernetes_rs_validation::pdb::{
         validate_pod_disruption_budget, validate_pod_disruption_budget_status_update,
         PodDisruptionBudgetValidationOptions,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::{ErrorList, Path};
     pub use std::sync::Arc;
 }
 

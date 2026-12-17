@@ -33,9 +33,9 @@ use kubernetes_rs_common::resources::{
     CustomResourceDefinition, MutatingAdmissionPolicy, MutatingAdmissionPolicyBinding,
     ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding,
 };
-use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
 use kubernetes_rs_common::Result;
 use kubernetes_rs_storage::{build_key, build_prefix, Storage, StorageBackend};
+use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
 
 use kubernetes_rs_apiserver_registry::rbac::escalation_check::escalation_allowed;
 use kubernetes_rs_apiserver_registry::rest::RequestContext;

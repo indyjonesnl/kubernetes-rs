@@ -7,12 +7,12 @@
 use std::sync::Arc;
 
 use kubernetes_rs_common::resources::VolumeSnapshot;
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
-use kubernetes_rs_common::validation::volumesnapshot::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_validation::volumesnapshot::{
     validate_volume_snapshot, validate_volume_snapshot_update,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use super::{same_json, GROUP};
 use kubernetes_rs_apiserver_registry::generic::Store;

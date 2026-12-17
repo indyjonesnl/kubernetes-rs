@@ -496,7 +496,7 @@ impl<S: Storage> ObjectDefaulter for StorageObjectDefaulter<S> {
                 .get::<kubernetes_rs_common::resources::CustomResourceDefinition>(&key)
                 .await
             {
-                kubernetes_rs_common::validation::structural::defaulting::default_custom_resource_value(
+                kubernetes_rs_validation::structural::defaulting::default_custom_resource_value(
                     &crd,
                     &resource.version,
                     object,

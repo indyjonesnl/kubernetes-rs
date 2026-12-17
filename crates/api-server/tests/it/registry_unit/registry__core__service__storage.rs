@@ -20,9 +20,9 @@ mod __parent {
     pub use kubernetes_rs_common::resources::{
         Endpoints, IPFamily, IPFamilyPolicy, Service, ServiceExternalTrafficPolicy, ServiceType,
     };
-    pub use kubernetes_rs_common::validation::service::parse_ip_sloppy;
     pub use kubernetes_rs_common::{Error, Result};
     pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::service::parse_ip_sloppy;
     pub use std::collections::{HashMap, HashSet};
     pub use std::sync::Arc;
 }

@@ -348,7 +348,7 @@ fn compile_claims(
 /// `IsDomainPrefixedPath` (apimachinery validation.go:96-118): a non-empty
 /// RFC 1123 subdomain, `/`, then RFC 3986 path characters.
 fn domain_prefixed_path_errors(key: &str, path: &str) -> Vec<String> {
-    use kubernetes_rs_common::validation::metav1::{is_dns1123_subdomain, regex_error};
+    use kubernetes_rs_validation_base::metav1::{is_dns1123_subdomain, regex_error};
     if key.is_empty() {
         return vec![required(path, "")];
     }

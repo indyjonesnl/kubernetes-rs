@@ -10,14 +10,12 @@
 use std::sync::Arc;
 
 use kubernetes_rs_common::resources::DeviceClass;
-use kubernetes_rs_common::validation::deviceclass::{
-    validate_device_class, validate_device_class_update,
-};
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::objectmeta::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::deviceclass::{validate_device_class, validate_device_class_update};
+use kubernetes_rs_validation::objectmeta::{
     name_is_long_name, validate_object_meta, validate_object_meta_update,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

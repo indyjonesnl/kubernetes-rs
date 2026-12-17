@@ -8,21 +8,21 @@ mod __parent {
     pub use kubernetes_rs_common::resources::pod::{
         NodeAffinity, NodeSelectorRequirement, NodeSelectorTerm, TopologySpreadConstraint,
     };
-    pub use kubernetes_rs_common::validation::field::{self, BadValue, ErrorList, Path};
-    pub use kubernetes_rs_common::validation::metav1::{is_qualified_name, validate_label_name};
     pub use kubernetes_rs_scheduler::framework_runtime::{
         default_plugins, merge_plugins, PluginSet, Plugins,
     };
     pub use kubernetes_rs_scheduler::volume_binding::{
         FunctionShapePoint, MAX_CUSTOM_PRIORITY_SCORE, MAX_NODE_SCORE,
     };
+    pub use kubernetes_rs_validation_base::field::{self, BadValue, ErrorList, Path};
+    pub use kubernetes_rs_validation_base::metav1::{is_qualified_name, validate_label_name};
     pub use serde::{Deserialize, Serialize};
 }
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_common::validation::field::ErrorType;
     use kubernetes_rs_scheduler::scheduler_config::*;
+    use kubernetes_rs_validation_base::field::ErrorType;
 
     fn pt(utilization: i32, score: i32) -> UtilizationShapePoint {
         UtilizationShapePoint { utilization, score }

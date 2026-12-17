@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use kubernetes_rs_common::quantity::Quantity;
 use kubernetes_rs_common::resources::{ResourceQuota, ResourceQuotaStatus};
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::resourcequota::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::resourcequota::{
     validate_resource_quota, validate_resource_quota_status_update, validate_resource_quota_update,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::ErrorList;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

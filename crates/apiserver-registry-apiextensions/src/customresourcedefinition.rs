@@ -2,7 +2,7 @@
 //! `staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresourcedefinition/strategy.go`
 //! and `.../etcd.go`, with the validation of
 //! `pkg/apis/apiextensions/validation/validation.go` (in
-//! `kubernetes_rs_common::validation::crd`) and the controllers of
+//! `kubernetes_rs_validation::crd`) and the controllers of
 //! [`super::controllers`].
 //!
 //! Not modelled:
@@ -32,14 +32,14 @@ use kubernetes_rs_common::resources::{
     CustomResourceDefinition, CustomResourceDefinitionSpec, JSONSchemaProps,
     JSONSchemaPropsOrArray, JSONSchemaPropsOrBool, JSONSchemaPropsOrStringArray,
 };
-use kubernetes_rs_common::validation::crd::{
+use kubernetes_rs_common::{Error, Result};
+use kubernetes_rs_storage::{build_prefix, Storage, StorageBackend};
+use kubernetes_rs_validation::crd::{
     is_crd_condition_true, schema_has, validate_custom_resource_definition,
     validate_custom_resource_definition_update, validate_update_custom_resource_definition_status,
     CUSTOM_RESOURCE_CLEANUP_FINALIZER,
 };
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::{Error, Result};
-use kubernetes_rs_storage::{build_prefix, Storage, StorageBackend};
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 use tracing::warn;
 
 use super::controllers::{
@@ -57,7 +57,7 @@ use kubernetes_rs_common::fieldmanager::ResetFields;
 /// `SetDefaults_CustomResourceDefinition` (apiextensions/v1/defaults.go:30-40),
 /// run by the codec on every decode.
 pub fn convert_to_internal(crd: &mut CustomResourceDefinition) {
-    kubernetes_rs_common::validation::crd::set_defaults_custom_resource_definition(crd);
+    kubernetes_rs_validation::crd::set_defaults_custom_resource_definition(crd);
 }
 
 /// `IsStoredVersion` (helpers.go:145-152).

@@ -6,12 +6,10 @@ use std::sync::Arc;
 
 use kubernetes_rs_common::equality::semantic_equal;
 use kubernetes_rs_common::resources::{CronJob, CronJobStatus};
-use kubernetes_rs_common::validation::cronjob::{
-    validate_cron_job_create, validate_cron_job_update,
-};
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::metav1::is_dns1123_label;
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::cronjob::{validate_cron_job_create, validate_cron_job_update};
+use kubernetes_rs_validation_base::field::ErrorList;
+use kubernetes_rs_validation_base::metav1::is_dns1123_label;
 
 use super::job::warnings_for_job_spec;
 use kubernetes_rs_apiserver_registry::generic::Store;

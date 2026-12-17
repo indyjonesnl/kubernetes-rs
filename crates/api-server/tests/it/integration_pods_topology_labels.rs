@@ -53,7 +53,7 @@
 //!   * `TestRelaxedDNSSearchValidation` — gated by the
 //!     `RelaxedDNSSearchValidation` feature flag; the gate plumbing lives in
 //!     `kubernetes_rs_common::feature_gates` and the validator lives in
-//!     `kubernetes_rs_common::validation::pod::validate_pod_dns_config`.
+//!     `kubernetes_rs_validation::pod::validate_pod_dns_config`.
 //!
 //!   * `TestNodeDeclaredFeatureAdmission` — gated by `NodeDeclaredFeatures` +
 //!     `InPlacePodVerticalScaling`. The `/pods/{name}/resize` handler refuses
@@ -779,7 +779,7 @@ async fn test_pod_update_ephemeral_containers() {
 ///
 /// Upstream `pkg/apis/core/validation/validation.go:5786-5828` implements
 /// this gated-pod nodeSelector / nodeAffinity mutation surface. Ported in
-/// `crates/common/src/validation/pod.rs::validate_pod_spec_update` — see
+/// `crates/validation/src/pod.rs::validate_pod_spec_update` — see
 /// the `pod_is_gated` block (and the `validate_node_selector_mutation` /
 /// `validate_node_affinity_mutation` helpers).
 #[tokio::test]

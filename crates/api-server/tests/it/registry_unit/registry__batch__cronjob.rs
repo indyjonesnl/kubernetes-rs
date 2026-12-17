@@ -11,12 +11,12 @@ mod __parent {
     pub use kubernetes_rs_api_server::ssa::ResetFields;
     pub use kubernetes_rs_common::equality::semantic_equal;
     pub use kubernetes_rs_common::resources::{CronJob, CronJobStatus};
-    pub use kubernetes_rs_common::validation::cronjob::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::cronjob::{
         validate_cron_job_create, validate_cron_job_update,
     };
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::metav1::is_dns1123_label;
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
+    pub use kubernetes_rs_validation_base::metav1::is_dns1123_label;
     pub use std::sync::Arc;
 }
 

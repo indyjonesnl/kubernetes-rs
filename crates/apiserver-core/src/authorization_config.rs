@@ -9,8 +9,8 @@
 use crate::authorization_match_conditions::{CelMatcher, WebhookMatchCondition};
 use crate::authorizer::{AUTHORIZATION_MODE_CHOICES, MODE_WEBHOOK};
 use kubernetes_rs_common::go_duration::{format_go_duration, parse_go_duration};
-use kubernetes_rs_common::validation::field::{BadValue, Error as FieldError, ErrorList, Path};
-use kubernetes_rs_common::validation::metav1::is_dns1123_subdomain;
+use kubernetes_rs_validation_base::field::{BadValue, Error as FieldError, ErrorList, Path};
+use kubernetes_rs_validation_base::metav1::is_dns1123_subdomain;
 use std::collections::BTreeSet;
 
 /// `AuthorizerType` `Webhook` (types.go).

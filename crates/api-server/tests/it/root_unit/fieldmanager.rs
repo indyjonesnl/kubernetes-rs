@@ -6,7 +6,7 @@ mod __parent {
     pub use kubernetes_rs_common::fieldmanager::{
         apply, fieldset, is_reset_managed_fields, remove_managed_fields, Managed, ResetFields,
     };
-    pub use kubernetes_rs_common::validation::metav1::FIELD_MANAGER_MAX_LENGTH;
+    pub use kubernetes_rs_validation::metav1::FIELD_MANAGER_MAX_LENGTH;
     pub use serde_json::Value;
     pub use std::ops::Deref;
 }
@@ -166,7 +166,7 @@ mod tests {
     fn a_custom_resource_schema_drives_the_field_sets() {
         use kubernetes_rs_common::fieldmanager::schema::Type;
         use kubernetes_rs_common::resources::crd::JSONSchemaProps;
-        use kubernetes_rs_common::validation::structural::new_structural;
+        use kubernetes_rs_validation::structural::new_structural;
         let props: JSONSchemaProps = serde_json::from_value(json!({
             "type": "object", "properties": {"spec": {"type": "object", "properties": {
                 "tags": {"type": "array", "items": {"type": "string"}, "x-kubernetes-list-type": "set"},

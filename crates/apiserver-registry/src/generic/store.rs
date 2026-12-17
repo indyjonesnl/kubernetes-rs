@@ -20,10 +20,10 @@ use async_trait::async_trait;
 
 use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
 use kubernetes_rs_common::types::{ObjectMeta, StatusDetails};
-use kubernetes_rs_common::validation::field::{Error as FieldError, Path};
-use kubernetes_rs_common::validation::objectmeta::is_valid_path_segment_name;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::{build_key, Storage};
+use kubernetes_rs_validation::objectmeta::is_valid_path_segment_name;
+use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 use tracing::debug;
 
 use crate::rest::{

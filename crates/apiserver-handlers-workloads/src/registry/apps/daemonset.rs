@@ -11,11 +11,11 @@ use std::sync::Arc;
 use kubernetes_rs_common::equality::semantic_equal;
 use kubernetes_rs_common::pod_warnings::get_warnings_for_pod_template;
 use kubernetes_rs_common::resources::{DaemonSet, DaemonSetStatus};
-use kubernetes_rs_common::validation::apps::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::apps::{
     validate_daemonset, validate_daemonset_status_update, validate_daemonset_update,
 };
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

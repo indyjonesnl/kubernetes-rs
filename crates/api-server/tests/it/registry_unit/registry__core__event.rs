@@ -9,12 +9,12 @@ mod __parent {
     };
     pub use kubernetes_rs_api_server::ssa::{apply_legacy, ApplyError, ApplyOptions, ApplyOutcome};
     pub use kubernetes_rs_common::resources::{Event, EventV1};
-    pub use kubernetes_rs_common::validation::events::{
-        validate_event_create, validate_event_update, RequestVersion,
-    };
-    pub use kubernetes_rs_common::validation::field::ErrorList;
     pub use kubernetes_rs_storage::event_recorder::DEFAULT_EVENT_TTL_SECONDS;
     pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::events::{
+        validate_event_create, validate_event_update, RequestVersion,
+    };
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

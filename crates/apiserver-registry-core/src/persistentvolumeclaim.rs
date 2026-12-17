@@ -10,12 +10,12 @@ use kubernetes_rs_common::resources::volume::{
     PersistentVolumeClaimSpec, TypedLocalObjectReference, TypedObjectReference,
 };
 use kubernetes_rs_common::resources::{PersistentVolumeClaim, PersistentVolumeClaimStatus};
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::pvc::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::pvc::{
     validate_persistent_volume_claim, validate_persistent_volume_claim_status_update,
     validate_persistent_volume_claim_update,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

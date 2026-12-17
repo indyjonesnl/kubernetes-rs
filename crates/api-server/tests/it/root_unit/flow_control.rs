@@ -16,10 +16,10 @@ mod __parent {
         LimitResponseType, NonResourcePolicyRule, PolicyRulesWithSubjects,
         PriorityLevelConfiguration, PriorityLevelType, ResourcePolicyRule, SubjectKind,
     };
-    pub use kubernetes_rs_common::validation::flowcontrol_bootstrap::{
+    pub use kubernetes_rs_storage::{build_key, Storage};
+    pub use kubernetes_rs_validation::flowcontrol_bootstrap::{
         mandatory_flow_schema, mandatory_priority_level_configuration,
     };
-    pub use kubernetes_rs_storage::{build_key, Storage};
     pub use sha2::{Digest, Sha256};
     pub use std::collections::HashMap;
     pub use std::sync::{Arc, Mutex, RwLock};

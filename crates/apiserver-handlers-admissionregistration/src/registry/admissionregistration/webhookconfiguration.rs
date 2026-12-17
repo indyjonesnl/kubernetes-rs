@@ -12,9 +12,9 @@ use kubernetes_rs_common::resources::admission_webhook::MatchCondition;
 use kubernetes_rs_common::resources::{
     MutatingWebhookConfiguration, ValidatingWebhookConfiguration,
 };
-use kubernetes_rs_common::validation::field::{Error, ErrorList, Path};
-use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
-use kubernetes_rs_common::validation::webhookconfiguration::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_validation::webhookconfiguration::{
     find_mutating_preexisting_expressions, find_validating_preexisting_expressions,
     ignore_mutating_webhook_match_conditions, ignore_validating_webhook_match_conditions,
     set_defaults_mutating_webhook_configuration, set_defaults_validating_webhook_configuration,
@@ -22,7 +22,7 @@ use kubernetes_rs_common::validation::webhookconfiguration::{
     validate_validating_webhook_configuration, validate_validating_webhook_configuration_update,
     PreexistingExpressions,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{Error, ErrorList, Path};
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

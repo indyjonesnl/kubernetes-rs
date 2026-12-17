@@ -4,7 +4,7 @@
 //!
 //! The mandatory-object spec equality checks of
 //! `pkg/apis/flowcontrol/validation` (`internalbootstrap.Mandatory*`) live in
-//! `kubernetes_rs_common::validation::flowcontrol_bootstrap` and the validators.
+//! `kubernetes_rs_validation::flowcontrol_bootstrap` and the validators.
 //!
 //! Not modelled: `getRequestGroupVersion` (strategy.go:192) only selects the
 //! v1beta1/v1beta2 field name `assuredConcurrencyShares`; only v1 is served.
@@ -14,12 +14,12 @@ use std::sync::Arc;
 use kubernetes_rs_common::resources::{
     PriorityLevelConfiguration, PriorityLevelConfigurationStatus,
 };
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
-use kubernetes_rs_common::validation::prioritylevelconfiguration::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_validation::prioritylevelconfiguration::{
     validate_priority_level_configuration, validate_priority_level_configuration_status_update,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use crate::generic::Store;
 use crate::rest::{

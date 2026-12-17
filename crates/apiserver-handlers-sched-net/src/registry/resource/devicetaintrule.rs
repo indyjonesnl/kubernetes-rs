@@ -10,12 +10,12 @@
 use std::sync::Arc;
 
 use kubernetes_rs_common::resources::devicetaintrule::{DeviceTaintRule, DeviceTaintRuleStatus};
-use kubernetes_rs_common::validation::devicetaintrule::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::devicetaintrule::{
     validate_device_taint_rule, validate_device_taint_rule_status_update,
     validate_device_taint_rule_update,
 };
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::ErrorList;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

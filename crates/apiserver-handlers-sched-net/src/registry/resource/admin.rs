@@ -11,8 +11,8 @@
 
 use kubernetes_rs_common::resources::dra::{DeviceRequest, DeviceRequestAllocationResult};
 use kubernetes_rs_common::resources::Namespace;
-use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
 use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
 
 /// `resource.DRAAdminNamespaceLabelKey` (pkg/apis/resource/types.go:778).
 const ADMIN_NAMESPACE_LABEL_KEY: &str = "resource.kubernetes.io/admin-access";

@@ -2,8 +2,8 @@
 #![allow(unused_imports, dead_code)]
 
 mod __parent {
-    pub use kubernetes_rs_common::validation::field::{BadValue, Error as FieldError, Path};
-    pub use kubernetes_rs_common::validation::metav1::{is_qualified_name, is_valid_label_value};
+    pub use kubernetes_rs_validation_base::field::{BadValue, Error as FieldError, Path};
+    pub use kubernetes_rs_validation_base::metav1::{is_qualified_name, is_valid_label_value};
     pub use serde_json::Value;
     pub use std::collections::{BTreeSet, HashMap};
     pub use std::fmt;

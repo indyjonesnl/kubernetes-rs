@@ -15,7 +15,7 @@
 use crate::serve_metrics::{append_port_if_needed, PROXY_STATUS_PORT};
 use crate::service_map::{parse_cidr_sloppy, parse_ip_sloppy};
 use kubernetes_rs_common::go_duration::{format_go_duration, parse_go_duration};
-use kubernetes_rs_common::validation::field::{Error, ErrorList, Path};
+use kubernetes_rs_validation_base::field::{Error, ErrorList, Path};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::net::IpAddr;

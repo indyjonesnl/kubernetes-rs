@@ -17,7 +17,6 @@ mod __parent {
         PersistentVolumeStatus, Secret,
     };
     pub use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    pub use kubernetes_rs_common::validation::metav1::{is_dns1123_label, is_dns1123_subdomain};
     pub use kubernetes_rs_controller_manager::controllers::csi_topology::{
         generate_volume_node_affinity, volume_is_accessible, TopologyError, TopologyInputs,
         TopologyStore,
@@ -40,6 +39,7 @@ mod __parent {
     };
     pub use kubernetes_rs_storage::WorkQueueConfig;
     pub use kubernetes_rs_storage::{build_key, extract_key, EventRecorder, Storage, WorkQueue};
+    pub use kubernetes_rs_validation_base::metav1::{is_dns1123_label, is_dns1123_subdomain};
     pub use std::collections::{HashMap, HashSet};
     pub use std::sync::{Arc, Mutex};
     pub use std::time::{Duration, Instant};

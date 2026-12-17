@@ -8,12 +8,12 @@ mod __parent {
         RestDeleteStrategy, RestUpdateStrategy,
     };
     pub use kubernetes_rs_common::resources::ClusterTrustBundle;
-    pub use kubernetes_rs_common::validation::clustertrustbundle::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::clustertrustbundle::{
         validate_cluster_trust_bundle, validate_cluster_trust_bundle_update,
         ValidateClusterTrustBundleOptions,
     };
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

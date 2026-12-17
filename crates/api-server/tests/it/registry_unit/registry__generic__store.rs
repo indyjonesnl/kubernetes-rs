@@ -12,10 +12,10 @@ mod __parent {
     };
     pub use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
     pub use kubernetes_rs_common::types::{ObjectMeta, StatusDetails};
-    pub use kubernetes_rs_common::validation::field::{Error as FieldError, Path};
-    pub use kubernetes_rs_common::validation::objectmeta::is_valid_path_segment_name;
     pub use kubernetes_rs_common::{Error, Result};
     pub use kubernetes_rs_storage::{build_key, Storage};
+    pub use kubernetes_rs_validation::objectmeta::is_valid_path_segment_name;
+    pub use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
     pub use std::sync::Arc;
     pub use tracing::debug;
 }
@@ -33,8 +33,8 @@ mod tests {
     };
     use kubernetes_rs_common::resources::ConfigMap;
     use kubernetes_rs_common::types::DeletionPropagation;
-    use kubernetes_rs_common::validation::field::ErrorList;
     use kubernetes_rs_storage::MemoryStorage;
+    use kubernetes_rs_validation_base::field::ErrorList;
 
     /// `testRESTStrategy` (store_test.go:103-140): labels the object in
     /// `PrepareForCreate` so tests can see the strategy ran.

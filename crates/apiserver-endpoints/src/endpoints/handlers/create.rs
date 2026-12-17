@@ -6,8 +6,8 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use kubernetes_rs_common::admission::Operation;
 use kubernetes_rs_common::auth::UserInfo;
-use kubernetes_rs_common::validation::metav1::{validate_create_options, CreateOptions};
 use kubernetes_rs_common::{Error, Result};
+use kubernetes_rs_validation::metav1::{validate_create_options, CreateOptions};
 
 use super::admission::{Admission, CreateValidation, OperationOptions};
 use super::rest::{

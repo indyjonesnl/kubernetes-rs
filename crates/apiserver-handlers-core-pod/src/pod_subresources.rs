@@ -468,10 +468,8 @@ pub fn validate_log_query(name: &str, raw_query: &str) -> Result<()> {
     if split_streams && opts.stream.is_none() {
         opts.stream = Some(LOG_STREAM_ALL.to_string());
     }
-    let errs = kubernetes_rs_common::validation::pod_subresource::validate_pod_log_options(
-        &opts,
-        split_streams,
-    );
+    let errs =
+        kubernetes_rs_validation::pod_subresource::validate_pod_log_options(&opts, split_streams);
     if !errs.is_empty() {
         return Err(Error::new_invalid("", "PodLogOptions", name, errs));
     }

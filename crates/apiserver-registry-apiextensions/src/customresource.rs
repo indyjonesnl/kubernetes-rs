@@ -58,18 +58,14 @@ use kubernetes_rs_common::resources::{
     CustomResourceSubresourceScale, ResourceScope, Scale, ScaleSpec, ScaleStatus,
 };
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, ErrorType, Path};
-use kubernetes_rs_common::validation::metav1::is_qualified_name;
-use kubernetes_rs_common::validation::objectmeta::{
-    name_is_dns_subdomain, validate_object_meta_generic,
-};
-use kubernetes_rs_common::validation::structural::listtype::validate_list_sets_and_maps;
-use kubernetes_rs_common::validation::structural::objectmeta::{
-    coerce_with_options, CoerceOptions,
-};
-use kubernetes_rs_common::validation::structural::Structural;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta_generic};
+use kubernetes_rs_validation::structural::listtype::validate_list_sets_and_maps;
+use kubernetes_rs_validation::structural::objectmeta::{coerce_with_options, CoerceOptions};
+use kubernetes_rs_validation::structural::Structural;
+use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, ErrorType, Path};
+use kubernetes_rs_validation_base::metav1::is_qualified_name;
 
 use crate::crd_schema::{
     apply_schema_defaults, has_cel_rules, validate_custom_resource_phase,
@@ -190,7 +186,7 @@ fn parse_rendered(msg: &str) -> FieldError {
             return FieldError {
                 error_type,
                 field: field.to_string(),
-                bad_value: kubernetes_rs_common::validation::field::BadValue::Omit,
+                bad_value: kubernetes_rs_validation_base::field::BadValue::Omit,
                 detail: detail.to_string(),
                 origin: String::new(),
             };
@@ -199,7 +195,7 @@ fn parse_rendered(msg: &str) -> FieldError {
     FieldError {
         error_type: ErrorType::Invalid,
         field: field.to_string(),
-        bad_value: kubernetes_rs_common::validation::field::BadValue::Omit,
+        bad_value: kubernetes_rs_validation_base::field::BadValue::Omit,
         detail: body.to_string(),
         origin: String::new(),
     }
@@ -245,7 +241,7 @@ fn has_blocking_err(errs: &[FieldError], legacy_blocking: bool) -> Option<FieldE
     // `field.Invalid(nil, nil, ...)`: no path, a nil bad value (rendered `null`).
     Some(FieldError::invalid(
         &Path::default(),
-        kubernetes_rs_common::validation::field::BadValue::Json(serde_json::Value::Null),
+        kubernetes_rs_validation_base::field::BadValue::Json(serde_json::Value::Null),
         "some validation rules were not checked because the object was invalid; correct the existing errors to complete validation",
     ))
 }
@@ -437,7 +433,7 @@ impl Strategy {
         let Ok(mut value) = serde_json::to_value(&*cr) else {
             return;
         };
-        kubernetes_rs_common::validation::structural::prunenulls::prune_non_nullable_nulls_without_defaults(
+        kubernetes_rs_validation::structural::prunenulls::prune_non_nullable_nulls_without_defaults(
             &mut value,
             Some(&structural),
         );
@@ -471,7 +467,7 @@ impl Strategy {
         if self.crd.spec.preserve_unknown_fields != Some(true) {
             if let Ok(mut value) = serde_json::to_value(cr) {
                 paths.extend(
-                    kubernetes_rs_common::validation::structural::prune::prune_with_options(
+                    kubernetes_rs_validation::structural::prune::prune_with_options(
                         &mut value,
                         Some(&structural),
                         true,
@@ -599,7 +595,7 @@ impl Strategy {
         let Some(structural) = self.structural_schema() else {
             return Vec::new();
         };
-        kubernetes_rs_common::validation::structural::objectmeta::validate(
+        kubernetes_rs_validation::structural::objectmeta::validate(
             None,
             &Self::unstructured_body(cr),
             Some(&structural),
@@ -940,7 +936,7 @@ fn omit_empty_root_meta_fields(cr: &mut CustomResource) {
 /// `ObjectMeta` would have failed the decode. Like upstream's, an error (here
 /// a `metadata` that is not an object) leaves the object to fail its decode.
 pub fn drop_invalid_root_metadata(value: &mut serde_json::Value) {
-    use kubernetes_rs_common::validation::structural::objectmeta::{
+    use kubernetes_rs_validation::structural::objectmeta::{
         get_object_meta_with_options, set_object_meta, ObjectMetaOptions,
     };
     let Some(obj) = value.as_object_mut() else {

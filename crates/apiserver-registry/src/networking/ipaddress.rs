@@ -5,11 +5,9 @@ use crate::rest::{
     RestUpdateStrategy,
 };
 use kubernetes_rs_common::resources::IPAddress;
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::ipaddress::{
-    validate_ip_address, validate_ip_address_update,
-};
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::ipaddress::{validate_ip_address, validate_ip_address_update};
+use kubernetes_rs_validation_base::field::ErrorList;
 use std::sync::Arc;
 
 pub struct Strategy;

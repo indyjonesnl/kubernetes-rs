@@ -15,13 +15,13 @@ mod __parent {
     pub use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
     pub use kubernetes_rs_common::resources::{Namespace, NamespaceSpec, NamespaceStatus};
     pub use kubernetes_rs_common::types::{DeletionPropagation, Phase};
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::namespace::{
+    pub use kubernetes_rs_common::Result;
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::namespace::{
         validate_namespace, validate_namespace_finalize_update, validate_namespace_status_update,
         validate_namespace_update,
     };
-    pub use kubernetes_rs_common::Result;
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::collections::HashMap;
     pub use std::sync::Arc;
 }

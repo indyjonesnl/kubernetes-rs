@@ -12,8 +12,8 @@ mod __parent {
         JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
     };
     pub use kubernetes_rs_common::schema_validation::PathSeg;
-    pub use kubernetes_rs_common::validation::field::{Error as FieldError, Path};
     pub use kubernetes_rs_common::{CELContext, CELEvaluator, Error, Result};
+    pub use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
     pub use std::collections::HashSet;
 }
 

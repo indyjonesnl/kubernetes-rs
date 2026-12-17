@@ -15,12 +15,12 @@ mod __parent {
         Deployment, DeploymentStatus, Scale, ScaleSpec, ScaleStatus,
     };
     pub use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    pub use kubernetes_rs_common::validation::apps::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::apps::{
         validate_deployment, validate_deployment_status_update, validate_deployment_update,
     };
-    pub use kubernetes_rs_common::validation::field::{ErrorList, Path};
-    pub use kubernetes_rs_common::validation::metav1::is_dns1123_label;
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::{ErrorList, Path};
+    pub use kubernetes_rs_validation_base::metav1::is_dns1123_label;
     pub use std::sync::Arc;
 }
 

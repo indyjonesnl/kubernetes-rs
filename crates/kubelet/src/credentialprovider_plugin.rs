@@ -40,7 +40,7 @@ use crate::token_manager::{BoundObjectReference, Manager, TokenRequest, TokenReq
 use anyhow::{anyhow, Result};
 use futures::future::BoxFuture;
 use kubernetes_rs_common::go_duration::{format_go_duration, parse_go_duration};
-use kubernetes_rs_common::validation::metav1::is_qualified_name;
+use kubernetes_rs_validation_base::metav1::is_qualified_name;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 use serde_yaml::Value;

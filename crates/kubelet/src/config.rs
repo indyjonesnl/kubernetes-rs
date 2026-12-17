@@ -685,11 +685,11 @@ pub fn validate_node_labels(labels: &HashMap<String, String>) -> Result<()> {
         if is_kubernetes_label(k) && !is_kubelet_label(k) {
             unknown.insert(k.clone());
         }
-        let key_errs = kubernetes_rs_common::validation::metav1::is_qualified_name(k);
+        let key_errs = kubernetes_rs_validation_base::metav1::is_qualified_name(k);
         if !key_errs.is_empty() {
             invalid.push((k.clone(), key_errs));
         }
-        let value_errs = kubernetes_rs_common::validation::metav1::is_valid_label_value(v);
+        let value_errs = kubernetes_rs_validation_base::metav1::is_valid_label_value(v);
         if !value_errs.is_empty() {
             invalid.push((v.clone(), value_errs));
         }
@@ -722,12 +722,12 @@ pub fn validate_node_labels(labels: &HashMap<String, String>) -> Result<()> {
 /// (when non-empty) via IsValidLabelValue, effect (when non-empty) must be one
 /// of NoSchedule / PreferNoSchedule / NoExecute, and TimeAdded must be nil.
 pub fn validate_register_with_taint(taint: &Taint) -> Result<()> {
-    let key_errs = kubernetes_rs_common::validation::metav1::is_qualified_name(&taint.key);
+    let key_errs = kubernetes_rs_validation_base::metav1::is_qualified_name(&taint.key);
     if !key_errs.is_empty() {
         anyhow::bail!("invalid taint: {taint:?}");
     }
     if let Some(value) = taint.value.as_deref().filter(|v| !v.is_empty()) {
-        if !kubernetes_rs_common::validation::metav1::is_valid_label_value(value).is_empty() {
+        if !kubernetes_rs_validation_base::metav1::is_valid_label_value(value).is_empty() {
             anyhow::bail!("invalid taint: {taint:?}");
         }
     }

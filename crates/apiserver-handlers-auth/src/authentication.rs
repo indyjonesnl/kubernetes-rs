@@ -145,9 +145,8 @@ pub async fn create_token_request(
             "authentication.k8s.io",
             "TokenRequest",
             "",
-            vec![kubernetes_rs_common::validation::field::Error::invalid(
-                &kubernetes_rs_common::validation::field::Path::new("spec")
-                    .child("expirationSeconds"),
+            vec![kubernetes_rs_validation_base::field::Error::invalid(
+                &kubernetes_rs_validation_base::field::Path::new("spec").child("expirationSeconds"),
                 expiration_seconds,
                 "may not specify a duration less than 10 minutes",
             )],
@@ -158,9 +157,8 @@ pub async fn create_token_request(
             "authentication.k8s.io",
             "TokenRequest",
             "",
-            vec![kubernetes_rs_common::validation::field::Error::invalid(
-                &kubernetes_rs_common::validation::field::Path::new("spec")
-                    .child("expirationSeconds"),
+            vec![kubernetes_rs_validation_base::field::Error::invalid(
+                &kubernetes_rs_validation_base::field::Path::new("spec").child("expirationSeconds"),
                 expiration_seconds,
                 "may not specify a duration larger than 2^32 seconds",
             )],

@@ -3220,27 +3220,6 @@
    "status": "Failure"
   }
  },
- "Pod/create/ads-zero#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.activeDeadlineSeconds",
-      "message": "Invalid value: 0: must be greater than 0",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.activeDeadlineSeconds: Invalid value: 0: must be greater than 0",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Pod/create/combo-11:pull-policy-bad+port-name-dup+req-neg#status": {
   "rust": {
    "apiVersion": "v1",
@@ -3269,89 +3248,6 @@
  },
  "Pod/create/combo-12:hugepages-nolimit+env-name-bad#outcome": {
   "rust": "ok"
- },
- "Pod/create/combo-13:lifecycle-noaction+volumedevice-nopvc+scheduler-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].lifecycle.postStart",
-      "message": "Required value: must specify a handler type",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.containers[0].volumeDevices[0].name",
-      "message": "Not found: \"nope\"",
-      "reason": "FieldValueNotFound"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.containers[0].lifecycle.postStart: Required value: must specify a handler type, spec.containers[0].volumeDevices[0].name: Not found: \"nope\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/create/combo-18:tgps-neg+probe-grpc-port#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].livenessProbe.grpc.port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.terminationGracePeriodSeconds",
-      "message": "Invalid value: -5: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.containers[0].livenessProbe.grpc.port: Invalid value: 0: must be between 1 and 65535, inclusive, spec.terminationGracePeriodSeconds: Invalid value: -5: must be greater than or equal to 0]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/create/combo-19:readinessgate-bad+toleration-seconds-noexec+pod-resources-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.tolerations[0].effect",
-      "message": "Invalid value: \"NoSchedule\": effect must be 'NoExecute' when `tolerationSeconds` is set",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.resources.requests",
-      "message": "Invalid value: \"2\": must be less than or equal to cpu limit of 1",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.readinessGates[0].conditionType",
-      "message": "Invalid value: \"bad type!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.tolerations[0].effect: Invalid value: \"NoSchedule\": effect must be 'NoExecute' when `tolerationSeconds` is set, spec.resources.requests: Invalid value: \"2\": must be less than or equal to cpu limit of 1, spec.readinessGates[0].conditionType: Invalid value: \"bad type!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
  },
  "Pod/create/combo-20:resize-policy-resource+limit-badname#status": {
   "rust": {
@@ -3446,32 +3342,6 @@
  "Pod/create/combo-37:secctx-windows-linux-opts+scheduler-empty#outcome": {
   "rust": "ok"
  },
- "Pod/create/combo-38:probe-httpget-scheme+tgps-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].livenessProbe.httpGet.scheme",
-      "message": "Unsupported value: \"FTP\": supported values: \"HTTP\", \"HTTPS\"",
-      "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "spec.terminationGracePeriodSeconds",
-      "message": "Invalid value: -5: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.containers[0].livenessProbe.httpGet.scheme: Unsupported value: \"FTP\": supported values: \"HTTP\", \"HTTPS\", spec.terminationGracePeriodSeconds: Invalid value: -5: must be greater than or equal to 0]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Pod/create/combo-39:mem-fractional+env-fieldref-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -3489,32 +3359,6 @@
    },
    "kind": "Status",
    "message": "Pod \"x\" is invalid: spec.containers[0].env[0].valueFrom.fieldRef.fieldPath: Unsupported value: \"spec.bogus\": supported values: \"metadata.name\", \"metadata.namespace\", \"metadata.uid\", \"spec.nodeName\", \"spec.serviceAccountName\", \"status.hostIP\", \"status.hostIPs\", \"status.podIP\", \"status.podIPs\"",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/create/combo-4:subdomain-bad+toleration-op-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.tolerations[0].operator",
-      "message": "Unsupported value: \"Bogus\": supported values: \"Equal\", \"Exists\"",
-      "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "spec.subdomain",
-      "message": "Invalid value: \"Bad_Sub\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.tolerations[0].operator: Unsupported value: \"Bogus\": supported values: \"Equal\", \"Exists\", spec.subdomain: Invalid value: \"Bad_Sub\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -3619,9 +3463,6 @@
  "Pod/create/hugepages-nolimit#outcome": {
   "rust": "ok"
  },
- "Pod/create/init-nonsidecar-probe#outcome": {
-  "rust": "ok"
- },
  "Pod/create/limit-badname#outcome": {
   "rust": "ok"
  },
@@ -3679,32 +3520,6 @@
    "status": "Failure"
   }
  },
- "Pod/create/secctx-privileged-allowesc#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].securityContext.privileged",
-      "message": "Forbidden: disallowed by cluster policy",
-      "reason": "FieldValueForbidden"
-     },
-     {
-      "field": "spec.containers[0].securityContext",
-      "message": "Invalid value: {\"privileged\":true,\"allowPrivilegeEscalation\":false}: cannot set `allowPrivilegeEscalation` to false and `privileged` to true",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.containers[0].securityContext.privileged: Forbidden: disallowed by cluster policy, spec.containers[0].securityContext: Invalid value: {\"privileged\":true,\"allowPrivilegeEscalation\":false}: cannot set `allowPrivilegeEscalation` to false and `privileged` to true]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Pod/create/secctx-windows-linux-opts#outcome": {
   "rust": "ok"
  },
@@ -3725,45 +3540,6 @@
    },
    "kind": "Status",
    "message": "Pod \"x\" is invalid: spec.topologySpreadConstraints[0].maxSkew: Invalid value: 0: must be greater than 0",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/create/tgps-neg#outcome": {
-  "rust": "invalid"
- },
- "Pod/update/combo-0:probe-two+secctx-privileged-allowesc#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].livenessProbe.tcpSocket",
-      "message": "Forbidden: may not specify more than 1 handler type",
-      "reason": "FieldValueForbidden"
-     },
-     {
-      "field": "spec.containers[0].securityContext.privileged",
-      "message": "Forbidden: disallowed by cluster policy",
-      "reason": "FieldValueForbidden"
-     },
-     {
-      "field": "spec.containers[0].securityContext",
-      "message": "Invalid value: {\"privileged\":true,\"allowPrivilegeEscalation\":false}: cannot set `allowPrivilegeEscalation` to false and `privileged` to true",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec",
-      "message": "Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -21,14 +21,45 @@\n    \"RestartPolicyRules\": null,\n    \"VolumeMounts\": null,\n    \"VolumeDevices\": null,\n-   \"LivenessProbe\": null,\n+   \"LivenessProbe\": {\n+    \"Exec\": {\n+     \"Command\": [\n+      \"x\"\n+     ]\n+    },\n+    \"HTTPGet\": null,\n+    \"TCPSocket\": {\n+     \"Port\": 80,\n+     \"Host\": \"\"\n+    },\n+    \"GRPC\": null,\n+    \"InitialDelaySeconds\": 0,\n+    \"TimeoutSeconds\": 1,\n+    \"PeriodSeconds\": 10,\n+    \"SuccessThreshold\": 1,\n+    \"FailureThreshold\": 3,\n+    \"TerminationGracePeriodSeconds\": null\n+   },\n    \"ReadinessProbe\": null,\n    \"StartupProbe\": null,\n    \"Lifecycle\": null,\n    \"TerminationMessagePath\": \"/dev/termination-log\",\n    \"TerminationMessagePolicy\": \"File\",\n    \"ImagePullPolicy\": \"Always\",\n-   \"SecurityContext\": null,\n+   \"SecurityContext\": {\n+    \"Capabilities\": null,\n+    \"Privileged\": true,\n+    \"SELinuxOptions\": null,\n+    \"WindowsOptions\": null,\n+    \"RunAsUser\": null,\n+    \"RunAsGroup\": null,\n+    \"RunAsNonRoot\": null,\n+    \"ReadOnlyRootFilesystem\": null,\n+    \"AllowPrivilegeEscalation\": false,\n+    \"ProcMount\": null,\n+    \"SeccompProfile\": null,\n+    \"AppArmorProfile\": null\n+   },\n    \"Stdin\": false,\n    \"StdinOnce\": false,\n    \"TTY\": false\n",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.containers[0].livenessProbe.tcpSocket: Forbidden: may not specify more than 1 handler type, spec.containers[0].securityContext.privileged: Forbidden: disallowed by cluster policy, spec.containers[0].securityContext: Invalid value: {\"privileged\":true,\"allowPrivilegeEscalation\":false}: cannot set `allowPrivilegeEscalation` to false and `privileged` to true, spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -21,14 +21,45 @@\n    \"RestartPolicyRules\": null,\n    \"VolumeMounts\": null,\n    \"VolumeDevices\": null,\n-   \"LivenessProbe\": null,\n+   \"LivenessProbe\": {\n+    \"Exec\": {\n+     \"Command\": [\n+      \"x\"\n+     ]\n+    },\n+    \"HTTPGet\": null,\n+    \"TCPSocket\": {\n+     \"Port\": 80,\n+     \"Host\": \"\"\n+    },\n+    \"GRPC\": null,\n+    \"InitialDelaySeconds\": 0,\n+    \"TimeoutSeconds\": 1,\n+    \"PeriodSeconds\": 10,\n+    \"SuccessThreshold\": 1,\n+    \"FailureThreshold\": 3,\n+    \"TerminationGracePeriodSeconds\": null\n+   },\n    \"ReadinessProbe\": null,\n    \"StartupProbe\": null,\n    \"Lifecycle\": null,\n    \"TerminationMessagePath\": \"/dev/termination-log\",\n    \"TerminationMessagePolicy\": \"File\",\n    \"ImagePullPolicy\": \"Always\",\n-   \"SecurityContext\": null,\n+   \"SecurityContext\": {\n+    \"Capabilities\": null,\n+    \"Privileged\": true,\n+    \"SELinuxOptions\": null,\n+    \"WindowsOptions\": null,\n+    \"RunAsUser\": null,\n+    \"RunAsGroup\": null,\n+    \"RunAsNonRoot\": null,\n+    \"ReadOnlyRootFilesystem\": null,\n+    \"AllowPrivilegeEscalation\": false,\n+    \"ProcMount\": null,\n+    \"SeccompProfile\": null,\n+    \"AppArmorProfile\": null\n+   },\n    \"Stdin\": false,\n    \"StdinOnce\": false,\n    \"TTY\": false\n]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -3896,65 +3672,6 @@
  },
  "Secret/update/data-change#outcome": {
   "rust": "ok"
- },
- "StatefulSet/create/combo-11:template-volume-dup+template-restart-never+template-no-containers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.containers",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.template.spec.volumes[1].name",
-      "message": "Duplicate value: \"v\"",
-      "reason": "FieldValueDuplicate"
-     },
-     {
-      "field": "spec.template.spec.restartPolicy",
-      "message": "Unsupported value: \"Never\": supported values: \"Always\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.template.spec.containers: Required value, spec.template.spec.volumes[1].name: Duplicate value: \"v\", spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/create/combo-8:template-volume-dup+template-container-image-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.containers[0].image",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.template.spec.volumes[1].name",
-      "message": "Duplicate value: \"v\"",
-      "reason": "FieldValueDuplicate"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.template.spec.containers[0].image: Required value, spec.template.spec.volumes[1].name: Duplicate value: \"v\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
  },
  "StatefulSet/create/vct-dup#object": {
   "rust": {

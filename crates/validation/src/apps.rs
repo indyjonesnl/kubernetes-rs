@@ -17,6 +17,7 @@
 //! <https://github.com/kubernetes/kubernetes/blob/release-1.35/pkg/apis/apps/validation/validation.go>
 
 use crate::field::{BadValue, Error, ErrorList, Path};
+use crate::gojson::{go_json, go_struct};
 use crate::metav1::{
     is_dns1123_label, validate_label_selector, validate_labels, LabelSelectorValidationOptions,
 };
@@ -170,19 +171,6 @@ fn selector_parse_error(
                 invalid_detail,
             )
         })
-}
-
-/// Go's `json.Marshal` of an internal-API struct, which has no json tags:
-/// keys are the Go field names, in declaration order, and a nil pointer is
-/// `null`. `field.Error.ErrorBody` renders a struct bad value this way
-/// (errors.go:92-97). `fields` hold already-marshalled JSON values.
-fn go_struct(fields: &[(&str, String)]) -> String {
-    let body: Vec<String> = fields.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
-    format!("{{{}}}", body.join(","))
-}
-
-fn go_json(v: &serde_json::Value) -> String {
-    serde_json::to_string(v).unwrap_or_else(|_| "null".to_string())
 }
 
 /// An `intstr.IntOrString` field of an internal struct; an absent one is the

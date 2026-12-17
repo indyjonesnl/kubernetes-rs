@@ -26,6 +26,7 @@ pub mod endpointslice;
 pub mod events;
 pub mod flowcontrol_bootstrap;
 pub mod flowschema;
+mod gojson;
 pub mod helpers_extra;
 pub mod hpa;
 pub mod ingress;

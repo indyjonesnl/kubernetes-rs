@@ -44,6 +44,14 @@ pub fn convert_to_internal(pod: &mut Pod) {
     if let Some(spec) = pod.spec.as_mut() {
         kubernetes_rs_apiserver_defaults::defaults::apply_pod_spec_defaults(spec);
         kubernetes_rs_apiserver_defaults::defaults::apply_pod_defaults(spec);
+        // `Convert_v1_Pod_To_core_Pod` (pkg/apis/core/v1/conversion.go:382-386):
+        // a negative terminationGracePeriodSeconds becomes 1. Pod only, not
+        // PodSpec, so a PodTemplate keeps its value. This is why upstream's
+        // `ValidatePodSpec` has no negative check and `GetWarningsForPod`
+        // (pkg/api/pod/warnings.go:353) never fires for a decoded Pod.
+        if spec.termination_grace_period_seconds.is_some_and(|t| t < 0) {
+            spec.termination_grace_period_seconds = Some(1);
+        }
     }
 }
 

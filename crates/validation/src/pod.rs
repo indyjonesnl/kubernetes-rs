@@ -282,6 +282,92 @@ pub fn validate_pod_spec_with_options(
 /// (strategy.go `PrepareForCreate`), not part of `ValidatePodSpec`, so
 /// `ValidatePodUpdate` (validation.go:5698 -> `validatePodMetadataAndSpec`
 /// :4509) must not apply it.
+/// `validateWindowsHostProcessPod` (validation.go:8530-8593). Visits init,
+/// regular, then ephemeral containers (`podshelper.VisitContainersWithPath`,
+/// pkg/apis/core/pods/helpers.go:35-57).
+fn validate_windows_host_process_pod(spec: &PodSpec, fld_path: &Path) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
+    let mut container_count = 0usize;
+    let mut host_process_count = 0usize;
+
+    let pod_host_process = spec
+        .security_context
+        .as_ref()
+        .and_then(|sc| sc.windows_options.as_ref())
+        .and_then(|w| w.host_process);
+    // `hostNetwork` lives in the internal PodSecurityContext upstream.
+    let host_network = spec.host_network.unwrap_or(false);
+
+    let mut visit = |host_process: Option<bool>, c_path: Path| {
+        container_count += 1;
+        if let (Some(p), Some(c)) = (pod_host_process, host_process) {
+            if p != c {
+                errs.push(Error::invalid(
+                    &c_path
+                        .child("securityContext")
+                        .child("windowsOptions")
+                        .child("hostProcess"),
+                    c,
+                    format!(
+                        "pod hostProcess value must be identical if both are specified, was {p}"
+                    ),
+                ));
+            }
+        }
+        match (host_process, pod_host_process) {
+            // Container explicitly sets hostProcess=true.
+            (Some(true), _) => host_process_count += 1,
+            // Container inherits hostProcess=true from the pod.
+            (None, Some(true)) => host_process_count += 1,
+            _ => {}
+        }
+    };
+    let hp = |sc: &Option<kubernetes_rs_resources::pod::SecurityContext>| {
+        sc.as_ref()
+            .and_then(|s| s.windows_options.as_ref())
+            .and_then(|w| w.host_process)
+    };
+    let init_path = fld_path.child("initContainers");
+    for (i, c) in spec.init_containers.iter().flatten().enumerate() {
+        visit(hp(&c.security_context), init_path.index(i));
+    }
+    let containers_path = fld_path.child("containers");
+    for (i, c) in spec.containers.iter().enumerate() {
+        visit(hp(&c.security_context), containers_path.index(i));
+    }
+    let eph_path = fld_path.child("ephemeralContainers");
+    for (i, c) in spec.ephemeral_containers.iter().flatten().enumerate() {
+        visit(hp(&c.security_context), eph_path.index(i));
+    }
+
+    if host_process_count > 0 {
+        // All containers must be HostProcess containers (:8570-8574).
+        if host_process_count != container_count {
+            errs.push(Error::invalid(
+                fld_path,
+                "",
+                "If pod contains any hostProcess containers then all containers must be HostProcess containers",
+            ));
+        }
+        // :8577-8580.
+        if !host_network {
+            errs.push(Error::invalid(
+                &fld_path.child("hostNetwork"),
+                host_network,
+                "hostNetwork must be true if pod contains any hostProcess containers",
+            ));
+        }
+        // :8582-8585: `capabilities.Get().AllowPrivileged` (--allow-privileged).
+        if !kubernetes_rs_common::capabilities::get().allow_privileged {
+            errs.push(Error::forbidden(
+                fld_path,
+                "hostProcess containers are disallowed by cluster policy",
+            ));
+        }
+    }
+    errs
+}
+
 /// `validateHostUsers` (validation.go:3919-3961).
 fn validate_host_users(spec: &PodSpec, fld_path: &Path, opts: &PodValidationOptions) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
@@ -373,55 +459,99 @@ pub(crate) fn validate_pod_spec_for(
     // `os` into validateContainers → validateLifecycle → validateStopSignal).
     let os = spec.os.as_ref();
 
+    // Order follows upstream `ValidatePodSpec` (validation.go:4624-4731), not the
+    // field order of the struct.
+    // Volumes: unique names.
+    if let Some(ref vols) = spec.volumes {
+        errs.extend(validate_volumes(vols, &fld_path.child("volumes"), opts));
+    }
+
+    // resourceClaims (upstream `validatePodSpec`,
+    // `pkg/apis/core/validation/validation.go:4640`).
+    if let Some(ref claims) = spec.resource_claims {
+        errs.extend(validate_pod_resource_claims(
+            claims,
+            &fld_path.child("resourceClaims"),
+        ));
+    }
+
     // Containers must be non-empty: `field.Required(fldPath, "")`, no detail
     // (validateContainers, validation.go:4027-4029).
     if spec.containers.is_empty() {
         errs.push(Error::required(&containers_path, ""));
     }
 
-    // Validate containers and collect names for uniqueness check.
+    // `validateContainers` (validation.go:4024-4068): per container the common
+    // checks, the duplicate-name check, then lifecycle/probes/restartPolicy; the
+    // host-port conflict check runs once over all of them at the end.
     let mut all_names: HashSet<String> = HashSet::new();
     for (i, c) in spec.containers.iter().enumerate() {
-        errs.extend(validate_container(
+        let path = containers_path.index(i);
+        errs.extend(validate_container_common(
             c,
-            false,
             &volume_names,
-            grace_period,
-            os,
             spec.restart_policy.as_deref(),
             host_users,
-            &containers_path.index(i),
+            &path,
             opts,
         ));
         if !c.name.is_empty() && !all_names.insert(c.name.clone()) {
-            errs.push(Error::duplicate(
-                &containers_path.index(i).child("name"),
-                c.name.clone(),
-            ));
+            errs.push(Error::duplicate(&path.child("name"), c.name.clone()));
         }
+        errs.extend(validate_regular_container_rest(
+            c,
+            grace_period,
+            os,
+            &path,
+            opts,
+        ));
     }
 
-    // Validate init containers.
+    // Host-port conflicts. Upstream `checkHostPortConflicts`: regular
+    // containers share one accumulator (a `proto/hostIP/port` tuple may not
+    // repeat); init containers are checked one-by-one (they run serially), so
+    // each gets a fresh accumulator and only collides with itself.
+    {
+        let mut acc: HashSet<String> = HashSet::new();
+        errs.extend(accumulate_unique_host_ports(
+            &spec.containers,
+            &mut acc,
+            &containers_path,
+        ));
+    }
+
+    // `validateInitContainers` (validation.go:3809-3869): common checks, the
+    // init restartPolicy checks, the duplicate-name check, the per-container
+    // host-port check, then lifecycle/probes (or their prohibition).
     if let Some(ref inits) = spec.init_containers {
         let init_path = fld_path.child("initContainers");
         for (i, c) in inits.iter().enumerate() {
-            errs.extend(validate_container(
+            let path = init_path.index(i);
+            errs.extend(validate_container_common(
                 c,
-                true,
                 &volume_names,
-                grace_period,
-                os,
                 spec.restart_policy.as_deref(),
                 host_users,
-                &init_path.index(i),
+                &path,
                 opts,
             ));
+            errs.extend(validate_init_container_restart(c, &path, opts));
             if !c.name.is_empty() && !all_names.insert(c.name.clone()) {
-                errs.push(Error::duplicate(
-                    &init_path.index(i).child("name"),
-                    c.name.clone(),
-                ));
+                errs.push(Error::duplicate(&path.child("name"), c.name.clone()));
             }
+            let mut acc: HashSet<String> = HashSet::new();
+            errs.extend(accumulate_unique_host_ports(
+                std::slice::from_ref(c),
+                &mut acc,
+                &init_path,
+            ));
+            errs.extend(validate_init_container_rest(
+                c,
+                grace_period,
+                os,
+                &path,
+                opts,
+            ));
         }
     }
 
@@ -444,6 +574,22 @@ pub(crate) fn validate_pod_spec_for(
                 ));
             }
         }
+    }
+
+    // `:4645`: pod-level resources, behind `PodLevelResourcesEnabled`.
+    if opts.pod_level_resources_enabled {
+        let pod_claim_names: std::collections::BTreeSet<String> = spec
+            .resource_claims
+            .iter()
+            .flatten()
+            .map(|c| c.name.clone())
+            .collect();
+        errs.extend(crate::pod_resources::validate_pod_resources(
+            spec,
+            &pod_claim_names,
+            fld_path,
+            opts,
+        ));
     }
 
     // hostNetwork: a container port's hostPort must match its containerPort.
@@ -471,101 +617,19 @@ pub(crate) fn validate_pod_spec_for(
         }
     }
 
-    // Host-port conflicts. Upstream `checkHostPortConflicts`: regular
-    // containers share one accumulator (a `proto/hostIP/port` tuple may not
-    // repeat); init containers are checked one-by-one (they run serially), so
-    // each gets a fresh accumulator and only collides with itself.
-    {
-        let mut acc: HashSet<String> = HashSet::new();
-        errs.extend(accumulate_unique_host_ports(
-            &spec.containers,
-            &mut acc,
-            &containers_path,
-        ));
-    }
-    if let Some(ref inits) = spec.init_containers {
-        let init_path = fld_path.child("initContainers");
-        for c in inits.iter() {
-            let mut acc: HashSet<String> = HashSet::new();
-            errs.extend(accumulate_unique_host_ports(
-                std::slice::from_ref(c),
-                &mut acc,
-                &init_path,
-            ));
-        }
-    }
-
     // restartPolicy enum.
     errs.extend(validate_restart_policy(
         spec.restart_policy.as_deref(),
         &fld_path.child("restartPolicy"),
     ));
 
-    // terminationGracePeriodSeconds >= 0.
-    // Upstream: `validateTerminationGracePeriod`
-    if let Some(tgps) = spec.termination_grace_period_seconds {
-        if tgps < 0 {
-            errs.push(Error::invalid(
-                &fld_path.child("terminationGracePeriodSeconds"),
-                tgps,
-                "must be greater than or equal to 0",
-            ));
-        }
-    }
-
-    // activeDeadlineSeconds > 0.
-    // Upstream: `validateActiveDeadlineSeconds`
-    if let Some(ads) = spec.active_deadline_seconds {
-        if ads <= 0 {
-            errs.push(Error::invalid(
-                &fld_path.child("activeDeadlineSeconds"),
-                ads,
-                "must be greater than 0",
-            ));
-        }
-    }
-
-    // Volumes: unique names.
-    if let Some(ref vols) = spec.volumes {
-        errs.extend(validate_volumes(vols, &fld_path.child("volumes"), opts));
-    }
-
-    // Tolerations.
-    if let Some(ref tols) = spec.tolerations {
-        errs.extend(validate_tolerations_with_options(
-            tols,
-            &fld_path.child("tolerations"),
-            allow_taint_toleration_comparison_operators,
-        ));
-    }
-
-    // topologySpreadConstraints.
-    if let Some(ref tscs) = spec.topology_spread_constraints {
-        errs.extend(validate_topology_spread_constraints(
-            tscs,
-            &fld_path.child("topologySpreadConstraints"),
-            opts,
-        ));
-    }
-
     // dnsPolicy + dnsConfig consistency.
     errs.extend(validate_dns_policy(
         spec.dns_policy.as_deref(),
         &fld_path.child("dnsPolicy"),
     ));
-    errs.extend(validate_pod_dns_config(
-        spec.dns_config.as_ref(),
-        spec.dns_policy.as_deref(),
-        allow_relaxed_dns_search,
-        &fld_path.child("dnsConfig"),
-    ));
-
-    // `validateHostUsers(spec, fldPath, opts)` (validation.go:4661).
-    errs.extend(validate_host_users(spec, fld_path, opts));
-    // validatePodHostName (upstream `:4662`).
-    errs.extend(crate::pod_spec_linux::validate_pod_host_name(
-        spec, fld_path,
-    ));
+    // nodeSelector labels (:4651).
+    errs.extend(crate::pod_spec_extra::extra_node_selector(spec, fld_path));
 
     // securityContext.sysctls name format / uniqueness, plus the pod-level
     // seccomp/AppArmor profiles (upstream `validatePodSecurityContext`,
@@ -635,69 +699,6 @@ pub(crate) fn validate_pod_spec_for(
         }
     }
 
-    // resourceClaims (upstream `validatePodSpec`,
-    // `pkg/apis/core/validation/validation.go:4640`).
-    if let Some(ref claims) = spec.resource_claims {
-        errs.extend(validate_pod_resource_claims(
-            claims,
-            &fld_path.child("resourceClaims"),
-        ));
-    }
-
-    // `:4645`: pod-level resources, behind `PodLevelResourcesEnabled`.
-    if opts.pod_level_resources_enabled {
-        let pod_claim_names: std::collections::BTreeSet<String> = spec
-            .resource_claims
-            .iter()
-            .flatten()
-            .map(|c| c.name.clone())
-            .collect();
-        errs.extend(crate::pod_resources::validate_pod_resources(
-            spec,
-            &pod_claim_names,
-            fld_path,
-            opts,
-        ));
-    }
-
-    // readinessGates / schedulingGates (upstream `:4657` and `:4658`).
-    if let Some(ref gates) = spec.readiness_gates {
-        errs.extend(validate_readiness_gates(
-            gates,
-            &fld_path.child("readinessGates"),
-        ));
-    }
-    if let Some(ref gates) = spec.scheduling_gates {
-        errs.extend(validate_scheduling_gates(
-            gates,
-            &fld_path.child("schedulingGates"),
-        ));
-    }
-
-    // overhead (upstream `validateOverhead`, validation.go:369 / :4712): reuse
-    // the ResourceRequirements validation with the overhead as `limits` and no
-    // requests (`ValidateContainerResourceRequirements`).
-    if let Some(overhead) = spec.overhead.as_ref() {
-        errs.extend(crate::runtimeclass::validate_overhead_limits(
-            overhead,
-            &fld_path.child("overhead").child("limits"),
-            &fld_path.child("overhead"),
-            opts,
-        ));
-    }
-
-    // os (upstream `:4717`).
-    if let Some(pod_os) = spec.os.as_ref() {
-        let os_errs = validate_os(pod_os, &fld_path.child("os"));
-        if !os_errs.is_empty() {
-            errs.extend(os_errs);
-        } else if pod_os.name == "linux" {
-            // validateLinux runs only for an explicit, valid `spec.os.name: linux`
-            // (validation.go:4717-4725); validateWindows is out of scope.
-            errs.extend(crate::pod_spec_linux::validate_linux(spec, fld_path));
-        }
-    }
-
     // affinity (upstream `validatePodSpec`,
     // `pkg/apis/core/validation/validation.go:4655`).
     if let Some(affinity) = spec.affinity.as_ref() {
@@ -745,6 +746,108 @@ pub(crate) fn validate_pod_spec_for(
         }
     }
 
+    errs.extend(validate_pod_dns_config(
+        spec.dns_config.as_ref(),
+        spec.dns_policy.as_deref(),
+        allow_relaxed_dns_search,
+        &fld_path.child("dnsConfig"),
+    ));
+
+    // readinessGates / schedulingGates (upstream `:4657` and `:4658`).
+    if let Some(ref gates) = spec.readiness_gates {
+        errs.extend(validate_readiness_gates(
+            gates,
+            &fld_path.child("readinessGates"),
+        ));
+    }
+    if let Some(ref gates) = spec.scheduling_gates {
+        errs.extend(validate_scheduling_gates(
+            gates,
+            &fld_path.child("schedulingGates"),
+        ));
+    }
+
+    // topologySpreadConstraints.
+    if let Some(ref tscs) = spec.topology_spread_constraints {
+        errs.extend(validate_topology_spread_constraints(
+            tscs,
+            &fld_path.child("topologySpreadConstraints"),
+            opts,
+        ));
+    }
+
+    // `validateWindowsHostProcessPod(spec, fldPath)` (validation.go:4659).
+    errs.extend(validate_windows_host_process_pod(spec, fld_path));
+    // `validateHostUsers(spec, fldPath, opts)` (validation.go:4661).
+    errs.extend(validate_host_users(spec, fld_path, opts));
+    // validatePodHostName (upstream `:4662`).
+    errs.extend(crate::pod_spec_linux::validate_pod_host_name(
+        spec, fld_path,
+    ));
+
+    // serviceAccountName, nodeName (:4662-4673).
+    errs.extend(crate::pod_spec_extra::extra_service_account_and_node_name(
+        spec, fld_path,
+    ));
+
+    // activeDeadlineSeconds (validation.go:4675-4679): 1..=MaxInt32, after
+    // serviceAccountName/nodeName.
+    if let Some(ads) = spec.active_deadline_seconds {
+        if !(1..=i32::MAX as i64).contains(&ads) {
+            errs.push(Error::invalid(
+                &fld_path.child("activeDeadlineSeconds"),
+                ads,
+                "must be between 1 and 2147483647, inclusive",
+            ));
+        }
+    }
+
+    // hostname, subdomain (:4681-4688).
+    errs.extend(crate::pod_spec_extra::extra_hostname_and_subdomain(
+        spec, fld_path,
+    ));
+
+    // Tolerations.
+    if let Some(ref tols) = spec.tolerations {
+        errs.extend(validate_tolerations_with_options(
+            tols,
+            &fld_path.child("tolerations"),
+            allow_taint_toleration_comparison_operators,
+        ));
+    }
+
+    // hostAliases (:4693-4696).
+    errs.extend(crate::pod_spec_extra::extra_host_aliases(spec, fld_path));
+
+    // priorityClassName, runtimeClassName, preemptionPolicy (:4698-4710).
+    errs.extend(crate::pod_spec_extra::extra_priority_runtime_preemption(
+        spec, fld_path,
+    ));
+
+    // overhead (upstream `validateOverhead`, validation.go:369 / :4712): reuse
+    // the ResourceRequirements validation with the overhead as `limits` and no
+    // requests (`ValidateContainerResourceRequirements`).
+    if let Some(overhead) = spec.overhead.as_ref() {
+        errs.extend(crate::runtimeclass::validate_overhead_limits(
+            overhead,
+            &fld_path.child("overhead").child("limits"),
+            &fld_path.child("overhead"),
+            opts,
+        ));
+    }
+
+    // os (upstream `:4717`).
+    if let Some(pod_os) = spec.os.as_ref() {
+        let os_errs = validate_os(pod_os, &fld_path.child("os"));
+        if !os_errs.is_empty() {
+            errs.extend(os_errs);
+        } else if pod_os.name == "linux" {
+            // validateLinux runs only for an explicit, valid `spec.os.name: linux`
+            // (validation.go:4717-4725); validateWindows is out of scope.
+            errs.extend(crate::pod_spec_linux::validate_linux(spec, fld_path));
+        }
+    }
+
     // workloadRef (upstream `:4728`).
     if let Some(workload_ref) = spec.workload_ref.as_ref() {
         errs.extend(validate_workload_reference(
@@ -752,13 +855,6 @@ pub(crate) fn validate_pod_spec_for(
             &fld_path.child("workloadRef"),
         ));
     }
-
-    // nodeSelector labels, serviceAccountName, nodeName, hostname, subdomain,
-    // hostAliases, priorityClassName, runtimeClassName, preemptionPolicy
-    // (upstream `ValidatePodSpec` :4655-4700, :4087).
-    errs.extend(crate::pod_spec_extra::validate_pod_spec_extra(
-        spec, fld_path,
-    ));
 
     errs
 }
@@ -1371,19 +1467,11 @@ pub(crate) fn validate_host_sysctl(
     }
 }
 
-/// Validates a single container (regular or init). When `is_init` is true,
-/// init-container-specific restrictions are applied (no readinessProbe,
-/// no lifecycle).
-///
-/// Mirrors upstream `validateContainer` / `validateInitContainer`
-/// (`pkg/apis/core/validation/validation.go`, release-1.35).
-#[allow(clippy::too_many_arguments)] // mirrors upstream validateContainerCommon's parameter list
-pub fn validate_container(
+/// `validateContainerCommon` (validation.go:3875-3917): the checks shared by
+/// regular, init and ephemeral containers, in upstream's order.
+pub(crate) fn validate_container_common(
     c: &Container,
-    is_init: bool,
     volume_names: &HashSet<&str>,
-    grace_period: Option<i64>,
-    os: Option<&PodOS>,
     pod_restart_policy: Option<&str>,
     host_users: bool,
     fld_path: &Path,
@@ -1405,85 +1493,23 @@ pub fn validate_container(
         errs.push(Error::required(&fld_path.child("image"), ""));
     }
 
-    // ports.
-    if let Some(ref ports) = c.ports {
-        errs.extend(validate_container_ports(ports, &fld_path.child("ports")));
-    }
-
-    // Restartable init containers (sidecars: restartPolicy=Always) may carry
-    // livenessProbe/readinessProbe/startupProbe/lifecycle — they run for the
-    // life of the pod like regular containers. Plain init containers may not.
-    // Upstream: pkg/apis/core/validation/validation.go validateInitContainers
-    // (forbidden only "for init containers without restartPolicy=Always").
-    let is_restartable_init = is_init && c.restart_policy.as_deref() == Some("Always");
-
-    // probes.
-    if let Some(ref p) = c.liveness_probe {
-        errs.extend(validate_liveness_probe(
-            p,
-            grace_period,
-            &fld_path.child("livenessProbe"),
-            opts,
-        ));
-    }
-    if let Some(ref p) = c.readiness_probe {
-        if is_init && !is_restartable_init {
-            errs.push(Error::forbidden(
-                &fld_path.child("readinessProbe"),
-                "must not be set for init containers",
-            ));
-        } else {
-            errs.extend(validate_readiness_probe(
-                p,
-                grace_period,
-                &fld_path.child("readinessProbe"),
-                opts,
+    // terminationMessagePolicy enum (upstream validateContainerCommon).
+    if let Some(tmp) = c
+        .termination_message_policy
+        .as_deref()
+        .filter(|p| !p.is_empty())
+    {
+        if !TERMINATION_MESSAGE_POLICIES.contains(&tmp) {
+            errs.push(Error::not_supported(
+                &fld_path.child("terminationMessagePolicy"),
+                tmp.to_string(),
+                TERMINATION_MESSAGE_POLICIES,
             ));
         }
     }
-    if let Some(ref p) = c.startup_probe {
-        errs.extend(validate_startup_probe(
-            p,
-            grace_period,
-            &fld_path.child("startupProbe"),
-            opts,
-        ));
-    }
-
-    // lifecycle — only restartable init containers may have lifecycle hooks.
-    if is_init && !is_restartable_init && c.lifecycle.is_some() {
-        errs.push(Error::forbidden(
-            &fld_path.child("lifecycle"),
-            "must not be set for init containers",
-        ));
-    }
-    if let Some(ref lc) = c.lifecycle {
-        errs.extend(validate_lifecycle(
-            lc,
-            grace_period,
-            os,
-            &fld_path.child("lifecycle"),
-            opts,
-        ));
-    }
-
-    // resources.
-    if let Some(ref res) = c.resources {
-        errs.extend(validate_resource_requirements(
-            res,
-            &fld_path.child("resources"),
-            opts,
-        ));
-    }
-
-    // volumeMounts.
-    if let Some(ref mounts) = c.volume_mounts {
-        errs.extend(validate_volume_mounts(
-            mounts,
-            volume_names,
-            c,
-            &fld_path.child("volumeMounts"),
-        ));
+    // ports.
+    if let Some(ref ports) = c.ports {
+        errs.extend(validate_container_ports(ports, &fld_path.child("ports")));
     }
 
     // env.
@@ -1501,68 +1527,22 @@ pub fn validate_container(
         ));
     }
 
+    // volumeMounts.
+    if let Some(ref mounts) = c.volume_mounts {
+        errs.extend(validate_volume_mounts(
+            mounts,
+            volume_names,
+            c,
+            &fld_path.child("volumeMounts"),
+        ));
+    }
+
     // volumeDevices (upstream `validateContainerCommon`, `:3911`).
     if let Some(ref devices) = c.volume_devices {
         errs.extend(validate_volume_devices(
             devices,
             volume_names,
             &fld_path.child("volumeDevices"),
-        ));
-    }
-
-    // resizePolicy (upstream `validateContainerCommon`, `:3914`).
-    if let Some(ref policies) = c.resize_policy {
-        errs.extend(validate_resize_policy(
-            policies,
-            pod_restart_policy,
-            &fld_path.child("resizePolicy"),
-        ));
-    }
-
-    // `validateInitContainers` (validation.go:3866): resizePolicy on an init
-    // container needs `AllowSidecarResizePolicy`. Upstream checks this for every
-    // init container, restartable or not.
-    if is_init && !opts.allow_sidecar_resize_policy {
-        if let Some(policies) = c.resize_policy.as_ref().filter(|p| !p.is_empty()) {
-            errs.push(Error::invalid(
-                &fld_path.child("resizePolicy"),
-                serde_json::to_value(policies).unwrap_or_default(),
-                "must not be set for init containers",
-            ));
-        }
-    }
-
-    // restartPolicy / restartPolicyRules. Init containers go through
-    // `validateInitContainerRestartPolicy` (`validateInitContainers`, `:3825`);
-    // regular containers through `validateContainers` (`:4059-4063`).
-    let rules = c.restart_policy_rules.as_deref().unwrap_or(&[]);
-    if is_init {
-        errs.extend(validate_init_container_restart_policy(
-            c.restart_policy.as_deref(),
-            rules,
-            fld_path,
-            opts,
-        ));
-    } else if opts.allow_container_restart_policy_rules {
-        errs.extend(validate_container_restart_policy(
-            c.restart_policy.as_deref(),
-            rules,
-            fld_path,
-            opts,
-        ));
-    } else if c.restart_policy.is_some() {
-        errs.push(Error::forbidden(
-            &fld_path.child("restartPolicy"),
-            "may not be set for non-init containers",
-        ));
-    }
-
-    // securityContext (upstream `validateContainerCommon`, `:3915`).
-    if let Some(ref sc) = c.security_context {
-        errs.extend(validate_security_context(
-            sc,
-            &fld_path.child("securityContext"),
-            host_users,
         ));
     }
 
@@ -1578,21 +1558,222 @@ pub fn validate_container(
         }
     }
 
-    // terminationMessagePolicy enum (upstream validateContainerCommon).
-    if let Some(tmp) = c
-        .termination_message_policy
-        .as_deref()
-        .filter(|p| !p.is_empty())
-    {
-        if !TERMINATION_MESSAGE_POLICIES.contains(&tmp) {
-            errs.push(Error::not_supported(
-                &fld_path.child("terminationMessagePolicy"),
-                tmp.to_string(),
-                TERMINATION_MESSAGE_POLICIES,
+    // resources.
+    if let Some(ref res) = c.resources {
+        errs.extend(validate_resource_requirements(
+            res,
+            &fld_path.child("resources"),
+            opts,
+        ));
+    }
+
+    // resizePolicy (upstream `validateContainerCommon`, `:3914`).
+    if let Some(ref policies) = c.resize_policy {
+        errs.extend(validate_resize_policy(
+            policies,
+            pod_restart_policy,
+            &fld_path.child("resizePolicy"),
+        ));
+    }
+
+    // securityContext (upstream `validateContainerCommon`, `:3915`).
+    if let Some(ref sc) = c.security_context {
+        errs.extend(validate_security_context(
+            sc,
+            &fld_path.child("securityContext"),
+            host_users,
+        ));
+    }
+
+    errs
+}
+
+/// The regular-container half of `validateContainers` that runs after the
+/// duplicate-name check (validation.go:4050-4063): lifecycle, the three
+/// probes, then the restartPolicy checks.
+pub(crate) fn validate_regular_container_rest(
+    c: &Container,
+    grace_period: Option<i64>,
+    os: Option<&PodOS>,
+    fld_path: &Path,
+    opts: &PodValidationOptions,
+) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
+    if let Some(ref lc) = c.lifecycle {
+        errs.extend(validate_lifecycle(
+            lc,
+            grace_period,
+            os,
+            &fld_path.child("lifecycle"),
+            opts,
+        ));
+    }
+    errs.extend(validate_container_probes(c, grace_period, fld_path, opts));
+    let rules = c.restart_policy_rules.as_deref().unwrap_or(&[]);
+    if opts.allow_container_restart_policy_rules {
+        errs.extend(validate_container_restart_policy(
+            c.restart_policy.as_deref(),
+            rules,
+            fld_path,
+            opts,
+        ));
+    } else if c.restart_policy.is_some() {
+        errs.push(Error::forbidden(
+            &fld_path.child("restartPolicy"),
+            "may not be set for non-init containers",
+        ));
+    }
+    errs
+}
+
+/// `validateLivenessProbe`, `validateReadinessProbe`, `validateStartupProbe`
+/// in that order (validation.go:4053-4055, 3845-3847).
+fn validate_container_probes(
+    c: &Container,
+    grace_period: Option<i64>,
+    fld_path: &Path,
+    opts: &PodValidationOptions,
+) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
+    if let Some(ref p) = c.liveness_probe {
+        errs.extend(validate_liveness_probe(
+            p,
+            grace_period,
+            &fld_path.child("livenessProbe"),
+            opts,
+        ));
+    }
+    if let Some(ref p) = c.readiness_probe {
+        errs.extend(validate_readiness_probe(
+            p,
+            grace_period,
+            &fld_path.child("readinessProbe"),
+            opts,
+        ));
+    }
+    if let Some(ref p) = c.startup_probe {
+        errs.extend(validate_startup_probe(
+            p,
+            grace_period,
+            &fld_path.child("startupProbe"),
+            opts,
+        ));
+    }
+    errs
+}
+
+/// The init-container steps between `validateContainerCommon` and the
+/// duplicate-name check: `validateInitContainerRestartPolicy`
+/// (validation.go:3823-3828).
+pub(crate) fn validate_init_container_restart(
+    c: &Container,
+    fld_path: &Path,
+    opts: &PodValidationOptions,
+) -> ErrorList {
+    validate_init_container_restart_policy(
+        c.restart_policy.as_deref(),
+        c.restart_policy_rules.as_deref().unwrap_or(&[]),
+        fld_path,
+        opts,
+    )
+}
+
+/// The init-container half after the duplicate-name and host-port checks
+/// (validation.go:3840-3868): a restartable init container (restartPolicy
+/// Always) is validated like a regular one; any other may not set lifecycle or
+/// probes; then the `resizePolicy` gate.
+pub(crate) fn validate_init_container_rest(
+    c: &Container,
+    grace_period: Option<i64>,
+    os: Option<&PodOS>,
+    fld_path: &Path,
+    opts: &PodValidationOptions,
+) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
+    if c.restart_policy.as_deref() == Some("Always") {
+        if let Some(ref lc) = c.lifecycle {
+            errs.extend(validate_lifecycle(
+                lc,
+                grace_period,
+                os,
+                &fld_path.child("lifecycle"),
+                opts,
+            ));
+        }
+        errs.extend(validate_container_probes(c, grace_period, fld_path, opts));
+    } else {
+        for (set, name) in [
+            (c.lifecycle.is_some(), "lifecycle"),
+            (c.liveness_probe.is_some(), "livenessProbe"),
+            (c.readiness_probe.is_some(), "readinessProbe"),
+            (c.startup_probe.is_some(), "startupProbe"),
+        ] {
+            if set {
+                errs.push(Error::forbidden(
+                    &fld_path.child(name),
+                    "may not be set for init containers without restartPolicy=Always",
+                ));
+            }
+        }
+    }
+    // `validateInitContainers` (validation.go:3866): resizePolicy on an init
+    // container needs `AllowSidecarResizePolicy`. Upstream checks this for every
+    // init container, restartable or not.
+    if !opts.allow_sidecar_resize_policy {
+        if let Some(policies) = c.resize_policy.as_ref().filter(|p| !p.is_empty()) {
+            errs.push(Error::invalid(
+                &fld_path.child("resizePolicy"),
+                serde_json::to_value(policies).unwrap_or_default(),
+                "must not be set for init containers",
             ));
         }
     }
 
+    errs
+}
+
+/// One container of any list, for callers outside `ValidatePodSpec` (the
+/// ephemeral-container path and tests): the common checks, then the
+/// kind-specific ones. `ValidatePodSpec` itself interleaves the duplicate-name
+/// check, see `validate_pod_spec_for`.
+#[allow(clippy::too_many_arguments)] // mirrors upstream validateContainerCommon's parameter list
+pub fn validate_container(
+    c: &Container,
+    is_init: bool,
+    volume_names: &HashSet<&str>,
+    grace_period: Option<i64>,
+    os: Option<&PodOS>,
+    pod_restart_policy: Option<&str>,
+    host_users: bool,
+    fld_path: &Path,
+    opts: &PodValidationOptions,
+) -> ErrorList {
+    let mut errs = validate_container_common(
+        c,
+        volume_names,
+        pod_restart_policy,
+        host_users,
+        fld_path,
+        opts,
+    );
+    if is_init {
+        errs.extend(validate_init_container_restart(c, fld_path, opts));
+        errs.extend(validate_init_container_rest(
+            c,
+            grace_period,
+            os,
+            fld_path,
+            opts,
+        ));
+    } else {
+        errs.extend(validate_regular_container_rest(
+            c,
+            grace_period,
+            os,
+            fld_path,
+            opts,
+        ));
+    }
     errs
 }
 
@@ -2023,7 +2204,7 @@ pub fn validate_security_context(
         if sc.privileged == Some(true) {
             errs.push(Error::invalid(
                 fld_path,
-                BadValue::marshal(sc),
+                security_context_bad_value(sc),
                 "cannot set `allowPrivilegeEscalation` to false and `privileged` to true",
             ));
         }
@@ -2032,7 +2213,7 @@ pub fn validate_security_context(
                 if cap == "CAP_SYS_ADMIN" {
                     errs.push(Error::invalid(
                         fld_path,
-                        BadValue::marshal(sc),
+                        security_context_bad_value(sc),
                         "cannot set `allowPrivilegeEscalation` to false and `capabilities.Add` CAP_SYS_ADMIN",
                     ));
                 }
@@ -4695,6 +4876,85 @@ fn validate_resource_requirements(
     }
 
     errs
+}
+
+/// `core.SecurityContext` as Go marshals the internal struct (no json tags):
+/// the bad value of the privileged/allowPrivilegeEscalation conflicts
+/// (validation.go:7480-7489 via `field.Invalid(fldPath, sc, ...)`).
+fn security_context_bad_value(sc: &kubernetes_rs_resources::pod::SecurityContext) -> BadValue {
+    use crate::gojson::*;
+    let caps = sc.capabilities.as_ref().map_or("null".to_string(), |c| {
+        go_struct(&[
+            ("Add", go_str_slice(c.add.as_deref())),
+            ("Drop", go_str_slice(c.drop.as_deref())),
+        ])
+    });
+    let selinux = sc
+        .se_linux_options
+        .as_ref()
+        .map_or("null".to_string(), |s| {
+            go_struct(&[
+                ("User", go_str(s.user.as_deref().unwrap_or(""))),
+                ("Role", go_str(s.role.as_deref().unwrap_or(""))),
+                ("Type", go_str(s.type_.as_deref().unwrap_or(""))),
+                ("Level", go_str(s.level.as_deref().unwrap_or(""))),
+            ])
+        });
+    let windows = sc.windows_options.as_ref().map_or("null".to_string(), |w| {
+        go_struct(&[
+            (
+                "GMSACredentialSpecName",
+                go_opt_str(w.gmsa_credential_spec_name.as_deref()),
+            ),
+            (
+                "GMSACredentialSpec",
+                go_opt_str(w.gmsa_credential_spec.as_deref()),
+            ),
+            ("RunAsUserName", go_opt_str(w.run_as_user_name.as_deref())),
+            ("HostProcess", go_opt_bool(w.host_process)),
+        ])
+    });
+    let seccomp = sc.seccomp_profile.as_ref().map_or("null".to_string(), |p| {
+        go_struct(&[
+            ("Type", go_str(&p.r#type)),
+            (
+                "LocalhostProfile",
+                go_opt_str(p.localhost_profile.as_deref()),
+            ),
+        ])
+    });
+    let apparmor = sc
+        .app_armor_profile
+        .as_ref()
+        .map_or("null".to_string(), |p| {
+            go_struct(&[
+                ("Type", go_str(&p.type_)),
+                (
+                    "LocalhostProfile",
+                    go_opt_str(p.localhost_profile.as_deref()),
+                ),
+            ])
+        });
+    marshaled(go_struct(&[
+        ("Capabilities", caps),
+        ("Privileged", go_opt_bool(sc.privileged)),
+        ("SELinuxOptions", selinux),
+        ("WindowsOptions", windows),
+        ("RunAsUser", go_opt_i64(sc.run_as_user)),
+        ("RunAsGroup", go_opt_i64(sc.run_as_group)),
+        ("RunAsNonRoot", go_opt_bool(sc.run_as_non_root)),
+        (
+            "ReadOnlyRootFilesystem",
+            go_opt_bool(sc.read_only_root_filesystem),
+        ),
+        (
+            "AllowPrivilegeEscalation",
+            go_opt_bool(sc.allow_privilege_escalation),
+        ),
+        ("ProcMount", go_opt_str(sc.proc_mount.as_deref())),
+        ("SeccompProfile", seccomp),
+        ("AppArmorProfile", apparmor),
+    ]))
 }
 
 /// `validateResourceQuantityHugePageValue` (`validation.go:7955-7964`), wrapped

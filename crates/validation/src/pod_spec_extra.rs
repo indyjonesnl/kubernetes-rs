@@ -89,13 +89,19 @@ pub fn validate_preemption_policy(policy: &str, fld: &Path) -> ErrorList {
     }
 }
 
-/// The `ValidatePodSpec` checks above, in upstream order. `fld` is the path of
-/// the spec (`spec`).
-pub fn validate_pod_spec_extra(spec: &PodSpec, fld: &Path) -> ErrorList {
+/// `validatePodSpec`'s per-field checks, split so `ValidatePodSpec`'s call
+/// order (validation.go:4651-4710) can interleave them with the other
+/// validators. `nodeSelector` is `ValidateLabels` (:4651).
+pub(crate) fn extra_node_selector(spec: &PodSpec, fld: &Path) -> ErrorList {
+    spec.node_selector
+        .as_ref()
+        .map(|ns| validate_labels(ns, &fld.child("nodeSelector")))
+        .unwrap_or_default()
+}
+
+/// `serviceAccountName` then `nodeName` (:4662-4673).
+pub(crate) fn extra_service_account_and_node_name(spec: &PodSpec, fld: &Path) -> ErrorList {
     let mut errs = ErrorList::new();
-    if let Some(ns) = &spec.node_selector {
-        errs.extend(validate_labels(ns, &fld.child("nodeSelector")));
-    }
     if let Some(n) = spec
         .service_account_name
         .as_deref()
@@ -109,15 +115,34 @@ pub fn validate_pod_spec_extra(spec: &PodSpec, fld: &Path) -> ErrorList {
     if let Some(n) = spec.node_name.as_deref().filter(|n| !n.is_empty()) {
         errs.extend(validate_node_name(n, &fld.child("nodeName")));
     }
+    errs
+}
+
+/// `hostname` then `subdomain` (:4681-4688).
+pub(crate) fn extra_hostname_and_subdomain(spec: &PodSpec, fld: &Path) -> ErrorList {
+    let mut errs = ErrorList::new();
     if let Some(h) = spec.hostname.as_deref().filter(|n| !n.is_empty()) {
         errs.extend(validate_dns1123_label(h, &fld.child("hostname")));
     }
     if let Some(s) = spec.subdomain.as_deref().filter(|n| !n.is_empty()) {
         errs.extend(validate_dns1123_label(s, &fld.child("subdomain")));
     }
-    if let Some(h) = spec.host_aliases.as_deref().filter(|h| !h.is_empty()) {
-        errs.extend(validate_host_aliases(h, &fld.child("hostAliases")));
-    }
+    errs
+}
+
+/// `hostAliases` (:4693-4696).
+pub(crate) fn extra_host_aliases(spec: &PodSpec, fld: &Path) -> ErrorList {
+    spec.host_aliases
+        .as_deref()
+        .filter(|h| !h.is_empty())
+        .map(|h| validate_host_aliases(h, &fld.child("hostAliases")))
+        .unwrap_or_default()
+}
+
+/// `priorityClassName`, `runtimeClassName`, `preemptionPolicy`
+/// (:4698-4710).
+pub(crate) fn extra_priority_runtime_preemption(spec: &PodSpec, fld: &Path) -> ErrorList {
+    let mut errs = ErrorList::new();
     if let Some(n) = spec
         .priority_class_name
         .as_deref()
@@ -140,5 +165,16 @@ pub fn validate_pod_spec_extra(spec: &PodSpec, fld: &Path) -> ErrorList {
             &fld.child("preemptionPolicy"),
         ));
     }
+    errs
+}
+
+/// All of the above in `ValidatePodSpec`'s relative order. `ValidatePodSpec`
+/// itself interleaves the pieces with other validators (see `pod.rs`).
+pub fn validate_pod_spec_extra(spec: &PodSpec, fld: &Path) -> ErrorList {
+    let mut errs = extra_node_selector(spec, fld);
+    errs.extend(extra_service_account_and_node_name(spec, fld));
+    errs.extend(extra_hostname_and_subdomain(spec, fld));
+    errs.extend(extra_host_aliases(spec, fld));
+    errs.extend(extra_priority_runtime_preemption(spec, fld));
     errs
 }

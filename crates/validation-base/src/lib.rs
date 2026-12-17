@@ -13,4 +13,5 @@ pub mod ip;
 pub mod metav1;
 pub mod node_labels;
 pub mod objectmeta;
+pub mod resourceversion;
 pub mod sloppy;

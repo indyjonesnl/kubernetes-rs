@@ -47,7 +47,7 @@ use kubernetes_rs_common::resources::storageversionmigration::{
 use kubernetes_rs_common::Error;
 use kubernetes_rs_discovery::restmapper::{Gvk, Gvr};
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WatchEvent, WorkQueue};
-use kubernetes_rs_validation::storageversionmigration::compare_resource_version;
+use kubernetes_rs_validation_base::resourceversion::compare_resource_version;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;

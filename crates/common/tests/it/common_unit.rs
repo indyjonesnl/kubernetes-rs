@@ -51,6 +51,7 @@ mod pagination;
 mod patch;
 mod patch__mergepatch;
 mod pod_drop_disabled;
+mod podutil;
 mod protobuf;
 mod quantity;
 mod query;

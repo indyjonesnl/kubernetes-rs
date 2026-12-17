@@ -6,9 +6,9 @@
 //! on (Beta), `RestartAllContainersOnContainerExits` off (Alpha), so the
 //! `RestartingAllContainers` reason never counts as restartable.
 
+use kubernetes_rs_common::podutil::container_should_restart;
 use kubernetes_rs_common::resources::{Container, ContainerStatus, Pod};
 use kubernetes_rs_common::types::Phase;
-use kubernetes_rs_validation::pod_status::container_should_restart;
 
 use crate::cri_runtime::runtime::is_restartable_init_container;
 use crate::lifecycle_predicate::is_static_pod;

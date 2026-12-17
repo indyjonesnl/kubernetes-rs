@@ -1,5 +1,4 @@
 use super::endpointslice_tracker::EndpointSliceTracker;
-use super::replicationcontroller::is_namespace_terminating_rejection;
 use super::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
 use anyhow::Result;
 use futures::StreamExt;
@@ -8,6 +7,7 @@ use kubernetes_rs_common::resources::endpointslice::{
 };
 use kubernetes_rs_common::resources::{EndpointSlice, Endpoints, Pod, Service};
 use kubernetes_rs_common::types::Phase;
+use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WatchEvent, WorkQueue};
 use std::collections::HashMap;
 use std::sync::Arc;

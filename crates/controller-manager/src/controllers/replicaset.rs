@@ -11,15 +11,15 @@ use super::pod_informer::{
     apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
     SharedPodInformer,
 };
-use super::replicationcontroller::{
-    generate_pod_name, is_namespace_terminating_rejection, slow_start_batches, BURST_REPLICAS,
-    MAX_NAME_GENERATION_CREATE_ATTEMPTS, SLOW_START_INITIAL_BATCH_SIZE,
-};
 use crate::controllers::worker_pool::spawn_workers;
 use futures::StreamExt;
 use kubernetes_rs_common::{
     resources::{Pod, PodStatus, ReplicaSet, ReplicaSetStatus},
     types::{label_selector_as_selector, ObjectMeta, Phase, Selector},
+};
+use kubernetes_rs_controller_support::pod_creation::{
+    generate_pod_name, is_namespace_terminating_rejection, slow_start_batches, BURST_REPLICAS,
+    MAX_NAME_GENERATION_CREATE_ATTEMPTS, SLOW_START_INITIAL_BATCH_SIZE,
 };
 use kubernetes_rs_storage::WatchEvent;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};

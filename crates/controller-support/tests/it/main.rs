@@ -3,4 +3,5 @@
 mod controller_utils;
 mod expectations;
 mod job_tracking;
+mod pod_creation;
 mod pod_informer;

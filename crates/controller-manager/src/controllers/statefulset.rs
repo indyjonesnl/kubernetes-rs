@@ -1,5 +1,4 @@
 use super::pod_informer::{ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer};
-use super::replicationcontroller::slow_start_batches_capped;
 use crate::controllers::worker_pool::spawn_workers;
 use anyhow::Result;
 use futures::StreamExt;
@@ -9,6 +8,7 @@ use kubernetes_rs_common::resources::{
 use kubernetes_rs_common::types::{
     label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector, TypeMeta,
 };
+use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -16,11 +16,11 @@ mod __parent {
         apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
         SharedPodInformer,
     };
-    pub use kubernetes_rs_controller_manager::controllers::replicationcontroller::{
+    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_support::pod_creation::{
         generate_pod_name, is_namespace_terminating_rejection, slow_start_batches, BURST_REPLICAS,
         MAX_NAME_GENERATION_CREATE_ATTEMPTS, SLOW_START_INITIAL_BATCH_SIZE,
     };
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
     pub use kubernetes_rs_storage::WatchEvent;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::collections::HashMap;
@@ -650,10 +650,7 @@ mod tests {
     async fn rs_caps_creates_at_burst_replicas_and_finishes_next_sync() {
         let storage = Arc::new(MemoryStorage::new());
         let controller = ReplicaSetController::new(storage.clone(), 5);
-        let desired =
-            kubernetes_rs_controller_manager::controllers::replicationcontroller::BURST_REPLICAS
-                as i32
-                + 100;
+        let desired = kubernetes_rs_controller_support::pod_creation::BURST_REPLICAS as i32 + 100;
         let rs = make_replicaset("burst", make_labels(&[("app", "burst")]), desired);
         storage
             .create(&build_key("replicasets", Some("default"), "burst"), &rs)
@@ -667,14 +664,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             pods.len(),
-            kubernetes_rs_controller_manager::controllers::replicationcontroller::BURST_REPLICAS,
+            kubernetes_rs_controller_support::pod_creation::BURST_REPLICAS,
             "one sync must not exceed burstReplicas"
         );
 
         // The creates were observed (pod watch Added events); simulate them.
-        for _ in
-            0..kubernetes_rs_controller_manager::controllers::replicationcontroller::BURST_REPLICAS
-        {
+        for _ in 0..kubernetes_rs_controller_support::pod_creation::BURST_REPLICAS {
             controller.observe_creation("default/burst");
         }
         let rs: ReplicaSet = storage

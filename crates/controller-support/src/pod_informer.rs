@@ -26,8 +26,8 @@
 //! controller, the part that differs between the ReplicaSet and the
 //! ReplicationController (`resolveControllerRef`, `getPodReplicaSets`).
 
-use super::controller_utils::is_pod_ready;
-use super::job_tracking::has_job_tracking_finalizer;
+use crate::controller_utils::is_pod_ready;
+use crate::job_tracking::has_job_tracking_finalizer;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_storage::{build_prefix, Storage, WatchEvent, WorkQueue};
@@ -173,7 +173,7 @@ fn known_of(pod: &Pod) -> KnownPod {
 
 /// "namespace/name" from a storage key `[/]registry/pods/<ns>/<name>` or
 /// `pods/<ns>/<name>`.
-pub(crate) fn pod_key_from_storage_key(storage_key: &str) -> Option<String> {
+pub fn pod_key_from_storage_key(storage_key: &str) -> Option<String> {
     let parts: Vec<&str> = storage_key.trim_start_matches('/').split('/').collect();
     let pods = parts.iter().position(|p| *p == "pods")?;
     match (parts.get(pods + 1), parts.get(pods + 2)) {
@@ -762,7 +762,7 @@ impl<S: Storage + 'static> SharedPodInformer<S> {
 
     /// Start the one informer task; later calls are no-ops, so every
     /// controller sharing the informer can call this from its `run()`.
-    pub(crate) fn start(self: &Arc<Self>) {
+    pub fn start(self: &Arc<Self>) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }

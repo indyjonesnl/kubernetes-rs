@@ -11,7 +11,7 @@ mod __parent {
 mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    use kubernetes_rs_controller_manager::controllers::job_tracking::*;
+    use kubernetes_rs_controller_support::job_tracking::*;
 
     fn pod_with(finalizers: Option<Vec<String>>) -> Pod {
         Pod {

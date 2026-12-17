@@ -1,0 +1,23 @@
+[package]
+name = "kubernetes-rs-controller-support"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Helpers shared by the kubernetes-rs controllers: expectations, controller utilities, the pod informer and the storage list/watch adapter."
+
+[dependencies]
+kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-storage = { path = "../storage" }
+kubernetes-rs-client = { path = "../client" }
+anyhow.workspace = true
+async-trait = { workspace = true }
+chrono.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serial_test = { workspace = true }

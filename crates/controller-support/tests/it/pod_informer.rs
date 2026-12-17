@@ -4,8 +4,8 @@
 mod __parent {
     pub use futures::StreamExt;
     pub use kubernetes_rs_common::resources::Pod;
-    pub use kubernetes_rs_controller_manager::controllers::controller_utils::is_pod_ready;
-    pub use kubernetes_rs_controller_manager::controllers::job_tracking::has_job_tracking_finalizer;
+    pub use kubernetes_rs_controller_support::controller_utils::is_pod_ready;
+    pub use kubernetes_rs_controller_support::job_tracking::has_job_tracking_finalizer;
     pub use kubernetes_rs_storage::{build_prefix, Storage, WatchEvent, WorkQueue};
     pub use std::collections::hash_map::DefaultHasher;
     pub use std::collections::HashMap;
@@ -20,7 +20,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::pod_informer::*;
+    use kubernetes_rs_controller_support::pod_informer::*;
     use serde_json::json;
 
     fn pod_json_with(

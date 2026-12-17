@@ -12,7 +12,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::controller_utils::*;
+    use kubernetes_rs_controller_support::controller_utils::*;
     use serde_json::json;
 
     const GATES_ON: RankGates = RankGates {

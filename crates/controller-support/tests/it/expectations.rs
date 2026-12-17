@@ -10,7 +10,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::expectations::*;
+    use kubernetes_rs_controller_support::expectations::*;
 
     const KEY: &str = "default/simpletest-rc";
 

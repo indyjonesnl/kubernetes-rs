@@ -1,0 +1,12 @@
+//! Helpers shared by the kubernetes-rs controllers: expectations, the controller utilities, the pod informer (and the
+//! job-tracking finalizer it reads), the storage-backed list/watch adapter and the bootstrap-secret helpers.
+//!
+//! Split out of `kubernetes-rs-controller-manager` so the controller groups can become crates of their own.
+//! `controller-core` stays the small crate the api-server also links; this one needs `kubernetes-rs-client`.
+
+pub mod bootstrap_secret_util;
+pub mod controller_utils;
+pub mod expectations;
+pub mod job_tracking;
+pub mod pod_informer;
+pub mod storage_list_watch;

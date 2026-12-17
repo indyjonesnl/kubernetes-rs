@@ -3533,6 +3533,7 @@ dependencies = [
  "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-controller-core",
+ "kubernetes-rs-controller-support",
  "kubernetes-rs-csi",
  "kubernetes-rs-discovery",
  "kubernetes-rs-middleware",
@@ -3559,6 +3560,24 @@ dependencies = [
  "tracing",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "kubernetes-rs-controller-support"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "futures",
+ "kubernetes-rs-client",
+ "kubernetes-rs-common",
+ "kubernetes-rs-storage",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use kubernetes_rs_common::equality::semantic_equal;
 use kubernetes_rs_common::pod_warnings::get_warnings_for_pod_template;
+use kubernetes_rs_common::resources::policy::IntOrString;
 use kubernetes_rs_common::resources::{DaemonSet, DaemonSetStatus};
 use kubernetes_rs_storage::StorageBackend;
 use kubernetes_rs_validation::apps::{
@@ -29,6 +30,21 @@ use kubernetes_rs_common::fieldmanager::ResetFields;
 /// template's defaults.
 pub fn convert_to_internal(ds: &mut DaemonSet) {
     kubernetes_rs_apiserver_defaults::defaults::apply_daemonset_defaults(ds);
+    // The internal `apps.RollingUpdateDaemonSet` holds `MaxUnavailable` and
+    // `MaxSurge` by value (pkg/apis/apps/types.go), while v1 holds pointers, so
+    // converting v1 -> internal turns a nil pointer into the zero IntOrString.
+    // That is how an `OnDelete` strategy that carries a `rollingUpdate` without
+    // `maxSurge` ends up with `maxSurge: 0` (the strategy is not defaulted for
+    // OnDelete, `SetDefaults_DaemonSet` v1/defaults.go:80-93).
+    if let Some(ru) = ds
+        .spec
+        .update_strategy
+        .as_mut()
+        .and_then(|u| u.rolling_update.as_mut())
+    {
+        ru.max_unavailable.get_or_insert(IntOrString::Int(0));
+        ru.max_surge.get_or_insert(IntOrString::Int(0));
+    }
 }
 
 /// `daemonSetStrategy` (strategy.go:36-42).

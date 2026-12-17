@@ -86,6 +86,7 @@ pub mod signal;
 pub mod statusz;
 pub mod storage_value;
 pub mod strategic_diff;
+pub mod structural;
 pub mod tls;
 pub mod tolerations;
 pub mod tracing;

@@ -17,9 +17,9 @@ use std::collections::{HashMap, HashSet};
 use crate::quantity::Quantity;
 use crate::resources::pod::{Container, ContainerPort, EnvVar, VolumeProjection};
 use crate::resources::{Pod, PodSpec, PodTemplateSpec};
-use crate::validation::field::Path;
-use crate::validation::metav1::{get_warnings_for_ip, is_valid_label_value};
-use crate::validation::runtimeclass::get_node_label_deprecated_message;
+use kubernetes_rs_validation_base::field::Path;
+use kubernetes_rs_validation_base::metav1::{get_warnings_for_ip, is_valid_label_value};
+use kubernetes_rs_validation_base::node_labels::get_node_label_deprecated_message;
 
 /// `api.SeccompPodAnnotationKey`.
 pub const SECCOMP_POD_ANNOTATION_KEY: &str = "seccomp.security.alpha.kubernetes.io/pod";

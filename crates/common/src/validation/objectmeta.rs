@@ -19,10 +19,6 @@ use crate::types::{ObjectMeta, OwnerReference};
 use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::metav1::{is_qualified_name, validate_labels, validate_managed_fields};
 
-/// Total allowed byte size of all annotations on an object. Mirrors upstream
-/// `TotalAnnotationSizeLimitB` (256 KiB).
-pub const TOTAL_ANNOTATION_SIZE_LIMIT_B: usize = 256 * 1024;
-
 /// Upstream constant used by the immutability checks.
 pub const FIELD_IMMUTABLE_ERROR_MSG: &str = "field is immutable";
 
@@ -51,6 +47,7 @@ pub type ValidateNameFuncWithErrors = fn(&Path, &str) -> ErrorList;
 
 pub use kubernetes_rs_validation_base::objectmeta::{
     mask_trailing_dash, name_is_dns_label, name_is_dns_subdomain, name_is_long_name,
+    validate_annotations_size, TOTAL_ANNOTATION_SIZE_LIMIT_B,
 };
 
 /// Upstream `ValidateNamespaceName` — `NameIsDNSLabel`.
@@ -189,19 +186,6 @@ pub fn validate_annotations(annotations: &HashMap<String, String>, fld_path: &Pa
         errs.push(Error::too_long(fld_path, TOTAL_ANNOTATION_SIZE_LIMIT_B));
     }
     errs
-}
-
-/// Upstream `ValidateAnnotationsSize`. Returns an `Err` description when the
-/// combined annotation byte size exceeds the limit, `None` otherwise.
-pub fn validate_annotations_size(annotations: &HashMap<String, String>) -> Option<String> {
-    let total: usize = annotations.iter().map(|(k, v)| k.len() + v.len()).sum();
-    if total > TOTAL_ANNOTATION_SIZE_LIMIT_B {
-        Some(format!(
-            "annotations size {total} is larger than limit {TOTAL_ANNOTATION_SIZE_LIMIT_B}"
-        ))
-    } else {
-        None
-    }
 }
 
 // ---------------------------------------------------------------------------

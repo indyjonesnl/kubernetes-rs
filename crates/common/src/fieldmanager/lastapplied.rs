@@ -18,7 +18,7 @@ use super::apply::path_string;
 use super::fieldset::Set;
 use super::versionconverter::UpdateFailure;
 use super::FieldManager;
-use crate::validation::objectmeta::validate_annotations_size;
+use kubernetes_rs_validation_base::objectmeta::validate_annotations_size;
 
 /// `LastAppliedConfigAnnotation` (lastapplied.go:31).
 pub const LAST_APPLIED_CONFIG_ANNOTATION: &str = "kubectl.kubernetes.io/last-applied-configuration";

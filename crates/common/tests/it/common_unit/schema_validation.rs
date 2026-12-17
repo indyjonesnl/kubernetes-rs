@@ -32,7 +32,7 @@ mod tests {
         }))
         .unwrap();
         let mut v = json!({"a": null, "n": null, "m": {"k": null}, "l": [null, "z"]});
-        SchemaValidator::apply_defaults(&schema, &mut v);
+        kubernetes_rs_common::validation::structural::defaulting::apply_defaults(&schema, &mut v);
         assert_eq!(
             v,
             json!({"a": "A", "n": null, "m": {"k": "X"}, "l": ["I", "z"]})

@@ -309,7 +309,7 @@ pub fn is_extended_resource_name(name: &str) -> bool {
         return false;
     }
     let name_for_quota = format!("{REQUESTS_PREFIX}{name}");
-    crate::validation::metav1::is_qualified_name(&name_for_quota).is_empty()
+    kubernetes_rs_validation_base::metav1::is_qualified_name(&name_for_quota).is_empty()
 }
 
 // ---------------------------------------------------------------------------

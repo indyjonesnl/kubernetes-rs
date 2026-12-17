@@ -22,7 +22,7 @@
 //! `--cluster-cidr`). [`CidrSet`] is IPv4+IPv6; the [`RangeAllocator`]
 //! holds one [`CidrSet`] per `--cluster-cidr` entry (IPv4, IPv6 or both).
 
-use super::cidrset_metrics;
+use crate::cidrset_metrics;
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

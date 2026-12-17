@@ -7,7 +7,7 @@ mod __parent {
     pub use ipnet::IpNet;
     pub use kubernetes_rs_common::resources::{EventSource, EventType, Node, ObjectReference};
     pub use kubernetes_rs_common::Error;
-    pub use kubernetes_rs_controller_manager::controllers::cidrset_metrics;
+    pub use kubernetes_rs_controller_node::cidrset_metrics;
     pub use kubernetes_rs_storage::{
         build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
     };
@@ -22,7 +22,7 @@ mod __parent {
 mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::Event;
-    use kubernetes_rs_controller_manager::controllers::node_ipam::*;
+    use kubernetes_rs_controller_node::node_ipam::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use kubernetes_rs_storage::{build_key, build_prefix};
     use std::collections::HashSet;

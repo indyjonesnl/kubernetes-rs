@@ -3,7 +3,6 @@
 mod controller_selector;
 mod controllers__attach_detach;
 mod controllers__cascade_tests;
-mod controllers__cidrset_metrics;
 mod controllers__clustertrustbundle_publisher;
 mod controllers__controller_history;
 mod controllers__controller_ref_manager;
@@ -16,7 +15,6 @@ mod controllers__daemonset;
 mod controllers__daemonset_util;
 mod controllers__deployment;
 mod controllers__deployment_util;
-mod controllers__device_taint_eviction;
 mod controllers__dynamic_provisioner;
 mod controllers__endpoints;
 mod controllers__endpoints_tracker;

@@ -7,7 +7,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::node_lifecycle_zone::*;
+    use kubernetes_rs_controller_node::node_lifecycle_zone::*;
 
     fn cfg() -> EvictionConfig {
         EvictionConfig::default()

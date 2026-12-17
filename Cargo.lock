@@ -3586,6 +3586,7 @@ dependencies = [
  "kubernetes-rs-controller-certs",
  "kubernetes-rs-controller-core",
  "kubernetes-rs-controller-lifecycle",
+ "kubernetes-rs-controller-node",
  "kubernetes-rs-controller-support",
  "kubernetes-rs-csi",
  "kubernetes-rs-discovery",
@@ -3613,6 +3614,27 @@ dependencies = [
  "tracing",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "kubernetes-rs-controller-node"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures",
+ "ipnet",
+ "kubernetes-rs-client",
+ "kubernetes-rs-common",
+ "kubernetes-rs-controller-core",
+ "kubernetes-rs-controller-support",
+ "kubernetes-rs-storage",
+ "prometheus",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

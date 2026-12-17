@@ -23,7 +23,7 @@
 //! `PodUpdated`/`NodeUpdated` from a watch plus a periodic relist diff, which
 //! plays the informer's part.
 
-use crate::controllers::taint_eviction_timed_workers::{TimedWorkerQueue, WorkArgs};
+use crate::taint_eviction_timed_workers::{TimedWorkerQueue, WorkArgs};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;

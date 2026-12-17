@@ -9,8 +9,6 @@ description = "Lower layer of the kubernetes-rs api-server: authn/authz, audit, 
 [lib]
 name = "kubernetes_rs_apiserver_core"
 path = "src/lib.rs"
-# Unit tests live in api-server's tests/it (same reason as the api-server lib).
-test = false
 
 [dependencies]
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }

@@ -18,7 +18,6 @@ path = "src/main.rs"
 
 [dependencies]
 kubernetes-rs-validation-base = { path = "../validation-base" }
-kubernetes-rs-validation = { path = "../validation" }
 mimalloc = { version = "0.1", optional = true }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 # api-client: StorageBackend::Api + the ApiStorage adapter used by run_with_api.

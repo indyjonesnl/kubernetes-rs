@@ -21,7 +21,6 @@ redis = ["kubernetes-rs-storage/redis"]
 
 [dependencies]
 kubernetes-rs-validation-base = { path = "../validation-base" }
-kubernetes-rs-validation = { path = "../validation" }
 # Client certificate bootstrap (certificate/bootstrap.rs): key + CSR generation, cert expiry checks.
 rcgen = { workspace = true }
 x509-parser = { workspace = true }
@@ -101,6 +100,7 @@ tempfile = "3"
 tonic-build = "0.12"
 
 [dev-dependencies]
+kubernetes-rs-validation = { path = "../validation" }
 # Fake CRI RuntimeService server for CRI-less concurrency/stale-incarnation tests (#1115).
 kubernetes-rs-cri = { path = "../cri", features = ["fake-server"] }
 serial_test = { workspace = true }

@@ -3510,7 +3510,6 @@ dependencies = [
  "kubernetes-rs-discovery",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
- "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
  "mimalloc",
  "pem",

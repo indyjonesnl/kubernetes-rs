@@ -19,10 +19,8 @@ use crate::objectmeta::{
 };
 use crate::pod_options::{get_validation_options_from_pod_spec_and_meta, PodValidationOptions};
 use crate::service::{is_valid_ip_for_legacy_field, parse_ip_sloppy};
-use kubernetes_rs_common::feature_gates::{enabled, Feature};
 use kubernetes_rs_resources::pod::{
-    ContainerRestartRule, ContainerState, ContainerStateTerminated, ContainerStatus, PodCondition,
-    PodIP,
+    ContainerState, ContainerStateTerminated, ContainerStatus, PodCondition, PodIP,
 };
 use kubernetes_rs_resources::{Binding, Container, Pod, PodSpec};
 
@@ -554,66 +552,7 @@ fn validate_pod_conditions(conditions: &[PodCondition], fld_path: &Path) -> Erro
     errs
 }
 
-/// `podutil.FindMatchingContainerRestartRule` (pkg/api/v1/pod/util.go:465-489):
-/// the first rule whose `exitCodes` operator matches the exit code.
-fn find_matching_container_restart_rule(
-    container: &Container,
-    exit_code: i32,
-) -> Option<&ContainerRestartRule> {
-    container
-        .restart_policy_rules
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .find(|rule| {
-            let Some(exit_codes) = rule.exit_codes.as_ref() else {
-                return false;
-            };
-            let hit = exit_codes
-                .values
-                .as_deref()
-                .unwrap_or(&[])
-                .contains(&exit_code);
-            match exit_codes.operator.as_str() {
-                "In" => hit,
-                "NotIn" => !hit,
-                _ => false,
-            }
-        })
-}
-
-/// `podutil.ContainerShouldRestart` (pkg/api/v1/pod/util.go:419-460): the
-/// first matching container rule, then the container's own policy, then the
-/// pod's. A `RestartAllContainers` action counts only while
-/// `RestartAllContainersOnContainerExits` is enabled.
-pub fn container_should_restart(container: &Container, spec: &PodSpec, exit_code: i32) -> bool {
-    if let Some(container_policy) = container.restart_policy.as_deref() {
-        if let Some(rule) = find_matching_container_restart_rule(container, exit_code) {
-            match rule.action.as_str() {
-                "Restart" => return true,
-                "RestartAllContainers"
-                    if enabled(Feature::RestartAllContainersOnContainerExits) =>
-                {
-                    return true
-                }
-                // Fall back to the container-level policy.
-                _ => {}
-            }
-        }
-        match container_policy {
-            "Always" => return true,
-            "OnFailure" => return exit_code != 0,
-            "Never" => return false,
-            _ => {}
-        }
-    }
-    match spec.restart_policy.as_deref() {
-        Some("OnFailure") => exit_code != 0,
-        Some("Never") => false,
-        // Always, and the default.
-        _ => true,
-    }
-}
+pub use kubernetes_rs_common::podutil::container_should_restart;
 
 /// `podutil.AllContainersCouldRestart` (pkg/api/v1/pod/util.go:494-513): any
 /// init or regular container has a `RestartAllContainers` rule.

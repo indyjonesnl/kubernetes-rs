@@ -1,0 +1,15 @@
+[package]
+name = "kubernetes-rs-resources"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "The Kubernetes API resource types (Pod, Deployment, Service, ...) shared by every kubernetes-rs crate."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+base64 = "0.22"
+kubernetes-rs-types = { path = "../types" }

@@ -1,0 +1,732 @@
+//! autoscaling/v2 (HorizontalPodAutoscaler) and the VerticalPodAutoscaler
+//! add-on types.
+//!
+//! #1939: every wire field here decodes when absent, because Go has no
+//! required JSON fields — an absent key is the zero value and *validation*
+//! answers `422 Invalid` with a field path.
+//!
+//! For the HPA half that is exactly what upstream's validator then does, so
+//! nothing is weakened by defaulting
+//! (`pkg/apis/autoscaling/validation/validation.go`): an absent `maxReplicas`
+//! is `0` and `validateHorizontalPodAutoscalerSpec` answers
+//! `maxReplicas: Invalid value: 0: must be greater than 0` (`:62-64`); an
+//! absent `scaleTargetRef` is the zero reference and
+//! `validateCrossVersionObjectReference` answers `kind`/`name` `Required`
+//! (`:117-133`); an absent `metrics[].type` is `""` and `validateMetricSpec`
+//! answers `Required` then `Unsupported` (`:186-200`); an absent
+//! `behavior.scaleUp.policies[].value`/`.periodSeconds` is `0` and
+//! `validateScalingPolicy` answers `must be greater than zero` (`:332-345`).
+//! The HPA *status* counters are the same shape: an absent `currentReplicas`
+//! is `0`, which `ValidateHorizontalPodAutoscalerStatusUpdate` accepts, and so
+//! must we.
+//!
+//! The VerticalPodAutoscaler types are a deliberate exception to the
+//! upstream-first rule, stated per CLAUDE.md rule 8: VPA is not a Kubernetes
+//! API. It ships as a CRD from `kubernetes/autoscaler`
+//! (`vertical-pod-autoscaler/pkg/apis/autoscaling.k8s.io/v1/types.go`), so
+//! there is no Go validator to port — a CRD's fields are checked by its
+//! OpenAPI schema. kubernetes-rs serves no VPA route; the only reader is
+//! `controller-manager/src/controllers/vpa.rs`, which does
+//! `list::<VerticalPodAutoscaler>("/registry/verticalpodautoscalers/")`. A
+//! stored object missing one field made that decode fail and the controller
+//! skip the whole item, so defaulting here is a decode-robustness fix with no
+//! validation counterpart to keep in step.
+
+use chrono::{DateTime, Utc};
+use kubernetes_rs_types::types::{ObjectMeta, TypeMeta};
+use serde::{Deserialize, Serialize};
+
+fn is_zero(n: &i32) -> bool {
+    *n == 0
+}
+
+/// `autoscaling/v1` `Scale` (staging/src/k8s.io/api/autoscaling/v1/types.go):
+/// the `/scale` subresource of a scalable resource.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scale {
+    #[serde(flatten)]
+    pub type_meta: TypeMeta,
+
+    #[serde(default)]
+    pub metadata: ObjectMeta,
+
+    #[serde(default)]
+    pub spec: ScaleSpec,
+
+    #[serde(default)]
+    pub status: ScaleStatus,
+}
+
+/// `ScaleSpec`: `replicas` is `omitempty`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScaleSpec {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub replicas: i32,
+}
+
+/// `ScaleStatus`: `replicas` is always present, `selector` is `omitempty`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScaleStatus {
+    #[serde(default)]
+    pub replicas: i32,
+
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub selector: String,
+}
+
+/// HorizontalPodAutoscaler automatically scales the number of pods
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HorizontalPodAutoscaler {
+    #[serde(flatten)]
+    pub type_meta: TypeMeta,
+
+    #[serde(default)]
+    pub metadata: ObjectMeta,
+
+    #[serde(default)]
+    pub spec: HorizontalPodAutoscalerSpec,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<HorizontalPodAutoscalerStatus>,
+}
+
+impl HorizontalPodAutoscaler {
+    pub fn new(
+        name: impl Into<String>,
+        namespace: impl Into<String>,
+        spec: HorizontalPodAutoscalerSpec,
+    ) -> Self {
+        Self {
+            type_meta: TypeMeta {
+                kind: "HorizontalPodAutoscaler".to_string(),
+                api_version: "autoscaling/v2".to_string(),
+            },
+            metadata: ObjectMeta::new(name).with_namespace(namespace),
+            spec,
+            status: None,
+        }
+    }
+}
+
+/// HorizontalPodAutoscalerSpec describes the desired behavior of the autoscaler
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HorizontalPodAutoscalerSpec {
+    /// Reference to the scaled resource (Deployment, ReplicaSet, StatefulSet, etc.)
+    #[serde(default)]
+    pub scale_target_ref: CrossVersionObjectReference,
+
+    /// Minimum number of replicas
+    pub min_replicas: Option<i32>,
+
+    /// Maximum number of replicas
+    #[serde(default)]
+    pub max_replicas: i32,
+
+    /// Metrics to use for scaling decisions
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<Vec<MetricSpec>>,
+
+    /// Behavior configures the scaling behavior (v2 API)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<HorizontalPodAutoscalerBehavior>,
+}
+
+/// CrossVersionObjectReference contains information to identify the referenced resource
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossVersionObjectReference {
+    /// Kind of the referent (e.g., Deployment)
+    #[serde(default)]
+    pub kind: String,
+
+    /// Name of the referent
+    #[serde(default)]
+    pub name: String,
+
+    /// API version of the referent
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_version: Option<String>,
+}
+
+/// MetricSpec specifies how to scale based on a metric
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricSpec {
+    /// Type of metric: Resource, Pods, Object, External, ContainerResource
+    #[serde(rename = "type")]
+    #[serde(default)]
+    pub metric_type: String,
+
+    /// Resource metric (CPU, memory)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource: Option<ResourceMetricSource>,
+
+    /// Pods metric
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pods: Option<PodsMetricSource>,
+
+    /// Object metric
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<ObjectMetricSource>,
+
+    /// External metric
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalMetricSource>,
+
+    /// Container resource metric
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container_resource: Option<ContainerResourceMetricSource>,
+}
+
+/// ResourceMetricSource indicates how to scale on a resource metric (e.g., CPU)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceMetricSource {
+    /// Name of the resource (cpu, memory)
+    #[serde(default)]
+    pub name: String,
+
+    /// Target specifies the target value for the metric
+    #[serde(default)]
+    pub target: MetricTarget,
+}
+
+/// PodsMetricSource indicates how to scale on a metric describing each pod
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodsMetricSource {
+    /// Metric identifies the target metric
+    #[serde(default)]
+    pub metric: MetricIdentifier,
+
+    /// Target specifies the target value for the metric
+    #[serde(default)]
+    pub target: MetricTarget,
+}
+
+/// ObjectMetricSource indicates how to scale on a metric describing a kubernetes object
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectMetricSource {
+    /// Described object
+    #[serde(default)]
+    pub described_object: CrossVersionObjectReference,
+
+    /// Metric identifies the target metric
+    #[serde(default)]
+    pub metric: MetricIdentifier,
+
+    /// Target specifies the target value for the metric
+    #[serde(default)]
+    pub target: MetricTarget,
+}
+
+/// ExternalMetricSource indicates how to scale on a metric not associated with any k8s object
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalMetricSource {
+    /// Metric identifies the target metric
+    #[serde(default)]
+    pub metric: MetricIdentifier,
+
+    /// Target specifies the target value for the metric
+    #[serde(default)]
+    pub target: MetricTarget,
+}
+
+/// ContainerResourceMetricSource indicates how to scale on a resource metric for a specific container
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerResourceMetricSource {
+    /// Name of the resource (cpu, memory)
+    #[serde(default)]
+    pub name: String,
+
+    /// Container name
+    #[serde(default)]
+    pub container: String,
+
+    /// Target specifies the target value for the metric
+    #[serde(default)]
+    pub target: MetricTarget,
+}
+
+/// MetricIdentifier defines the name and optionally selector for a metric
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricIdentifier {
+    /// Name of the metric
+    #[serde(default)]
+    pub name: String,
+
+    /// Selector to refine the metric
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector: Option<kubernetes_rs_types::types::LabelSelector>,
+}
+
+/// MetricTarget defines the target value, average value, or average utilization
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricTarget {
+    /// Type: Utilization, Value, AverageValue
+    #[serde(rename = "type")]
+    #[serde(default)]
+    pub target_type: String,
+
+    /// Value is the target value of the metric (as a quantity)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+
+    /// AverageValue is the target value of the average of the metric across all pods
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "kubernetes_rs_types::quantity::wire::serialize_opt",
+        deserialize_with = "kubernetes_rs_types::quantity::wire::deserialize_opt"
+    )]
+    pub average_value: Option<String>,
+
+    /// AverageUtilization is the target value of the average resource utilization (percentage)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub average_utilization: Option<i32>,
+}
+
+/// HorizontalPodAutoscalerBehavior configures the scaling behavior
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HorizontalPodAutoscalerBehavior {
+    /// Scale up behavior
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale_up: Option<HPAScalingRules>,
+
+    /// Scale down behavior
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale_down: Option<HPAScalingRules>,
+}
+
+/// HPAScalingRules configures the scaling behavior in one direction
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HPAScalingRules {
+    /// StabilizationWindowSeconds is the number of seconds for which past recommendations should be considered
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stabilization_window_seconds: Option<i32>,
+
+    /// SelectPolicy is used to specify which policy should be used (Min, Max, Disabled)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select_policy: Option<String>,
+
+    /// Policies is a list of potential scaling policies
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policies: Option<Vec<HPAScalingPolicy>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<String>,
+}
+
+/// HPAScalingPolicy defines a single policy for scaling
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HPAScalingPolicy {
+    /// Type is used to specify the scaling policy (Pods or Percent)
+    #[serde(rename = "type")]
+    #[serde(default)]
+    pub policy_type: String,
+
+    /// Value contains the amount of change permitted
+    #[serde(default)]
+    pub value: i32,
+
+    /// PeriodSeconds specifies the window of time for which the policy should hold true
+    #[serde(default)]
+    pub period_seconds: i32,
+}
+
+/// HorizontalPodAutoscalerStatus describes the current status of the autoscaler
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HorizontalPodAutoscalerStatus {
+    /// Most recent generation observed by this autoscaler
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<i64>,
+
+    /// Last time the autoscaler scaled the number of pods
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "kubernetes_rs_types::types::k8s_time::serialize",
+        deserialize_with = "kubernetes_rs_types::types::k8s_time::deserialize"
+    )]
+    pub last_scale_time: Option<DateTime<Utc>>,
+
+    /// Current number of replicas
+    #[serde(default)]
+    pub current_replicas: i32,
+
+    /// Desired number of replicas
+    #[serde(default)]
+    pub desired_replicas: i32,
+
+    /// Current metric values
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_metrics: Option<Vec<MetricStatus>>,
+
+    /// Conditions describe the current state of the autoscaler
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<Vec<HorizontalPodAutoscalerCondition>>,
+}
+
+/// MetricStatus describes the current value of a metric
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricStatus {
+    /// Type of metric
+    #[serde(rename = "type")]
+    #[serde(default)]
+    pub metric_type: String,
+
+    /// Resource metric status
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource: Option<ResourceMetricStatus>,
+
+    /// Pods metric status
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pods: Option<PodsMetricStatus>,
+
+    /// Object metric status
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<ObjectMetricStatus>,
+
+    /// External metric status
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalMetricStatus>,
+
+    /// ContainerResource metric status (per-container resource metric)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container_resource: Option<ContainerResourceMetricStatus>,
+}
+
+/// ContainerResourceMetricStatus indicates the current value of a container resource metric
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerResourceMetricStatus {
+    /// Name of the resource
+    #[serde(default)]
+    pub name: String,
+
+    /// Container is the name of the container the metric applies to
+    #[serde(default)]
+    pub container: String,
+
+    /// Current contains the current value for the metric
+    #[serde(default)]
+    pub current: MetricValueStatus,
+}
+
+/// ResourceMetricStatus indicates the current value of a resource metric
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceMetricStatus {
+    /// Name of the resource
+    #[serde(default)]
+    pub name: String,
+
+    /// Current contains the current value for the metric
+    #[serde(default)]
+    pub current: MetricValueStatus,
+}
+
+/// PodsMetricStatus indicates the current value of a pods metric
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodsMetricStatus {
+    /// Metric identifies the target metric
+    #[serde(default)]
+    pub metric: MetricIdentifier,
+
+    /// Current contains the current value for the metric
+    #[serde(default)]
+    pub current: MetricValueStatus,
+}
+
+/// ObjectMetricStatus indicates the current value of a metric describing a k8s object
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectMetricStatus {
+    /// Metric identifies the target metric
+    #[serde(default)]
+    pub metric: MetricIdentifier,
+
+    /// Current contains the current value for the metric
+    #[serde(default)]
+    pub current: MetricValueStatus,
+
+    /// Described object
+    #[serde(default)]
+    pub described_object: CrossVersionObjectReference,
+}
+
+/// ExternalMetricStatus indicates the current value of a global metric
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalMetricStatus {
+    /// Metric identifies the target metric
+    #[serde(default)]
+    pub metric: MetricIdentifier,
+
+    /// Current contains the current value for the metric
+    #[serde(default)]
+    pub current: MetricValueStatus,
+}
+
+/// MetricValueStatus holds the current value for a metric
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricValueStatus {
+    /// Value is the current value of the metric
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+
+    /// AverageValue is the current value of the average of the metric
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "kubernetes_rs_types::quantity::wire::serialize_opt",
+        deserialize_with = "kubernetes_rs_types::quantity::wire::deserialize_opt"
+    )]
+    pub average_value: Option<String>,
+
+    /// AverageUtilization is the current value of the average resource utilization (percentage)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub average_utilization: Option<i32>,
+}
+
+/// HorizontalPodAutoscalerCondition describes the current state of the autoscaler
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HorizontalPodAutoscalerCondition {
+    /// Type of condition (ScalingActive, AbleToScale, ScalingLimited)
+    #[serde(rename = "type", default)]
+    pub condition_type: String,
+
+    /// Status of the condition (True, False, Unknown)
+    #[serde(default)]
+    pub status: String,
+
+    /// Last time the condition transitioned
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "kubernetes_rs_types::types::k8s_time::serialize",
+        deserialize_with = "kubernetes_rs_types::types::k8s_time::deserialize"
+    )]
+    pub last_transition_time: Option<DateTime<Utc>>,
+
+    /// Reason for the condition's last transition
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    /// Human-readable message
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// VerticalPodAutoscaler automatically adjusts CPU and memory requests
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerticalPodAutoscaler {
+    #[serde(flatten)]
+    pub type_meta: TypeMeta,
+
+    #[serde(default)]
+    pub metadata: ObjectMeta,
+
+    #[serde(default)]
+    pub spec: VerticalPodAutoscalerSpec,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<VerticalPodAutoscalerStatus>,
+}
+
+impl VerticalPodAutoscaler {
+    pub fn new(
+        name: impl Into<String>,
+        namespace: impl Into<String>,
+        spec: VerticalPodAutoscalerSpec,
+    ) -> Self {
+        Self {
+            type_meta: TypeMeta {
+                kind: "VerticalPodAutoscaler".to_string(),
+                api_version: "autoscaling.k8s.io/v1".to_string(),
+            },
+            metadata: ObjectMeta::new(name).with_namespace(namespace),
+            spec,
+            status: None,
+        }
+    }
+}
+
+/// VerticalPodAutoscalerSpec describes the desired behavior of the VPA
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VerticalPodAutoscalerSpec {
+    /// TargetRef points to the controller managing the set of pods
+    #[serde(default)]
+    pub target_ref: CrossVersionObjectReference,
+
+    /// UpdatePolicy controls how changes are applied to pods
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_policy: Option<PodUpdatePolicy>,
+
+    /// ResourcePolicy controls which resources VPA should manage
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_policy: Option<PodResourcePolicy>,
+
+    /// Recommenders lists the names of vertical pod autoscaler recommenders to use
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommenders: Option<Vec<VerticalPodAutoscalerRecommenderSelector>>,
+}
+
+/// PodUpdatePolicy describes the rules for updating pods
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodUpdatePolicy {
+    /// Mode controls whether VPA updates resources (Off, Initial, Recreate, Auto)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_mode: Option<String>,
+}
+
+/// PodResourcePolicy controls how VPA computes resource recommendations
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PodResourcePolicy {
+    /// Per-container resource policies
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_policies: Option<Vec<ContainerResourcePolicy>>,
+}
+
+/// ContainerResourcePolicy controls how VPA makes recommendations for a container
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerResourcePolicy {
+    /// Name of the container
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container_name: Option<String>,
+
+    /// Mode controls whether VPA updates the container (Off, Auto)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+
+    /// MinAllowed specifies the minimum resource amounts
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "kubernetes_rs_types::quantity::wire::serialize_opt_map",
+        deserialize_with = "kubernetes_rs_types::types::deserialize_quantity_map"
+    )]
+    pub min_allowed: Option<std::collections::HashMap<String, String>>,
+
+    /// MaxAllowed specifies the maximum resource amounts
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "kubernetes_rs_types::quantity::wire::serialize_opt_map",
+        deserialize_with = "kubernetes_rs_types::types::deserialize_quantity_map"
+    )]
+    pub max_allowed: Option<std::collections::HashMap<String, String>>,
+
+    /// ControlledResources specifies which resource types are controlled (cpu, memory)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controlled_resources: Option<Vec<String>>,
+}
+
+/// VerticalPodAutoscalerRecommenderSelector selects a specific VPA recommender
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerticalPodAutoscalerRecommenderSelector {
+    /// Name of the recommender
+    #[serde(default)]
+    pub name: String,
+}
+
+/// VerticalPodAutoscalerStatus describes the current status of the VPA
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerticalPodAutoscalerStatus {
+    /// Recommendation holds the recommended resource amounts
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<RecommendedPodResources>,
+
+    /// Conditions describe the current state of the VPA
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<Vec<VerticalPodAutoscalerCondition>>,
+}
+
+/// RecommendedPodResources holds the recommended resource amounts for pods
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecommendedPodResources {
+    /// Recommended resources for each container
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_recommendations: Option<Vec<RecommendedContainerResources>>,
+}
+
+/// RecommendedContainerResources holds the recommended resource amounts for a container
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecommendedContainerResources {
+    /// Container name
+    #[serde(default)]
+    pub container_name: String,
+
+    /// Recommended resource amounts
+    #[serde(default)]
+    pub target: std::collections::HashMap<String, String>,
+
+    /// Lower bound on resource amounts
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower_bound: Option<std::collections::HashMap<String, String>>,
+
+    /// Upper bound on resource amounts
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upper_bound: Option<std::collections::HashMap<String, String>>,
+
+    /// Uncapped target resource amounts (without limits)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncapped_target: Option<std::collections::HashMap<String, String>>,
+}
+
+/// VerticalPodAutoscalerCondition describes the current state of the VPA
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerticalPodAutoscalerCondition {
+    /// Type of condition (RecommendationProvided, LowConfidence, NoPodsMatched, etc.)
+    #[serde(rename = "type", default)]
+    pub condition_type: String,
+
+    /// Status of the condition (True, False, Unknown)
+    #[serde(default)]
+    pub status: String,
+
+    /// Last time the condition transitioned
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "kubernetes_rs_types::types::k8s_time::serialize",
+        deserialize_with = "kubernetes_rs_types::types::k8s_time::deserialize"
+    )]
+    pub last_transition_time: Option<DateTime<Utc>>,
+
+    /// Reason for the condition's last transition
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    /// Human-readable message
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}

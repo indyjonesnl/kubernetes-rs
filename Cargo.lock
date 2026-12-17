@@ -3401,6 +3401,7 @@ dependencies = [
  "jsonwebtoken",
  "k8s-openapi",
  "kubernetes-rs-cel-checker",
+ "kubernetes-rs-resources",
  "kubernetes-rs-types",
  "kubernetes-rs-validation-base",
  "once_cell",
@@ -3765,6 +3766,18 @@ dependencies = [
  "base64",
  "chrono",
  "kubernetes-rs-common",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "kubernetes-rs-resources"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "kubernetes-rs-types",
  "serde",
  "serde_json",
  "tracing",

@@ -1,0 +1,254 @@
+use kubernetes_rs_types::types::{ObjectMeta, TypeMeta};
+use serde::{Deserialize, Serialize};
+
+// Go null decoding for value fields: vendor/sigs.k8s.io/json/internal/golang/encoding/json/decode.go:991-1002.
+// IngressPortStatus has value fields without defaults: api/networking/v1/types.go:366-372.
+
+/// Ingress is a collection of rules that allow inbound connections to reach the cluster services
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Ingress {
+    #[serde(flatten)]
+    pub type_meta: TypeMeta,
+
+    #[serde(default)]
+    pub metadata: ObjectMeta,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec: Option<IngressSpec>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<IngressStatus>,
+}
+
+impl Ingress {
+    pub fn new(name: impl Into<String>, namespace: impl Into<String>) -> Self {
+        Self {
+            type_meta: TypeMeta {
+                kind: "Ingress".to_string(),
+                api_version: "networking.k8s.io/v1".to_string(),
+            },
+            metadata: ObjectMeta::new(name).with_namespace(namespace),
+            spec: None,
+            status: None,
+        }
+    }
+
+    pub fn with_spec(mut self, spec: IngressSpec) -> Self {
+        self.spec = Some(spec);
+        self
+    }
+}
+
+/// IngressSpec describes the Ingress the user wishes to exist
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressSpec {
+    /// IngressClassName is the name of the IngressClass cluster resource
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ingress_class_name: Option<String>,
+
+    /// Default backend for the ingress
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_backend: Option<IngressBackend>,
+
+    /// List of TLS configurations
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<Vec<IngressTLS>>,
+
+    /// List of host rules
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<IngressRule>>,
+}
+
+/// IngressTLS describes the transport layer security associated with an Ingress
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressTLS {
+    /// Hosts are a list of hosts included in the TLS certificate
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts: Option<Vec<String>>,
+
+    /// SecretName is the name of the secret used to terminate TLS traffic
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_name: Option<String>,
+}
+
+/// IngressRule represents a rule to route traffic based on host and path
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressRule {
+    /// Host is the fully qualified domain name
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+
+    /// HTTP rule configuration
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http: Option<HTTPIngressRuleValue>,
+}
+
+/// HTTPIngressRuleValue is a list of HTTP paths
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HTTPIngressRuleValue {
+    /// Paths is a collection of paths that map requests to backends.
+    ///
+    /// Absent decodes to an empty list, which `ValidateIngressSpec` reports as
+    /// `Required` (`pkg/apis/networking/validation/validation.go`).
+    #[serde(
+        default,
+        deserialize_with = "kubernetes_rs_types::serde_helpers::null_default"
+    )]
+    pub paths: Vec<HTTPIngressPath>,
+}
+
+/// HTTPIngressPath associates a path with a backend
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HTTPIngressPath {
+    /// Path is matched against the path of an incoming request
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+
+    /// PathType determines the interpretation of the Path matching
+    /// Exact, Prefix, or ImplementationSpecific
+    /// A pointer upstream whose absence `validateHTTPIngressPath` reports as
+    /// `Required(pathType, "pathType must be specified")`; a present empty
+    /// string is NotSupported (validation.go:468-503).
+    #[serde(alias = "pathType", default)]
+    pub path_type: Option<String>,
+
+    /// Backend defines the referenced service endpoint. A value upstream, and
+    /// `validateHTTPIngressPath` always runs `validateIngressBackend` over it,
+    /// so an absent backend is answered with "must specify a service or
+    /// resource" rather than a decode failure.
+    #[serde(
+        default,
+        deserialize_with = "kubernetes_rs_types::serde_helpers::null_default"
+    )]
+    pub backend: IngressBackend,
+}
+
+/// IngressBackend describes all endpoints for a given service and port
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressBackend {
+    /// Service references a Service as a backend
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<IngressServiceBackend>,
+
+    /// Resource is a reference to another Kubernetes resource backend
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource: Option<TypedLocalObjectReference>,
+}
+
+/// TypedLocalObjectReference references a typed object in the same namespace.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TypedLocalObjectReference {
+    /// APIGroup of the referent. Empty/None for the core API group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_group: Option<String>,
+    /// Kind of the referent.
+    #[serde(
+        default,
+        deserialize_with = "kubernetes_rs_types::serde_helpers::null_default"
+    )]
+    pub kind: String,
+    /// Name of the referent.
+    #[serde(
+        default,
+        deserialize_with = "kubernetes_rs_types::serde_helpers::null_default"
+    )]
+    pub name: String,
+}
+
+/// IngressServiceBackend references a Kubernetes Service as a backend
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressServiceBackend {
+    /// Name is the referenced service. `validateIngressBackend` requires it
+    /// once a service backend is present, so an absent name is a 422 with a
+    /// field path rather than a decode failure.
+    #[serde(
+        default,
+        deserialize_with = "kubernetes_rs_types::serde_helpers::null_default"
+    )]
+    pub name: String,
+
+    /// Port of the referenced service
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<ServiceBackendPort>,
+}
+
+/// ServiceBackendPort is the service port being referenced
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceBackendPort {
+    /// Name is the name of the port on the Service
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
+    /// Number is the numerical port number
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<i32>,
+}
+
+/// IngressStatus describes the current state of the Ingress
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressStatus {
+    /// LoadBalancer contains the current status of the load-balancer
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_balancer: Option<IngressLoadBalancerStatus>,
+}
+
+/// IngressLoadBalancerStatus represents the status of a load-balancer
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressLoadBalancerStatus {
+    /// Ingress is a list containing ingress points for the load-balancer
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress: Option<Vec<IngressLoadBalancerIngress>>,
+}
+
+/// IngressLoadBalancerIngress represents the status of a load-balancer ingress point
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressLoadBalancerIngress {
+    /// IP is set for load-balancer ingress points that are IP based
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+
+    /// Hostname is set for load-balancer ingress points that are DNS based
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+
+    /// Ports provide information about the ports exposed by the load-balancer
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ports: Option<Vec<IngressPortStatus>>,
+}
+
+/// IngressPortStatus represents the status of a port exposed by the load-balancer
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IngressPortStatus {
+    /// Port is the port number of the ingress port. Status-only, and upstream
+    /// validates nothing here.
+    #[serde(
+        default,
+        deserialize_with = "kubernetes_rs_types::serde_helpers::null_default"
+    )]
+    pub port: i32,
+
+    /// Protocol is the protocol of the ingress port (TCP, UDP, SCTP)
+    #[serde(
+        default,
+        deserialize_with = "kubernetes_rs_types::serde_helpers::null_default"
+    )]
+    pub protocol: String,
+
+    /// Error is to record the problem with the service port
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}

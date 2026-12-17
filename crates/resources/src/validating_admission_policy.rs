@@ -1,0 +1,473 @@
+// Validating Admission Policy resources
+//
+// This module defines ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding
+// resources that enable CEL-based admission control.
+
+use crate::{LabelSelector, MatchCondition};
+use kubernetes_rs_types::serde_helpers::empty_string_as_none;
+use kubernetes_rs_types::types::ObjectMeta;
+use serde::{Deserialize, Serialize};
+
+/// ValidatingAdmissionPolicy describes the definition of a CEL-based admission validation
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidatingAdmissionPolicy {
+    #[serde(default)]
+    pub api_version: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec: Option<ValidatingAdmissionPolicySpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<ValidatingAdmissionPolicyStatus>,
+}
+
+impl ValidatingAdmissionPolicy {
+    pub fn new(name: &str) -> Self {
+        Self {
+            api_version: "admissionregistration.k8s.io/v1".to_string(),
+            kind: "ValidatingAdmissionPolicy".to_string(),
+            metadata: ObjectMeta::new(name),
+            spec: None,
+            status: None,
+        }
+    }
+}
+
+/// ValidatingAdmissionPolicySpec describes the policy spec
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidatingAdmissionPolicySpec {
+    /// ParamKind specifies the kind of resources used to parameterize this policy
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub param_kind: Option<ParamKind>,
+
+    /// MatchConstraints specifies what resources this policy should validate
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_constraints: Option<MatchResources>,
+
+    /// Validations contain CEL expressions which is used to apply the validation
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validations: Option<Vec<Validation>>,
+
+    /// FailurePolicy defines how to handle failures for the admission policy
+    ///
+    /// No `empty_string_as_none`: upstream's field is a `*FailurePolicyType`
+    /// (admissionregistration/v1/types.go:248), defaulting only fills nil
+    /// (`SetDefaults_ValidatingAdmissionPolicySpec`), so a non-nil `""` reaches
+    /// validation and is NotSupported (validation.go:784-785) (#2562).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_policy: Option<FailurePolicy>,
+
+    /// AuditAnnotations contains CEL expressions which are used to produce audit annotations
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit_annotations: Option<Vec<AuditAnnotation>>,
+
+    /// MatchConditions is a list of conditions that must be met for a request to be validated
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_conditions: Option<Vec<MatchCondition>>,
+
+    /// Variables contain definitions of variables that can be used in composition of other expressions
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variables: Option<Vec<Variable>>,
+}
+
+/// ParamKind describes the kind of resources used to parameterize this policy
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParamKind {
+    /// APIVersion is the API group version the resources belong to
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_version: Option<String>,
+
+    /// Kind is the API kind the resources belong to
+    ///
+    /// `validateParamKind` answers an absent kind with `Required`
+    /// (`pkg/apis/admissionregistration/validation/validation.go:866-871`).
+    #[serde(default)]
+    pub kind: String,
+}
+
+/// MatchResources decides what resources match the policy
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchResources {
+    /// NamespaceSelector decides whether to run the admission control on an object based on namespace
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace_selector: Option<LabelSelector>,
+
+    /// ObjectSelector decides whether to run the validation based on object labels
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_selector: Option<LabelSelector>,
+
+    /// ResourceRules describes what operations on what resources the policy matches
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_rules: Option<Vec<NamedRuleWithOperations>>,
+
+    /// ExcludeResourceRules describes what operations on what resources should be excluded
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude_resource_rules: Option<Vec<NamedRuleWithOperations>>,
+
+    /// MatchPolicy defines how the "rules" list is used to match incoming requests
+    ///
+    /// No `empty_string_as_none`: upstream's field is a `*MatchPolicyType`
+    /// (v1/types.go:683); `SetDefaults_MatchResources` only fills nil, and
+    /// validation answers NotSupported for `""` (validation.go:893-894) (#2562).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_policy: Option<MatchPolicyType>,
+}
+
+/// NamedRuleWithOperations is a tuple of Operations and Resources with ResourceNames
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedRuleWithOperations {
+    /// ResourceNames is an optional list of resource names that the rule applies to
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_names: Option<Vec<String>>,
+
+    /// RuleWithOperations describes operations and resources
+    #[serde(flatten)]
+    pub rule: RuleWithOperations,
+}
+
+/// RuleWithOperations describes what resources and operations match the policy
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleWithOperations {
+    /// Operations is the operations the admission hook cares about
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operations: Option<Vec<OperationType>>,
+
+    /// APIGroups is the API groups the resources belong to ('*' means all)
+    #[serde(rename = "apiGroups")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_groups: Option<Vec<String>>,
+
+    /// APIVersions is the API versions the resources belong to ('*' means all)
+    #[serde(rename = "apiVersions")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_versions: Option<Vec<String>>,
+
+    /// Resources is a list of resources this rule applies to ('*' means all)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Vec<String>>,
+
+    /// Scope specifies the scope of this rule (Cluster, Namespaced, or *)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+/// OperationType specifies an operation for a request
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum OperationType {
+    Create,
+    Update,
+    Delete,
+    Connect,
+    #[serde(rename = "*")]
+    All,
+    /// A value outside the supported set. Upstream's field is a plain Go
+    /// `string`, so any string decodes and validation answers `Unsupported
+    /// value` (422), not a 400 decode failure (#2475).
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+/// MatchPolicyType describes how the policy matches resources
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum MatchPolicyType {
+    /// Exact means that only exact matches are considered
+    Exact,
+    /// Equivalent means that matches are considered if they are equivalent
+    Equivalent,
+    /// A value outside the supported set. Upstream's field is a plain Go
+    /// `string`, so any string decodes and validation answers `Unsupported
+    /// value` (422), not a 400 decode failure (#2475).
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+/// Validation describes a validation rule written in CEL
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Validation {
+    /// Expression is the CEL expression which is evaluated to validate the request
+    ///
+    /// `validateValidation` answers an absent or whitespace-only expression
+    /// with `Required: expression is not specified` (`validation.go:1039-1041`).
+    #[serde(default)]
+    pub expression: String,
+
+    /// Message is the message to display when validation fails
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+
+    /// MessageExpression is a CEL expression that evaluates to the validation failure message
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_expression: Option<String>,
+
+    /// Reason is the reason code for validation failure
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<StatusReason>,
+
+    /// ValidationActions specify how the validation is enforced
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validation_actions: Option<Vec<ValidationAction>>,
+}
+
+/// StatusReason is a brief CamelCase string that describes why validation failed
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum StatusReason {
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    AlreadyExists,
+    Conflict,
+    Invalid,
+    BadRequest,
+    MethodNotAllowed,
+    NotAcceptable,
+    Timeout,
+    TooManyRequests,
+    InternalError,
+    ServiceUnavailable,
+    RequestEntityTooLarge,
+    /// A value outside the supported set. Upstream's field is a plain Go
+    /// `string`, so any string decodes and validation answers `Unsupported
+    /// value` (422), not a 400 decode failure (#2475).
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+/// ValidationAction specifies the action to take when validation fails
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum ValidationAction {
+    /// Deny rejects the request
+    Deny,
+    /// Warn returns a warning but allows the request
+    Warn,
+    /// Audit records a violation in audit logs but allows the request
+    Audit,
+    /// A value outside the supported set. Upstream's field is a plain Go
+    /// `string`, so any string decodes and validation answers `Unsupported
+    /// value` (422), not a 400 decode failure (#2475).
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+/// FailurePolicy defines how unrecognized errors from the policy are handled
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum FailurePolicy {
+    /// Ignore means the error is ignored and the API request is allowed to continue
+    Ignore,
+    /// Fail means the API request is rejected
+    Fail,
+    /// A value outside the supported set. Upstream's field is a plain Go
+    /// `string`, so any string decodes and validation answers `Unsupported
+    /// value` (422), not a 400 decode failure (#2475).
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+/// AuditAnnotation describes an audit annotation
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditAnnotation {
+    /// Key is the audit annotation key
+    ///
+    /// Validated as `<policy name>/<key>` against the qualified-name rule
+    /// (`validateAuditAnnotation`, `validation.go:1130-1134`).
+    #[serde(default)]
+    pub key: String,
+
+    /// ValueExpression is a CEL expression which is evaluated to produce an audit annotation value
+    ///
+    /// `Required: valueExpression is not specified` when absent (`:1137-1139`).
+    #[serde(default)]
+    pub value_expression: String,
+}
+
+/// Variable is a named expression that may be referenced by other expressions
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Variable {
+    /// Name is the name of the variable
+    ///
+    /// `validateVariable` answers an absent name with
+    /// `Required: name is not specified` (`validation.go:1001-1003`).
+    #[serde(default)]
+    pub name: String,
+
+    /// Expression is the CEL expression which is evaluated to set the value of the variable
+    ///
+    /// `Required: expression is not specified` when absent (`:1008-1010`).
+    #[serde(default)]
+    pub expression: String,
+}
+
+/// ValidatingAdmissionPolicyStatus represents the status of an admission validation policy
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidatingAdmissionPolicyStatus {
+    /// ObservedGeneration is the generation observed by the controller
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<i64>,
+
+    /// TypeChecking contains results of type checking the expressions in the policy
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_checking: Option<TypeChecking>,
+
+    /// Conditions represent the latest available observations of the policy's state
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<Vec<PolicyCondition>>,
+}
+
+/// TypeChecking contains results of type checking the expressions in the ValidatingAdmissionPolicy
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeChecking {
+    /// ExpressionWarnings is a list of warnings for each expression
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expression_warnings: Option<Vec<ExpressionWarning>>,
+}
+
+/// ExpressionWarning is a warning for a specific expression
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpressionWarning {
+    /// FieldRef is a reference to the field containing the expression
+    ///
+    /// `validateFieldRef` answers an absent (or whitespace-only) reference with
+    /// `Required` (`pkg/apis/admissionregistration/validation/validation.go:1287-1291`).
+    #[serde(default)]
+    pub field_ref: String,
+
+    /// Warning is the warning message
+    ///
+    /// `validateExpressionWarning` answers an absent warning with `Required`
+    /// (`validation.go:1280-1282`).
+    #[serde(default)]
+    pub warning: String,
+}
+
+/// PolicyCondition describes a condition of the policy
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyCondition {
+    /// Type is the type of the condition
+    #[serde(rename = "type", default)]
+    pub condition_type: String,
+
+    /// Status is the status of the condition (True, False, or Unknown)
+    #[serde(default)]
+    pub status: String,
+
+    /// ObservedGeneration represents the .metadata.generation the condition
+    /// was set based upon (metav1.Condition.observedGeneration)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<i64>,
+
+    /// LastTransitionTime is the last time the condition transitioned
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_transition_time: Option<String>,
+
+    /// Reason is a brief CamelCase reason for the condition's last transition
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    /// Message is a human-readable message indicating details about the transition
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// ValidatingAdmissionPolicyBinding binds a ValidatingAdmissionPolicy with parameters
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidatingAdmissionPolicyBinding {
+    #[serde(default)]
+    pub api_version: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub metadata: ObjectMeta,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spec: Option<ValidatingAdmissionPolicyBindingSpec>,
+}
+
+impl ValidatingAdmissionPolicyBinding {
+    pub fn new(name: &str) -> Self {
+        Self {
+            api_version: "admissionregistration.k8s.io/v1".to_string(),
+            kind: "ValidatingAdmissionPolicyBinding".to_string(),
+            metadata: ObjectMeta::new(name),
+            spec: None,
+        }
+    }
+}
+
+/// ValidatingAdmissionPolicyBindingSpec is the specification of the ValidatingAdmissionPolicyBinding
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidatingAdmissionPolicyBindingSpec {
+    /// PolicyName references a ValidatingAdmissionPolicy
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_name: Option<String>,
+
+    /// ParamRef specifies the parameter resource used to configure the admission control policy
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub param_ref: Option<ParamRef>,
+
+    /// MatchResources declares what resources match this binding
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_resources: Option<MatchResources>,
+
+    /// ValidationActions specifies how validation failures should be handled
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validation_actions: Option<Vec<ValidationAction>>,
+}
+
+/// ParamRef describes how to locate the params to be used as input to expressions
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParamRef {
+    /// Name is the name of the resource being referenced
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
+    /// Namespace is the namespace of the referenced resource
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+
+    /// Selector is a label selector for filtering which resources to use for params
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector: Option<LabelSelector>,
+
+    /// ParameterNotFoundAction controls the behavior when the param resource is not found
+    ///
+    /// Keeps `empty_string_as_none` on purpose: upstream has no defaulting and
+    /// validation answers `Required` for both nil and `""`
+    /// (validation.go:1227-1228), which is what `None` yields here.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "empty_string_as_none"
+    )]
+    pub parameter_not_found_action: Option<ParameterNotFoundAction>,
+}
+
+/// ParameterNotFoundAction defines the action to take when a parameter is not found
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum ParameterNotFoundAction {
+    /// Allow causes the validation to pass when the parameter is not found
+    Allow,
+    /// Deny causes the validation to fail when the parameter is not found
+    Deny,
+    /// A value outside the supported set. Upstream's field is a plain Go
+    /// `string`, so any string decodes and validation answers `Unsupported
+    /// value` (422), not a 400 decode failure (#2475).
+    #[serde(untagged)]
+    Unknown(String),
+}

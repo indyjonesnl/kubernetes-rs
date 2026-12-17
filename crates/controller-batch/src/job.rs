@@ -1,4 +1,3 @@
-use crate::controllers::worker_pool::spawn_workers;
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::workloads::{
@@ -6,18 +5,21 @@ use kubernetes_rs_common::resources::workloads::{
 };
 use kubernetes_rs_common::resources::{Pod, PodStatus};
 use kubernetes_rs_common::types::{OwnerReference, Phase};
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 
-use super::controller_utils::{is_pod_ready, sort_active_pods};
-use super::expectations::ControllerExpectations;
-use super::job_tracking::{
+use kubernetes_rs_controller_support::controller_utils::{is_pod_ready, sort_active_pods};
+use kubernetes_rs_controller_support::expectations::ControllerExpectations;
+use kubernetes_rs_controller_support::job_tracking::{
     clean_uncounted_pods_without_finalizers, has_job_tracking_finalizer, push_uncounted_failed,
     push_uncounted_succeeded, remove_tracking_finalizer, uncounted_has_failed,
     uncounted_has_succeeded, FinalizerExpectations, JOB_TRACKING_FINALIZER,
 };
-use super::pod_informer::{ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer};
 use kubernetes_rs_controller_support::pod_creation::{
     generate_pod_name, slow_start_batches_capped, MAX_NAME_GENERATION_CREATE_ATTEMPTS,
+};
+use kubernetes_rs_controller_support::pod_informer::{
+    ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -45,7 +47,7 @@ pub struct JobController<S: Storage> {
     /// Per-Job ("ns/name") expectations of in-flight pod creates and deletes.
     /// Upstream `jm.expectations` (`job_controller.go:100`,
     /// `controller.NewControllerExpectations()`); shared implementation in
-    /// [`super::expectations`]. Read BEFORE listing pods in `reconcile`
+    /// [`kubernetes_rs_controller_support::expectations`]. Read BEFORE listing pods in `reconcile`
     /// (`:905`) and gating `manageJob` (`:1016`).
     pub expectations: Arc<ControllerExpectations>,
     /// Pod UIDs whose tracking-finalizer removal has been issued but not yet
@@ -2679,7 +2681,7 @@ impl<S: Storage + 'static> JobController<S> {
                                 // Typed `apierrors.IsAlreadyExists` (errors.go:542-544);
                                 // upstream pods use generateName so it never
                                 // branches here — a kubernetes-rs-only benign case.
-                                if super::is_already_exists_anyhow(&e) {
+                                if kubernetes_rs_controller_support::controller_helpers::is_already_exists_anyhow(&e) {
                                     debug!(
                                         "Pod already exists for Job {}/{}, skipping",
                                         namespace, name
@@ -2891,7 +2893,12 @@ impl<S: Storage + 'static> JobController<S> {
 
         // Propagate the SA's imagePullSecrets (#1084) — controllers bypass the
         // api-server admission path that normally does this.
-        super::propagate_sa_image_pull_secrets(&*self.storage, namespace, &mut spec).await;
+        kubernetes_rs_controller_support::controller_helpers::propagate_sa_image_pull_secrets(
+            &*self.storage,
+            namespace,
+            &mut spec,
+        )
+        .await;
 
         // DefaultTolerationSeconds admission (#442): controllers bypass the
         // api-server admission path that adds these NoExecute tolerations.

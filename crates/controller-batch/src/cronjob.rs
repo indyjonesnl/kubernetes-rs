@@ -1,10 +1,10 @@
-use crate::controllers::worker_pool::spawn_workers;
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::service_account::ObjectReference;
 use kubernetes_rs_common::resources::workloads::{CronJob, Job};
 use kubernetes_rs_common::resources::{EventSource, EventType};
 use kubernetes_rs_common::types::OwnerReference;
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
 use kubernetes_rs_storage::{build_key, extract_key, EventRecorder, Storage, WorkQueue};
 use std::sync::Arc;

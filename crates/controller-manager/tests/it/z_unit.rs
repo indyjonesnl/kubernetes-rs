@@ -2,7 +2,6 @@
 #![allow(non_snake_case)]
 mod controllers;
 mod controllers__ingress;
-mod controllers__job;
 mod controllers__limitrange;
 mod controllers__network_policy;
 mod controllers__pcr_cleaner;

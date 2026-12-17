@@ -1382,34 +1382,7 @@ pub fn build_router_with_lifecycle(
         // before the handler ran.
         .route("/version", get(handlers::discovery::get_version))
         // OpenAPI spec endpoints
-        .route("/openapi/v2", get(handlers::openapi::get_swagger_spec))
-        // `specProxier.register` wraps both handlers in
-        // `metrics.InstrumentHandlerFunc` (subresource `openapi/v3` and
-        // `openapi/v3/`).
-        .route(
-            "/openapi/v3",
-            get(handlers::openapi::get_openapi_spec).layer(axum_middleware::from_fn(
-                |req, next| {
-                    crate::apiserver_request_metrics::instrument_handler_func(
-                        "openapi/v3",
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
-        .route(
-            "/openapi/v3/*path",
-            get(handlers::openapi::get_openapi_spec_path).layer(axum_middleware::from_fn(
-                |req, next| {
-                    crate::apiserver_request_metrics::instrument_handler_func(
-                        "openapi/v3/",
-                        req,
-                        next,
-                    )
-                },
-            )),
-        )
+        .merge(kubernetes_rs_apiserver_handlers_openapi::routes::routes())
         .layer(axum_middleware::map_response(
             |mut response: Response| async move {
                 // `WithCacheControl` (filters/cachecontrol.go:25-35): only a

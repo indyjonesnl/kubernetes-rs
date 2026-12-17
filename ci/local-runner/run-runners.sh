@@ -28,12 +28,16 @@ slot() {
   while true; do
     tok="$(gh api -X POST "repos/${REPO}/actions/runners/registration-token" --jq .token)" \
       || { echo "[slot $i] token mint failed; retry in 30s" >&2; sleep 30; continue; }
+    # --dns pins resolution: Docker copies the host's resolv.conf once, at container
+    # start, so an idle runner keeps the DNS server of the network it started on and
+    # cannot resolve GitHub after the host moves to another network.
     docker run --rm --privileged --name "kubernetes-rs-runner-$i" \
       -e GITHUB_REPOSITORY="$REPO" -e RUNNER_TOKEN="$tok" -e RUNNER_LABELS="$RUNNER_LABELS" \
       -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/cache/sccache -e SCCACHE_CACHE_SIZE="$SCCACHE_CACHE_SIZE" \
       -v kubernetes-rs-sccache:/cache/sccache \
       -v "kubernetes-rs-runner-$i-docker:/var/lib/docker" \
       --cpus 8 --memory 16g \
+      --dns 1.1.1.1 --dns 9.9.9.9 \
       "$IMAGE" || sleep 10
   done
 }

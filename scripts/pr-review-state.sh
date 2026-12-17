@@ -102,7 +102,7 @@ for pr in "$@"; do
     # the last check finishes: wait and re-run.
     next="mergeable_state is '$mstate', not 'clean': wait for GitHub to compute it, then re-run"
   else
-    next="READY TO MERGE: gh pr merge $pr --repo $repo --squash --match-head-commit $head"
+    next="READY TO MERGE: gh pr merge $pr --repo $repo --merge --match-head-commit $head"
     all_ready=$((all_ready))
     echo "   next: $next"
     echo

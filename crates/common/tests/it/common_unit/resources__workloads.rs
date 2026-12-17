@@ -71,7 +71,7 @@ mod tests {
                     .cloned()
                     .collect(),
             ),
-            template: pod_template_spec,
+            template: Some(pod_template_spec),
             min_ready_seconds: None,
         };
 

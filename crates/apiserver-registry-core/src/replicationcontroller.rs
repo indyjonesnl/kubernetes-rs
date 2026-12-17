@@ -51,10 +51,10 @@ impl RestCreateStrategy<ReplicationController> for Strategy {
     fn prepare_for_create(&self, _ctx: &RequestContext, obj: &mut ReplicationController) {
         obj.status = Some(ReplicationControllerStatus::default());
         obj.metadata.generation = Some(1);
-        kubernetes_rs_common::pod_drop_disabled::drop_disabled_template_fields(
-            &mut obj.spec.template,
-            None,
-        );
+        // `pod.DropDisabledTemplateFields` is nil-safe (util.go:684-692).
+        if let Some(template) = obj.spec.template.as_mut() {
+            kubernetes_rs_common::pod_drop_disabled::drop_disabled_template_fields(template, None);
+        }
     }
 
     fn validate(&self, _ctx: &RequestContext, obj: &ReplicationController) -> ErrorList {
@@ -76,11 +76,15 @@ impl RestCreateStrategy<ReplicationController> for Strategy {
                 msgs.join(" ")
             ));
         }
-        warnings.extend(get_warnings_for_pod_template(
-            &Path::new("spec").child("template"),
-            &obj.spec.template,
-            None,
-        ));
+        // `GetWarningsForPodTemplate` returns nil for a nil template
+        // (warnings.go:55-57).
+        if let Some(template) = obj.spec.template.as_ref() {
+            warnings.extend(get_warnings_for_pod_template(
+                &Path::new("spec").child("template"),
+                template,
+                None,
+            ));
+        }
         warnings
     }
 }
@@ -104,10 +108,12 @@ impl RestUpdateStrategy<ReplicationController> for Strategy {
         old: &ReplicationController,
     ) {
         obj.status = old.status.clone();
-        kubernetes_rs_common::pod_drop_disabled::drop_disabled_template_fields(
-            &mut obj.spec.template,
-            Some(&old.spec.template),
-        );
+        if let Some(template) = obj.spec.template.as_mut() {
+            kubernetes_rs_common::pod_drop_disabled::drop_disabled_template_fields(
+                template,
+                old.spec.template.as_ref(),
+            );
+        }
         if !semantic_equal(&old.spec, &obj.spec) {
             obj.metadata.generation = Some(old.metadata.generation.unwrap_or(0) + 1);
         }
@@ -166,11 +172,16 @@ impl RestUpdateStrategy<ReplicationController> for Strategy {
         if obj.metadata.generation == old.metadata.generation {
             return Vec::new();
         }
-        get_warnings_for_pod_template(
-            &Path::new("spec").child("template"),
-            &old.spec.template,
-            Some(&obj.spec.template),
-        )
+        // Upstream passes (oldRc.Spec.Template, newRc.Spec.Template)
+        // (strategy.go:189); a nil first template yields no warnings.
+        match old.spec.template.as_ref() {
+            Some(old_template) => get_warnings_for_pod_template(
+                &Path::new("spec").child("template"),
+                old_template,
+                obj.spec.template.as_ref(),
+            ),
+            None => Vec::new(),
+        }
     }
 
     fn allow_unconditional_update(&self) -> bool {

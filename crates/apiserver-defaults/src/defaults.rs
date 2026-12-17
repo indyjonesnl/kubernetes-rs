@@ -774,11 +774,13 @@ pub fn apply_replicationcontroller_defaults(
     if rc.spec.replicas.is_none() {
         rc.spec.replicas = Some(1);
     }
+    // `if obj.Spec.Template != nil { labels = obj.Spec.Template.Labels }`
+    // (SetDefaults_ReplicationController, core/v1/defaults.go:50-54).
     let template_labels = rc
         .spec
         .template
-        .metadata
         .as_ref()
+        .and_then(|t| t.metadata.as_ref())
         .and_then(|m| m.labels.clone());
     if let Some(labels) = template_labels {
         if rc.spec.selector.as_ref().is_none_or(|s| s.is_empty()) {
@@ -788,7 +790,9 @@ pub fn apply_replicationcontroller_defaults(
             rc.metadata.labels = Some(labels);
         }
     }
-    apply_pod_template_defaults(&mut rc.spec.template);
+    if let Some(template) = rc.spec.template.as_mut() {
+        apply_pod_template_defaults(template);
+    }
 }
 
 /// `v1.DefaultClientIPServiceAffinitySeconds` (api/core/v1/types.go).

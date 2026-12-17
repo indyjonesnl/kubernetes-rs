@@ -441,8 +441,8 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
         let counts = count_pods(
             rc.spec
                 .template
-                .metadata
                 .as_ref()
+                .and_then(|t| t.metadata.as_ref())
                 .and_then(|m| m.labels.as_ref()),
             min_ready_seconds,
             &active_rc_pods,
@@ -775,8 +775,8 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
         metadata.labels = rc
             .spec
             .template
-            .metadata
             .as_ref()
+            .and_then(|t| t.metadata.as_ref())
             .and_then(|m| m.labels.clone())
             .or_else(|| rc.spec.selector.clone());
         metadata.owner_references = Some(vec![OwnerReference {
@@ -790,7 +790,14 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
 
         // DefaultTolerationSeconds admission (#442): controllers bypass the
         // api-server admission path that adds these NoExecute tolerations.
-        let mut pod_spec = rc.spec.template.spec.clone();
+        // A missing template converts to the zero-value ReplicaSet template
+        // (Convert_v1_ReplicationController_To_apps_ReplicaSet).
+        let mut pod_spec = rc
+            .spec
+            .template
+            .as_ref()
+            .map(|t| t.spec.clone())
+            .unwrap_or_default();
         kubernetes_rs_common::tolerations::add_default_tolerations(&mut pod_spec);
 
         let mut pod = Pod {

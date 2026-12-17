@@ -53,10 +53,11 @@ pub struct ReplicationControllerSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selector: Option<HashMap<String, String>>,
 
-    /// Template for pod creation — default allows RC creation without template
-    /// (K8s allows this for headless/selector-only RCs)
-    #[serde(default)]
-    pub template: PodTemplateSpec,
+    /// Template for pod creation. A pointer upstream
+    /// (`core/types.go:4729`, `Template *PodTemplateSpec`), so that a
+    /// missing template is `Required value` (`validation.go:7030-7031`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<PodTemplateSpec>,
 
     /// Minimum number of seconds for which a newly created pod should be ready
     #[serde(skip_serializing_if = "Option::is_none")]

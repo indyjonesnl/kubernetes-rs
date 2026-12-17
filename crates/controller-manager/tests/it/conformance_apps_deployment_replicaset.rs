@@ -154,7 +154,7 @@ fn make_rc(name: &str, namespace: &str, replicas: i32, image: &str) -> Replicati
         spec: ReplicationControllerSpec {
             replicas: Some(replicas),
             selector: Some(selector_map),
-            template: PodTemplateSpec {
+            template: Some(PodTemplateSpec {
                 metadata: Some(ObjectMeta::new("").with_labels(app_labels)),
                 spec: PodSpec {
                     containers: vec![Container {
@@ -164,7 +164,7 @@ fn make_rc(name: &str, namespace: &str, replicas: i32, image: &str) -> Replicati
                     }],
                     ..Default::default()
                 },
-            },
+            }),
             min_ready_seconds: None,
         },
         status: None,

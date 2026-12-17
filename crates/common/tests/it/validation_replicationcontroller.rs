@@ -151,3 +151,63 @@ fn active_deadline_seconds_forbidden() {
         "got: {errs:?}"
     );
 }
+
+fn rendered(errs: &[Error]) -> Vec<String> {
+    errs.iter().map(|e| e.to_string()).collect()
+}
+
+/// `ValidatePodTemplateSpecForRC` (validation.go:7030-7031): `Template` is a
+/// pointer, and a missing one is `Required value` with nothing else checked.
+#[test]
+fn missing_template_is_required_and_nothing_else_is_checked() {
+    let errs = validate_replication_controller(&rc(json!({
+        "replicas": 1,
+        "selector": {"app": "web"}
+    })));
+    assert_eq!(rendered(&errs), vec!["spec.template: Required value"]);
+}
+
+/// The spec is validated minReadySeconds, selector, replicas, template
+/// (validation.go:7056-7063); an empty selector and a missing template both
+/// report, in that order.
+#[test]
+fn errors_come_in_upstream_order() {
+    let errs = validate_replication_controller(&rc(json!({
+        "replicas": -1,
+        "minReadySeconds": -2,
+        "selector": {}
+    })));
+    assert_eq!(
+        rendered(&errs),
+        vec![
+            "spec.minReadySeconds: Invalid value: -2: must be greater than or equal to 0",
+            "spec.selector: Required value",
+            "spec.replicas: Invalid value: -1: must be greater than or equal to 0",
+            "spec.template: Required value",
+        ]
+    );
+}
+
+/// `field.Invalid(..., template.Labels, ...)` (validation.go:7038): a nil Go map
+/// marshals as `null`, an empty one as `{}`.
+#[test]
+fn selector_mismatch_renders_nil_labels_as_null_and_empty_as_object() {
+    let nil_labels = validate_replication_controller(&rc(json!({
+        "replicas": 1,
+        "selector": {"app": "web"},
+        "template": {"spec": {"containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}}
+    })));
+    assert_eq!(
+        rendered(&nil_labels),
+        vec!["spec.template.metadata.labels: Invalid value: null: `selector` does not match template `labels`"]
+    );
+    let empty_labels = validate_replication_controller(&rc(json!({
+        "replicas": 1,
+        "selector": {"app": "web"},
+        "template": {"metadata": {"labels": {}}, "spec": {"containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}}
+    })));
+    assert_eq!(
+        rendered(&empty_labels),
+        vec!["spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`"]
+    );
+}

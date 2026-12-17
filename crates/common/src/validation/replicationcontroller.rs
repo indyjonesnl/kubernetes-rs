@@ -38,8 +38,25 @@ pub fn validate_replication_controller_spec_with_old(
 ) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
 
-    // Upstream `ValidateReplicationControllerSpec` (validation.go:7056-7060):
-    // `replicas` is required, then must be non-negative.
+    // Upstream `ValidateReplicationControllerSpec` (validation.go:7054-7065)
+    // runs minReadySeconds, the selector, replicas and then the template.
+    if let Some(mrs) = spec.min_ready_seconds {
+        if mrs < 0 {
+            errs.push(Error::invalid(
+                &fld_path.child("minReadySeconds"),
+                mrs,
+                "must be greater than or equal to 0",
+            ));
+        }
+    }
+
+    // `ValidateNonEmptySelector` (validation.go:7057).
+    let selector_empty = spec.selector.as_ref().is_none_or(|s| s.is_empty());
+    if selector_empty {
+        errs.push(Error::required(&fld_path.child("selector"), ""));
+    }
+
+    // `replicas` is required, then must be non-negative (:7058-7062).
     match spec.replicas {
         None => {
             errs.push(Error::required(&fld_path.child("replicas"), ""));
@@ -53,68 +70,62 @@ pub fn validate_replication_controller_spec_with_old(
         }
         Some(_) => {}
     }
-    if let Some(mrs) = spec.min_ready_seconds {
-        if mrs < 0 {
-            errs.push(Error::invalid(
-                &fld_path.child("minReadySeconds"),
-                mrs,
-                "must be greater than or equal to 0",
-            ));
-        }
-    }
 
-    let selector_empty = spec.selector.as_ref().is_none_or(|s| s.is_empty());
-    if selector_empty {
-        errs.push(Error::required(&fld_path.child("selector"), ""));
-    } else {
-        let selector = spec.selector.as_ref().unwrap();
-        let template_labels = spec
-            .template
-            .metadata
-            .as_ref()
-            .and_then(|m| m.labels.clone())
-            .unwrap_or_default();
+    // `ValidatePodTemplateSpecForRC` (validation.go:7028-7051). `Template` is a
+    // pointer upstream (`core/types.go:4729`): a missing template is
+    // `Required value` and nothing else about it is checked.
+    let template_path = fld_path.child("template");
+    let Some(template) = spec.template.as_ref() else {
+        errs.push(Error::required(&template_path, ""));
+        return errs;
+    };
+    // The selector is matched against the template labels only when it is not
+    // empty (:7033-7040).
+    if let Some(selector) = spec.selector.as_ref().filter(|s| !s.is_empty()) {
+        let template_labels = template.metadata.as_ref().and_then(|m| m.labels.as_ref());
+        let empty = std::collections::HashMap::new();
         let matches = selector
             .iter()
-            .all(|(k, v)| template_labels.get(k) == Some(v));
+            .all(|(k, v)| template_labels.unwrap_or(&empty).get(k) == Some(v));
         if !matches {
             errs.push(Error::invalid(
-                &fld_path.child("template").child("metadata").child("labels"),
+                &template_path.child("metadata").child("labels"),
                 // `field.Invalid(..., template.Labels, ...)` (core validation.go:7038).
-                BadValue::string_map(&template_labels),
+                // A nil Go map marshals as `null`, an empty one as `{}`.
+                match template_labels {
+                    Some(labels) => BadValue::string_map(labels),
+                    None => BadValue::Json(serde_json::Value::Null),
+                },
                 "`selector` does not match template `labels`",
             ));
         }
     }
 
-    // `ValidatePodTemplateSpecForRC` (validation.go:7026-7050) validates the
-    // template as a pod template, and then holds it to the RC rules.
+    // `ValidatePodTemplateSpec` (:7041).
     errs.extend(validate_pod_template_spec_with_old(
-        &spec.template,
-        old.map(|o| &o.template),
-        &fld_path.child("template"),
+        template,
+        old.and_then(|o| o.template.as_ref()),
+        &template_path,
         false,
     ));
 
-    // Upstream `ValidatePodTemplateSpecForRC` (validation.go:7041-7046): the RC
-    // pod template must use `restartPolicy: Always`, and `activeDeadlineSeconds`
-    // is forbidden.
-    let template_path = fld_path.child("template").child("spec");
-    let restart_policy = spec.template.spec.restart_policy.as_deref();
+    // The RC pod template must use `restartPolicy: Always`, and
+    // `activeDeadlineSeconds` is forbidden (:7043-7048).
+    let template_spec_path = template_path.child("spec");
     // An absent restartPolicy defaults to Always upstream; only a present,
     // non-Always value is rejected here (defaulting runs before validation).
-    if let Some(rp) = restart_policy {
+    if let Some(rp) = template.spec.restart_policy.as_deref() {
         if rp != "Always" {
             errs.push(Error::not_supported(
-                &template_path.child("restartPolicy"),
+                &template_spec_path.child("restartPolicy"),
                 rp.to_string(),
                 &["Always"],
             ));
         }
     }
-    if spec.template.spec.active_deadline_seconds.is_some() {
+    if template.spec.active_deadline_seconds.is_some() {
         errs.push(Error::forbidden(
-            &template_path.child("activeDeadlineSeconds"),
+            &template_spec_path.child("activeDeadlineSeconds"),
             "activeDeadlineSeconds in ReplicationController is not Supported",
         ));
     }

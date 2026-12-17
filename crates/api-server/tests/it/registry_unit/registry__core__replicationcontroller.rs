@@ -170,7 +170,7 @@ mod tests {
     }
 
     fn with_template_node_selector(o: &mut ReplicationController) {
-        o.spec.template.spec.node_selector = Some(HashMap::from([(
+        o.spec.template.as_mut().unwrap().spec.node_selector = Some(HashMap::from([(
             "beta.kubernetes.io/os".to_string(),
             "linux".to_string(),
         )]));

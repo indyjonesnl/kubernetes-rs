@@ -331,10 +331,7 @@ impl Error {
         value: impl Into<BadValue>,
         valid_values: &[S],
     ) -> Self {
-        let quoted: Vec<String> = valid_values
-            .iter()
-            .map(|s| crate::openapi_validate::go_quote(s.as_ref()))
-            .collect();
+        let quoted: Vec<String> = valid_values.iter().map(|s| go_quote(s.as_ref())).collect();
         // `NotSupported` (errors.go:235-245): no detail when no valid values.
         let detail = if quoted.is_empty() {
             String::new()
@@ -456,3 +453,34 @@ impl std::error::Error for Error {}
 /// accumulate into a `Vec<Error>` rather than short-circuiting on the first
 /// failure, so every input row is reported.
 pub type ErrorList = Vec<Error>;
+
+/// `strconv.Quote`.
+pub fn go_quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{7}' => out.push_str("\\a"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{b}' => out.push_str("\\v"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32))
+            }
+            c if c.is_control() => {
+                if (c as u32) < 0x10000 {
+                    out.push_str(&format!("\\u{:04x}", c as u32))
+                } else {
+                    out.push_str(&format!("\\U{:08x}", c as u32))
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}

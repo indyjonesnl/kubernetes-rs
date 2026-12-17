@@ -3,8 +3,6 @@
 //! Feature gates follow the upstream defaults: relaxed service names and strict
 //! legacy IP validation are disabled (`pkg/features/kube_features.go:1708,1844`).
 
-use std::net::{IpAddr, Ipv4Addr};
-
 use crate::resources::ingress::{
     HTTPIngressPath, Ingress, IngressBackend, IngressLoadBalancerStatus, IngressRule, IngressSpec,
 };
@@ -53,35 +51,7 @@ fn is_wildcard_dns1123_subdomain(value: &str) -> Vec<String> {
     errs
 }
 
-/// `netutils.ParseIPSloppy`, including leading zeros in embedded IPv4 tails.
-/// Upstream vendor/k8s.io/utils/internal/third_party/forked/golang/net/ip.go:42.
-pub fn parse_ip_sloppy(value: &str) -> Option<IpAddr> {
-    if let Ok(ip) = value.parse() {
-        return Some(ip);
-    }
-    let (prefix, dotted) = value
-        .rsplit_once(':')
-        .map_or((None, value), |(prefix, tail)| (Some(prefix), tail));
-    let mut parts = dotted.split('.');
-    let mut octets = [0; 4];
-    for octet in &mut octets {
-        let part = parts.next()?;
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        *octet = part
-            .bytes()
-            .try_fold(0u8, |n, b| n.checked_mul(10)?.checked_add(b - b'0'))?;
-    }
-    if parts.next().is_some() {
-        return None;
-    }
-    let ipv4 = Ipv4Addr::from(octets);
-    match prefix {
-        Some(prefix) => format!("{prefix}:{ipv4}").parse().ok(),
-        None => Some(IpAddr::V4(ipv4)),
-    }
-}
+pub use kubernetes_rs_validation_base::ip::parse_ip_sloppy;
 
 fn validate_ingress_tls_with_options(
     spec: &IngressSpec,

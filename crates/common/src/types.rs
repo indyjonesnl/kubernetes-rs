@@ -333,8 +333,8 @@ impl LabelSelector {
     }
 
     fn requirements(&self, render: bool) -> std::result::Result<String, String> {
-        use crate::validation::field::{Error, Path};
-        use crate::validation::metav1::{is_qualified_name, is_valid_label_value};
+        use kubernetes_rs_validation_base::field::{Error, Path};
+        use kubernetes_rs_validation_base::metav1::{is_qualified_name, is_valid_label_value};
 
         let mut requirements: Vec<(String, String)> = Vec::new();
         let mut errs = Vec::new();
@@ -362,8 +362,8 @@ impl LabelSelector {
                 // `append([]string(nil), expr.Values...)` (helpers.go:76), a
                 // nil slice when there are no values, which `field.Invalid`
                 // prints as `null`, not `[]`.
-                let bad: crate::validation::field::BadValue = if values.is_empty() {
-                    crate::validation::field::BadValue::Json(serde_json::Value::Null)
+                let bad: kubernetes_rs_validation_base::field::BadValue = if values.is_empty() {
+                    kubernetes_rs_validation_base::field::BadValue::Json(serde_json::Value::Null)
                 } else {
                     values.to_vec().into()
                 };

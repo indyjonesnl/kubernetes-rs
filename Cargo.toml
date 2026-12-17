@@ -34,6 +34,7 @@ members = [
     "crates/kube-proxy",
     "crates/kubectl",
     "crates/common",
+    "crates/validation-base",
     "crates/protobuf",
     "crates/admission-webhook",
     "crates/storage",

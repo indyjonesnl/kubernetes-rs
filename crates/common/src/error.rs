@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::validation::field::ErrorList;
+use kubernetes_rs_validation_base::field::ErrorList;
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -804,8 +804,8 @@ pub fn build_invalid_details_from_errors(errs: &ErrorList) -> crate::types::Stat
 #[cfg(feature = "axum-support")]
 pub fn parse_legacy_field_error(
     msg: &str,
-) -> Option<(crate::validation::field::ErrorType, String)> {
-    use crate::validation::field::ErrorType;
+) -> Option<(kubernetes_rs_validation_base::field::ErrorType, String)> {
+    use kubernetes_rs_validation_base::field::ErrorType;
 
     // Split into `<field>: <rest>` — `rest` carries the ErrorType label and
     // (optionally) the bad value and detail. We only need the type label here.

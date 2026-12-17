@@ -3354,6 +3354,7 @@ dependencies = [
  "jsonwebtoken",
  "k8s-openapi",
  "kubernetes-rs-cel-checker",
+ "kubernetes-rs-validation-base",
  "once_cell",
  "p224",
  "p256",
@@ -3828,6 +3829,16 @@ dependencies = [
  "serde_json",
  "tokio",
  "tower 0.4.13",
+]
+
+[[package]]
+name = "kubernetes-rs-validation-base"
+version = "0.1.0"
+dependencies = [
+ "once_cell",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

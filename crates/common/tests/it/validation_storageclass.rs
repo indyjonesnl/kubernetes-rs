@@ -176,3 +176,18 @@ fn topology_duplicate_terms_rejected() {
         .contains("allowedTopologies[1].matchLabelExpressions")
         && e.error_type == ErrorType::Duplicate));
 }
+
+/// `ValidateQualifiedName(strings.ToLower(provisioner), fldPath)`
+/// (storage validation.go:94): the bad value is the lowercased string.
+#[test]
+fn bad_provisioner_reports_the_lowercased_value() {
+    let mut sc = valid_sc();
+    sc.provisioner = "Bad Name!".to_string();
+    let errs = validate_storage_class(&sc);
+    assert!(
+        errs[0]
+            .to_string()
+            .starts_with(r#"provisioner: Invalid value: "bad name!": "#),
+        "{errs:?}"
+    );
+}

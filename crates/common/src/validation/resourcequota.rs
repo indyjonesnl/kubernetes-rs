@@ -179,9 +179,12 @@ pub fn validate_resource_quantity_value(name: &str, value: &str, fld_path: &Path
                 ));
             }
             if is_integer_resource_name(name) && q.milli_value() % 1000 != 0 {
+                // `field.Invalid(fldPath, value, ...)` with a `resource.Quantity`
+                // (validation.go:8120): it marshals to its canonical string, so
+                // `1.5` shows as `1500m`.
                 errs.push(Error::invalid(
                     fld_path,
-                    value.to_string(),
+                    q.canonical_string(),
                     "must be an integer",
                 ));
             }

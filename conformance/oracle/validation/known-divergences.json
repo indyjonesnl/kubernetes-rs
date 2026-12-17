@@ -1761,33 +1761,6 @@
    }
   }
  },
- "Job/create/combo-37:completions-neg+template-name-set+successpolicy-no-indexed#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.completions",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.successPolicy",
-      "message": "Invalid value: \"\": requires indexed completion mode",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.completions: Invalid value: -1: must be greater than or equal to 0, spec.successPolicy: Invalid value: \"\": requires indexed completion mode]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Job/create/combo-39:restart-always+podfailurepolicy-exitcode-zero#status": {
   "rust": {
    "apiVersion": "v1",
@@ -2549,28 +2522,6 @@
      }
     }
    }
-  }
- },
- "Job/create/successpolicy-no-indexed#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.successPolicy",
-      "message": "Invalid value: \"\": requires indexed completion mode",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.successPolicy: Invalid value: \"\": requires indexed completion mode",
-   "reason": "Invalid",
-   "status": "Failure"
   }
  },
  "Job/create/suspend-true#object": {
@@ -4314,48 +4265,6 @@
    }
   }
  },
- "PersistentVolume/create/access-modes-none#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.accessModes",
-      "message": "Required value: at least 1 access mode is required",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "PersistentVolume",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: spec.accessModes: Required value: at least 1 access mode is required",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolume/create/capacity-bad-key#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.capacity",
-      "message": "Unsupported value: \"<capacity>\": supported values: \"storage\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "PersistentVolume",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: spec.capacity: Unsupported value: \"<capacity>\": supported values: \"storage\"",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "PersistentVolume/create/capacity-zero#outcome": {
   "rust": "ok"
  },
@@ -4401,37 +4310,6 @@
    "status": "Failure"
   }
  },
- "PersistentVolume/create/combo-3:access-modes-none+no-capacity#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.capacity",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.capacity",
-      "message": "Unsupported value: \"<capacity>\": supported values: \"storage\"",
-      "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "spec.accessModes",
-      "message": "Required value: at least 1 access mode is required",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "PersistentVolume",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.capacity: Required value, spec.capacity: Unsupported value: \"<capacity>\": supported values: \"storage\", spec.accessModes: Required value: at least 1 access mode is required]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "PersistentVolume/create/combo-6:node-affinity-empty+capacity-zero#status": {
   "rust": {
    "apiVersion": "v1",
@@ -4449,115 +4327,6 @@
    },
    "kind": "Status",
    "message": "PersistentVolume \"x\" is invalid: spec.nodeAffinity.required.nodeSelectorTerms: Required value: must have at least one node selector term",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolume/create/combo-7:access-modes-none+local-no-affinity#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.accessModes",
-      "message": "Required value: at least 1 access mode is required",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.nodeAffinity",
-      "message": "Required value: Local volume requires node affinity",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "PersistentVolume",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.accessModes: Required value: at least 1 access mode is required, spec.nodeAffinity: Required value: Local volume requires node affinity]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolume/create/combo-8:no-capacity+volumemode-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.capacity",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.capacity",
-      "message": "Unsupported value: \"<capacity>\": supported values: \"storage\"",
-      "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "spec.volumeMode",
-      "message": "Unsupported value: \"Bogus\": supported values: \"Block\", \"Filesystem\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "PersistentVolume",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.capacity: Required value, spec.capacity: Unsupported value: \"<capacity>\": supported values: \"storage\", spec.volumeMode: Unsupported value: \"Bogus\": supported values: \"Block\", \"Filesystem\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolume/create/combo-9:no-capacity+claimref-ns#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.capacity",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.capacity",
-      "message": "Unsupported value: \"<capacity>\": supported values: \"storage\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "PersistentVolume",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.capacity: Required value, spec.capacity: Unsupported value: \"<capacity>\": supported values: \"storage\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolume/create/no-capacity#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.capacity",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.capacity",
-      "message": "Unsupported value: \"<capacity>\": supported values: \"storage\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "PersistentVolume",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.capacity: Required value, spec.capacity: Unsupported value: \"<capacity>\": supported values: \"storage\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -4591,7 +4360,7 @@
     "causes": [
      {
       "field": "spec.capacity",
-      "message": "Unsupported value: \"<capacity>\": supported values: \"storage\"",
+      "message": "Unsupported value: {\"cpu\":\"1\"}: supported values: \"storage\"",
       "reason": "FieldValueNotSupported"
      },
      {
@@ -4609,7 +4378,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.capacity: Unsupported value: \"<capacity>\": supported values: \"storage\", spec.nodeAffinity: Required value: Local volume requires node affinity, spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": \"\"\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n]",
+   "message": "PersistentVolume \"x\" is invalid: [spec.capacity: Unsupported value: {\"cpu\":\"1\"}: supported values: \"storage\", spec.nodeAffinity: Required value: Local volume requires node affinity, spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": \"\"\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -4622,7 +4391,7 @@
     "causes": [
      {
       "field": "spec.accessModes",
-      "message": "Required value: at least 1 access mode is required",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      },
      {
@@ -4635,7 +4404,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.accessModes: Required value: at least 1 access mode is required, spec.storageClassName: Invalid value: \"Bad_SC\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')]",
+   "message": "PersistentVolume \"x\" is invalid: [spec.accessModes: Required value, spec.storageClassName: Invalid value: \"Bad_SC\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -4724,14 +4493,14 @@
    "details": {
     "causes": [
      {
-      "field": "spec.nodeAffinity",
-      "message": "Required value: Local volume requires node affinity",
-      "reason": "FieldValueRequired"
-     },
-     {
       "field": "spec.persistentVolumeReclaimPolicy",
       "message": "Unsupported value: \"Keep\": supported values: \"Delete\", \"Recycle\", \"Retain\"",
       "reason": "FieldValueNotSupported"
+     },
+     {
+      "field": "spec.nodeAffinity",
+      "message": "Required value: Local volume requires node affinity",
+      "reason": "FieldValueRequired"
      },
      {
       "field": "spec.persistentvolumesource",
@@ -4743,7 +4512,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: [spec.nodeAffinity: Required value: Local volume requires node affinity, spec.persistentVolumeReclaimPolicy: Unsupported value: \"Keep\": supported values: \"Delete\", \"Recycle\", \"Retain\", spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": \"\"\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n]",
+   "message": "PersistentVolume \"x\" is invalid: [spec.persistentVolumeReclaimPolicy: Unsupported value: \"Keep\": supported values: \"Delete\", \"Recycle\", \"Retain\", spec.nodeAffinity: Required value: Local volume requires node affinity, spec.persistentvolumesource: Forbidden: spec.persistentvolumesource is immutable after creation\n@@ -1,10 +1,7 @@\n {\n  \"GCEPersistentDisk\": null,\n  \"AWSElasticBlockStore\": null,\n- \"HostPath\": {\n-  \"Path\": \"/x\",\n-  \"Type\": \"\"\n- },\n+ \"HostPath\": null,\n  \"Glusterfs\": null,\n  \"NFS\": null,\n  \"RBD\": null,\n@@ -21,7 +18,10 @@\n  \"PhotonPersistentDisk\": null,\n  \"PortworxVolume\": null,\n  \"ScaleIO\": null,\n- \"Local\": null,\n+ \"Local\": {\n+  \"Path\": \"/x\",\n+  \"FSType\": null\n+ },\n  \"StorageOS\": null,\n  \"CSI\": null\n }\n]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -6365,58 +6134,6 @@
    "status": "Failure"
   }
  },
- "ResourceQuota/create/combo-2:scope-conflict+hard-fractional-count#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.hard[pods]",
-      "message": "Invalid value: \"1.5\": must be an integer",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: [\"Terminating\",\"NotTerminating\"]: conflicting scopes",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"1.5\": must be an integer, spec.scopes: Invalid value: [\"Terminating\",\"NotTerminating\"]: conflicting scopes]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/create/combo-6:hard-neg+hard-fractional-count+scope-selector-in-novalues#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.hard[pods]",
-      "message": "Invalid value: \"1.5\": must be an integer",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopeSelector.matchExpressions.values",
-      "message": "Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"1.5\": must be an integer, spec.scopeSelector.matchExpressions.values: Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ResourceQuota/create/hard-badname#status": {
   "rust": {
    "apiVersion": "v1",
@@ -6434,74 +6151,6 @@
    },
    "kind": "Status",
    "message": "ResourceQuota \"x\" is invalid: spec.hard[Bad Name]: Invalid value: \"Bad Name\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/create/hard-fractional-count#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.hard[pods]",
-      "message": "Invalid value: \"1.5\": must be an integer",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: spec.hard[pods]: Invalid value: \"1.5\": must be an integer",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/update/combo-2:hard-neg+hard-fractional-count#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.hard[pods]",
-      "message": "Invalid value: \"1.5\": must be an integer",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: spec.hard[pods]: Invalid value: \"1.5\": must be an integer",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/update/combo-3:scope-selector-in-novalues+hard-fractional-count#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.hard[pods]",
-      "message": "Invalid value: \"1.5\": must be an integer",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopeSelector.matchExpressions.values",
-      "message": "Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"1.5\": must be an integer, spec.scopeSelector.matchExpressions.values: Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7106,52 +6755,8 @@
  "StorageClass/create/combo-10:allowed-topologies-empty+mountoptions-empty#outcome": {
   "rust": "ok"
  },
- "StorageClass/create/combo-1:provisioner-bad+mountoptions-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "provisioner",
-      "message": "Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: provisioner: Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "StorageClass/create/combo-2:allowed-topologies-key-bad+allowed-topologies-empty#outcome": {
   "rust": "ok"
- },
- "StorageClass/create/combo-3:mountoptions-empty+provisioner-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "provisioner",
-      "message": "Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: provisioner: Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
  },
  "StorageClass/create/combo-4:binding-bad+params-empty-key+allowed-topologies-empty#status": {
   "rust": {
@@ -7202,55 +6807,6 @@
    "status": "Failure"
   }
  },
- "StorageClass/create/combo-7:allowed-topologies-key-bad+provisioner-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "provisioner",
-      "message": "Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "allowedTopologies[0].matchLabelExpressions[0].key",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: [provisioner: Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), allowedTopologies[0].matchLabelExpressions[0].key: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StorageClass/create/provisioner-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "provisioner",
-      "message": "Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: provisioner: Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "StorageClass/update/binding-change#status": {
   "rust": {
    "apiVersion": "v1",
@@ -7269,38 +6825,6 @@
    },
    "kind": "Status",
    "message": "StorageClass.storage.k8s.io \"x\" is invalid: volumeBindingMode: Forbidden: field is immutable",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StorageClass/update/combo-0:allowed-topologies-key-bad+provisioner-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "provisioner",
-      "message": "Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "allowedTopologies[0].matchLabelExpressions[0].key",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "provisioner",
-      "message": "Forbidden: updates to provisioner are forbidden.",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: [provisioner: Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), allowedTopologies[0].matchLabelExpressions[0].key: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), provisioner: Forbidden: updates to provisioner are forbidden.]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7328,75 +6852,6 @@
    },
    "kind": "Status",
    "message": "StorageClass.storage.k8s.io \"x\" is invalid: [parameters: Invalid value: \"\": field can not be empty., parameters: Forbidden: updates to parameters are forbidden.]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StorageClass/update/combo-5:provisioner-bad+params-empty-key#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "provisioner",
-      "message": "Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "parameters",
-      "message": "Invalid value: \"\": field can not be empty.",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "parameters",
-      "message": "Forbidden: updates to parameters are forbidden.",
-      "reason": "FieldValueForbidden"
-     },
-     {
-      "field": "provisioner",
-      "message": "Forbidden: updates to provisioner are forbidden.",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: [provisioner: Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), parameters: Invalid value: \"\": field can not be empty., parameters: Forbidden: updates to parameters are forbidden., provisioner: Forbidden: updates to provisioner are forbidden.]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StorageClass/update/combo-6:allowed-topologies-key-bad+provisioner-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "provisioner",
-      "message": "Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "allowedTopologies[0].matchLabelExpressions[0].key",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "provisioner",
-      "message": "Forbidden: updates to provisioner are forbidden.",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: [provisioner: Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), allowedTopologies[0].matchLabelExpressions[0].key: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), provisioner: Forbidden: updates to provisioner are forbidden.]",
    "reason": "Invalid",
    "status": "Failure"
   }

@@ -327,3 +327,24 @@ fn managed_by_bad_path_rejected() {
     j.spec.managed_by = Some("notdomainprefixed".to_string());
     assert!(has(&validate_job(&j), "spec.managedBy"));
 }
+
+/// `field.Invalid(fldPath.Child("successPolicy"), *spec.SuccessPolicy, ...)`
+/// (batch validation.go:268): the internal type has no JSON tags, so the bad value
+/// uses Go field names and a nil pointer is `null`.
+#[test]
+fn success_policy_on_a_non_indexed_job_reports_the_go_struct() {
+    use kubernetes_rs_common::resources::workloads::{SuccessPolicy, SuccessPolicyRule};
+    let mut j = valid_job();
+    j.spec.success_policy = Some(SuccessPolicy {
+        rules: vec![SuccessPolicyRule {
+            succeeded_indexes: None,
+            succeeded_count: Some(1),
+        }],
+    });
+    let errs = validate_job(&j);
+    assert!(
+        errs.iter().any(|e| e.to_string()
+            == r#"spec.successPolicy: Invalid value: {"Rules":[{"SucceededIndexes":null,"SucceededCount":1}]}: requires indexed completion mode"#),
+        "{errs:?}"
+    );
+}

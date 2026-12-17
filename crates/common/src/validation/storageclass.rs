@@ -27,8 +27,11 @@ pub fn validate_provisioner(provisioner: &str, fld_path: &Path) -> ErrorList {
     if provisioner.is_empty() {
         errs.push(Error::required(fld_path, provisioner.to_string()));
     } else {
-        for msg in is_qualified_name(&provisioner.to_lowercase()) {
-            errs.push(Error::invalid(fld_path, provisioner.to_string(), msg));
+        // `ValidateQualifiedName(strings.ToLower(provisioner), fldPath)`
+        // (storage validation.go:94): the bad value is the lowercased string.
+        let lower = provisioner.to_lowercase();
+        for msg in is_qualified_name(&lower) {
+            errs.push(Error::invalid(fld_path, lower.clone(), msg));
         }
     }
     errs

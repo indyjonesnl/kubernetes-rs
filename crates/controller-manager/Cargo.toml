@@ -29,6 +29,7 @@ kubernetes-rs-middleware = { path = "../middleware" }
 kubernetes-rs-csi = { path = "../csi" }
 kubernetes-rs-controller-core = { path = "../controller-core" }
 kubernetes-rs-controller-support = { path = "../controller-support" }
+kubernetes-rs-controller-lifecycle = { path = "../controller-lifecycle" }
 kubernetes-rs-controller-certs = { path = "../controller-certs" }
 # VAP type checker (`validatingadmissionpolicy-status`); RESTMapper + served-resource discovery (storage version migrator).
 kubernetes-rs-discovery = { path = "../discovery" }

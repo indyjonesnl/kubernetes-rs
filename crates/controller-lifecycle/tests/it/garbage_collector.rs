@@ -15,7 +15,7 @@ mod __parent {
 mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::types::OwnerReference;
-    use kubernetes_rs_controller_manager::controllers::garbage_collector::*;
+    use kubernetes_rs_controller_lifecycle::garbage_collector::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
 
     #[test]

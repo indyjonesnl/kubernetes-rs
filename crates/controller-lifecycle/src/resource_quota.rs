@@ -1,9 +1,9 @@
-use crate::controllers::worker_pool::spawn_workers;
 use anyhow::Result;
 use chrono::Utc;
 use kubernetes_rs_common::quantity::{Format, Quantity};
 use kubernetes_rs_common::quota;
 use kubernetes_rs_common::resources::{Pod, ResourceQuota, ResourceQuotaStatus, Service};
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::collections::HashMap;
 use std::sync::Arc;

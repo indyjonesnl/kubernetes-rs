@@ -2,7 +2,7 @@
 //! (`pkg/controller/storageversionmigrator/resourceversion_test.go`) that
 //! exercise the verb check, and of `setStatusConditions` (`util.go`).
 use kubernetes_rs_common::resources::storageversionmigration::*;
-use kubernetes_rs_controller_manager::controllers::storage_version_migrator::*;
+use kubernetes_rs_controller_lifecycle::storage_version_migrator::*;
 
 fn verbs(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()

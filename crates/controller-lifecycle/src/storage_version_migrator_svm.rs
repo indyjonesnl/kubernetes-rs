@@ -32,11 +32,11 @@
 //! - The SVM informer is a storage watch plus a 30s resync, as the
 //!   resource-version controller's.
 
-use super::storage_version_migrator::{
+use crate::storage_version_migrator::{
     set_status_conditions, MIGRATION_FAILED_STATUS_REASON, MIGRATION_RUNNING_STATUS_REASON,
     MIGRATION_SUCCESS_STATUS_REASON,
 };
-use super::storage_version_migrator_rv::{condition_true, resource_for, SvmDiscovery};
+use crate::storage_version_migrator_rv::{condition_true, resource_for, SvmDiscovery};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -229,7 +229,7 @@ impl<S: Storage + 'static> SvmController<S> {
         Self::with_seams(
             storage.clone(),
             controller_name,
-            Arc::new(super::storage_version_migrator_rv::StorageDiscovery::new(
+            Arc::new(crate::storage_version_migrator_rv::StorageDiscovery::new(
                 storage.clone(),
             )),
             Arc::new(StorageGraphMonitor::new(storage.clone())),

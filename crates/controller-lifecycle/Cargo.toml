@@ -1,0 +1,22 @@
+[package]
+name = "kubernetes-rs-controller-lifecycle"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Object lifecycle controllers: the garbage collector (graph, workers, monitors), namespace finalization, resource quota a"
+
+[dependencies]
+kubernetes-rs-controller-core = { path = "../controller-core" }
+anyhow.workspace = true
+async-trait = { workspace = true }
+chrono.workspace = true
+futures.workspace = true
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-discovery = { path = "../discovery" }
+kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
+kubernetes-rs-validation-base = { path = "../validation-base" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true

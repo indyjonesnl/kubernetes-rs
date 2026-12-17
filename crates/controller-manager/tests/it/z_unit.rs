@@ -23,7 +23,6 @@ mod controllers__service;
 mod controllers__servicecidr;
 mod controllers__statefulset;
 mod controllers__storageversiongc;
-mod controllers__trigger_time_tracker;
 mod controllers__vac_protection;
 mod controllers__volume_data_source_validator;
 mod controllers__volume_expansion;

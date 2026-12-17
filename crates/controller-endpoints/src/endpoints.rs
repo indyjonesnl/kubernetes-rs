@@ -1,11 +1,11 @@
-use crate::controllers::endpoints_tracker::StaleEndpointsTracker;
-use crate::controllers::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
-use crate::controllers::worker_pool::spawn_workers;
+use crate::endpoints_tracker::StaleEndpointsTracker;
+use crate::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::{
     EndpointAddress, EndpointPort, EndpointReference, EndpointSubset, Endpoints, Pod, Service,
 };
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::collections::HashMap;
 use std::sync::Arc;

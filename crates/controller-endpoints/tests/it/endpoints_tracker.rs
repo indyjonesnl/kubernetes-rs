@@ -8,7 +8,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::endpoints_tracker::*;
+    use kubernetes_rs_controller_endpoints::endpoints_tracker::*;
 
     /// Port of `TestStaleEndpointsTracker` (`endpoints_tracker_test.go:30-60`).
     #[test]

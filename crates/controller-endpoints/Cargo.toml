@@ -1,0 +1,23 @@
+[package]
+name = "kubernetes-rs-controller-endpoints"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Endpoints and EndpointSlice controllers: the Endpoints and EndpointSlice controllers and their change trackers."
+
+[dependencies]
+kubernetes-rs-controller-core = { path = "../controller-core" }
+kubernetes-rs-controller-support = { path = "../controller-support" }
+anyhow.workspace = true
+chrono.workspace = true
+futures.workspace = true
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+async-trait = { workspace = true }
+serde.workspace = true

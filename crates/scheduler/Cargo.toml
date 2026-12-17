@@ -20,6 +20,7 @@ sqlite = ["kubernetes-rs-storage/sqlite"]
 redis = ["kubernetes-rs-storage/redis"]
 
 [dependencies]
+kubernetes-rs-validation-base = { path = "../validation-base" }
 mimalloc = { version = "0.1", optional = true }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-storage = { path = "../storage" }

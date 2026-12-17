@@ -14,11 +14,11 @@ use chrono::{Duration, Utc};
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
 use kubernetes_rs_common::types::ObjectMeta;
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::objectmeta::{
+use kubernetes_rs_common::{Error, Result};
+use kubernetes_rs_validation::objectmeta::{
     validate_object_meta_generic, validate_object_meta_update_generic, validate_path_segment_name,
 };
-use kubernetes_rs_common::{Error, Result};
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 use serde::{de::DeserializeOwned, Serialize};
 
 pub use super::metadata::HasMetadata;
@@ -701,7 +701,7 @@ pub fn before_delete<T: Object>(
         graceful_pending: false,
     };
 
-    let errs = kubernetes_rs_common::validation::metav1::validate_delete_options(options);
+    let errs = kubernetes_rs_validation::metav1::validate_delete_options(options);
     if !errs.is_empty() {
         // delete.go:81: `NewInvalid(GroupKind{metav1.GroupName,
         // "DeleteOptions"}, "", errs)`.

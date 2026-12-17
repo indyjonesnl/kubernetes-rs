@@ -3,7 +3,7 @@
 
 mod __parent {
     pub use chrono::{DateTime, FixedOffset, SecondsFormat};
-    pub use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
+    pub use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
     pub use regex::Regex;
     pub use std::fs::File;
     pub use std::io::{self, Read, Write};

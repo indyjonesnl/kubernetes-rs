@@ -20,7 +20,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use kubernetes_rs_common::resources::CustomResourceDefinition;
-use kubernetes_rs_common::validation::crd::CUSTOM_RESOURCE_CLEANUP_FINALIZER;
+use kubernetes_rs_validation::crd::CUSTOM_RESOURCE_CLEANUP_FINALIZER;
 use tokio::sync::Notify;
 
 use super::condition_controllers::remove_crd_condition;

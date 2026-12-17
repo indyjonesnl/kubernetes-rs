@@ -23,6 +23,7 @@ redis = ["kubernetes-rs-storage/redis"]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pprof"))'] }
 
 [dependencies]
+kubernetes-rs-validation = { path = "../validation" }
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
 kubernetes-rs-apiserver-plumbing = { path = "../apiserver-plumbing" }
@@ -118,6 +119,7 @@ prost-types = "0.13"
 kubernetes-rs-controller-core = { path = "../controller-core" }
 
 [dev-dependencies]
+kubernetes-rs-validation-base = { path = "../validation-base" }
 tempfile = "3"
 kubernetes-rs-controller-manager = { path = "../controller-manager" }
 tokio-rustls = { workspace = true }

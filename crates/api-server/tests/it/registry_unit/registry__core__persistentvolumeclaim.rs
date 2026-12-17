@@ -12,12 +12,12 @@ mod __parent {
         PersistentVolumeClaimSpec, TypedLocalObjectReference, TypedObjectReference,
     };
     pub use kubernetes_rs_common::resources::{PersistentVolumeClaim, PersistentVolumeClaimStatus};
-    pub use kubernetes_rs_common::validation::field::{ErrorList, Path};
-    pub use kubernetes_rs_common::validation::pvc::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::pvc::{
         validate_persistent_volume_claim, validate_persistent_volume_claim_status_update,
         validate_persistent_volume_claim_update,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::{ErrorList, Path};
     pub use std::sync::Arc;
 }
 

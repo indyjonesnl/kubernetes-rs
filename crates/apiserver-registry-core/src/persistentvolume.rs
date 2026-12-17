@@ -12,12 +12,12 @@ use kubernetes_rs_common::resources::volume::{
 use kubernetes_rs_common::resources::{
     PersistentVolume, PersistentVolumePhase, PersistentVolumeStatus,
 };
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::persistentvolume::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::persistentvolume::{
     validate_persistent_volume, validate_persistent_volume_plugin,
     validate_persistent_volume_status_update, validate_persistent_volume_update,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

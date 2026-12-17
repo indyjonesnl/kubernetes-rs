@@ -16,14 +16,14 @@ mod __parent {
     pub use kubernetes_rs_common::equality::semantic_equal;
     pub use kubernetes_rs_common::resources::{Job, JobSpec, JobStatus};
     pub use kubernetes_rs_common::types::LabelSelector;
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::job::{
+    pub use kubernetes_rs_common::Result;
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::job::{
         get_status_validation_options, validate_job, validate_job_update,
         validate_job_update_status, JobValidationOptions,
     };
-    pub use kubernetes_rs_common::validation::metav1::is_dns1123_label;
-    pub use kubernetes_rs_common::Result;
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
+    pub use kubernetes_rs_validation_base::metav1::is_dns1123_label;
     pub use std::sync::Arc;
 }
 

@@ -7,11 +7,11 @@ mod __parent {
     pub use kubernetes_rs_common::qos::{get_pod_qos, QoSClass};
     pub use kubernetes_rs_common::resources::pod::Toleration;
     pub use kubernetes_rs_common::resources::{Namespace, Pod};
-    pub use kubernetes_rs_common::validation::field::Path;
-    pub use kubernetes_rs_common::validation::metav1::{is_qualified_name, is_valid_label_value};
-    pub use kubernetes_rs_common::validation::pod::validate_tolerations_with_options;
     pub use kubernetes_rs_common::{Error, Result};
     pub use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+    pub use kubernetes_rs_validation::pod::validate_tolerations_with_options;
+    pub use kubernetes_rs_validation_base::field::Path;
+    pub use kubernetes_rs_validation_base::metav1::{is_qualified_name, is_valid_label_value};
     pub use std::collections::{BTreeMap, HashMap};
     pub use std::sync::OnceLock;
 }

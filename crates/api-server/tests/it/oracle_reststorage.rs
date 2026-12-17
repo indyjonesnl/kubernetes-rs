@@ -23,9 +23,9 @@ use kubernetes_rs_api_server::registry::rest::{
 };
 use kubernetes_rs_common::deletion::DeleteOptions;
 use kubernetes_rs_common::resources::ConfigMap;
-use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::MemoryStorage;
+use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;

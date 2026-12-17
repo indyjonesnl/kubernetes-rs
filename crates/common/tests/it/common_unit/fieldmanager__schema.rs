@@ -2,7 +2,7 @@
 #![allow(unused_imports, dead_code)]
 
 mod __parent {
-    pub use kubernetes_rs_common::validation::structural::{Structural, StructuralOrBool};
+    pub use kubernetes_rs_common::structural::{Structural, StructuralOrBool};
     pub use serde_json::{Map, Value};
     pub use std::collections::BTreeMap;
 }

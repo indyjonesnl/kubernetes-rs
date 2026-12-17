@@ -44,10 +44,10 @@ use futures::StreamExt;
 use kubernetes_rs_common::resources::storageversionmigration::{
     StorageVersionMigration, MIGRATION_FAILED, MIGRATION_RUNNING, MIGRATION_SUCCEEDED,
 };
-use kubernetes_rs_common::validation::storageversionmigration::compare_resource_version;
 use kubernetes_rs_common::Error;
 use kubernetes_rs_discovery::restmapper::{Gvk, Gvr};
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WatchEvent, WorkQueue};
+use kubernetes_rs_validation::storageversionmigration::compare_resource_version;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;

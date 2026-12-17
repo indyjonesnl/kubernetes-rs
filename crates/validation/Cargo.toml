@@ -1,0 +1,37 @@
+[package]
+name = "kubernetes-rs-validation"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "The kubernetes-rs API validators: one module per resource group, ported from the upstream validation packages."
+
+[dependencies]
+kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-types = { path = "../types" }
+kubernetes-rs-resources = { path = "../resources" }
+kubernetes-rs-validation-base = { path = "../validation-base" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+chrono-tz = "0.10"
+regex = "1.10"
+once_cell = "1.19"
+semver = "1"
+url = "2.5"
+base64 = "0.22"
+x509-parser = { version = "0.16", features = ["verify"] }
+pem = "3.0"
+sha2 = "0.10.9"
+cron = "0.12"
+rsa = { version = "0.9", features = ["sha2"] }
+ed25519-dalek = { version = "2", features = ["pkcs8"] }
+p224 = { version = "0.13", features = ["pkcs8"] }
+p256 = "0.13"
+p384 = "0.13"
+p521 = "0.13"
+
+[dev-dependencies]
+rcgen.workspace = true
+serial_test = { workspace = true }
+time = "0.3"

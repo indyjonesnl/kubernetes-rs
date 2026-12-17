@@ -24,10 +24,10 @@ use kubernetes_rs_api_server::registry::rest::{RequestContext, UpdatedObjectInfo
 use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
 use kubernetes_rs_common::resources::{Eviction, Pod, PodDisruptionBudget};
 use kubernetes_rs_common::types::Phase;
-use kubernetes_rs_common::validation::metav1::CreateOptions;
 use kubernetes_rs_common::{Error, Status};
 use kubernetes_rs_storage::{build_key, memory::MemoryStorage, Storage, StorageBackend};
 use kubernetes_rs_test_support::harness::TestApiServer;
+use kubernetes_rs_validation::metav1::CreateOptions;
 use serde_json::{json, Value};
 
 // ---------------------------------------------------------------------------

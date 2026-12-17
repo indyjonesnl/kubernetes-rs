@@ -46,7 +46,7 @@ pub use kubernetes_rs_common::fieldmanager::{
 
 use std::ops::Deref;
 
-use kubernetes_rs_common::validation::metav1::FIELD_MANAGER_MAX_LENGTH;
+use kubernetes_rs_validation::metav1::FIELD_MANAGER_MAX_LENGTH;
 use serde_json::Value;
 
 use crate::rest::Object;

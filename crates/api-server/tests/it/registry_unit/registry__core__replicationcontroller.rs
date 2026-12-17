@@ -13,13 +13,13 @@ mod __parent {
         ReplicationController, ReplicationControllerStatus, Scale, ScaleSpec, ScaleStatus,
     };
     pub use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    pub use kubernetes_rs_common::validation::field::{Error, ErrorList, Path};
-    pub use kubernetes_rs_common::validation::metav1::is_dns1123_label;
-    pub use kubernetes_rs_common::validation::replicationcontroller::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::replicationcontroller::{
         validate_replication_controller, validate_replication_controller_status_update,
         validate_replication_controller_update,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::{Error, ErrorList, Path};
+    pub use kubernetes_rs_validation_base::metav1::is_dns1123_label;
     pub use std::sync::Arc;
 }
 

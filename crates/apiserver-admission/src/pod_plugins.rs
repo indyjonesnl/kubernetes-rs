@@ -20,11 +20,11 @@ use std::sync::OnceLock;
 use kubernetes_rs_common::qos::{get_pod_qos, QoSClass};
 use kubernetes_rs_common::resources::pod::Toleration;
 use kubernetes_rs_common::resources::{Namespace, Pod};
-use kubernetes_rs_common::validation::field::Path;
-use kubernetes_rs_common::validation::metav1::{is_qualified_name, is_valid_label_value};
-use kubernetes_rs_common::validation::pod::validate_tolerations_with_options;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+use kubernetes_rs_validation::pod::validate_tolerations_with_options;
+use kubernetes_rs_validation_base::field::Path;
+use kubernetes_rs_validation_base::metav1::{is_qualified_name, is_valid_label_value};
 
 use super::builtin_plugins::new_forbidden;
 use super::plugins::enabled;

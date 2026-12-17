@@ -21,11 +21,11 @@ use kubernetes_rs_common::resources::pod::{AppArmorProfile, PodAffinityTerm, Sec
 use kubernetes_rs_common::resources::{Binding, Container, Pod, PodCondition, PodStatus};
 use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_common::types::{LabelSelector, LabelSelectorRequirement};
-use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
-use kubernetes_rs_common::validation::metav1::{get_warnings_for_ip, is_dns1123_label};
-use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
 use kubernetes_rs_common::Status;
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
+use kubernetes_rs_validation_base::metav1::{get_warnings_for_ip, is_dns1123_label};
 
 use kubernetes_rs_apiserver_registry::generic::{Store, UpdateOptions};
 use kubernetes_rs_apiserver_registry::rest::{
@@ -289,7 +289,7 @@ fn apply_app_armor_version_skew(ctx: &RequestContext, pod: &mut Pod) {
         }
         let mut new_field = apparmor_field_for_annotation(annotation);
         if let Some(f) = &new_field {
-            if !kubernetes_rs_common::validation::pod::validate_app_armor_profile(f, &Path::new(""))
+            if !kubernetes_rs_validation::pod::validate_app_armor_profile(f, &Path::new(""))
                 .is_empty()
             {
                 new_field = None;
@@ -355,11 +355,9 @@ impl RestCreateStrategy<Pod> for Strategy {
         use kubernetes_rs_common::feature_gates::{enabled, Feature};
         let mut errs = validate_pod_meta(obj);
         errs.extend(
-            kubernetes_rs_common::validation::pod_status::validate_pod_metadata_annotations(
-                obj, None,
-            ),
+            kubernetes_rs_validation::pod_status::validate_pod_metadata_annotations(obj, None),
         );
-        errs.extend(kubernetes_rs_common::validation::pod::validate_pod_create(
+        errs.extend(kubernetes_rs_validation::pod::validate_pod_create(
             obj,
             enabled(Feature::RelaxedDNSSearchValidation),
         ));
@@ -399,7 +397,7 @@ impl RestUpdateStrategy<Pod> for Strategy {
     /// strategy.go:143-150: `ValidatePodUpdate`.
     fn validate_update(&self, _ctx: &RequestContext, obj: &Pod, old: &Pod) -> ErrorList {
         use kubernetes_rs_common::feature_gates::{enabled, Feature};
-        let mut errs = kubernetes_rs_common::validation::pod::validate_pod_update(
+        let mut errs = kubernetes_rs_validation::pod::validate_pod_update(
             obj,
             old,
             enabled(Feature::RelaxedDNSSearchValidation),
@@ -547,7 +545,7 @@ impl RestUpdateStrategy<Pod> for StatusStrategy {
 
     /// strategy.go:263-271: `ValidatePodStatusUpdate`.
     fn validate_update(&self, _ctx: &RequestContext, obj: &Pod, old: &Pod) -> ErrorList {
-        kubernetes_rs_common::validation::pod_status::validate_pod_status_update(obj, old)
+        kubernetes_rs_validation::pod_status::validate_pod_status_update(obj, old)
     }
 
     /// strategy.go:273-283: a non-standard IP in `podIPs` or `hostIPs`
@@ -637,7 +635,7 @@ impl RestUpdateStrategy<Pod> for EphemeralContainersStrategy {
     /// `ValidatePodEphemeralContainersUpdate` (validation.go:6181-6212),
     /// ported in `validation::pod_subresource`.
     fn validate_update(&self, _ctx: &RequestContext, obj: &Pod, old: &Pod) -> ErrorList {
-        kubernetes_rs_common::validation::pod_subresource::validate_pod_ephemeral_containers_update(
+        kubernetes_rs_validation::pod_subresource::validate_pod_ephemeral_containers_update(
             obj, old,
         )
     }
@@ -773,7 +771,7 @@ impl RestUpdateStrategy<Pod> for ResizeStrategy {
     /// `ValidatePodResize` (validation.go:6217-6346), ported in
     /// `validation::pod_subresource`.
     fn validate_update(&self, _ctx: &RequestContext, obj: &Pod, old: &Pod) -> ErrorList {
-        kubernetes_rs_common::validation::pod_subresource::validate_pod_resize(obj, old)
+        kubernetes_rs_validation::pod_subresource::validate_pod_resize(obj, old)
     }
 
     fn allow_unconditional_update(&self) -> bool {
@@ -841,7 +839,7 @@ impl BindingRest {
         }
         // storage.go:188-190: `return nil, errs.ToAggregate()` - a plain
         // error, so a 500 (see `Error::aggregate`), not a 422.
-        let errs = kubernetes_rs_common::validation::pod_status::validate_pod_binding(binding);
+        let errs = kubernetes_rs_validation::pod_status::validate_pod_binding(binding);
         if !errs.is_empty() {
             return Err(Error::aggregate(&errs));
         }
@@ -1066,7 +1064,7 @@ fn should_enforce_resource_version(pod: &Pod) -> bool {
 /// non-matching dry-run options."
 fn propagate_dry_run(
     eviction: &mut kubernetes_rs_common::resources::Eviction,
-    options: &kubernetes_rs_common::validation::metav1::CreateOptions,
+    options: &kubernetes_rs_validation::metav1::CreateOptions,
 ) -> kubernetes_rs_common::Result<kubernetes_rs_common::deletion::DeleteOptions> {
     use kubernetes_rs_apiserver_registry::rest::zero_delete_options;
     let request = options.dry_run.clone().filter(|d| !d.is_empty());
@@ -1452,7 +1450,7 @@ impl<P: EvictionPodStore, C: PdbClient> EvictionRest<P, C> {
                 kubernetes_rs_common::resources::Eviction,
             >,
         >,
-        options: &kubernetes_rs_common::validation::metav1::CreateOptions,
+        options: &kubernetes_rs_validation::metav1::CreateOptions,
     ) -> kubernetes_rs_common::Result<Status> {
         use kubernetes_rs_common::Error;
         if name != eviction.metadata.name {

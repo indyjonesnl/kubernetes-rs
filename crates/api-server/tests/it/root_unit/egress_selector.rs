@@ -2,7 +2,7 @@
 #![allow(unused_imports, dead_code)]
 
 mod __parent {
-    pub use kubernetes_rs_common::validation::field::{
+    pub use kubernetes_rs_validation_base::field::{
         BadValue, Error as FieldError, ErrorList, Path,
     };
     pub use std::collections::BTreeSet;
@@ -12,7 +12,7 @@ mod __parent {
 mod tests {
     use super::__parent::*;
     use kubernetes_rs_api_server::egress_selector::*;
-    use kubernetes_rs_common::validation::field::ErrorType;
+    use kubernetes_rs_validation_base::field::ErrorType;
     use std::collections::HashMap;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

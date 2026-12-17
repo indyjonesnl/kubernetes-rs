@@ -8,9 +8,9 @@ mod __parent {
         Ingress, IngressClass, PersistentVolumeClaim, Pod, Service, StorageClass,
     };
     pub use kubernetes_rs_common::types::{ObjectMeta, Status};
-    pub use kubernetes_rs_common::validation::field;
     pub use kubernetes_rs_common::{Error, Result};
     pub use kubernetes_rs_storage::Storage;
+    pub use kubernetes_rs_validation_base::field;
     pub use std::sync::Arc;
 }
 

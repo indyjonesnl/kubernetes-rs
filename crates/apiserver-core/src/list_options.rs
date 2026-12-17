@@ -27,9 +27,9 @@
 
 use std::collections::HashMap;
 
-use kubernetes_rs_common::validation::field::{Error as FieldError, Path};
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::Storage;
+use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 
 /// `ValidateListOptions` (apimachinery
 /// `pkg/apis/meta/internalversion/validation/validation.go:28-76`) over the

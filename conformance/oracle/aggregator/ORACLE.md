@@ -6,7 +6,7 @@
 | Upstream tests | `remote_available_controller_test.go` (`TestSync`), `proxy_test.go` (`TestResolve`), `autoregister_controller_test.go`, `helpers_test.go` |
 | Pin | `UPSTREAM` (release-1.35 + exact commit) |
 | Regenerate | `bash conformance/oracle/regen.sh aggregator` |
-| Rust under test | `crates/api-server/src/registry/apiregistration/`, `crates/common/src/validation/apiservice.rs`, `crates/controller-core/src/apiservice.rs`, `crates/admission-webhook/src/service_resolver.rs`, `crates/api-server/src/aggregator_mux.rs`, `crates/api-server/src/autoregister.rs`, `crates/api-server/src/handlers/aggregator.rs` (`availability_discovery_request`) |
+| Rust under test | `crates/api-server/src/registry/apiregistration/`, `crates/validation/src/apiservice.rs`, `crates/controller-core/src/apiservice.rs`, `crates/admission-webhook/src/service_resolver.rs`, `crates/api-server/src/aggregator_mux.rs`, `crates/api-server/src/autoregister.rs`, `crates/api-server/src/handlers/aggregator.rs` (`availability_discovery_request`) |
 | Rust test | `crates/api-server/tests/it/oracle_aggregator.rs` |
 | Tracking | #4979 |
 

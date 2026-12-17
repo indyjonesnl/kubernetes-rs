@@ -14,15 +14,15 @@ mod __parent {
     pub use kubernetes_rs_common::feature_gates::{self, Feature};
     pub use kubernetes_rs_common::resources::dra::ResourceClaimStatus;
     pub use kubernetes_rs_common::resources::ResourceClaim;
-    pub use kubernetes_rs_common::validation::field::{ErrorList, Path};
-    pub use kubernetes_rs_common::validation::objectmeta::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::objectmeta::{
         name_is_dns_subdomain, validate_object_meta, validate_object_meta_update,
     };
-    pub use kubernetes_rs_common::validation::resourceclaim::{
+    pub use kubernetes_rs_validation::resourceclaim::{
         validate_resource_claim, validate_resource_claim_status_update,
         validate_resource_claim_update,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::{ErrorList, Path};
     pub use std::collections::HashSet;
     pub use std::sync::Arc;
 }

@@ -631,7 +631,7 @@ mod tests {
     /// consumer half of the pair.
     #[tokio::test]
     async fn generated_proofs_verify_for_every_key_type() {
-        use kubernetes_rs_common::validation::podcertificaterequest::validate_pod_certificate_request_create;
+        use kubernetes_rs_validation::podcertificaterequest::validate_pod_certificate_request_create;
         for kt in ["ED25519", "ECDSAP256", "ECDSAP384", "ECDSAP521", "RSA3072"] {
             let f = fixture(kt).await;
             f.mgr.handle_projection(&key()).await.unwrap();

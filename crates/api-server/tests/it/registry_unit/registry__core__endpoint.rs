@@ -8,12 +8,12 @@ mod __parent {
         RestDeleteStrategy, RestUpdateStrategy,
     };
     pub use kubernetes_rs_common::resources::Endpoints;
-    pub use kubernetes_rs_common::validation::endpoints::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::endpoints::{
         validate_endpoints_create, validate_endpoints_update,
     };
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::metav1::get_warnings_for_ip;
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
+    pub use kubernetes_rs_validation_base::metav1::get_warnings_for_ip;
     pub use std::sync::Arc;
 }
 

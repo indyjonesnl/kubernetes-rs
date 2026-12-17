@@ -11,12 +11,12 @@ mod __parent {
     pub use kubernetes_rs_common::resources::devicetaintrule::{
         DeviceTaintRule, DeviceTaintRuleStatus,
     };
-    pub use kubernetes_rs_common::validation::devicetaintrule::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::devicetaintrule::{
         validate_device_taint_rule, validate_device_taint_rule_status_update,
         validate_device_taint_rule_update,
     };
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

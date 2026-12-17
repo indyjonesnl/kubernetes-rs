@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use kubernetes_rs_common::authz::Authorizer;
 use kubernetes_rs_common::resources::MutatingAdmissionPolicyBinding;
-use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
-use kubernetes_rs_common::validation::mutating_admission_policy::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::mutating_admission_policy::{
     set_defaults_mutating_admission_policy_binding, validate_mutating_admission_policy_binding,
 };
-use kubernetes_rs_common::validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
 
 use super::authz::{authorize_mutating_param_ref, ParamAuthz};
 use kubernetes_rs_apiserver_registry::generic::Store;

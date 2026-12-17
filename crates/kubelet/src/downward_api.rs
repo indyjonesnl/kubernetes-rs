@@ -31,7 +31,7 @@
 
 use kubernetes_rs_common::quantity::Quantity;
 use kubernetes_rs_common::resources::{Pod, ResourceFieldSelector};
-use kubernetes_rs_common::validation::metav1::is_qualified_name;
+use kubernetes_rs_validation_base::metav1::is_qualified_name;
 
 /// Error returned when a DownwardAPI field path or resource selector is
 /// unsupported or cannot be resolved against the supplied pod.

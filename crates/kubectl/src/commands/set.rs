@@ -561,7 +561,7 @@ pub fn parse_env(
             env.extend(read_env(r)?);
             used_stdin = true;
         } else if let Some((k, v)) = env_spec.split_once('=') {
-            let errs = kubernetes_rs_common::validation::metav1::is_env_var_name(k);
+            let errs = kubernetes_rs_validation_base::metav1::is_env_var_name(k);
             if !errs.is_empty() {
                 anyhow::bail!("{k:?} is not a valid key name: {}", errs.join(";"));
             }

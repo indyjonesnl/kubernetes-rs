@@ -15,11 +15,11 @@ mod __parent {
         PodDisruptionBudget, PodDisruptionBudgetCondition, PodDisruptionBudgetStatus,
     };
     pub use kubernetes_rs_common::types::{LabelSelector, OwnerReference, Phase, Selector};
-    pub use kubernetes_rs_common::validation::metav1::{is_qualified_name, is_valid_label_value};
     pub use kubernetes_rs_common::Error;
     pub use kubernetes_rs_storage::{
         build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
     };
+    pub use kubernetes_rs_validation_base::metav1::{is_qualified_name, is_valid_label_value};
     pub use std::collections::HashMap;
     pub use std::sync::Arc;
     pub use std::time::Duration as StdDuration;

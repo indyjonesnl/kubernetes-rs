@@ -25,7 +25,6 @@ use kubernetes_rs_apiserver_registry_apiextensions::customresource::{
     new_scale_rest, CustomResourceRest, StrictMode,
 };
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
-use kubernetes_rs_common::validation::crd::is_crd_condition_true;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     resources::{CustomResource, CustomResourceDefinition, Scale},
@@ -33,6 +32,7 @@ use kubernetes_rs_common::{
 };
 use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_key, build_prefix, Storage};
+use kubernetes_rs_validation::crd::is_crd_condition_true;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, info};

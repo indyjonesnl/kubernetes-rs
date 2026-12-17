@@ -153,7 +153,7 @@ pub fn certificate_names(cert: &X509Certificate) -> Vec<String> {
         .unwrap_or("");
     let cn_is_ip = parse_ip_sloppy(cn).is_some();
     let cn_is_valid_domain = cn == "*"
-        || kubernetes_rs_common::validation::metav1::is_dns1123_subdomain(
+        || kubernetes_rs_validation_base::metav1::is_dns1123_subdomain(
             cn.strip_prefix("*.").unwrap_or(cn),
         )
         .is_empty();

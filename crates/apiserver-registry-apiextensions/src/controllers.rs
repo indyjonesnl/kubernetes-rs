@@ -368,7 +368,7 @@ pub fn sync_establishing(crd: &CustomResourceDefinition) -> Option<CustomResourc
         .as_ref()
         .and_then(|c| c.webhook.as_ref())
         .and_then(|w| w.client_config.ca_bundle.as_deref())
-        .is_some_and(kubernetes_rs_common::validation::crd::is_invalid_ca_bundle);
+        .is_some_and(kubernetes_rs_validation::crd::is_invalid_ca_bundle);
     let established = if invalid_ca_bundle {
         condition(
             ESTABLISHED,

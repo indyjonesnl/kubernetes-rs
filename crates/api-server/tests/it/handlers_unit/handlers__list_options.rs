@@ -2,9 +2,9 @@
 #![allow(unused_imports, dead_code)]
 
 mod __parent {
-    pub use kubernetes_rs_common::validation::field::{Error as FieldError, Path};
     pub use kubernetes_rs_common::{Error, Result};
     pub use kubernetes_rs_storage::Storage;
+    pub use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
     pub use std::collections::HashMap;
 }
 

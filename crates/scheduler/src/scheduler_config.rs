@@ -16,8 +16,8 @@ use kubernetes_rs_common::quota::is_extended_resource_name;
 use kubernetes_rs_common::resources::pod::{
     NodeAffinity, NodeSelectorRequirement, NodeSelectorTerm, TopologySpreadConstraint,
 };
-use kubernetes_rs_common::validation::field::{self, BadValue, ErrorList, Path};
-use kubernetes_rs_common::validation::metav1::{is_qualified_name, validate_label_name};
+use kubernetes_rs_validation_base::field::{self, BadValue, ErrorList, Path};
+use kubernetes_rs_validation_base::metav1::{is_qualified_name, validate_label_name};
 use serde::{Deserialize, Serialize};
 
 /// `config.UtilizationShapePoint` (pkg/scheduler/apis/config/types.go).

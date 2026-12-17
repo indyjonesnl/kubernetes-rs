@@ -2,7 +2,7 @@
 #![allow(unused_imports, dead_code)]
 
 mod __parent {
-    pub use kubernetes_rs_common::validation::field::{self, Path};
+    pub use kubernetes_rs_validation_base::field::{self, Path};
     pub use std::collections::HashMap;
     pub use std::fmt;
 }

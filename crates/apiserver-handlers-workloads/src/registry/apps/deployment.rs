@@ -10,12 +10,12 @@ use kubernetes_rs_common::resources::{
     Deployment, DeploymentStatus, Scale, ScaleSpec, ScaleStatus,
 };
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-use kubernetes_rs_common::validation::apps::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::apps::{
     validate_deployment, validate_deployment_status_update, validate_deployment_update,
 };
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::metav1::is_dns1123_label;
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
+use kubernetes_rs_validation_base::metav1::is_dns1123_label;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

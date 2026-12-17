@@ -15,12 +15,12 @@ mod __parent {
     pub use kubernetes_rs_common::resources::{
         PersistentVolume, PersistentVolumePhase, PersistentVolumeStatus,
     };
-    pub use kubernetes_rs_common::validation::field::{ErrorList, Path};
-    pub use kubernetes_rs_common::validation::persistentvolume::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::persistentvolume::{
         validate_persistent_volume, validate_persistent_volume_plugin,
         validate_persistent_volume_status_update, validate_persistent_volume_update,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::{ErrorList, Path};
     pub use std::sync::Arc;
 }
 

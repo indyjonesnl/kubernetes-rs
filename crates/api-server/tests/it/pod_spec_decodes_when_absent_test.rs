@@ -13,7 +13,7 @@
 //! `validatePodSpec` and kubernetes-rs had no equivalent of at all —
 //! `validateOS`, `validatePodResourceClaims`, `validateReadinessGates`,
 //! `validateSchedulingGates` and `validateWorkloadReference` — each ported in
-//! `crates/common/src/validation/pod.rs` with its citation. Without them these
+//! `crates/validation/src/pod.rs` with its citation. Without them these
 //! bodies would have been silently *accepted*.
 
 use kubernetes_rs_test_support::harness::TestApiServer;

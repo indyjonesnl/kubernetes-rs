@@ -7,11 +7,9 @@ use std::sync::Arc;
 use kubernetes_rs_common::equality::semantic_equal;
 use kubernetes_rs_common::pod_warnings::get_warnings_for_pod_template;
 use kubernetes_rs_common::resources::PodTemplate;
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::podtemplate::{
-    validate_pod_template, validate_pod_template_update,
-};
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::podtemplate::{validate_pod_template, validate_pod_template_update};
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

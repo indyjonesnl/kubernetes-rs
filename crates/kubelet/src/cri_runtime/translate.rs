@@ -1866,7 +1866,7 @@ pub fn verify_run_as_non_root(
             container.name
         )),
         Some(uid) => {
-            let errs = kubernetes_rs_common::validation::metav1::is_valid_user_id(uid);
+            let errs = kubernetes_rs_validation_base::metav1::is_valid_user_id(uid);
             if errs.is_empty() {
                 Ok(())
             } else {

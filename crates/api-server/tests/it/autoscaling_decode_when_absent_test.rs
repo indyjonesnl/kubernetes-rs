@@ -8,7 +8,7 @@
 //! `autoscaling.rs` carried 41 such fields. Every one of the HPA ones is
 //! already covered by the port of
 //! `pkg/apis/autoscaling/validation/validation.go` in
-//! `crates/common/src/validation/hpa.rs`, so defaulting them moves the answer
+//! `crates/validation/src/hpa.rs`, so defaulting them moves the answer
 //! from serde to that validator rather than turning it into a silent accept —
 //! this file is the proof, one row per rejection upstream makes.
 

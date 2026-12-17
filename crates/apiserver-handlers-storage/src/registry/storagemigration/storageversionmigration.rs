@@ -12,12 +12,12 @@ use std::sync::Arc;
 use kubernetes_rs_common::resources::storageversionmigration::{
     StorageVersionMigration, StorageVersionMigrationStatus,
 };
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::storageversionmigration::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::storageversionmigration::{
     validate_storage_version_migration, validate_storage_version_migration_status_update,
     validate_storage_version_migration_update,
 };
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::ErrorList;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

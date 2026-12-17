@@ -11,9 +11,9 @@ use kubernetes_rs_common::deletion::DeleteOptions;
 use kubernetes_rs_common::resources::{
     Endpoints, IPFamily, IPFamilyPolicy, Service, ServiceExternalTrafficPolicy, ServiceType,
 };
-use kubernetes_rs_common::validation::service::parse_ip_sloppy;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::service::parse_ip_sloppy;
 
 use super::alloc::{self, ClusterIpAllocators, ClusterIpTxn};
 use super::portallocator::operation::PortAllocationOperation;

@@ -6,8 +6,8 @@ mod __parent {
     pub use kubernetes_rs_common::event_correlator::TokenBucket;
     pub use kubernetes_rs_common::lru_expire_cache::LruExpireCache;
     pub use kubernetes_rs_common::resources::Event;
-    pub use kubernetes_rs_common::validation::field;
     pub use kubernetes_rs_common::Error;
+    pub use kubernetes_rs_validation_base::field;
     pub use serde::{Deserialize, Serialize};
     pub use std::sync::{Arc, Mutex, OnceLock};
     pub use std::time::{Duration, Instant};

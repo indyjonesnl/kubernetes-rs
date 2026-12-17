@@ -7,8 +7,8 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::deletion::DeleteOptions;
-use kubernetes_rs_common::validation::metav1::validate_delete_options;
 use kubernetes_rs_common::{Error, List, Result, Status};
+use kubernetes_rs_validation::metav1::validate_delete_options;
 
 use super::admission::{Admission, DeleteValidation, OperationOptions};
 use super::rest::{dry_run_param, is_dry_run, respond, respond_object, RequestScope};

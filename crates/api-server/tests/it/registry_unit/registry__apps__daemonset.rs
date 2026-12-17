@@ -10,11 +10,11 @@ mod __parent {
     pub use kubernetes_rs_api_server::ssa::ResetFields;
     pub use kubernetes_rs_common::equality::semantic_equal;
     pub use kubernetes_rs_common::resources::{DaemonSet, DaemonSetStatus};
-    pub use kubernetes_rs_common::validation::apps::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::apps::{
         validate_daemonset, validate_daemonset_status_update, validate_daemonset_update,
     };
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

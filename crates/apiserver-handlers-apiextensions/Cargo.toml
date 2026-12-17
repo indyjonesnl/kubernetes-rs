@@ -12,6 +12,8 @@ path = "src/lib.rs"
 test = false
 
 [dependencies]
+kubernetes-rs-validation-base = { path = "../validation-base" }
+kubernetes-rs-validation = { path = "../validation" }
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
 kubernetes-rs-apiserver-registry-apiextensions = { path = "../apiserver-registry-apiextensions" }

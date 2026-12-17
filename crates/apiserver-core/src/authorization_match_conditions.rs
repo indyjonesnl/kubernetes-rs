@@ -12,7 +12,7 @@
 use kubernetes_rs_common::cel::{compile_failure, CELContext, CELEvaluator};
 use kubernetes_rs_common::cel_authz::compile_authorization_expression;
 use kubernetes_rs_common::cel_versions::{self, EnvSet, EnvType};
-use kubernetes_rs_common::validation::field::{Error as FieldError, ErrorList, Path};
+use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
 use std::collections::HashSet;
 use std::sync::Mutex;
 

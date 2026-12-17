@@ -1,0 +1,190 @@
+//! APIService validation — port of
+//! `staging/src/k8s.io/kube-aggregator/pkg/apis/apiregistration/validation/validation.go`
+//! (release-1.35): `ValidateAPIService`, `ValidateAPIServiceUpdate`,
+//! `ValidateAPIServiceStatus` and `ValidateAPIServiceStatusUpdate`.
+
+use base64::Engine;
+
+use crate::field::{Error, ErrorList, Path};
+use crate::metav1::{is_dns1035_label, is_dns1123_subdomain};
+use crate::objectmeta::{
+    name_is_path_segment, validate_object_meta_generic, validate_object_meta_update_generic,
+};
+use kubernetes_rs_resources::{APIService, APIServiceStatus};
+
+/// The decoded length of `spec.caBundle` (`len(apiService.Spec.CABundle)`).
+/// A value that is not base64 never reaches the strategy upstream -- the
+/// decoder rejects it -- so an undecodable one counts as its wire length.
+fn ca_bundle_len(api_service: &APIService) -> usize {
+    match api_service.spec.ca_bundle.as_deref() {
+        None => 0,
+        Some(s) => base64::engine::general_purpose::STANDARD
+            .decode(s)
+            .map(|b| b.len())
+            .unwrap_or(s.len()),
+    }
+}
+
+/// `ValidateAPIService` (validation.go:33-92).
+pub fn validate_api_service(api_service: &APIService) -> ErrorList {
+    let required_name = format!("{}.{}", api_service.spec.version, api_service.spec.group);
+    let meta_path = Path::new("metadata");
+
+    // The name func (validation.go:36-47): `path.IsValidPathSegmentName`, then
+    // the name must be `version.group`. `validate_object_meta_generic` takes a plain
+    // function, so the second half is applied here, for `name` and for
+    // `generateName` (which the func is also called with, `prefix=true`).
+    let mismatch = format!("must be `spec.version+\".\"+spec.group`: \"{required_name}\"");
+    let mut errs = validate_object_meta_generic(
+        &api_service.metadata,
+        false,
+        name_is_path_segment,
+        &meta_path,
+    );
+    if let Some(gn) = api_service
+        .metadata
+        .generate_name
+        .as_deref()
+        .filter(|g| !g.is_empty())
+    {
+        if name_is_path_segment(gn, true).is_empty() && gn != required_name {
+            errs.push(Error::invalid(
+                &meta_path.child("generateName"),
+                gn.to_string(),
+                mismatch.clone(),
+            ));
+        }
+    }
+    if !api_service.metadata.name.is_empty()
+        && name_is_path_segment(&api_service.metadata.name, false).is_empty()
+        && api_service.metadata.name != required_name
+    {
+        errs.push(Error::invalid(
+            &meta_path.child("name"),
+            api_service.metadata.name.clone(),
+            mismatch,
+        ));
+    }
+
+    let spec = &api_service.spec;
+    let spec_path = Path::new("spec");
+
+    // in this case we allow empty group
+    if spec.group.is_empty() && spec.version != "v1" {
+        errs.push(Error::required(
+            &spec_path.child("group"),
+            "only v1 may have an empty group and it better be legacy kube",
+        ));
+    }
+    if !spec.group.is_empty() {
+        for msg in is_dns1123_subdomain(&spec.group) {
+            errs.push(Error::invalid(
+                &spec_path.child("group"),
+                spec.group.clone(),
+                msg,
+            ));
+        }
+    }
+
+    for msg in is_dns1035_label(&spec.version) {
+        errs.push(Error::invalid(
+            &spec_path.child("version"),
+            spec.version.clone(),
+            msg,
+        ));
+    }
+
+    if spec.group_priority_minimum <= 0 || spec.group_priority_minimum > 20000 {
+        errs.push(Error::invalid(
+            &spec_path.child("groupPriorityMinimum"),
+            spec.group_priority_minimum,
+            "must be positive and less than 20000",
+        ));
+    }
+    if spec.version_priority <= 0 || spec.version_priority > 1000 {
+        errs.push(Error::invalid(
+            &spec_path.child("versionPriority"),
+            spec.version_priority,
+            "must be positive and less than 1000",
+        ));
+    }
+
+    let ca_len = ca_bundle_len(api_service);
+    let Some(service) = &spec.service else {
+        if ca_len != 0 {
+            errs.push(Error::invalid(
+                &spec_path.child("caBundle"),
+                format!("{ca_len} bytes"),
+                "local APIServices may not have a caBundle",
+            ));
+        }
+        if spec.insecure_skip_tls_verify {
+            errs.push(Error::invalid(
+                &spec_path.child("insecureSkipTLSVerify"),
+                spec.insecure_skip_tls_verify,
+                "local APIServices may not have insecureSkipTLSVerify",
+            ));
+        }
+        return errs;
+    };
+
+    let service_path = spec_path.child("service");
+    if service.namespace.is_empty() {
+        errs.push(Error::required(&service_path.child("namespace"), ""));
+    }
+    if service.name.is_empty() {
+        errs.push(Error::required(&service_path.child("name"), ""));
+    }
+    let port = service.port.unwrap_or(0);
+    if !(1..=65535).contains(&port) {
+        errs.push(Error::invalid(
+            &service_path.child("port"),
+            port,
+            "port is not valid: must be between 1 and 65535, inclusive",
+        ));
+    }
+    if spec.insecure_skip_tls_verify && ca_len > 0 {
+        errs.push(Error::invalid(
+            &spec_path.child("insecureSkipTLSVerify"),
+            spec.insecure_skip_tls_verify,
+            "may not be true if caBundle is present",
+        ));
+    }
+
+    errs
+}
+
+/// `ValidateAPIServiceUpdate` (validation.go:94-100).
+pub fn validate_api_service_update(new: &APIService, old: &APIService) -> ErrorList {
+    let mut errs =
+        validate_object_meta_update_generic(&new.metadata, &old.metadata, &Path::new("metadata"));
+    errs.extend(validate_api_service(new));
+    errs
+}
+
+/// `ValidateAPIServiceStatus` (validation.go:102-116): a condition status is
+/// one of `True`, `False` or `Unknown`.
+pub fn validate_api_service_status(status: &APIServiceStatus, fld_path: &Path) -> ErrorList {
+    let mut errs = Vec::new();
+    for (i, condition) in status.conditions.iter().enumerate() {
+        if !matches!(condition.status.as_str(), "True" | "False" | "Unknown") {
+            errs.push(Error::not_supported(
+                &fld_path.child("conditions").index(i).child("status"),
+                condition.status.clone(),
+                &["True", "False", "Unknown"],
+            ));
+        }
+    }
+    errs
+}
+
+/// `ValidateAPIServiceStatusUpdate` (validation.go:118-124).
+pub fn validate_api_service_status_update(new: &APIService, old: &APIService) -> ErrorList {
+    let mut errs =
+        validate_object_meta_update_generic(&new.metadata, &old.metadata, &Path::new("metadata"));
+    errs.extend(validate_api_service_status(
+        &new.status,
+        &Path::new("status"),
+    ));
+    errs
+}

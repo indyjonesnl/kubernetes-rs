@@ -8,7 +8,7 @@
 //! `master` -> `controlplane` conversion in `apis/apiserver/v1beta1/conversion.go`
 //! :24 (and v1alpha1) and the flag in `pkg/server/options/egress_selector.go`.
 
-use kubernetes_rs_common::validation::field::{BadValue, Error as FieldError, ErrorList, Path};
+use kubernetes_rs_validation_base::field::{BadValue, Error as FieldError, ErrorList, Path};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

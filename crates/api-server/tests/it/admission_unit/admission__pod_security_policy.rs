@@ -2191,7 +2191,7 @@ mod fixtures {
                             serde_json::json!({"test": "true"});
                         let d: kubernetes_rs_common::resources::Deployment =
                             serde_json::from_value(d).unwrap();
-                        let errs = kubernetes_rs_common::validation::apps::validate_deployment(&d);
+                        let errs = kubernetes_rs_validation::apps::validate_deployment(&d);
                         assert!(
                             errs.iter()
                                 .any(|e| e.field.ends_with("securityContext.procMount")),

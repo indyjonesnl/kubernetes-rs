@@ -11,11 +11,11 @@ mod __parent {
         new_local_available_condition, set_api_service_condition, set_defaults_api_service,
     };
     pub use kubernetes_rs_common::resources::APIService;
-    pub use kubernetes_rs_common::validation::apiservice::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::apiservice::{
         validate_api_service, validate_api_service_status_update, validate_api_service_update,
     };
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

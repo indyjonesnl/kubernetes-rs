@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use kubernetes_rs_common::resources::ControllerRevision;
-use kubernetes_rs_common::validation::controllerrevision::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::controllerrevision::{
     validate_controller_revision, validate_controller_revision_update,
 };
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::ErrorList;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

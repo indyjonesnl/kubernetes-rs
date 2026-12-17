@@ -2,7 +2,7 @@
 //! `staging/src/k8s.io/kube-aggregator/pkg/registry/apiservice/strategy.go`
 //! and `.../apiservice/etcd/etcd.go`, with the validation of
 //! `pkg/apis/apiregistration/validation/validation.go` (in
-//! `kubernetes_rs_common::validation::apiservice`).
+//! `kubernetes_rs_validation::apiservice`).
 //!
 //! Not modelled: `GetResetFields` (managed-fields reset sets), `WarningsOn*`
 //! (both return nil upstream), and `MatchAPIService` /
@@ -19,11 +19,11 @@ use kubernetes_rs_common::resources::apiregistration::{
     new_local_available_condition, set_api_service_condition, set_defaults_api_service,
 };
 use kubernetes_rs_common::resources::APIService;
-use kubernetes_rs_common::validation::apiservice::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::apiservice::{
     validate_api_service, validate_api_service_status_update, validate_api_service_update,
 };
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::ErrorList;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

@@ -842,7 +842,7 @@ pub fn apply_service_defaults(svc: &mut kubernetes_rs_common::resources::Service
             sp.target_port = Some(IntOrString::Int(i32::from(sp.port)));
         }
     }
-    if kubernetes_rs_common::validation::service::externally_accessible(svc)
+    if kubernetes_rs_validation::service::externally_accessible(svc)
         && svc.spec.external_traffic_policy.is_none()
     {
         svc.spec.external_traffic_policy = Some(ServiceExternalTrafficPolicy::Cluster);

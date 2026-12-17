@@ -12,12 +12,12 @@ mod __parent {
     pub use kubernetes_rs_common::resources::{
         IPFamily, IPFamilyPolicy, Service, ServiceExternalTrafficPolicy, ServiceType,
     };
-    pub use kubernetes_rs_common::validation::field;
-    pub use kubernetes_rs_common::validation::service::{
-        parse_ip_sloppy, validate_service_cluster_ips_related_fields,
-    };
     pub use kubernetes_rs_common::{Error, Result};
     pub use kubernetes_rs_storage::Storage;
+    pub use kubernetes_rs_validation::service::{
+        parse_ip_sloppy, validate_service_cluster_ips_related_fields,
+    };
+    pub use kubernetes_rs_validation_base::field;
     pub use std::net::IpAddr;
     pub use std::sync::Arc;
 }

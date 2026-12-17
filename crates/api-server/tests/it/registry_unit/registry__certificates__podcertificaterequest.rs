@@ -9,12 +9,12 @@ mod __parent {
         RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
     };
     pub use kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest;
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::podcertificaterequest::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::podcertificaterequest::{
         validate_pod_certificate_request_create, validate_pod_certificate_request_status_update,
         validate_pod_certificate_request_update,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

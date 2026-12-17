@@ -2,13 +2,13 @@
 //! `GetWarningsForService` (`pkg/api/service/warnings.go`).
 
 use kubernetes_rs_common::resources::{LoadBalancerStatus, Service, ServiceStatus, ServiceType};
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_common::validation::ipaddress::get_warnings_for_cidr;
-use kubernetes_rs_common::validation::metav1::get_warnings_for_ip;
-use kubernetes_rs_common::validation::service::{
+use kubernetes_rs_validation::ipaddress::get_warnings_for_cidr;
+use kubernetes_rs_validation::service::{
     externally_accessible, validate_service_create, validate_service_status_update,
     validate_service_update,
 };
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
+use kubernetes_rs_validation_base::metav1::get_warnings_for_ip;
 
 use kubernetes_rs_apiserver_registry::rest::{
     NamespaceScopedStrategy, RequestContext, RestCreateStrategy, RestDeleteStrategy,

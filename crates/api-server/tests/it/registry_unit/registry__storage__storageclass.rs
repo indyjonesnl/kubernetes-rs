@@ -11,11 +11,11 @@ mod __parent {
         PersistentVolumeReclaimPolicy, VolumeBindingMode,
     };
     pub use kubernetes_rs_common::resources::StorageClass;
-    pub use kubernetes_rs_common::validation::field::ErrorList;
-    pub use kubernetes_rs_common::validation::storageclass::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::storageclass::{
         get_warnings_for_storage_class, validate_storage_class, validate_storage_class_update,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::ErrorList;
     pub use std::sync::Arc;
 }
 

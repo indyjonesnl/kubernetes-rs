@@ -8,12 +8,12 @@ mod __parent {
     pub use kubernetes_rs_common::resources::{
         CustomResourceDefinition, CustomResourceDefinitionCondition,
     };
-    pub use kubernetes_rs_common::validation::crd::{
+    pub use kubernetes_rs_validation::crd::{
         api_approval_state, is_protected_community_group, ApiApprovalState,
         KUBE_API_APPROVED_ANNOTATION,
     };
-    pub use kubernetes_rs_common::validation::field::{Error, Path};
-    pub use kubernetes_rs_common::validation::structural::{new_structural, validate_structural};
+    pub use kubernetes_rs_validation::structural::{new_structural, validate_structural};
+    pub use kubernetes_rs_validation_base::field::{Error, Path};
     pub use std::collections::HashMap;
     pub use std::sync::Mutex;
 }

@@ -11,6 +11,8 @@ name = "kubernetes_rs_apiserver_registry_core"
 path = "src/lib.rs"
 
 [dependencies]
+kubernetes-rs-validation-base = { path = "../validation-base" }
+kubernetes-rs-validation = { path = "../validation" }
 kubernetes-rs-common = { path = "../common" }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }

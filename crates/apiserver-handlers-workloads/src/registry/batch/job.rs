@@ -14,14 +14,14 @@ use kubernetes_rs_common::deletion::DeleteOptions;
 use kubernetes_rs_common::equality::semantic_equal;
 use kubernetes_rs_common::resources::{Job, JobSpec, JobStatus};
 use kubernetes_rs_common::types::LabelSelector;
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::job::{
+use kubernetes_rs_common::Result;
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::job::{
     get_status_validation_options, validate_job, validate_job_update, validate_job_update_status,
     JobValidationOptions,
 };
-use kubernetes_rs_common::validation::metav1::is_dns1123_label;
-use kubernetes_rs_common::Result;
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::ErrorList;
+use kubernetes_rs_validation_base::metav1::is_dns1123_label;
 
 use kubernetes_rs_apiserver_registry::generic::{CreateOptions, Deleted, Store, UpdateOptions};
 use kubernetes_rs_apiserver_registry::rest::{

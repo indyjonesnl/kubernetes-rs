@@ -8,12 +8,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use kubernetes_rs_common::deletion::DeleteOptions;
 use kubernetes_rs_common::resources::PriorityClass;
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::priorityclass::{
-    validate_priority_class, validate_priority_class_update,
-};
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::priorityclass::{
+    validate_priority_class, validate_priority_class_update,
+};
+use kubernetes_rs_validation_base::field::ErrorList;
 
 use kubernetes_rs_apiserver_registry::generic::{CreateOptions, Deleted, Store, UpdateOptions};
 use kubernetes_rs_apiserver_registry::rest::{

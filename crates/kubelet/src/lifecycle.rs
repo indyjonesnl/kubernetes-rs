@@ -239,7 +239,7 @@ pub fn should_container_be_restarted(
     let default_spec = Default::default();
     let spec = pod.spec.as_ref().unwrap_or(&default_spec);
     if enabled(Feature::ContainerRestartRules) {
-        return kubernetes_rs_common::validation::pod_status::container_should_restart(
+        return kubernetes_rs_validation::pod_status::container_should_restart(
             container,
             spec,
             status.exit_code,

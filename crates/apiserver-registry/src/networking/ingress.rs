@@ -7,9 +7,9 @@ use crate::rest::{
 use kubernetes_rs_common::fieldmanager::ResetFields;
 
 use kubernetes_rs_common::resources::Ingress;
-use kubernetes_rs_common::validation::field::ErrorList;
-use kubernetes_rs_common::validation::ingress::{validate_ingress_create, validate_ingress_update};
 use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::ingress::{validate_ingress_create, validate_ingress_update};
+use kubernetes_rs_validation_base::field::ErrorList;
 use std::sync::Arc;
 
 /// Compare Go value fields and nil/empty slices without erasing struct pointers.
@@ -157,7 +157,7 @@ impl RestUpdateStrategy<Ingress> for StatusStrategy {
         obj.spec = old.spec.clone();
     }
     fn validate_update(&self, _ctx: &RequestContext, obj: &Ingress, old: &Ingress) -> ErrorList {
-        kubernetes_rs_common::validation::ingress::validate_ingress_status_update(obj, old)
+        kubernetes_rs_validation::ingress::validate_ingress_status_update(obj, old)
     }
     fn allow_unconditional_update(&self) -> bool {
         true
@@ -186,12 +186,10 @@ impl RestUpdateStrategy<Ingress> for StatusStrategy {
         {
             for (i, point) in points.iter().enumerate() {
                 if let Some(ip) = point.ip.as_deref().filter(|ip| !ip.is_empty()) {
-                    warnings.extend(
-                        kubernetes_rs_common::validation::metav1::get_warnings_for_ip(
-                            &format!("status.loadBalancer.ingress[{i}]"),
-                            ip,
-                        ),
-                    );
+                    warnings.extend(kubernetes_rs_validation_base::metav1::get_warnings_for_ip(
+                        &format!("status.loadBalancer.ingress[{i}]"),
+                        ip,
+                    ));
                 }
             }
         }

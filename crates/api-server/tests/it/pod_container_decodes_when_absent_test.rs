@@ -12,7 +12,7 @@
 //! did not have at all — `ValidateEnvFrom`, `ValidateVolumeDevices`,
 //! `validateResizePolicy`, the rules half of `validateContainerRestartPolicy`,
 //! `validateSeccompProfileField` and `ValidateAppArmorProfileField` — each
-//! ported in `crates/common/src/validation/pod.rs` with its upstream citation.
+//! ported in `crates/validation/src/pod.rs` with its upstream citation.
 //! Without them these bodies would have been silently *accepted*, which is why
 //! the ports and the defaults land together.
 //!

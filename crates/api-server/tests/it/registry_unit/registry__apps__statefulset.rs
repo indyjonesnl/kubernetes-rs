@@ -17,11 +17,11 @@ mod __parent {
         Scale, ScaleSpec, ScaleStatus, StatefulSet, StatefulSetStatus,
     };
     pub use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    pub use kubernetes_rs_common::validation::apps::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::apps::{
         validate_statefulset, validate_statefulset_status_update, validate_statefulset_update,
     };
-    pub use kubernetes_rs_common::validation::field::{ErrorList, Path};
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::{ErrorList, Path};
     pub use std::sync::Arc;
 }
 

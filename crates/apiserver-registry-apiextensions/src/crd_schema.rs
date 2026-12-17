@@ -78,7 +78,7 @@ pub fn validate_field_selector_paths(
 pub fn serving_structural_schema(
     crd: &CustomResourceDefinition,
     version: &str,
-) -> Option<kubernetes_rs_common::validation::structural::Structural> {
+) -> Option<kubernetes_rs_validation::structural::Structural> {
     let schema = crd
         .spec
         .versions
@@ -88,13 +88,11 @@ pub fn serving_structural_schema(
         .as_ref()?
         .open_apiv3_schema
         .as_ref()?;
-    let mut structural =
-        kubernetes_rs_common::validation::structural::new_structural(schema).ok()?;
+    let mut structural = kubernetes_rs_validation::structural::new_structural(schema).ok()?;
     if crd.spec.preserve_unknown_fields != Some(true) {
         // "This should never happen" upstream: validation has rejected a CRD
         // whose defaults cannot be pruned.
-        kubernetes_rs_common::validation::structural::defaulting::prune_defaults(&mut structural)
-            .ok()?;
+        kubernetes_rs_validation::structural::defaulting::prune_defaults(&mut structural).ok()?;
     }
     Some(structural)
 }
@@ -113,10 +111,7 @@ pub fn apply_schema_defaults(
     let Ok(mut value) = serde_json::to_value(&*cr) else {
         return;
     };
-    kubernetes_rs_common::validation::structural::defaulting::default(
-        &mut value,
-        Some(&structural),
-    );
+    kubernetes_rs_validation::structural::defaulting::default(&mut value, Some(&structural));
     if let Ok(defaulted) = serde_json::from_value(value) {
         *cr = defaulted;
     }

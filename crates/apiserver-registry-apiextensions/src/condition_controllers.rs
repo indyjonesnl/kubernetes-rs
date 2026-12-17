@@ -17,7 +17,7 @@
 //!
 //! `NewStructural` and `ValidateStructural` (`apiserver/schema`) over each
 //! version's `openAPIV3Schema` are in
-//! `kubernetes_rs_common::validation::structural`.
+//! `kubernetes_rs_validation::structural`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -25,12 +25,12 @@ use std::sync::Mutex;
 use kubernetes_rs_common::resources::{
     CustomResourceDefinition, CustomResourceDefinitionCondition,
 };
-use kubernetes_rs_common::validation::crd::{
+use kubernetes_rs_validation::crd::{
     api_approval_state, is_protected_community_group, ApiApprovalState,
     KUBE_API_APPROVED_ANNOTATION,
 };
-use kubernetes_rs_common::validation::field::{Error, Path};
-use kubernetes_rs_common::validation::structural::{new_structural, validate_structural};
+use kubernetes_rs_validation::structural::{new_structural, validate_structural};
+use kubernetes_rs_validation_base::field::{Error, Path};
 
 use super::controllers::{aggregate, condition, find_crd_condition, set_crd_condition};
 

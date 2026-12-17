@@ -11,11 +11,11 @@ use kubernetes_rs_common::resources::{
     Scale, ScaleSpec, ScaleStatus, StatefulSet, StatefulSetStatus,
 };
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-use kubernetes_rs_common::validation::apps::{
+use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation::apps::{
     validate_statefulset, validate_statefulset_status_update, validate_statefulset_update,
 };
-use kubernetes_rs_common::validation::field::{ErrorList, Path};
-use kubernetes_rs_storage::StorageBackend;
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{

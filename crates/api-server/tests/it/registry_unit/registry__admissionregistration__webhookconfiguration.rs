@@ -14,11 +14,9 @@ mod __parent {
     pub use kubernetes_rs_common::resources::{
         MutatingWebhookConfiguration, ValidatingWebhookConfiguration,
     };
-    pub use kubernetes_rs_common::validation::field::{Error, ErrorList, Path};
-    pub use kubernetes_rs_common::validation::objectmeta::{
-        name_is_dns_subdomain, validate_object_meta,
-    };
-    pub use kubernetes_rs_common::validation::webhookconfiguration::{
+    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+    pub use kubernetes_rs_validation::webhookconfiguration::{
         find_mutating_preexisting_expressions, find_validating_preexisting_expressions,
         ignore_mutating_webhook_match_conditions, ignore_validating_webhook_match_conditions,
         set_defaults_mutating_webhook_configuration, set_defaults_validating_webhook_configuration,
@@ -26,7 +24,7 @@ mod __parent {
         validate_validating_webhook_configuration,
         validate_validating_webhook_configuration_update, PreexistingExpressions,
     };
-    pub use kubernetes_rs_storage::StorageBackend;
+    pub use kubernetes_rs_validation_base::field::{Error, ErrorList, Path};
     pub use std::sync::Arc;
 }
 

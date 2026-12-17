@@ -740,3 +740,38 @@ fn test_has_finalizers_accessor() {
     meta.remove_finalizer("kubernetes.io/pv-protection");
     assert!(!meta.has_finalizers());
 }
+
+/// `field.Invalid` marshals the bad value with `json.Marshal`, so an
+/// OwnerReference renders in Go struct order (types.go:295-320): apiVersion,
+/// kind, name, uid, controller, blockOwnerDeletion. Sorting the keys is wrong.
+#[test]
+fn owner_reference_bad_values_render_in_go_field_order() {
+    let mut first = owner_ref("v1", "ConfigMap", "u1", Some(true));
+    first.name = "o".to_string();
+    first.block_owner_deletion = Some(true);
+    let mut second = owner_ref("v1", "ConfigMap", "u2", Some(true));
+    second.name = "p".to_string();
+    let errs = validate_object_meta_accessor_with_opts_common(
+        &meta_with_owners(vec![first, second]),
+        true,
+        &Path::new("metadata"),
+    );
+    let msgs: Vec<String> = errs.iter().map(|e| e.to_string()).collect();
+    assert_eq!(
+        msgs,
+        vec![
+            r#"metadata.ownerReferences: Invalid value: [{"apiVersion":"v1","kind":"ConfigMap","name":"o","uid":"u1","controller":true,"blockOwnerDeletion":true},{"apiVersion":"v1","kind":"ConfigMap","name":"p","uid":"u2","controller":true}]: Only one reference can have Controller set to true. Found "true" in references for ConfigMap/o and ConfigMap/p"#
+        ]
+    );
+
+    // A banned owner reports the single reference the same way (objectmeta.go:86).
+    let errs = validate_object_meta_accessor_with_opts_common(
+        &meta_with_owners(vec![owner_ref("v1", "Event", "1", Some(true))]),
+        true,
+        &Path::new("metadata"),
+    );
+    assert_eq!(
+        errs[0].to_string(),
+        r#"metadata.ownerReferences: Invalid value: {"apiVersion":"v1","kind":"Event","name":"name","uid":"1","controller":true}: /v1, Kind=Event is disallowed from being an owner"#
+    );
+}

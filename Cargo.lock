@@ -3014,7 +3014,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "kubernetes-rs-apiserver-handlers-core-capacity"
+version = "0.1.0"
+dependencies = [
+ "axum 0.7.9",
+ "kubernetes-rs-apiserver-core",
+ "kubernetes-rs-apiserver-defaults",
+ "kubernetes-rs-apiserver-endpoints",
+ "kubernetes-rs-apiserver-handlers-core",
+ "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-apiserver-registry-core",
+ "kubernetes-rs-common",
+ "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-handlers-core-config"
+version = "0.1.0"
+dependencies = [
+ "axum 0.7.9",
+ "kubernetes-rs-apiserver-core",
+ "kubernetes-rs-apiserver-defaults",
+ "kubernetes-rs-apiserver-endpoints",
+ "kubernetes-rs-apiserver-handlers-core",
+ "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-apiserver-registry-core",
+ "kubernetes-rs-common",
+ "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "kubernetes-rs-apiserver-handlers-core-misc"
+version = "0.1.0"
+dependencies = [
+ "axum 0.7.9",
+ "kubernetes-rs-apiserver-endpoints",
+ "kubernetes-rs-apiserver-handlers-core-capacity",
+ "kubernetes-rs-apiserver-handlers-core-config",
+ "kubernetes-rs-apiserver-handlers-core-network",
+]
+
+[[package]]
+name = "kubernetes-rs-apiserver-handlers-core-network"
 version = "0.1.0"
 dependencies = [
  "axum 0.7.9",

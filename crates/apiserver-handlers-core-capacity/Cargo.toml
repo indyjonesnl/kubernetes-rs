@@ -1,0 +1,26 @@
+[package]
+name = "kubernetes-rs-apiserver-handlers-core-capacity"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Core-group capacity handlers: persistentvolume(+claim), resourcequota, limitrange, replicationcontro"
+
+[lib]
+name = "kubernetes_rs_apiserver_handlers_core_capacity"
+path = "src/lib.rs"
+test = false
+
+[dependencies]
+kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
+kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-registry-core = { path = "../apiserver-registry-core" }
+kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
+kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-middleware = { path = "../middleware" }
+kubernetes-rs-storage = { path = "../storage" }
+serde_json.workspace = true
+tracing.workspace = true
+axum = { workspace = true, features = ["ws"] }

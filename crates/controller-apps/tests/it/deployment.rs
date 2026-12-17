@@ -10,7 +10,7 @@ mod __parent {
         },
         types::{ObjectMeta, TypeMeta},
     };
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::{sync::Arc, time::Duration};
     pub use tracing::{debug, error, info, warn};
@@ -18,7 +18,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::deployment::*;
+    use kubernetes_rs_controller_apps::deployment::*;
 
     #[test]
     fn test_parse_int_or_percent_percentage() {

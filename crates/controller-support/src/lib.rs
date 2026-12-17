@@ -5,9 +5,11 @@
 //! `controller-core` stays the small crate the api-server also links; this one needs `kubernetes-rs-client`.
 
 pub mod bootstrap_secret_util;
+pub mod controller_helpers;
 pub mod controller_utils;
 pub mod expectations;
 pub mod job_tracking;
+pub mod name_collision_double;
 pub mod pod_creation;
 pub mod pod_informer;
 pub mod quota_admission_double;

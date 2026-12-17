@@ -2,7 +2,7 @@
 //! TestGetPodName-style naming, TestIsMemberOf, TestAscendingOrdinal,
 //! TestGetPersistentVolumeClaimName.
 
-use kubernetes_rs_controller_manager::controllers::stateful_set_utils::*;
+use kubernetes_rs_controller_apps::stateful_set_utils::*;
 
 #[test]
 fn parent_name_and_ordinal() {

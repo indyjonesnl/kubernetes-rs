@@ -1,6 +1,3 @@
-use super::expectations::ControllerExpectations;
-use super::pod_informer::{ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer};
-use crate::controllers::worker_pool::spawn_workers;
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::node::Taint;
@@ -11,7 +8,12 @@ use kubernetes_rs_common::resources::{
     ControllerRevision, DaemonSet, DaemonSetStatus, Node, Pod, PodStatus,
 };
 use kubernetes_rs_common::types::{label_selector_as_selector, OwnerReference, Phase, Selector};
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+use kubernetes_rs_controller_support::expectations::ControllerExpectations;
 use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
+use kubernetes_rs_controller_support::pod_informer::{
+    ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
+};
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -97,7 +99,7 @@ pub struct DaemonSetController<S: Storage> {
     /// Per-DaemonSet ("ns/name") expectations of in-flight pod deletions.
     /// Upstream `dsc.expectations` (`daemon_controller.go`), a
     /// `UIDTrackingControllerExpectations`; shared implementation in
-    /// [`super::expectations`]. Both halves are wired (creations and
+    /// [`kubernetes_rs_controller_support::expectations`]. Both halves are wired (creations and
     /// deletions, set together by `sync_nodes`).
     pub expectations: Arc<ControllerExpectations>,
     /// The shared pod informer whose `addPod`/`updatePod`/`deletePod`
@@ -216,7 +218,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                         // Typed `apierrors.IsAlreadyExists` (errors.go:542-544);
                         // upstream pods use generateName so it never branches
                         // here — a kubernetes-rs-only benign case (named pods).
-                        if super::is_already_exists_anyhow(&e) {
+                        if kubernetes_rs_controller_support::controller_helpers::is_already_exists_anyhow(&e) {
                             debug!("DaemonSet pod already exists, skipping: {}", text);
                             continue;
                         }
@@ -1374,7 +1376,12 @@ impl<S: Storage + 'static> DaemonSetController<S> {
 
         // Propagate the SA's imagePullSecrets (#1084) — controllers bypass the
         // api-server admission path that normally does this.
-        super::propagate_sa_image_pull_secrets(&*self.storage, namespace, &mut spec).await;
+        kubernetes_rs_controller_support::controller_helpers::propagate_sa_image_pull_secrets(
+            &*self.storage,
+            namespace,
+            &mut spec,
+        )
+        .await;
 
         // DefaultTolerationSeconds admission (#442): controllers write pods
         // straight to storage and bypass the api-server admission path that adds

@@ -14,7 +14,7 @@ mod tests {
     use chrono::{Duration, TimeZone};
     use kubernetes_rs_common::resources::{PodCondition, PodSpec, PodStatus, ServiceSpec};
     use kubernetes_rs_common::types::ObjectMeta;
-    use kubernetes_rs_controller_manager::controllers::trigger_time_tracker::*;
+    use kubernetes_rs_controller_endpoints::trigger_time_tracker::*;
 
     const NS: &str = "ttNamespace1";
     const SVC: &str = "my-service";

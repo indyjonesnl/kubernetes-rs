@@ -1,5 +1,5 @@
-use super::endpointslice_tracker::EndpointSliceTracker;
-use super::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
+use crate::endpointslice_tracker::EndpointSliceTracker;
+use crate::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::endpointslice::{

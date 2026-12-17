@@ -10,5 +10,8 @@ pub mod expectations;
 pub mod job_tracking;
 pub mod pod_creation;
 pub mod pod_informer;
+pub mod quota_admission_double;
+pub mod status_subresource_double;
 pub mod storage_list_watch;
 pub mod test_support;
+pub mod uid_precondition_double;

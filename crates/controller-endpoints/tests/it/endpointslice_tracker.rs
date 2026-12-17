@@ -9,7 +9,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::endpointslice_tracker::*;
+    use kubernetes_rs_controller_endpoints::endpointslice_tracker::*;
 
     fn slice(svc: &str, uid: &str, generation: i64) -> EndpointSlice {
         let mut es = EndpointSlice::new(format!("{svc}-{uid}"), "IPv4");

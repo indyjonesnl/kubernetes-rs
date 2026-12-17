@@ -9,8 +9,8 @@ mod __parent {
     };
     pub use kubernetes_rs_common::resources::{EndpointSlice, Endpoints, Pod, Service};
     pub use kubernetes_rs_common::types::Phase;
-    pub use kubernetes_rs_controller_manager::controllers::endpointslice_tracker::EndpointSliceTracker;
-    pub use kubernetes_rs_controller_manager::controllers::trigger_time_tracker::{
+    pub use kubernetes_rs_controller_endpoints::endpointslice_tracker::EndpointSliceTracker;
+    pub use kubernetes_rs_controller_endpoints::trigger_time_tracker::{
         format_rfc3339_nano, TriggerTimeTracker,
     };
     pub use kubernetes_rs_storage::{
@@ -25,7 +25,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::{ContainerPort, ServicePort, ServiceSpec};
     use kubernetes_rs_common::types::ObjectMeta;
-    use kubernetes_rs_controller_manager::controllers::endpointslice::*;
+    use kubernetes_rs_controller_endpoints::endpointslice::*;
     use kubernetes_rs_storage::MemoryStorage;
 
     /// Port of `TestSyncServiceMissing`
@@ -1420,7 +1420,7 @@ mod tests {
     /// content: the sig-network regression after #2108.
     #[tokio::test]
     async fn updating_an_existing_slice_keeps_its_uid() {
-        use kubernetes_rs_controller_manager::controllers::uid_precondition_double::UidPreconditionStorage;
+        use kubernetes_rs_controller_support::uid_precondition_double::UidPreconditionStorage;
 
         let storage = Arc::new(UidPreconditionStorage::new());
         let controller = EndpointSliceController::new(Arc::clone(&storage));

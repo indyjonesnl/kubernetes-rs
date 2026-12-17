@@ -7,11 +7,11 @@ mod __parent {
     pub use kubernetes_rs_common::resources::{
         EndpointAddress, EndpointPort, EndpointReference, EndpointSubset, Endpoints, Pod, Service,
     };
-    pub use kubernetes_rs_controller_manager::controllers::endpoints_tracker::StaleEndpointsTracker;
-    pub use kubernetes_rs_controller_manager::controllers::trigger_time_tracker::{
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_endpoints::endpoints_tracker::StaleEndpointsTracker;
+    pub use kubernetes_rs_controller_endpoints::trigger_time_tracker::{
         format_rfc3339_nano, TriggerTimeTracker,
     };
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::collections::HashMap;
     pub use std::sync::Arc;
@@ -20,7 +20,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::endpoints::*;
+    use kubernetes_rs_controller_endpoints::endpoints::*;
     use kubernetes_rs_storage::MemoryStorage;
     use std::collections::HashMap;
 
@@ -785,7 +785,7 @@ mod tests {
     async fn updating_existing_endpoints_keeps_stored_identity() {
         use kubernetes_rs_common::resources::{PodCondition, PodStatus, ServicePort, ServiceSpec};
         use kubernetes_rs_common::types::Phase;
-        use kubernetes_rs_controller_manager::controllers::uid_precondition_double::UidPreconditionStorage;
+        use kubernetes_rs_controller_support::uid_precondition_double::UidPreconditionStorage;
 
         let storage = Arc::new(UidPreconditionStorage::new());
         let controller = EndpointsController::new(storage.clone());

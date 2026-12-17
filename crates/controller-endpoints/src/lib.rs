@@ -1,0 +1,9 @@
+//! Endpoints and EndpointSlice controllers: the Endpoints and EndpointSlice controllers and their change trackers.
+//! Split out of `kubernetes-rs-controller-manager` (#5473); the controller-manager re-exports each
+//! module under its old path, so existing `controllers::<name>` paths keep working.
+
+pub mod endpoints;
+pub mod endpoints_tracker;
+pub mod endpointslice;
+pub mod endpointslice_tracker;
+pub mod trigger_time_tracker;

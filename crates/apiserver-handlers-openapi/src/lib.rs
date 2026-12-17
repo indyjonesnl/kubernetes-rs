@@ -3,3 +3,4 @@
 //! so existing paths keep working.
 
 pub mod openapi;
+pub mod routes;

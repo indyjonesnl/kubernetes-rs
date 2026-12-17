@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose, Engine as _};
 use kubernetes_rs_common::resources::authorization::SubjectAccessReview;
 use kubernetes_rs_common::resources::certificates::{CertificateSigningRequest, KeyUsage};
-use kubernetes_rs_controller_manager::controllers::csr_approver_recognizers::parse_csr;
-use kubernetes_rs_controller_manager::controllers::csr_sar_approver::*;
+use kubernetes_rs_controller_certs::csr_approver_recognizers::parse_csr;
+use kubernetes_rs_controller_certs::csr_sar_approver::*;
 use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
 use std::sync::Mutex;
 

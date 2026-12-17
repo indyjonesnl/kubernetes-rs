@@ -13,7 +13,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::cert_authority::*;
+    use kubernetes_rs_controller_certs::cert_authority::*;
     use rcgen::{BasicConstraints, CertificateParams, DnType, KeyPair};
     use x509_parser::prelude::*;
     // Disambiguate from `x509_parser::prelude::KeyUsage` (a different type that

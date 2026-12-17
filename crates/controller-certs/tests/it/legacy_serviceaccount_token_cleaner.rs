@@ -14,7 +14,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::legacy_serviceaccount_token_cleaner::*;
+    use kubernetes_rs_controller_certs::legacy_serviceaccount_token_cleaner::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use serde_json::json;
 

@@ -19,7 +19,7 @@ mod __parent {
 mod tests {
     use super::__parent::*;
     use chrono::Duration as D;
-    use kubernetes_rs_controller_manager::controllers::bootstrap_signer::*;
+    use kubernetes_rs_controller_certs::bootstrap_signer::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
 
     const TEST_TOKEN_ID: &str = "abc123";

@@ -1,7 +1,7 @@
 //! Cases for `CSRSigningControllerOptions.Validate` (csrsigningcontroller.go:78-120).
 
 use clap::Parser;
-use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningFlags;
+use kubernetes_rs_controller_certs::flags_csr_signing::CsrSigningFlags;
 
 #[derive(Parser)]
 struct Wrap {

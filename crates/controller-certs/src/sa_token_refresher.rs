@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use kubernetes_rs_client::token_source::{Token, TokenSource};
 
-use super::sa_token_source::{SaToken, SaTokenSource, ServiceAccountTokenApi};
+use crate::sa_token_source::{SaToken, SaTokenSource, ServiceAccountTokenApi};
 
 /// How long to wait before retrying a failed refresh.
 pub const REFRESH_RETRY: Duration = Duration::from_secs(10);

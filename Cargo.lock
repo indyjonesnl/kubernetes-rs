@@ -3497,6 +3497,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "kubernetes-rs-controller-certs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64",
+ "chrono",
+ "clap",
+ "futures",
+ "hmac",
+ "inotify",
+ "jsonwebtoken",
+ "kubernetes-rs-client",
+ "kubernetes-rs-common",
+ "kubernetes-rs-controller-core",
+ "kubernetes-rs-controller-support",
+ "kubernetes-rs-storage",
+ "pem",
+ "prometheus",
+ "rand 0.9.4",
+ "rcgen",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+ "x509-parser",
+]
+
+[[package]]
 name = "kubernetes-rs-controller-core"
 version = "0.1.0"
 dependencies = [
@@ -3532,6 +3564,7 @@ dependencies = [
  "kubernetes-rs-cel",
  "kubernetes-rs-client",
  "kubernetes-rs-common",
+ "kubernetes-rs-controller-certs",
  "kubernetes-rs-controller-core",
  "kubernetes-rs-controller-support",
  "kubernetes-rs-csi",

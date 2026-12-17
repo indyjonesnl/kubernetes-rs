@@ -17,7 +17,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::CertificateSigningRequestStatus;
     use kubernetes_rs_common::types::ObjectMeta;
-    use kubernetes_rs_controller_manager::controllers::csr_cleaner::*;
+    use kubernetes_rs_controller_certs::csr_cleaner::*;
     use kubernetes_rs_storage::MemoryStorage;
 
     // Verbatim from cleaner_test.go:34-65.

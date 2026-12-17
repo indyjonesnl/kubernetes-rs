@@ -14,7 +14,7 @@ mod __parent {
 mod tests {
     use super::__parent::*;
     use chrono::Duration as D;
-    use kubernetes_rs_controller_manager::controllers::bootstrap_token_cleaner::*;
+    use kubernetes_rs_controller_certs::bootstrap_token_cleaner::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use std::collections::HashMap;
 

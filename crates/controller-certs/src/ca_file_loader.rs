@@ -79,7 +79,7 @@ impl CaFileLoader {
             return Err(anyhow!("missing content for serving cert {:?}", self.name));
         }
         // Ensure that the key matches the cert and both are valid (`tls.X509KeyPair`).
-        super::cert_authority::validate_x509_key_pair(&cert, &key)?;
+        crate::cert_authority::validate_x509_key_pair(&cert, &key)?;
 
         let mut current = self.content.write().unwrap();
         if current.0 == cert && current.1 == key {

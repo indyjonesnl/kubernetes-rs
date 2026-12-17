@@ -1,0 +1,38 @@
+[package]
+name = "kubernetes-rs-controller-certs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Certificates, bootstrap tokens and service accounts: the CSR approver, signer and cleaner, the bootstrap-token signer an"
+
+[dependencies]
+kubernetes-rs-controller-core = { path = "../controller-core" }
+kubernetes-rs-controller-support = { path = "../controller-support" }
+anyhow.workspace = true
+async-trait = { workspace = true }
+base64.workspace = true
+chrono.workspace = true
+clap.workspace = true
+futures.workspace = true
+hmac = "0.12"
+inotify = "0.11"
+jsonwebtoken.workspace = true
+kubernetes-rs-client = { path = "../client" }
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
+pem.workspace = true
+prometheus.workspace = true
+rand = "0.9"
+rcgen.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+time = "0.3"
+tokio.workspace = true
+tracing.workspace = true
+x509-parser = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }

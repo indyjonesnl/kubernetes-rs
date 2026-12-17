@@ -2,7 +2,7 @@
 //! cf. client_builder_dynamic_test.go TestNewDynamicClientBuilder).
 
 use async_trait::async_trait;
-use kubernetes_rs_controller_manager::controllers::sa_token_source::*;
+use kubernetes_rs_controller_certs::sa_token_source::*;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 

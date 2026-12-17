@@ -2,7 +2,7 @@
 //! (client_builder_dynamic.go:200-218).
 
 use chrono::{TimeZone, Utc};
-use kubernetes_rs_controller_manager::controllers::sa_token_api::*;
+use kubernetes_rs_controller_certs::sa_token_api::*;
 use std::time::Duration;
 
 #[test]

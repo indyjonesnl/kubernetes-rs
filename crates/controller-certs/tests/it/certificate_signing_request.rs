@@ -8,8 +8,8 @@ mod __parent {
         CertificateSigningRequest, CertificateSigningRequestCondition,
         CertificateSigningRequestStatus, KeyUsage,
     };
-    pub use kubernetes_rs_controller_manager::controllers::cert_authority::CertificateAuthority;
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_certs::cert_authority::CertificateAuthority;
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
     pub use kubernetes_rs_storage::{build_key, extract_key, Storage, WorkQueue};
     pub use std::sync::Arc;
     pub use tracing::{debug, error, info, warn};
@@ -21,7 +21,7 @@ mod tests {
         CertificateSigningRequest, CertificateSigningRequestSpec,
     };
     use kubernetes_rs_common::types::ObjectMeta;
-    use kubernetes_rs_controller_manager::controllers::certificate_signing_request::*;
+    use kubernetes_rs_controller_certs::certificate_signing_request::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
 
     #[tokio::test]
@@ -61,7 +61,7 @@ mod tests {
     fn ca_and_request(
         cn: &str,
     ) -> (
-        Arc<kubernetes_rs_controller_manager::controllers::cert_authority::CertificateAuthority>,
+        Arc<kubernetes_rs_controller_certs::cert_authority::CertificateAuthority>,
         String,
     ) {
         use base64::{engine::general_purpose, Engine as _};
@@ -74,7 +74,7 @@ mod tests {
         let ca_key = rcgen::KeyPair::generate().unwrap();
         let ca_cert = ca_params.self_signed(&ca_key).unwrap();
         let ca = Arc::new(
-            kubernetes_rs_controller_manager::controllers::cert_authority::CertificateAuthority::from_pem(
+            kubernetes_rs_controller_certs::cert_authority::CertificateAuthority::from_pem(
                 &ca_cert.pem(),
                 &ca_key.serialize_pem(),
             )
@@ -147,7 +147,7 @@ mod tests {
     /// (no fallback to another signer's CA).
     #[tokio::test]
     async fn per_signer_ca_signs_only_its_own_signer() {
-        use kubernetes_rs_controller_manager::controllers::csr_signer_verify::{
+        use kubernetes_rs_controller_certs::csr_signer_verify::{
             KUBELET_SERVING_SIGNER_NAME, KUBE_APISERVER_CLIENT_SIGNER_NAME,
         };
         for (ca_signer, expect_signed) in [
@@ -205,7 +205,7 @@ mod tests {
     /// while approving stays enabled; with signing enabled they do fail.
     #[test]
     fn disabled_signing_does_not_load_signer_cas() {
-        use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningFlags;
+        use kubernetes_rs_controller_certs::flags_csr_signing::CsrSigningFlags;
         let ttl = std::time::Duration::from_secs(3600);
         let storage = Arc::new(MemoryStorage::new());
         let bad_specific = CsrSigningFlags {
@@ -282,7 +282,7 @@ mod tests {
     /// signs and `--cluster-signing-duration` caps the lifetime.
     #[tokio::test]
     async fn csr_signing_config_applies_shared_ca_and_duration() {
-        use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig;
+        use kubernetes_rs_controller_certs::flags_csr_signing::CsrSigningConfig;
         use x509_parser::prelude::*;
         let dir = tempfile::tempdir().unwrap();
         let (cert, key) = write_ca(dir.path(), "cluster");
@@ -312,7 +312,7 @@ mod tests {
     /// (certificates.go:155-185).
     #[tokio::test]
     async fn csr_signing_config_applies_per_signer_files() {
-        use kubernetes_rs_controller_manager::flags_csr_signing::{
+        use kubernetes_rs_controller_certs::flags_csr_signing::{
             CsrSigningConfig, CsrSigningFlags,
         };
         let dir = tempfile::tempdir().unwrap();
@@ -363,7 +363,7 @@ mod tests {
     /// approves nothing.
     #[tokio::test]
     async fn csr_signing_config_applies_role_switches() {
-        use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig;
+        use kubernetes_rs_controller_certs::flags_csr_signing::CsrSigningConfig;
         let dir = tempfile::tempdir().unwrap();
         let (cert, key) = write_ca(dir.path(), "cluster");
         let base = CsrSigningConfig {

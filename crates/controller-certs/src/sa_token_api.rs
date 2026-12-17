@@ -2,7 +2,7 @@
 //! `getOrCreateServiceAccount` and `constructClient`
 //! (`staging/src/k8s.io/controller-manager/pkg/clientbuilder/client_builder_dynamic.go:182-245`).
 
-use super::sa_token_source::{ServiceAccountTokenApi, TokenRequestResult};
+use crate::sa_token_source::{ServiceAccountTokenApi, TokenRequestResult};
 use async_trait::async_trait;
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use kubernetes_rs_common::resources::authentication::{TokenRequest, TokenRequestSpec};

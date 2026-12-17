@@ -48,8 +48,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, info};
 
-use super::bootstrap_secret_util::{get_data, has_expired, parse_name};
-pub use super::bootstrap_secret_util::{
+use kubernetes_rs_controller_support::bootstrap_secret_util::{get_data, has_expired, parse_name};
+pub use kubernetes_rs_controller_support::bootstrap_secret_util::{
     BOOTSTRAP_TOKEN_EXPIRATION_KEY, BOOTSTRAP_TOKEN_ID_KEY, BOOTSTRAP_TOKEN_SECRET_KEY,
     BOOTSTRAP_TOKEN_SECRET_PREFIX, BOOTSTRAP_TOKEN_USAGE_SIGNING_KEY, SECRET_TYPE_BOOTSTRAP_TOKEN,
 };

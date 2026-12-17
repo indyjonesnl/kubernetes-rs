@@ -109,6 +109,7 @@ mod core_modules_decode_when_absent_test;
 mod cors_hsts_router_test;
 mod crd_async_establish_test;
 mod crd_cel_handler_wiring;
+mod crd_cel_validator_cache;
 mod crd_decode_when_absent_test;
 mod crd_discovery_after_create_test;
 mod crd_openapi_explicit_zero_test;

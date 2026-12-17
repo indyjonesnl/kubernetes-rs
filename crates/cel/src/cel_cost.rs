@@ -565,7 +565,25 @@ impl Tracker<'_> {
         // `evalConditional`: no direct cost, only the condition and the branch.
         if c.args.len() == 3 && f == operators::CONDITIONAL {
             let cond = expect_bool(self.walk(&c.args[0], ctx))?;
-            return self.walk(&c.args[if cond { 1 } else { 2 }], ctx);
+            let branch = &c.args[if cond { 1 } else { 2 }];
+            let before = self.cost;
+            let out = self.walk(branch, ctx)?;
+            // `planCallConditional` (interpreter/planner.go:429-453) takes a
+            // branch that is an `InterpretableAttribute` as its raw
+            // `Attribute` (`truthyAttr.Attr()`), so `conditionalAttribute.Resolve`
+            // resolves it without the `evalWatchAttr` observation: the branch's
+            // own `SelectAndIdentCost` is not charged (its qualifiers still are,
+            // through their own observers). A presence test is left alone.
+            let presence_test = matches!(&branch.expr, Expr::Select(s) if s.test);
+            if is_attr_like(branch)
+                && !presence_test
+                && !matches!(&branch.expr, Expr::Ident(n) if is_type_identifier(n))
+                && !is_const(branch)
+                && self.cost > before
+            {
+                self.cost -= SELECT_AND_IDENT_COST;
+            }
+            return Ok(out);
         }
         if c.args.len() == 2 && (f == operators::LOGICAL_OR || f == operators::LOGICAL_AND) {
             return self.walk_logical(f == operators::LOGICAL_OR, c, ctx);

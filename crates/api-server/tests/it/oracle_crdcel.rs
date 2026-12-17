@@ -36,14 +36,53 @@ fn rust_result(case: &Value) -> Value {
         });
     }
     let r = validate_cel_expressions(&schema, "root", &case["object"], old, budget);
-    json!({
+    let mut out = json!({
         "id": id, "ok": true, "errors": r.errors, "warnings": r.warnings,
         "remainingBudget": r.remaining_budget,
-    })
+    });
+    normalize_errors(&mut out);
+    out
+}
+
+/// `generateUniqueSelfTypeName` (compilation.go:301-303) is
+/// `selfType<time.Now().Nanosecond()>`: a different number every run on both
+/// sides, so it is compared as `selfType<n>`.
+fn normalize_self_type(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(p) = rest.find("selfType") {
+        let after = p + "selfType".len();
+        out.push_str(&rest[..after]);
+        let digits = rest[after..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        if digits > 0 {
+            out.push_str("<n>");
+        }
+        rest = &rest[after + digits..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn normalize_errors(v: &mut Value) {
+    if let Some(errs) = v.get_mut("errors").and_then(|e| e.as_array_mut()) {
+        for e in errs {
+            if let Some(s) = e.as_str() {
+                *e = Value::String(normalize_self_type(s));
+            }
+        }
+    }
 }
 
 fn expected_view(e: &Value) -> Value {
     let mut m = e.as_object().unwrap().clone();
+    if let Some(errs) = m.get("errors").cloned() {
+        let mut holder = json!({ "errors": errs });
+        normalize_errors(&mut holder);
+        m.insert("errors".into(), holder["errors"].clone());
+    }
     if m.get("warnings") == Some(&Value::Null) {
         m.insert("warnings".into(), json!([]));
     }

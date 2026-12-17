@@ -52,6 +52,19 @@ dedicated unprivileged user, sandboxed systemd unit) on the shared webserver VM
 `arc-runner-set-small` label, so no workflow change is needed. Never give it
 clippy or nextest. See `ci/webserver-runner/README.md`.
 
+## ARM64 clippy runner
+
+The same installer sets up a clippy-only runner on the ARM64 box (4 Neoverse-N1
+cores, 16 GB, label `clippy-arm64`). Measured there on a clean clone: full
+workspace `cargo clippy --workspace --all-targets --locked -- -D warnings` in
+5m05s cold (ARC: about 6 min), largest process 4.2 GB, `target/` 5.0 GB; a
+scoped warm run took 56 s. The `cargo clippy` job's `runs-on` reads the
+repository variable `CLIPPY_RUNNER` (a JSON label list); unset it is
+`["self-hosted","arc-runner-set"]` (ARC). Switch with
+`gh variable set CLIPPY_RUNNER --body '["self-hosted","clippy-arm64"]'` and back
+with `gh variable delete CLIPPY_RUNNER`. It deliberately does not carry the
+`arc-runner-set` label: nextest would land there and need ~27 GB of `target/`.
+
 ## Production build and artifact reuse
 
 **One workflow owns production compilation: `publish-images.yml`.** On every push to

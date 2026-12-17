@@ -42,6 +42,27 @@ gh api -X POST repos/indyjonesnl/kubernetes-rs/actions/runners/$id/labels -f 'la
 
 Take it out of the pool again with `DELETE .../runners/$id/labels/arc-runner-set-small`.
 
+## ARM64 clippy runner (`cluster`)
+
+The same script (x86_64 and aarch64 supported, runner tarball and checksum picked
+by architecture) sets up the clippy runner on the 16 GB ARM64 box. Different
+limits, a different user and a label that is NOT `arc-runner-set`, so nextest
+can never land there:
+
+```bash
+scp ci/webserver-runner/setup.sh cluster:/tmp/gh-runner-setup.sh
+gh api -X POST repos/indyjonesnl/kubernetes-rs/actions/runners/registration-token --jq .token \
+  | ssh cluster 'read -r T; sudo RUNNER_TOKEN="$T" RUNNER_USER=gh-clippy RUNNER_NAME=cluster-clippy \
+      RUNNER_LABELS=clippy-arm64 MEMORY_MAX=10G MEMORY_HIGH= CPU_QUOTA= NICE=10 TASKS_MAX=8192 \
+      EXTRA_PACKAGES="protobuf-compiler pkg-config libssl-dev" bash /tmp/gh-runner-setup.sh install'
+```
+
+The `cargo clippy` job then needs `gh variable set CLIPPY_RUNNER --body
+'["self-hosted","clippy-arm64"]'`; see docs/CI.md ("ARM64 clippy runner") for the
+measurements and how to switch back. `actions/checkout` cleans `target/` each
+job, so every run is cold (about 5 min); only `~/.cargo` (registry, git deps)
+persists.
+
 ## Security
 
 The repo is public and the runner is not ephemeral (an ephemeral runner needs a

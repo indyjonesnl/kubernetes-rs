@@ -443,30 +443,6 @@ pub async fn create_self_subject_review(
     ))
 }
 
-#[cfg(test)]
-#[cfg(feature = "integration-tests")] // Disable incomplete tests
-mod tests {
-    use super::*;
-    use kubernetes_rs_apiserver_endpoints::state::MockAuth;
-    use kubernetes_rs_common::resources::TokenReviewSpec;
-
-    #[tokio::test]
-    async fn test_token_review_authenticated() {
-        // This test would verify that a valid token returns authenticated=true
-        // Implementation would depend on the actual auth system
-    }
-
-    #[tokio::test]
-    async fn test_token_review_unauthenticated() {
-        // This test would verify that an invalid token returns authenticated=false
-    }
-
-    #[tokio::test]
-    async fn test_self_subject_review() {
-        // This test would verify that SelfSubjectReview returns the current user's info
-    }
-}
-
 /// What `tokenreview.REST.Create` does once it has a token
 /// (`pkg/registry/authentication/tokenreview/storage.go:83-124`): the
 /// requested audiences (else the API audiences) go in the request context,

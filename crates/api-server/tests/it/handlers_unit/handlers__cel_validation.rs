@@ -2,17 +2,18 @@
 #![allow(unused_imports, dead_code)]
 
 mod __parent {
-    pub use kubernetes_rs_common::cel_cost::{
+    pub use kubernetes_rs_cel::cel_cost::{
         CostEvalError, CostOptions, MAX_EVALUATED_MESSAGE_EXPRESSION_SIZE_BYTES,
         RUNTIME_CEL_COST_BUDGET,
     };
-    pub use kubernetes_rs_common::cel_versions::{compile_failure, EnvSet, EnvType};
+    pub use kubernetes_rs_cel::cel_versions::{compile_failure, EnvSet, EnvType};
+    pub use kubernetes_rs_cel::{CELContext, CELEvaluator};
     pub use kubernetes_rs_common::resources::{
         CustomResource, CustomResourceDefinition, CustomResourceDefinitionSpec, JSONSchemaProps,
         JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
     };
     pub use kubernetes_rs_common::schema_validation::PathSeg;
-    pub use kubernetes_rs_common::{CELContext, CELEvaluator, Error, Result};
+    pub use kubernetes_rs_common::{Error, Result};
     pub use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
     pub use std::collections::HashSet;
 }

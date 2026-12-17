@@ -119,6 +119,7 @@ prost-types = "0.13"
 kubernetes-rs-controller-core = { path = "../controller-core" }
 
 [dev-dependencies]
+kubernetes-rs-cel = { path = "../cel" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
 tempfile = "3"
 kubernetes-rs-controller-manager = { path = "../controller-manager" }

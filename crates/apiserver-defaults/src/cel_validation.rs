@@ -22,19 +22,20 @@
 //!      estimated cost budget — sufficient to reject obviously expensive
 //!      rules at compile time and runaway evaluations at runtime.
 
-use kubernetes_rs_common::cel_cost::{
+use kubernetes_rs_cel::cel_cost::{
     CostEvalError, CostOptions, MAX_EVALUATED_MESSAGE_EXPRESSION_SIZE_BYTES,
     RUNTIME_CEL_COST_BUDGET,
 };
-use kubernetes_rs_common::cel_env::ExpectedOutput;
-use kubernetes_rs_common::cel_versions::{compile_failure, EnvSet, EnvType};
+use kubernetes_rs_cel::cel_env::ExpectedOutput;
+use kubernetes_rs_cel::cel_versions::{compile_failure, EnvSet, EnvType};
+use kubernetes_rs_cel::{cel_checker_shadow, cel_schema_types};
+use kubernetes_rs_cel::{CELContext, CELEvaluator};
 use kubernetes_rs_common::resources::{
     CustomResource, CustomResourceDefinition, CustomResourceDefinitionSpec, JSONSchemaProps,
     JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
 };
 use kubernetes_rs_common::schema_validation::PathSeg;
-use kubernetes_rs_common::{cel_checker_shadow, cel_schema_types};
-use kubernetes_rs_common::{CELContext, CELEvaluator, Error, Result};
+use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 use std::collections::HashSet;
 
@@ -495,7 +496,7 @@ fn get_expression_cost(
         Some(c) => multiply_with_overflow_guard(max_cost, c),
         None => multiply_with_overflow_guard(
             max_cost,
-            kubernetes_rs_common::cel_crd_cost::max_cardinality(min_serialized_size),
+            kubernetes_rs_cel::cel_crd_cost::max_cardinality(min_serialized_size),
         ),
     }
 }
@@ -1104,7 +1105,7 @@ pub fn validate_cr_cel_upstream(
         "",
         &obj,
         old.as_ref(),
-        kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET,
+        kubernetes_rs_cel::cel_cost::RUNTIME_CEL_COST_BUDGET,
     );
     match out.errors.len() {
         0 => Ok(()),

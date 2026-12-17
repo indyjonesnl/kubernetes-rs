@@ -14,7 +14,7 @@
 //!     — short-circuits matchConditions in order
 //!
 //! The heavy-lifting CEL primitives (`CELEvaluator`, `CELContext`, JSON→CEL
-//! value conversion) live in [`kubernetes_rs_common::cel`]. This module exposes
+//! value conversion) live in [`kubernetes_rs_cel::cel`]. This module exposes
 //! purpose-built APIs that take a typed [`AdmissionRequest`] and return one of
 //! a small set of outcomes per surface.
 //!
@@ -50,13 +50,13 @@
 //!
 //! [VAP spec]: https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/
 
-use kubernetes_rs_common::admission::AdmissionRequest;
-use kubernetes_rs_common::cel::{CELContext, CELEvaluator};
-use kubernetes_rs_common::cel_cost::{
+use kubernetes_rs_cel::cel::{CELContext, CELEvaluator};
+use kubernetes_rs_cel::cel_cost::{
     charge_budget, BudgetError, CostOptions, LazyVariables,
     MAX_EVALUATED_MESSAGE_EXPRESSION_SIZE_BYTES, RUNTIME_CEL_COST_BUDGET,
     RUNTIME_CEL_COST_BUDGET_MATCH_CONDITIONS,
 };
+use kubernetes_rs_common::admission::AdmissionRequest;
 use kubernetes_rs_common::resources::MatchCondition;
 use serde_json::Value;
 
@@ -110,7 +110,7 @@ pub enum AuditAnnotationOutcome {
 
 /// Evaluator dedicated to webhook & VAP `matchConditions[*]`.
 ///
-/// Reuses the program cache exposed by [`kubernetes_rs_common::cel::CELEvaluator`]
+/// Reuses the program cache exposed by [`kubernetes_rs_cel::cel::CELEvaluator`]
 /// so repeated admission of objects against the same policy avoids re-compiling
 /// the CEL programs.
 pub struct MatchConditionEvaluator {
@@ -360,7 +360,7 @@ pub type VariableDefs = [(String, String)];
 
 /// `CreateActivation` + `compositionCtx.Variables(va)` (`activation.go:75-78`):
 /// the lazily composited `variables` of one activation over `context`'s
-/// variables. See [`kubernetes_rs_common::cel_cost::LazyVariables`].
+/// variables. See [`kubernetes_rs_cel::cel_cost::LazyVariables`].
 fn new_activation(variables: &VariableDefs, context: &CELContext) -> LazyVariables {
     let mut base = context.variables.clone();
     base.remove("variables");
@@ -581,7 +581,7 @@ pub fn bind_authorizer(
     namespace: &str,
     name: &str,
 ) {
-    use kubernetes_rs_common::cel_authz_library as lib;
+    use kubernetes_rs_cel::cel_authz_library as lib;
     context.add_variable(
         lib::AUTHORIZER_VAR.to_string(),
         lib::new_authorizer_val(&authz.user, authz.authorizer.clone()),

@@ -4,8 +4,8 @@
 use kubernetes_rs_api_server::registry::admissionregistration::vap_typechecking::{
     typed_divergences, types_to_check, MAX_TYPES_TO_CHECK,
 };
-use kubernetes_rs_common::cel_openapi_resolver::Gvk;
-use kubernetes_rs_common::cel_versions::{self, EnvSet};
+use kubernetes_rs_cel::cel_openapi_resolver::Gvk;
+use kubernetes_rs_cel::cel_versions::{self, EnvSet};
 use kubernetes_rs_common::resources::ValidatingAdmissionPolicy;
 use serde_json::{json, Value};
 

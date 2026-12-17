@@ -260,7 +260,7 @@ fn validate_custom_resource_with_ratcheting(
             ))
         })
     };
-    let errs = kubernetes_rs_common::openapi_validate::validate_custom_resource_update(
+    let errs = kubernetes_rs_cel::openapi_validate::validate_custom_resource_update(
         root_schema,
         &encode(cr)?,
         &encode(old_cr)?,
@@ -327,10 +327,8 @@ fn validate_custom_resource_schema(
                     "cannot encode custom resource: {e}"
                 ))
             })?;
-            let errs = kubernetes_rs_common::openapi_validate::validate_custom_resource(
-                root_schema,
-                &whole,
-            );
+            let errs =
+                kubernetes_rs_cel::openapi_validate::validate_custom_resource(root_schema, &whole);
             if !errs.is_empty() {
                 return Err(kubernetes_rs_common::Error::new_invalid(
                     &crd.spec.group,

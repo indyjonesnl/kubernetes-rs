@@ -3,15 +3,15 @@
 //! Ported from `staging/src/k8s.io/apiserver/pkg/authorization/cel/`
 //! (`matcher.go` `CELMatcher.Eval`, `compile.go` `convertObjectToUnstructured`)
 //! and `pkg/apis/apiserver/validation/validation.go` `compileMatchConditions`
-//! :778-820. The typed environment is `kubernetes_rs_common::cel_authz`
+//! :778-820. The typed environment is `kubernetes_rs_cel::cel_authz`
 //! (`compile.go` `mustBuildEnv`, :173-268): declarations, field selection and
 //! selector-usage detection are ported; cel-go's type inference is not (the
 //! `cel` crate has no checker), so an expression whose output type needs
 //! inference is still reported at evaluation, which `Eval` treats as an error.
 
-use kubernetes_rs_common::cel::{compile_failure, CELContext, CELEvaluator};
-use kubernetes_rs_common::cel_authz::compile_authorization_expression;
-use kubernetes_rs_common::cel_versions::{self, EnvSet, EnvType};
+use kubernetes_rs_cel::cel::{compile_failure, CELContext, CELEvaluator};
+use kubernetes_rs_cel::cel_authz::compile_authorization_expression;
+use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
 use std::collections::HashSet;
 use std::sync::Mutex;

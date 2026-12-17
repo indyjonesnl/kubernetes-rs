@@ -9,7 +9,7 @@
 
 use crate::field::{ErrorList, Path};
 use crate::resourceclaim::{too_many_max_items, validate_selector_slice_in};
-use kubernetes_rs_common::cel_versions::{self, EnvSet};
+use kubernetes_rs_cel::cel_versions::{self, EnvSet};
 use kubernetes_rs_resources::{DeviceClass, DeviceClassSpec};
 
 const DEVICE_CONFIG_MAX_SIZE: usize = 32;

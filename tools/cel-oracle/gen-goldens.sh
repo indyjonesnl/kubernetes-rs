@@ -6,7 +6,7 @@
 # Two corpora, each `requests.jsonl` -> `goldens.jsonl` (one {"req": ...,
 # "resp": ...} object per line):
 #   crates/cel-checker/tests/corpus/      checker requests
-#   crates/common/tests/corpus/crd_*      CRD rule requests (`schema` set)
+#   crates/cel/tests/corpus/crd_*      CRD rule requests (`schema` set)
 # Normal test runs compare the Rust checker against the checked-in goldens and
 # need no Go.
 set -euo pipefail
@@ -33,5 +33,5 @@ EOF
 
 dir="$root/crates/cel-checker/tests/corpus"
 gen "$dir/requests.jsonl" "$dir/goldens.jsonl"
-dir="$root/crates/common/tests/corpus"
+dir="$root/crates/cel/tests/corpus"
 gen "$dir/crd_requests.jsonl" "$dir/crd_goldens.jsonl"

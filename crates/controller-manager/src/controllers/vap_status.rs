@@ -33,7 +33,7 @@
 
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
-use kubernetes_rs_common::cel_versions::{self, EnvSet};
+use kubernetes_rs_cel::cel_versions::{self, EnvSet};
 use kubernetes_rs_common::resources::{
     TypeChecking, ValidatingAdmissionPolicy, ValidatingAdmissionPolicyStatus,
 };

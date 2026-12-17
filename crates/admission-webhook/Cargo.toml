@@ -10,6 +10,7 @@ name = "kubernetes_rs_admission_webhook"
 path = "src/lib.rs"
 
 [dependencies]
+kubernetes-rs-cel = { path = "../cel" }
 kubernetes-rs-validation = { path = "../validation" }
 kubernetes-rs-common = { path = "../common" }
 kubernetes-rs-storage = { path = "../storage" }

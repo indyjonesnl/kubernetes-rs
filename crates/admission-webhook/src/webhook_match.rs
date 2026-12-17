@@ -18,11 +18,11 @@
 
 use std::time::Instant;
 
-use kubernetes_rs_common::admission::AdmissionRequest;
-use kubernetes_rs_common::cel::CELEvaluator;
-use kubernetes_rs_common::cel_cost::{
+use kubernetes_rs_cel::cel::CELEvaluator;
+use kubernetes_rs_cel::cel_cost::{
     charge_budget, CostOptions, RUNTIME_CEL_COST_BUDGET_MATCH_CONDITIONS,
 };
+use kubernetes_rs_common::admission::AdmissionRequest;
 use kubernetes_rs_common::resources::admission_webhook::MatchCondition;
 use kubernetes_rs_common::resources::FailurePolicy;
 

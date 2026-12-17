@@ -9,8 +9,8 @@ mod __parent {
     };
     pub use kubernetes_rs_api_server::fieldmanager::apply::merge_values;
     pub use kubernetes_rs_api_server::fieldmanager::fieldset::{field_kind, FieldKind};
-    pub use kubernetes_rs_common::cel::CELEvaluator;
-    pub use kubernetes_rs_common::cel_struct::{self, TypeCheck};
+    pub use kubernetes_rs_cel::cel::CELEvaluator;
+    pub use kubernetes_rs_cel::cel_struct::{self, TypeCheck};
     pub use serde_json::{Map, Value};
     pub use std::sync::{Arc, Mutex};
 }
@@ -20,8 +20,8 @@ mod tests {
     use kubernetes_rs_api_server::admission::policy_apply_config::*;
     use kubernetes_rs_api_server::admission::policy_matching::Attributes;
     use kubernetes_rs_api_server::admission::policy_mutating::VersionedAttributes;
+    use kubernetes_rs_cel::cel_cost::RUNTIME_CEL_COST_BUDGET;
     use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource, Operation};
-    use kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET;
     use serde_json::json;
 
     /// `TestApplyConfiguration` harness: a Deployment `Create` with the

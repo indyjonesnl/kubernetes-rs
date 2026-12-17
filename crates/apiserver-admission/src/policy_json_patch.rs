@@ -8,13 +8,13 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use kubernetes_rs_cel::cel::{CELContext, CELEvaluator};
+use kubernetes_rs_cel::cel_authz_library;
+use kubernetes_rs_cel::cel_cost::{charge_budget, CostOptions};
+use kubernetes_rs_cel::cel_struct::{self, TypeCheck};
 use kubernetes_rs_common::admission::GroupVersionKind;
 use kubernetes_rs_common::admission::Operation as AdmissionOperation;
 use kubernetes_rs_common::auth::UserInfo;
-use kubernetes_rs_common::cel::{CELContext, CELEvaluator};
-use kubernetes_rs_common::cel_authz_library;
-use kubernetes_rs_common::cel_cost::{charge_budget, CostOptions};
-use kubernetes_rs_common::cel_struct::{self, TypeCheck};
 use serde_json::{json, Value};
 
 use super::policy_json_patch_ops::{apply, ApplyError, Operation};

@@ -10,6 +10,7 @@ name = "kubernetes_rs_discovery"
 path = "src/lib.rs"
 
 [dependencies]
+kubernetes-rs-cel = { path = "../cel" }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-common = { path = "../common" }
 axum = { workspace = true }

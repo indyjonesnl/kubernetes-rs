@@ -3253,7 +3253,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         namespace: Option<&str>,
         authz: Option<&crate::cel_evaluators::VapAuthorizer>,
     ) -> Result<()> {
-        use kubernetes_rs_common::CELEvaluator;
+        use kubernetes_rs_cel::CELEvaluator;
 
         // Load all ValidatingAdmissionPolicies
         let policies: Vec<Value> = self
@@ -3542,7 +3542,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             }
 
             // Build CEL context with object variable
-            let mut context = kubernetes_rs_common::CELContext::new();
+            let mut context = kubernetes_rs_cel::CELContext::new();
             if let Some(obj) = object {
                 let _ = context.add_json_variable("object", obj);
             }
@@ -3676,10 +3676,10 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 let mut message_context = context.clone();
                 message_context
                     .variables
-                    .remove(kubernetes_rs_common::cel_authz_library::AUTHORIZER_VAR);
-                message_context.variables.remove(
-                    kubernetes_rs_common::cel_authz_library::REQUEST_RESOURCE_AUTHORIZER_VAR,
-                );
+                    .remove(kubernetes_rs_cel::cel_authz_library::AUTHORIZER_VAR);
+                message_context
+                    .variables
+                    .remove(kubernetes_rs_cel::cel_authz_library::REQUEST_RESOURCE_AUTHORIZER_VAR);
 
                 // Check failure policy
                 let failure_policy = policy

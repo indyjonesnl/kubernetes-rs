@@ -12,9 +12,9 @@ mod __parent {
     pub use kubernetes_rs_api_server::admission::policy_mutating_metrics::{
         observe_admission, observe_rejection, MutationErrorType,
     };
+    pub use kubernetes_rs_cel::cel_cost::RUNTIME_CEL_COST_BUDGET;
     pub use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
     pub use kubernetes_rs_common::authz::Authorizer;
-    pub use kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET;
     pub use kubernetes_rs_common::resources::mutating_admission_policy::ReinvocationPolicyType;
     pub use kubernetes_rs_common::resources::{
         MutatingAdmissionPolicy, MutatingAdmissionPolicyBinding,

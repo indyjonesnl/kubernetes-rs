@@ -7,8 +7,8 @@
 //! `status.typeChecking`. Here they are only compared with the untyped compile
 //! probe and logged (`cel_checker_shadow`); nothing is rejected or written.
 
-use kubernetes_rs_common::cel_checker_shadow::Mode;
-use kubernetes_rs_common::cel_versions::EnvSet;
+use kubernetes_rs_cel::cel_checker_shadow::Mode;
+use kubernetes_rs_cel::cel_versions::EnvSet;
 use kubernetes_rs_common::resources::ValidatingAdmissionPolicy;
 
 pub use kubernetes_rs_discovery::vap_typechecking::{

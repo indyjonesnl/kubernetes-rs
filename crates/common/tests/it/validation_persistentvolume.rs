@@ -118,3 +118,139 @@ fn invalid_storage_class_name_rejected() {
         "got: {errs:?}"
     );
 }
+
+/// `field.Required(fldPath.Child("accessModes"), "")` is bare (validation.go:1979-1981),
+/// and it comes before the capacity errors (:2000-2005).
+#[test]
+fn missing_access_modes_is_bare_and_precedes_capacity() {
+    let errs = validate_persistent_volume(&pv(json!({"hostPath": {"path": "/data"}})));
+    let msgs: Vec<String> = errs.iter().map(|e| e.to_string()).collect();
+    assert_eq!(
+        &msgs[..3],
+        [
+            "spec.accessModes: Required value",
+            "spec.capacity: Required value",
+            r#"spec.capacity: Unsupported value: null: supported values: "storage""#,
+        ]
+    );
+}
+
+/// `pvSpec.Capacity` is a `ResourceList`: a JSON object, quantities in canonical form
+/// (validation.go:2005).
+#[test]
+fn unsupported_capacity_key_renders_the_resource_list() {
+    let errs = validate_persistent_volume(&pv(json!({
+        "capacity": {"cpu": "1000m", "storage": "10Gi"},
+        "accessModes": ["ReadWriteOnce"],
+        "hostPath": {"path": "/data"}
+    })));
+    assert!(
+        errs.iter().any(|e| e.to_string()
+            == r#"spec.capacity: Unsupported value: {"cpu":"1","storage":"10Gi"}: supported values: "storage""#),
+        "{errs:?}"
+    );
+}
+
+/// `ValidatePersistentVolumeSpec` runs access modes, capacity, reclaim policy and
+/// nodeAffinity (validation.go:1979-2039) before the volume source, so a PV that is
+/// wrong in all of them reports them in that order, with the source last.
+#[test]
+fn reclaim_policy_and_node_affinity_precede_the_volume_source() {
+    let errs = validate_persistent_volume(&pv(json!({
+        "capacity": {"storage": "1Gi"},
+        "accessModes": ["ReadWriteOnce"],
+        "persistentVolumeReclaimPolicy": "Bogus",
+        "nodeAffinity": {}
+    })));
+    let fields: Vec<&str> = errs.iter().map(|e| e.field.as_str()).collect();
+    let pos = |f: &str| fields.iter().position(|x| *x == f).unwrap_or(usize::MAX);
+    assert!(
+        pos("spec.persistentVolumeReclaimPolicy") < pos("spec.nodeAffinity.required")
+            && pos("spec.nodeAffinity.required") < pos("spec"),
+        "{errs:?}"
+    );
+}
+
+/// An inline volume (`VolumeAttachment.inlineVolumeSpec`) rejects a non-Retain reclaim
+/// policy and any nodeAffinity right after capacity (validation.go:2013-2039),
+/// ahead of the volume-source checks.
+#[test]
+fn inline_reclaim_policy_and_node_affinity_precede_the_volume_source() {
+    use kubernetes_rs_common::resources::volume::PersistentVolumeSpec;
+    use kubernetes_rs_common::validation::field::Path;
+    use kubernetes_rs_common::validation::persistentvolume::validate_persistent_volume_spec;
+    let spec: PersistentVolumeSpec = serde_json::from_value(json!({
+        "accessModes": ["ReadWriteOnce"],
+        "persistentVolumeReclaimPolicy": "Delete",
+        "nodeAffinity": {"required": {"nodeSelectorTerms": []}},
+        "hostPath": {"path": ""}
+    }))
+    .unwrap();
+    let errs = validate_persistent_volume_spec(&spec, "pv", true, &Path::new("spec"));
+    let fields: Vec<&str> = errs.iter().map(|e| e.field.as_str()).collect();
+    let pos = |f: &str| fields.iter().position(|x| *x == f).unwrap_or(usize::MAX);
+    assert!(
+        pos("spec.persistentVolumeReclaimPolicy") < pos("spec.nodeAffinity")
+            && pos("spec.nodeAffinity") < pos("spec.hostPath.path"),
+        "{errs:?}"
+    );
+}
+
+/// The Local node-affinity requirement lives inside the branch that counts the Local
+/// source, right after `validateLocalVolumeSource` (validation.go:2187-2198).
+#[test]
+fn local_affinity_requirement_follows_the_local_source_checks() {
+    let errs = validate_persistent_volume(&pv(json!({
+        "capacity": {"storage": "1Gi"},
+        "accessModes": ["ReadWriteOnce"],
+        "local": {"path": ""}
+    })));
+    let fields: Vec<&str> = errs.iter().map(|e| e.field.as_str()).collect();
+    let pos = |f: &str| fields.iter().position(|x| *x == f).unwrap_or(usize::MAX);
+    assert!(
+        pos("spec.local.path") < pos("spec.nodeAffinity"),
+        "{errs:?}"
+    );
+    assert!(pos("spec.nodeAffinity") != usize::MAX, "{errs:?}");
+}
+
+/// A Local source that is not the first counted source only gets the "more than 1
+/// volume type" error: the affinity requirement is in the `else` branch (:2188-2196).
+#[test]
+fn local_as_second_source_gets_no_affinity_requirement() {
+    let errs = validate_persistent_volume(&pv(json!({
+        "capacity": {"storage": "1Gi"},
+        "accessModes": ["ReadWriteOnce"],
+        "hostPath": {"path": "/data"},
+        "local": {"path": "/mnt"}
+    })));
+    assert!(
+        errs.iter().any(|e| e.field == "spec.local"
+            && e.to_string()
+                .contains("may not specify more than 1 volume type")),
+        "{errs:?}"
+    );
+    assert!(
+        !errs.iter().any(|e| e.field == "spec.nodeAffinity"),
+        "{errs:?}"
+    );
+}
+
+/// `storageClassName` is validated before `volumeMode` (validation.go:2226-2245).
+#[test]
+fn storage_class_name_is_validated_before_volume_mode() {
+    let errs = validate_persistent_volume(&pv(json!({
+        "capacity": {"storage": "1Gi"},
+        "accessModes": ["ReadWriteOnce"],
+        "hostPath": {"path": "/data"},
+        "storageClassName": "Bad Name",
+        "volumeMode": "Bogus"
+    })));
+    let fields: Vec<&str> = errs.iter().map(|e| e.field.as_str()).collect();
+    let pos = |f: &str| fields.iter().position(|x| *x == f).unwrap_or(usize::MAX);
+    assert!(
+        pos("spec.storageClassName") < pos("spec.volumeMode")
+            && pos("spec.volumeMode") != usize::MAX,
+        "{errs:?}"
+    );
+}

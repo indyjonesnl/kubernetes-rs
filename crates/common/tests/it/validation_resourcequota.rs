@@ -270,3 +270,14 @@ fn resourcequota_scopes_selector_conflicting_scopes() {
         "{errs:?}"
     );
 }
+
+/// `field.Invalid(fldPath, value, ...)` takes a `resource.Quantity` (validation.go:8120):
+/// it marshals to the canonical string, so a fractional `1.5` shows as `1500m`.
+#[test]
+fn fractional_integer_resource_shows_the_canonical_quantity() {
+    let errs = validate_resource_quota(&rq(json!({"hard": {"pods": "1.5"}})));
+    assert_eq!(
+        errs[0].to_string(),
+        r#"spec.hard[pods]: Invalid value: "1500m": must be an integer"#
+    );
+}

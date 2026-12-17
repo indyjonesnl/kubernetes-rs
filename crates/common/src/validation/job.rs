@@ -356,9 +356,22 @@ fn validate_job_spec_core(
     if let Some(sp) = &spec.success_policy {
         let sp_path = fld_path.child("successPolicy");
         if !is_indexed {
+            // `field.Invalid(fldPath.Child("successPolicy"), *spec.SuccessPolicy, ...)`
+            // (batch validation.go:268). The internal `batch.SuccessPolicy` has no JSON
+            // tags, so `json.Marshal` uses the Go field names and renders a nil
+            // pointer as `null`.
             errs.push(Error::invalid(
                 &sp_path,
-                String::new(),
+                BadValue::marshal(&GoSuccessPolicy {
+                    rules: sp
+                        .rules
+                        .iter()
+                        .map(|r| GoSuccessPolicyRule {
+                            succeeded_indexes: r.succeeded_indexes.as_deref(),
+                            succeeded_count: r.succeeded_count,
+                        })
+                        .collect(),
+                }),
                 "requires indexed completion mode",
             ));
         } else {
@@ -1724,4 +1737,20 @@ pub fn validate_job_status_update(
         ));
     }
     errs
+}
+
+/// `batch.SuccessPolicy` (pkg/apis/batch/types.go:261-296) as `json.Marshal` sees
+/// the internal type: no JSON tags, so Go field names, and no `omitempty`.
+#[derive(serde::Serialize)]
+struct GoSuccessPolicy<'a> {
+    #[serde(rename = "Rules")]
+    rules: Vec<GoSuccessPolicyRule<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct GoSuccessPolicyRule<'a> {
+    #[serde(rename = "SucceededIndexes")]
+    succeeded_indexes: Option<&'a str>,
+    #[serde(rename = "SucceededCount")]
+    succeeded_count: Option<i32>,
 }

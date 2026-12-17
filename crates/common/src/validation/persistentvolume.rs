@@ -818,52 +818,12 @@ pub fn validate_persistent_volume_spec(
         }
     }
 
-    // capacity is required (upstream line ~2002). Then it must hold exactly the
-    // `storage` resource and nothing else (upstream line ~2005-2007).
-    // Upstream uses two independent `if`s (not else-if): an empty capacity is
-    // both Required AND NotSupported (storage absent). Match that exactly.
-    // These run only for standalone PVs — inline volumes forbid capacity above.
-    if !inline {
-        if spec.capacity.is_empty() {
-            errs.push(Error::required(&capacity_path, ""));
-        }
-        if !spec.capacity.contains_key("storage") || spec.capacity.len() > 1 {
-            errs.push(Error::not_supported(
-                &capacity_path,
-                "<capacity>",
-                &["storage"],
-            ));
-        }
-
-        // Every capacity quantity must parse and be a non-negative value
-        // (upstream validateBasicResource + ValidatePositiveQuantityValue, ~2009-2012).
-        for (resource, value) in &spec.capacity {
-            let key_path = capacity_path.key(resource.clone());
-            match Quantity::parse(value) {
-                Err(_) => errs.push(Error::invalid(
-                    &key_path,
-                    value.clone(),
-                    "must be a valid resource quantity",
-                )),
-                Ok(q) => {
-                    if q.is_negative() {
-                        errs.push(Error::invalid(
-                            &key_path,
-                            value.clone(),
-                            "must be greater than or equal to 0",
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
+    // accessModes come before capacity upstream (validation.go:1979-1996).
     // accessModes: at least one; ReadWriteOncePod may not combine with others.
     if spec.access_modes.is_empty() {
-        errs.push(Error::required(
-            &fld_path.child("accessModes"),
-            "at least 1 access mode is required",
-        ));
+        // `field.Required(fldPath.Child("accessModes"), "")` (validation.go:1979-1981).
+        // The PVC spec has its own detail (:2463); only the PV is bare.
+        errs.push(Error::required(&fld_path.child("accessModes"), ""));
     }
     // validation.go:1985-1996: an unsupported mode is NotSupported and is not
     // counted as "another" mode next to ReadWriteOncePod.
@@ -893,12 +853,96 @@ pub fn validate_persistent_volume_spec(
         ));
     }
 
+    // capacity is required (upstream line ~2002). Then it must hold exactly the
+    // `storage` resource and nothing else (upstream line ~2005-2007).
+    // Upstream uses two independent `if`s (not else-if): an empty capacity is
+    // both Required AND NotSupported (storage absent). Match that exactly.
+    // These run only for standalone PVs — inline volumes forbid capacity above.
+    if !inline {
+        if spec.capacity.is_empty() {
+            errs.push(Error::required(&capacity_path, ""));
+        }
+        if !spec.capacity.contains_key("storage") || spec.capacity.len() > 1 {
+            // `pvSpec.Capacity` is a `ResourceList`: `json.Marshal` gives an object with
+            // sorted keys and each Quantity in canonical form (validation.go:2005).
+            let capacity: serde_json::Map<String, serde_json::Value> = spec
+                .capacity
+                .iter()
+                .map(|(k, v)| {
+                    let shown = Quantity::parse(v)
+                        .map(|q| q.canonical_string())
+                        .unwrap_or_else(|_| v.clone());
+                    (k.clone(), serde_json::Value::String(shown))
+                })
+                .collect();
+            // A nil map marshals as `null`. The typed spec cannot tell an omitted
+            // capacity from an explicit `{}`, and omitted is the common case.
+            let shown = if capacity.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::Object(capacity)
+            };
+            errs.push(Error::not_supported(&capacity_path, shown, &["storage"]));
+        }
+
+        // Every capacity quantity must parse and be a non-negative value
+        // (upstream validateBasicResource + ValidatePositiveQuantityValue, ~2009-2012).
+        for (resource, value) in &spec.capacity {
+            let key_path = capacity_path.key(resource.clone());
+            match Quantity::parse(value) {
+                Err(_) => errs.push(Error::invalid(
+                    &key_path,
+                    value.clone(),
+                    "must be a valid resource quantity",
+                )),
+                Ok(q) => {
+                    if q.is_negative() {
+                        errs.push(Error::invalid(
+                            &key_path,
+                            value.clone(),
+                            "must be greater than or equal to 0",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // persistentVolumeReclaimPolicy, then nodeAffinity: both run right after
+    // capacity and *before* the volume-source block (validation.go:2013-2039).
+    if inline {
+        if let Some(policy) = &spec.persistent_volume_reclaim_policy {
+            if *policy != PersistentVolumeReclaimPolicy::Retain {
+                errs.push(Error::forbidden(
+                    &fld_path.child("persistentVolumeReclaimPolicy"),
+                    "may only be Retain in the context of inline volumes",
+                ));
+            }
+        }
+    } else if let Some(PersistentVolumeReclaimPolicy::Unknown(v)) =
+        &spec.persistent_volume_reclaim_policy
+    {
+        // validation.go:2021-2023 (`supportedReclaimPolicy`, sorted).
+        errs.push(Error::not_supported(
+            &fld_path.child("persistentVolumeReclaimPolicy"),
+            v.clone(),
+            &["Delete", "Recycle", "Retain"],
+        ));
+    }
+
     // nodeAffinity, when set, must carry `required` and a valid node selector
-    // (upstream `validateVolumeNodeAffinity`, validation.go:8701-8714). Upstream
-    // runs this *before* the source block, so a PV that is wrong in both places
-    // reports the affinity error first.
+    // (`validateVolumeNodeAffinity`, validation.go:8701-8714); inline volumes
+    // may not set it at all (:2033-2039).
+    // `nodeAffinitySpecified` is only set by `validateVolumeNodeAffinity`, so it stays
+    // false for an inline volume even when nodeAffinity is present (:2026-2036).
+    let node_affinity_specified = !inline && spec.node_affinity.is_some();
     if let Some(na) = &spec.node_affinity {
-        if !inline {
+        if inline {
+            errs.push(Error::forbidden(
+                &fld_path.child("nodeAffinity"),
+                "may not be specified in the context of inline volumes",
+            ));
+        } else {
             errs.extend(validate_volume_node_affinity(
                 na,
                 &fld_path.child("nodeAffinity"),
@@ -1021,7 +1065,28 @@ pub fn validate_persistent_volume_spec(
         "scaleIO",
         validate_scaleio_persistent_volume_source
     );
-    source!(&spec.local, "local", validate_local_volume_source);
+    // `pvSpec.Local` (validation.go:2187-2198): the node-affinity requirement lives
+    // inside the branch that counts the source, right after the source's own
+    // checks, so a Local that is not the first source only gets the "more than 1
+    // volume type" error.
+    if let Some(local) = &spec.local {
+        let child_path = fld_path.child("local");
+        if num_volumes > 0 {
+            errs.push(Error::forbidden(
+                &child_path,
+                "may not specify more than 1 volume type",
+            ));
+        } else {
+            num_volumes += 1;
+            errs.extend(validate_local_volume_source(local, &child_path));
+            if !node_affinity_specified {
+                errs.push(Error::required(
+                    &fld_path.child("nodeAffinity"),
+                    "Local volume requires node affinity",
+                ));
+            }
+        }
+    }
     source!(
         &more.storageos,
         "storageos",
@@ -1030,14 +1095,6 @@ pub fn validate_persistent_volume_spec(
     source!(&spec.csi, "csi", validate_csi_persistent_volume_source);
     if num_volumes == 0 {
         errs.push(Error::required(fld_path, "must specify a volume type"));
-    }
-
-    // A Local volume requires node affinity (upstream line ~2194-2197).
-    if spec.local.is_some() && spec.node_affinity.is_none() {
-        errs.push(Error::required(
-            &fld_path.child("nodeAffinity"),
-            "Local volume requires node affinity",
-        ));
     }
 
     // A hostPath mount of '/' may not use the Recycle reclaim policy
@@ -1053,60 +1110,8 @@ pub fn validate_persistent_volume_spec(
         }
     }
 
-    // reclaimPolicy: inline volumes may only use Retain (upstream
-    // validation.go:~2018). Standalone PVs accept the full supported set
-    // (enum validation handled elsewhere); the hostPath '/' Recycle case above
-    // is independent.
-    if !inline {
-        // validation.go:2021-2023 (`supportedReclaimPolicy`, sorted).
-        if let Some(PersistentVolumeReclaimPolicy::Unknown(v)) =
-            &spec.persistent_volume_reclaim_policy
-        {
-            errs.push(Error::not_supported(
-                &fld_path.child("persistentVolumeReclaimPolicy"),
-                v.clone(),
-                &["Delete", "Recycle", "Retain"],
-            ));
-        }
-        // validation.go:2242-2244 (`supportedVolumeModes`, sorted).
-        if let Some(PersistentVolumeMode::Unknown(v)) = &spec.volume_mode {
-            errs.push(Error::not_supported(
-                &fld_path.child("volumeMode"),
-                v.clone(),
-                &["Block", "Filesystem"],
-            ));
-        }
-    }
-    if inline {
-        if let Some(policy) = &spec.persistent_volume_reclaim_policy {
-            if *policy != PersistentVolumeReclaimPolicy::Retain {
-                errs.push(Error::forbidden(
-                    &fld_path.child("persistentVolumeReclaimPolicy"),
-                    "may only be Retain in the context of inline volumes",
-                ));
-            }
-        }
-        // nodeAffinity may not be specified for inline volumes (validation.go:~2228).
-        if spec.node_affinity.is_some() {
-            errs.push(Error::forbidden(
-                &fld_path.child("nodeAffinity"),
-                "may not be specified in the context of inline volumes",
-            ));
-        }
-        // volumeMode, when set, must be Filesystem for inline volumes
-        // (validation.go:~2237).
-        if let Some(mode) = &spec.volume_mode {
-            if *mode != PersistentVolumeMode::Filesystem {
-                errs.push(Error::forbidden(
-                    &fld_path.child("volumeMode"),
-                    "may not specify volumeMode other than Filesystem in the context of inline volumes",
-                ));
-            }
-        }
-    }
-
     // storageClassName: forbidden for inline volumes; otherwise, when set, must
-    // be a DNS-1123 subdomain (upstream validation.go:~2228-2233).
+    // be a DNS-1123 subdomain (upstream validation.go:2226-2234; it runs before volumeMode, :2235).
     if let Some(scn) = &spec.storage_class_name {
         if inline {
             if !scn.is_empty() {
@@ -1121,6 +1126,31 @@ pub fn validate_persistent_volume_spec(
                     &fld_path.child("storageClassName"),
                     scn.clone(),
                     msg,
+                ));
+            }
+        }
+    }
+
+    // volumeMode (the reclaim policy and nodeAffinity checks moved up, next to
+    // capacity, where upstream runs them).
+    if !inline {
+        // validation.go:2242-2244 (`supportedVolumeModes`, sorted).
+        if let Some(PersistentVolumeMode::Unknown(v)) = &spec.volume_mode {
+            errs.push(Error::not_supported(
+                &fld_path.child("volumeMode"),
+                v.clone(),
+                &["Block", "Filesystem"],
+            ));
+        }
+    }
+    if inline {
+        // volumeMode, when set, must be Filesystem for inline volumes
+        // (validation.go:~2237).
+        if let Some(mode) = &spec.volume_mode {
+            if *mode != PersistentVolumeMode::Filesystem {
+                errs.push(Error::forbidden(
+                    &fld_path.child("volumeMode"),
+                    "may not specify volumeMode other than Filesystem in the context of inline volumes",
                 ));
             }
         }

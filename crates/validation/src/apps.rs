@@ -73,44 +73,6 @@ pub fn template_labels_match_selector(
     errs
 }
 
-/// `metav1.LabelSelectorAsSelector(spec.Selector)` and both of its arms, as
-/// StatefulSet, Deployment and ReplicaSet spell them:
-///
-/// ```go
-/// selector, err := metav1.LabelSelectorAsSelector(spec.Selector)
-/// if err != nil {
-///     allErrs = append(allErrs, field.Invalid(fldPath.Child("selector"), spec.Selector, <detail>))
-/// } else {
-///     // template labels must match the selector
-/// }
-/// ```
-///
-/// (`pkg/apis/apps/validation/validation.go:189-192` with detail `""`,
-/// `:652-657` and `:823-828` with `"invalid label selector"`.) DaemonSet only
-/// gates on `err == nil` (`:446-449`) and adds nothing, so it keeps calling
-/// [`template_labels_match_selector`] directly (#2034).
-fn selector_parses_and_matches_template(
-    selector: Option<&LabelSelector>,
-    template_labels: Option<&std::collections::HashMap<String, String>>,
-    fld_path: &Path,
-    invalid_detail: &str,
-) -> ErrorList {
-    if let Some(selector) = selector {
-        if kubernetes_rs_types::types::label_selector_as_selector(Some(selector)).is_err() {
-            return vec![Error::invalid(
-                &fld_path.child("selector"),
-                BadValue::marshal(selector),
-                invalid_detail,
-            )];
-        }
-    }
-    template_labels_mismatch(
-        selector,
-        template_labels,
-        &fld_path.child("template").child("metadata").child("labels"),
-    )
-}
-
 /// `selector.Matches(labels.Set(template.Labels))` for what
 /// `metav1.LabelSelectorAsSelector` returns. A nil selector is
 /// `labels.Nothing()` (apimachinery meta/v1 helpers.go:36-39), which matches
@@ -185,6 +147,118 @@ fn template_labels_of(
     template: &PodTemplateSpec,
 ) -> Option<&std::collections::HashMap<String, String>> {
     template.metadata.as_ref().and_then(|m| m.labels.as_ref())
+}
+
+/// The `LabelSelectorAsSelector(spec.Selector)` failure each workload spec
+/// turns into `field.Invalid(fldPath.Child("selector"), spec.Selector, detail)`
+/// (validation.go:189-192 with `""`, :652-657 and :823-828 with
+/// `"invalid label selector"`). Upstream only validates the template in the
+/// `else` arm of that `if err != nil`, so a selector that does not parse
+/// suppresses every template error.
+fn selector_parse_error(
+    selector: Option<&LabelSelector>,
+    fld_path: &Path,
+    invalid_detail: &str,
+) -> Option<Error> {
+    let selector = selector?;
+    kubernetes_rs_types::types::label_selector_as_selector(Some(selector))
+        .is_err()
+        .then(|| {
+            Error::invalid(
+                &fld_path.child("selector"),
+                BadValue::marshal(selector),
+                invalid_detail,
+            )
+        })
+}
+
+/// Go's `json.Marshal` of an internal-API struct, which has no json tags:
+/// keys are the Go field names, in declaration order, and a nil pointer is
+/// `null`. `field.Error.ErrorBody` renders a struct bad value this way
+/// (errors.go:92-97). `fields` hold already-marshalled JSON values.
+fn go_struct(fields: &[(&str, String)]) -> String {
+    let body: Vec<String> = fields.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
+    format!("{{{}}}", body.join(","))
+}
+
+fn go_json(v: &serde_json::Value) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "null".to_string())
+}
+
+/// An `intstr.IntOrString` field of an internal struct; an absent one is the
+/// Go zero value (`Type: Int`, `IntVal: 0`).
+fn go_int_or_string(v: Option<&IntOrString>) -> String {
+    go_json(&v.map_or(serde_json::json!(0), IntOrString::to_json))
+}
+
+/// `apps.DeploymentStrategy` (`pkg/apis/apps/types.go`): `{Type, RollingUpdate}`.
+fn deployment_strategy_bad_value(s: &DeploymentStrategy) -> BadValue {
+    let ru = s.rolling_update.as_ref().map_or("null".to_string(), |r| {
+        go_struct(&[
+            (
+                "MaxUnavailable",
+                go_int_or_string(r.max_unavailable.as_ref()),
+            ),
+            ("MaxSurge", go_int_or_string(r.max_surge.as_ref())),
+        ])
+    });
+    BadValue::Marshaled(go_struct(&[
+        ("Type", go_json(&serde_json::json!(s.strategy_type))),
+        ("RollingUpdate", ru),
+    ]))
+}
+
+/// `apps.RollingUpdateStatefulSetStrategy`: `{Partition, MaxUnavailable}`
+/// (`MaxUnavailable` is a pointer, so `null` when unset).
+fn statefulset_rolling_update_json(r: &RollingUpdateStatefulSetStrategy) -> String {
+    go_struct(&[
+        ("Partition", r.partition.unwrap_or(0).to_string()),
+        (
+            "MaxUnavailable",
+            r.max_unavailable
+                .as_ref()
+                .map_or("null".to_string(), |v| go_int_or_string(Some(v))),
+        ),
+    ])
+}
+
+/// `apps.StatefulSetUpdateStrategy`: `{Type, RollingUpdate}`.
+fn statefulset_update_strategy_bad_value(
+    s: &kubernetes_rs_resources::workloads::StatefulSetUpdateStrategy,
+) -> BadValue {
+    let ru = s
+        .rolling_update
+        .as_ref()
+        .map_or("null".to_string(), statefulset_rolling_update_json);
+    BadValue::Marshaled(go_struct(&[
+        (
+            "Type",
+            go_json(&serde_json::json!(s.strategy_type.as_deref().unwrap_or(""))),
+        ),
+        ("RollingUpdate", ru),
+    ]))
+}
+
+/// `apps.DaemonSetUpdateStrategy`: `{Type, RollingUpdate}`.
+fn daemonset_update_strategy_bad_value(
+    s: &kubernetes_rs_resources::workloads::DaemonSetUpdateStrategy,
+) -> BadValue {
+    let ru = s.rolling_update.as_ref().map_or("null".to_string(), |r| {
+        go_struct(&[
+            (
+                "MaxUnavailable",
+                go_int_or_string(r.max_unavailable.as_ref()),
+            ),
+            ("MaxSurge", go_int_or_string(r.max_surge.as_ref())),
+        ])
+    });
+    BadValue::Marshaled(go_struct(&[
+        (
+            "Type",
+            go_json(&serde_json::json!(s.strategy_type.as_deref().unwrap_or(""))),
+        ),
+        ("RollingUpdate", ru),
+    ]))
 }
 
 /// Validate a workload pod template's `restartPolicy` / `activeDeadlineSeconds`
@@ -384,22 +458,31 @@ fn validate_deployment_strategy(strategy: &DeploymentStrategy, fld_path: &Path) 
         "Recreate" => {
             // rollingUpdate is forbidden when strategy == Recreate
             if strategy.rolling_update.is_some() {
+                // validation.go:612-614: the quotes around Recreate are
+                // straight single quotes, not backticks.
                 errs.push(Error::forbidden(
                     &fld_path.child("rollingUpdate"),
-                    "may not be specified when strategy `type` is `Recreate`",
+                    "may not be specified when strategy `type` is 'Recreate'",
                 ));
             }
         }
-        "RollingUpdate" => {
-            errs.extend(validate_rolling_update_deployment(
-                strategy.rolling_update.as_ref(),
+        "RollingUpdate" => match strategy.rolling_update.as_ref() {
+            // validation.go:616-619: defaulting sets it, so this never fires.
+            None => errs.push(Error::required(
                 &fld_path.child("rollingUpdate"),
-            ));
-        }
-        other => {
+                "this should be defaulted and never be nil",
+            )),
+            Some(ru) => errs.extend(validate_rolling_update_deployment(
+                ru,
+                &fld_path.child("rollingUpdate"),
+            )),
+        },
+        _ => {
+            // validation.go:621-623: NotSupported on the strategy itself, with
+            // the whole struct as the bad value.
             errs.push(Error::not_supported(
-                &fld_path.child("type"),
-                other.to_string(),
+                fld_path,
+                deployment_strategy_bad_value(strategy),
                 &["Recreate", "RollingUpdate"],
             ));
         }
@@ -408,69 +491,37 @@ fn validate_deployment_strategy(strategy: &DeploymentStrategy, fld_path: &Path) 
     errs
 }
 
-/// Validate `spec.strategy.rollingUpdate`. Mirrors upstream
-/// `ValidateRollingUpdateDeployment`.
-fn validate_rolling_update_deployment(
-    ru: Option<&RollingUpdateDeployment>,
-    fld_path: &Path,
-) -> ErrorList {
+/// `ValidateRollingUpdateDeployment` (validation.go:594-606). Defaulting fills
+/// both fields, so an absent one is the Go zero value (`0`).
+fn validate_rolling_update_deployment(ru: &RollingUpdateDeployment, fld_path: &Path) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
+    let zero = IntOrString::Int(0);
+    let max_unavailable = ru.max_unavailable.as_ref().unwrap_or(&zero);
+    let max_surge = ru.max_surge.as_ref().unwrap_or(&zero);
 
-    // Default: 25% / 25% (handled upstream by defaulting, but we still
-    // validate whatever is present)
-    let ru = match ru {
-        None => return errs, // nothing to validate if absent
-        Some(r) => r,
-    };
+    let (_, sub) =
+        validate_positive_int_or_percent(max_unavailable, &fld_path.child("maxUnavailable"));
+    errs.extend(sub);
+    // `ValidatePositiveIntOrPercent` only; NO 100% bound on maxSurge for a
+    // Deployment.
+    let (_, sub) = validate_positive_int_or_percent(max_surge, &fld_path.child("maxSurge"));
+    errs.extend(sub);
 
-    let max_unavailable_zero;
-    let max_surge_zero;
-
-    // maxUnavailable
-    match &ru.max_unavailable {
-        None => {
-            max_unavailable_zero = true; // treat absent as 0 for the both-zero check
-        }
-        Some(v) => {
-            let mu_path = fld_path.child("maxUnavailable");
-            let (is_zero, sub_errs) = validate_positive_int_or_percent(v, &mu_path);
-            max_unavailable_zero = is_zero;
-            errs.extend(sub_errs);
-        }
-    }
-
-    // maxSurge — upstream `ValidatePositiveIntOrPercent` only; NO 100% bound
-    // (lines 596-597), so `maxSurge: 200%` is valid for a Deployment.
-    match &ru.max_surge {
-        None => {
-            max_surge_zero = true; // treat absent as 0 for the both-zero check
-        }
-        Some(v) => {
-            let (is_zero, sub_errs) =
-                validate_positive_int_or_percent(v, &fld_path.child("maxSurge"));
-            max_surge_zero = is_zero;
-            errs.extend(sub_errs);
-        }
-    }
-
-    // Both cannot be zero simultaneously (upstream reports on maxUnavailable).
-    if max_unavailable_zero && max_surge_zero {
+    // Both cannot be zero simultaneously (reported on maxUnavailable, with the
+    // maxUnavailable value).
+    if int_or_percent_value(max_unavailable) == 0 && int_or_percent_value(max_surge) == 0 {
         errs.push(Error::invalid(
             &fld_path.child("maxUnavailable"),
-            "".to_string(),
+            int_or_percent_display(max_unavailable),
             "may not be 0 when `maxSurge` is 0",
         ));
     }
 
-    // Validate that maxUnavailable is not more than 100% (upstream line 603).
-    // maxSurge is intentionally NOT bounded here for Deployments.
-    if let Some(v) = &ru.max_unavailable {
-        errs.extend(is_not_more_than_100_percent(
-            v,
-            &fld_path.child("maxUnavailable"),
-        ));
-    }
-
+    // maxUnavailable is bounded to 100%.
+    errs.extend(is_not_more_than_100_percent(
+        max_unavailable,
+        &fld_path.child("maxUnavailable"),
+    ));
     errs
 }
 
@@ -500,22 +551,44 @@ fn validate_deployment_spec(
         }
     }
 
-    // `ValidateDeploymentSpec` (validation.go:642-657): a nil selector is
-    // `Required`, an empty one `Invalid`, and the template is matched against
-    // `LabelSelectorAsSelector(spec.Selector)`, which for nil matches nothing.
+    // `ValidateDeploymentSpec` (validation.go:638-686), in upstream's order: a nil
+    // selector is `Required`, an empty one `Invalid`; then the template is
+    // validated only if the selector parses (`LabelSelectorAsSelector`, which
+    // for nil matches nothing); then strategy, minReadySeconds,
+    // revisionHistoryLimit and progressDeadlineSeconds.
     errs.extend(validate_required_selector(
         spec.selector.as_ref(),
         &fld_path.child("selector"),
         "empty selector is invalid for deployment",
     ));
-    errs.extend(selector_parses_and_matches_template(
-        spec.selector.as_ref(),
-        template_labels_of(&spec.template),
-        fld_path,
-        "invalid label selector",
-    ));
+    match selector_parse_error(spec.selector.as_ref(), fld_path, "invalid label selector") {
+        Some(e) => errs.push(e),
+        None => {
+            // `ValidatePodTemplateSpecForReplicaSet` (validation.go:833-855):
+            // selector match, the pod template, then the restartPolicy and
+            // activeDeadlineSeconds checks.
+            errs.extend(template_labels_mismatch(
+                spec.selector.as_ref(),
+                template_labels_of(&spec.template),
+                &fld_path.child("template").child("metadata").child("labels"),
+            ));
+            // The template is held to the same rules as a standalone pod
+            // (#1939): `spec.template.spec.containers: Required value`, not a
+            // decoder error, answers a workload with no containers.
+            errs.extend(validate_pod_template_spec_with_old(
+                &spec.template,
+                old_template,
+                &fld_path.child("template"),
+                false,
+            ));
+            errs.extend(validate_workload_pod_template_restart_policy(
+                &spec.template.spec,
+                &fld_path.child("template").child("spec"),
+                "ReplicaSet",
+            ));
+        }
+    }
 
-    // strategy
     if let Some(ref strategy) = spec.strategy {
         errs.extend(validate_deployment_strategy(
             strategy,
@@ -534,7 +607,7 @@ fn validate_deployment_spec(
         }
     }
 
-    // revisionHistoryLimit must be non-negative
+    // zero is a valid revisionHistoryLimit
     if let Some(rhl) = spec.revision_history_limit {
         if rhl < 0 {
             errs.push(Error::invalid(
@@ -545,37 +618,23 @@ fn validate_deployment_spec(
         }
     }
 
-    // progressDeadlineSeconds must be > minReadySeconds
+    // validation.go:675-681: ValidateNonnegativeField, then "<= minReadySeconds".
     if let Some(pds) = spec.progress_deadline_seconds {
-        if pds <= 0 {
+        if pds < 0 {
             errs.push(Error::invalid(
                 &fld_path.child("progressDeadlineSeconds"),
                 pds,
-                "must be greater than 0",
+                "must be greater than or equal to 0",
             ));
-        } else {
-            let min_ready = spec.min_ready_seconds.unwrap_or(0);
-            if pds <= min_ready {
-                errs.push(Error::invalid(
-                    &fld_path.child("progressDeadlineSeconds"),
-                    pds,
-                    format!("must be greater than minReadySeconds ({min_ready})"),
-                ));
-            }
+        }
+        if pds <= spec.min_ready_seconds.unwrap_or(0) {
+            errs.push(Error::invalid(
+                &fld_path.child("progressDeadlineSeconds"),
+                pds,
+                "must be greater than minReadySeconds",
+            ));
         }
     }
-
-    // The template is held to the same rules as a standalone pod: upstream's
-    // `ValidateDeploymentSpec` calls `ValidatePodTemplateSpec` on it
-    // (`pkg/apis/apps/validation/validation.go:656 via ValidatePodTemplateSpecForReplicaSet`), which is what makes
-    // `spec.template.spec.containers: Required value` — not a decoder error —
-    // the answer to a workload with no containers (#1939).
-    errs.extend(validate_pod_template_spec_with_old(
-        &spec.template,
-        old_template,
-        &fld_path.child("template"),
-        false,
-    ));
     errs
 }
 
@@ -731,39 +790,38 @@ fn validate_replicaset_spec(
         }
     }
 
-    // `ValidateReplicaSetSpec` (validation.go:813-828): the same selector block
-    // as Deployment. ReplicaSet reuses the "deployment" string verbatim.
+    // `ValidateReplicaSetSpec` (validation.go:813-830): the same selector block
+    // as Deployment (ReplicaSet reuses the "deployment" string verbatim), and
+    // the template only when the selector parses.
     errs.extend(validate_required_selector(
         spec.selector.as_ref(),
         &fld_path.child("selector"),
         "empty selector is invalid for deployment",
     ));
-    errs.extend(selector_parses_and_matches_template(
-        spec.selector.as_ref(),
-        template_labels_of(&spec.template),
-        fld_path,
-        "invalid label selector",
-    ));
-
-    // template.spec.restartPolicy must be Always; activeDeadlineSeconds
-    // forbidden (upstream `ValidatePodTemplateSpecForReplicaSet`, lines 847-852).
-    errs.extend(validate_workload_pod_template_restart_policy(
-        &spec.template.spec,
-        &fld_path.child("template").child("spec"),
-        "ReplicaSet",
-    ));
-
-    // The template is held to the same rules as a standalone pod: upstream's
-    // `ValidateReplicaSetSpec` calls `ValidatePodTemplateSpec` on it
-    // (`pkg/apis/apps/validation/validation.go:847 via ValidatePodTemplateSpecForReplicaSet`), which is what makes
-    // `spec.template.spec.containers: Required value` — not a decoder error —
-    // the answer to a workload with no containers (#1939).
-    errs.extend(validate_pod_template_spec_with_old(
-        &spec.template,
-        old_template,
-        &fld_path.child("template"),
-        false,
-    ));
+    match selector_parse_error(spec.selector.as_ref(), fld_path, "invalid label selector") {
+        Some(e) => errs.push(e),
+        None => {
+            // `ValidatePodTemplateSpecForReplicaSet` (:833-855): selector
+            // match, then the pod template, then restartPolicy and
+            // activeDeadlineSeconds (#1939 for the no-containers case).
+            errs.extend(template_labels_mismatch(
+                spec.selector.as_ref(),
+                template_labels_of(&spec.template),
+                &fld_path.child("template").child("metadata").child("labels"),
+            ));
+            errs.extend(validate_pod_template_spec_with_old(
+                &spec.template,
+                old_template,
+                &fld_path.child("template"),
+                false,
+            ));
+            errs.extend(validate_workload_pod_template_restart_policy(
+                &spec.template.spec,
+                &fld_path.child("template").child("spec"),
+                "ReplicaSet",
+            ));
+        }
+    }
     errs
 }
 
@@ -911,10 +969,10 @@ fn validate_statefulset_spec(
         Some(us) => match us.strategy_type.as_deref() {
             None | Some("") => errs.push(Error::required(&us_path, "")),
             Some("OnDelete") => {
-                if us.rolling_update.is_some() {
+                if let Some(ru) = &us.rolling_update {
                     errs.push(Error::invalid(
                         &us_path.child("rollingUpdate"),
-                        "<set>".to_string(),
+                        BadValue::Marshaled(statefulset_rolling_update_json(ru)),
                         "only allowed for updateStrategy 'RollingUpdate'",
                     ));
                 }
@@ -927,9 +985,9 @@ fn validate_statefulset_spec(
                     ));
                 }
             }
-            Some(other) => errs.push(Error::invalid(
+            Some(_) => errs.push(Error::invalid(
                 &us_path,
-                other.to_string(),
+                statefulset_update_strategy_bad_value(us),
                 "must be 'RollingUpdate' or 'OnDelete'",
             )),
         },
@@ -1006,54 +1064,56 @@ fn validate_statefulset_spec(
         &fld_path.child("selector"),
         "empty selector is invalid for statefulset",
     ));
-    errs.extend(selector_parses_and_matches_template(
-        spec.selector.as_ref(),
-        template_labels_of(&spec.template),
-        fld_path,
-        "",
-    ));
+    let template_path = fld_path.child("template");
+    match selector_parse_error(spec.selector.as_ref(), fld_path, "") {
+        Some(e) => errs.push(e),
+        None => {
+            // `ValidatePodTemplateSpecForStatefulSet` (:58-82): selector match,
+            // the pod template (skipped on an update whose stored spec is
+            // already invalid, :71-73), then the template's labels and
+            // annotations.
+            errs.extend(template_labels_mismatch(
+                spec.selector.as_ref(),
+                template_labels_of(&spec.template),
+                &template_path.child("metadata").child("labels"),
+            ));
+            // Before that, `subdomain` and `hostname` are cleared (the controller
+            // overwrites them in initIdentity) and the volumeClaimTemplates'
+            // volumes are merged in so a mount of a claim-template volume
+            // resolves (validation.go:193-213).
+            let template_to_validate = template_for_validation(spec);
+            if !set_opts.skip_validate_pod_template_spec {
+                // The template is held to the same rules as a standalone pod
+                // (#1939).
+                errs.extend(validate_pod_template_spec_with_old(
+                    &template_to_validate,
+                    old_template,
+                    &template_path,
+                    false,
+                ));
+            } else if let Some(meta) = &template_to_validate.metadata {
+                // :75-76 still run when the template spec itself is skipped.
+                if let Some(labels) = &meta.labels {
+                    errs.extend(validate_labels(labels, &template_path.child("labels")));
+                }
+                if let Some(annotations) = &meta.annotations {
+                    errs.extend(validate_annotations(
+                        annotations,
+                        &template_path.child("annotations"),
+                    ));
+                }
+            }
+        }
+    }
 
     // template.spec.restartPolicy must be Always; activeDeadlineSeconds
-    // forbidden (upstream lines 217-222).
+    // forbidden (validation.go:217-222) -- after, and outside, the template
+    // validation.
     errs.extend(validate_workload_pod_template_restart_policy(
         &spec.template.spec,
         &fld_path.child("template").child("spec"),
         "StatefulSet",
     ));
-
-    // The template is held to the same rules as a standalone pod: upstream's
-    // `ValidateStatefulSetSpec` calls `ValidatePodTemplateSpec` on it
-    // (`pkg/apis/apps/validation/validation.go:214 via ValidatePodTemplateSpecForStatefulSet`), which is what makes
-    // `spec.template.spec.containers: Required value` — not a decoder error —
-    // the answer to a workload with no containers (#1939). An update skips
-    // it when the stored object's own spec is already invalid (:71-73).
-    //
-    // Before that, `subdomain` and `hostname` are cleared (the controller
-    // overwrites them in initIdentity) and the volumeClaimTemplates' volumes
-    // are merged in so a mount of a claim-template volume resolves
-    // (validation.go:193-213).
-    let template_to_validate = template_for_validation(spec);
-    let template_path = fld_path.child("template");
-    if !set_opts.skip_validate_pod_template_spec {
-        errs.extend(validate_pod_template_spec_with_old(
-            &template_to_validate,
-            old_template,
-            &template_path,
-            false,
-        ));
-    } else if let Some(meta) = &template_to_validate.metadata {
-        // ValidatePodTemplateSpecForStatefulSet still runs ValidateLabels /
-        // ValidateAnnotations when the template spec itself is skipped (:75-76).
-        if let Some(labels) = &meta.labels {
-            errs.extend(validate_labels(labels, &template_path.child("labels")));
-        }
-        if let Some(annotations) = &meta.annotations {
-            errs.extend(validate_annotations(
-                annotations,
-                &template_path.child("annotations"),
-            ));
-        }
-    }
     errs
 }
 
@@ -1261,11 +1321,12 @@ fn validate_daemonset_spec(
 ) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
 
-    // `ValidateDaemonSetSpec` (validation.go:444-452). A nil selector is not
-    // `Required` here (`ValidateLabelSelector(nil)` yields nothing), but it still
-    // fails the template match, since `LabelSelectorAsSelector(nil)` matches
-    // nothing. The match is only reported when the selector parses
-    // (`err == nil`), and "empty selector" comes last.
+    // `ValidateDaemonSetSpec` (validation.go:444-475), in upstream's order. A nil
+    // selector is not `Required` here (`ValidateLabelSelector(nil)` yields
+    // nothing), but it still fails the template match, since
+    // `LabelSelectorAsSelector(nil)` matches nothing. The match is only
+    // reported when the selector parses (`err == nil`), and "empty selector"
+    // comes after it.
     if let Some(sel) = spec.selector.as_ref() {
         errs.extend(validate_label_selector(
             sel,
@@ -1292,8 +1353,18 @@ fn validate_daemonset_spec(
         ));
     }
 
-    // template.spec.restartPolicy must be Always; activeDeadlineSeconds
-    // forbidden (upstream lines 456-461).
+    // The template is held to the same rules as a standalone pod: upstream's
+    // `ValidateDaemonSetSpec` calls `ValidatePodTemplateSpec` on it (:454),
+    // which is what makes `spec.template.spec.containers: Required value` --
+    // not a decoder error -- the answer to a workload with no containers
+    // (#1939). The restartPolicy / activeDeadlineSeconds checks follow it
+    // (:456-461).
+    errs.extend(validate_pod_template_spec_with_old(
+        &spec.template,
+        old_template,
+        &fld_path.child("template"),
+        false,
+    ));
     errs.extend(validate_workload_pod_template_restart_policy(
         &spec.template.spec,
         &fld_path.child("template").child("spec"),
@@ -1311,7 +1382,47 @@ fn validate_daemonset_spec(
         }
     }
 
-    // revisionHistoryLimit >= 0
+    // `ValidateDaemonSetUpdateStrategy` (:509-526).
+    let us_path = fld_path.child("updateStrategy");
+    match spec
+        .update_strategy
+        .as_ref()
+        .and_then(|u| u.strategy_type.as_deref())
+    {
+        Some("OnDelete") => {}
+        Some("RollingUpdate") => {
+            match spec
+                .update_strategy
+                .as_ref()
+                .and_then(|u| u.rolling_update.as_ref())
+            {
+                None => errs.push(Error::required(&us_path.child("rollingUpdate"), "")),
+                Some(ru) => {
+                    errs.extend(validate_rolling_update_daemonset(
+                        ru,
+                        &us_path.child("rollingUpdate"),
+                    ));
+                }
+            }
+        }
+        // Unset/empty/unknown: upstream's default arm is NotSupported, with the
+        // whole strategy struct as the bad value.
+        _ => errs.push(Error::not_supported(
+            &us_path,
+            spec.update_strategy
+                .as_ref()
+                .map(daemonset_update_strategy_bad_value)
+                .unwrap_or_else(|| {
+                    BadValue::Marshaled(go_struct(&[
+                        ("Type", "\"\"".to_string()),
+                        ("RollingUpdate", "null".to_string()),
+                    ]))
+                }),
+            &["RollingUpdate", "OnDelete"],
+        )),
+    }
+
+    // zero is a valid revisionHistoryLimit
     if let Some(rhl) = spec.revision_history_limit {
         if rhl < 0 {
             errs.push(Error::invalid(
@@ -1321,87 +1432,40 @@ fn validate_daemonset_spec(
             ));
         }
     }
+    errs
+}
 
-    // updateStrategy: RollingUpdate | OnDelete.
-    let us_path = fld_path.child("updateStrategy");
-    match spec
-        .update_strategy
-        .as_ref()
-        .and_then(|u| u.strategy_type.as_deref())
-    {
-        Some("OnDelete") => {}
-        Some("RollingUpdate") => {
-            // rollingUpdate must be present; validate its int-or-percent fields.
-            match spec
-                .update_strategy
-                .as_ref()
-                .and_then(|u| u.rolling_update.as_ref())
-            {
-                None => errs.push(Error::required(&us_path.child("rollingUpdate"), "")),
-                Some(ru) => {
-                    // Mirrors upstream `ValidateRollingUpdateDaemonSet`
-                    // (lines 474-496): both fields are positive-int-or-percent,
-                    // both are bounded to 100%, and exactly one of
-                    // maxUnavailable/maxSurge must be non-zero. Absent fields
-                    // count as 0 for the mutual-exclusion switch.
-                    let ru_path = us_path.child("rollingUpdate");
+/// `ValidateRollingUpdateDaemonSet` (validation.go:474-496): both fields are
+/// positive-int-or-percent, both are bounded to 100%, and exactly one of
+/// maxUnavailable/maxSurge must be non-zero. Absent fields are the Go zero
+/// value.
+fn validate_rolling_update_daemonset(
+    ru: &kubernetes_rs_resources::workloads::RollingUpdateDaemonSet,
+    ru_path: &Path,
+) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
+    let zero = IntOrString::Int(0);
+    let max_unavailable = ru.max_unavailable.as_ref().unwrap_or(&zero);
+    let max_surge = ru.max_surge.as_ref().unwrap_or(&zero);
+    let mu_path = ru_path.child("maxUnavailable");
+    let ms_path = ru_path.child("maxSurge");
 
-                    let mut max_unavailable_zero = true;
-                    if let Some(mu) = &ru.max_unavailable {
-                        let path = ru_path.child("maxUnavailable");
-                        let (is_zero, sub) = validate_positive_int_or_percent(mu, &path);
-                        max_unavailable_zero = is_zero;
-                        errs.extend(sub);
-                        errs.extend(is_not_more_than_100_percent(mu, &path));
-                    }
+    errs.extend(validate_positive_int_or_percent(max_unavailable, &mu_path).1);
+    errs.extend(validate_positive_int_or_percent(max_surge, &ms_path).1);
+    errs.extend(is_not_more_than_100_percent(max_unavailable, &mu_path));
+    errs.extend(is_not_more_than_100_percent(max_surge, &ms_path));
 
-                    let mut max_surge_zero = true;
-                    if let Some(ms) = &ru.max_surge {
-                        let path = ru_path.child("maxSurge");
-                        let (is_zero, sub) = validate_positive_int_or_percent(ms, &path);
-                        max_surge_zero = is_zero;
-                        errs.extend(sub);
-                        errs.extend(is_not_more_than_100_percent(ms, &path));
-                    }
-
-                    // Exactly one of maxSurge / maxUnavailable must be non-zero.
-                    if !max_unavailable_zero && !max_surge_zero {
-                        errs.push(Error::invalid(
-                            &ru_path.child("maxSurge"),
-                            ru.max_surge
-                                .as_ref()
-                                .map(|ms| ms.to_string())
-                                .unwrap_or_default(),
-                            "may not be set when maxUnavailable is non-zero",
-                        ));
-                    } else if max_unavailable_zero && max_surge_zero {
-                        errs.push(Error::required(
-                            &ru_path.child("maxUnavailable"),
-                            "cannot be 0 when maxSurge is 0",
-                        ));
-                    }
-                }
-            }
-        }
-        // Unset/empty/unknown — upstream's default arm is NotSupported.
-        other => errs.push(Error::not_supported(
-            &us_path,
-            other.unwrap_or("").to_string(),
-            &["RollingUpdate", "OnDelete"],
-        )),
+    let has_unavailable = int_or_percent_value(max_unavailable) != 0;
+    let has_surge = int_or_percent_value(max_surge) != 0;
+    if has_unavailable && has_surge {
+        errs.push(Error::invalid(
+            &ms_path,
+            int_or_percent_display(max_surge),
+            "may not be set when maxUnavailable is non-zero",
+        ));
+    } else if !has_unavailable && !has_surge {
+        errs.push(Error::required(&mu_path, "cannot be 0 when maxSurge is 0"));
     }
-
-    // The template is held to the same rules as a standalone pod: upstream's
-    // `ValidateDaemonSetSpec` calls `ValidatePodTemplateSpec` on it
-    // (`pkg/apis/apps/validation/validation.go:454`), which is what makes
-    // `spec.template.spec.containers: Required value` — not a decoder error —
-    // the answer to a workload with no containers (#1939).
-    errs.extend(validate_pod_template_spec_with_old(
-        &spec.template,
-        old_template,
-        &fld_path.child("template"),
-        false,
-    ));
     errs
 }
 

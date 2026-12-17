@@ -3,7 +3,6 @@
 mod controllers;
 mod controllers__ingress;
 mod controllers__job;
-mod controllers__job_tracking;
 mod controllers__legacy_serviceaccount_token_cleaner;
 mod controllers__limitrange;
 mod controllers__namespace;
@@ -14,7 +13,6 @@ mod controllers__node_lifecycle_queue;
 mod controllers__node_lifecycle_zone;
 mod controllers__pcr_cleaner;
 mod controllers__pod_disruption_budget;
-mod controllers__pod_informer;
 mod controllers__podgc;
 mod controllers__priorityclass;
 mod controllers__pv_binder;

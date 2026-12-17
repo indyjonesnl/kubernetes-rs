@@ -69,7 +69,7 @@ pub fn is_pod_ready(pod: &Pod) -> bool {
 /// returns it whatever its status, but every caller here (`podReadyTime`,
 /// `IsPodAvailable`, `nextPodAvailabilityCheck`) has already established
 /// `IsPodReady`, so the two agree on every path.
-pub(crate) fn pod_ready_condition(pod: &Pod) -> Option<&PodCondition> {
+pub fn pod_ready_condition(pod: &Pod) -> Option<&PodCondition> {
     pod.status
         .as_ref()
         .and_then(|s| s.conditions.as_ref())
@@ -184,7 +184,7 @@ pub fn pod_key(pod: &Pod) -> String {
 
 /// `maxContainerRestarts` (`controller_utils.go:948`): `(regularRestarts,
 /// sidecarRestarts)`.
-pub(crate) fn max_container_restarts(pod: &Pod) -> (u32, u32) {
+pub fn max_container_restarts(pod: &Pod) -> (u32, u32) {
     let regular = pod
         .status
         .as_ref()
@@ -219,7 +219,7 @@ pub(crate) fn max_container_restarts(pod: &Pod) -> (u32, u32) {
 
 /// `afterOrZero` (`controller_utils.go:913`): `t1` is after `t2`; a zero
 /// (`None`) time counts as after any non-zero time.
-pub(crate) fn after_or_zero(t1: Option<DateTime<Utc>>, t2: Option<DateTime<Utc>>) -> bool {
+pub fn after_or_zero(t1: Option<DateTime<Utc>>, t2: Option<DateTime<Utc>>) -> bool {
     match (t1, t2) {
         (Some(a), Some(b)) => a > b,
         (a, _) => a.is_none(),
@@ -257,7 +257,7 @@ fn compare_max_container_restarts(a: &Pod, b: &Pod) -> Option<bool> {
 
 /// `controller.ActivePods.Less` (`controller_utils.go:741-776`): true when
 /// `a` should be deleted before `b`.
-pub(crate) fn active_pods_less(a: &Pod, b: &Pod) -> bool {
+pub fn active_pods_less(a: &Pod, b: &Pod) -> bool {
     // 1. Unassigned < assigned.
     let (na, nb) = (node_name(a), node_name(b));
     if na != nb && (na.is_empty() || nb.is_empty()) {

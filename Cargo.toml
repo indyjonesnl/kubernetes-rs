@@ -32,6 +32,7 @@ members = [
     "crates/scheduler",
     "crates/controller-core",
     "crates/controller-support",
+    "crates/controller-certs",
     "crates/controller-manager",
     "crates/kubelet",
     "crates/cri",

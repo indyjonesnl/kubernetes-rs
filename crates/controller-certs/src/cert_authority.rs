@@ -11,7 +11,7 @@
 //!
 //! [`CertificateSigningRequest`]: kubernetes_rs_common::resources::CertificateSigningRequest
 
-use super::ca_file_loader::CaFileLoader;
+use crate::ca_file_loader::CaFileLoader;
 use anyhow::{anyhow, Context, Result};
 use kubernetes_rs_common::resources::KeyUsage;
 use rcgen::{

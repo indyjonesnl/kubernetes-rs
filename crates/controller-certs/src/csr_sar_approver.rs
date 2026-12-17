@@ -2,7 +2,7 @@
 //!
 //! Port of `sarApprover.handle` / `authorize` / `recognizers`
 //! (`pkg/controller/certificates/approver/sarapprove.go:47-146`). The
-//! recognizers themselves live in [`super::csr_approver_recognizers`]; this
+//! recognizers themselves live in [`crate::csr_approver_recognizers`]; this
 //! module asks the API server whether the CSR's *requestor* may create the
 //! matching `certificatesigningrequests/{selfnodeclient,nodeclient}`
 //! subresource, and only then yields an approval.
@@ -20,7 +20,7 @@ use kubernetes_rs_common::resources::authorization::{
 };
 use kubernetes_rs_common::resources::certificates::CertificateSigningRequest;
 
-use super::csr_approver_recognizers::{is_node_client_cert, is_self_node_client_cert, ParsedCsr};
+use crate::csr_approver_recognizers::{is_node_client_cert, is_self_node_client_cert, ParsedCsr};
 
 /// `AuthorizationV1().SubjectAccessReviews().Create`.
 #[async_trait]

@@ -2,7 +2,7 @@
 //! signer_test.go TestSignerSign cases).
 
 mod tests {
-    use kubernetes_rs_controller_manager::controllers::csr_signer_verify::*;
+    use kubernetes_rs_controller_certs::csr_signer_verify::*;
     use rcgen::{CertificateParams, DnType, KeyPair, SanType};
 
     fn u(v: &[&str]) -> Vec<String> {

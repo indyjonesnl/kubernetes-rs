@@ -6,7 +6,7 @@
 use kubernetes_rs_client::reflector::StoreEvent;
 use kubernetes_rs_common::resources::Namespace;
 use kubernetes_rs_common::types::Phase;
-use kubernetes_rs_controller_manager::controllers::root_ca_cert_publisher::*;
+use kubernetes_rs_controller_certs::root_ca_cert_publisher::*;
 use kubernetes_rs_storage::memory::MemoryStorage;
 use kubernetes_rs_storage::{build_key, Storage};
 use serde_json::{json, Value};

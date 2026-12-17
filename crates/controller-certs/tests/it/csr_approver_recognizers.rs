@@ -3,7 +3,7 @@
 mod tests {
     use base64::{engine::general_purpose, Engine as _};
     use kubernetes_rs_common::resources::certificates::{CertificateSigningRequest, KeyUsage};
-    use kubernetes_rs_controller_manager::controllers::csr_approver_recognizers::*;
+    use kubernetes_rs_controller_certs::csr_approver_recognizers::*;
     use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair, SanType};
 
     #[derive(Clone)]

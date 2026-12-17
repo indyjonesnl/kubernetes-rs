@@ -38,8 +38,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, info};
 
-use super::bootstrap_secret_util::get_expiration;
-pub use super::bootstrap_secret_util::{
+use kubernetes_rs_controller_support::bootstrap_secret_util::get_expiration;
+pub use kubernetes_rs_controller_support::bootstrap_secret_util::{
     BOOTSTRAP_TOKEN_EXPIRATION_KEY, SECRET_TYPE_BOOTSTRAP_TOKEN,
 };
 /// `api.NamespaceSystem`, `DefaultTokenCleanerOptions().TokenSecretNamespace`.

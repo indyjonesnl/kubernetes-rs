@@ -2,8 +2,8 @@
 
 use async_trait::async_trait;
 use kubernetes_rs_client::token_source::TokenSource;
-use kubernetes_rs_controller_manager::controllers::sa_token_refresher::*;
-use kubernetes_rs_controller_manager::controllers::sa_token_source::*;
+use kubernetes_rs_controller_certs::sa_token_refresher::*;
+use kubernetes_rs_controller_certs::sa_token_source::*;
 use std::time::Duration;
 
 struct Api {

@@ -114,7 +114,7 @@ impl CsrSigningFlags {
     /// `anySpecificFilesSet` (`get*SignerFiles`, certificates.go:155-185). Order
     /// follows certificates.go:67-125. Signers with neither file are skipped.
     pub fn signer_files(&self) -> Vec<(&'static str, String, String)> {
-        use crate::controllers::csr_signer_verify::{
+        use crate::csr_signer_verify::{
             KUBELET_SERVING_SIGNER_NAME, KUBE_APISERVER_CLIENT_KUBELET_SIGNER_NAME,
             KUBE_APISERVER_CLIENT_SIGNER_NAME, LEGACY_UNKNOWN_SIGNER_NAME,
         };
@@ -219,10 +219,8 @@ impl CsrSigningConfig {
     /// `--cluster-signing-duration` applies to the loaded CA.
     pub fn signing_authority(
         &self,
-    ) -> anyhow::Result<
-        Option<std::sync::Arc<crate::controllers::cert_authority::CertificateAuthority>>,
-    > {
-        use crate::controllers::cert_authority::CertificateAuthority;
+    ) -> anyhow::Result<Option<std::sync::Arc<crate::cert_authority::CertificateAuthority>>> {
+        use crate::cert_authority::CertificateAuthority;
         let set = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
         let (Some(cert), Some(key)) = (set(&self.cluster_cert_file), set(&self.cluster_key_file))
         else {
@@ -234,7 +232,7 @@ impl CsrSigningConfig {
         let ca = CertificateAuthority::from_files(&cert, &key).map_err(|e| {
             anyhow::anyhow!(
                 "failed to init {} certificate controller: {e:#}",
-                crate::controllers::csr_signer_verify::KUBELET_SERVING_SIGNER_NAME
+                crate::csr_signer_verify::KUBELET_SERVING_SIGNER_NAME
             )
         })?;
         Ok(Some(std::sync::Arc::new(ca.with_cert_ttl(self.duration))))
@@ -246,18 +244,12 @@ impl CsrSigningConfig {
     pub fn build_controller<S: kubernetes_rs_storage::Storage + 'static>(
         &self,
         storage: std::sync::Arc<S>,
-    ) -> anyhow::Result<
-        crate::controllers::certificate_signing_request::CertificateSigningRequestController<S>,
-    > {
-        crate::controllers::certificate_signing_request::CertificateSigningRequestController::new(
-            storage,
-        )
-        .with_approving(self.approving_enabled)
-        .with_signing_configuration(
-            self.signing_enabled,
-            &self.flags,
-            self.duration,
-            || self.signing_authority(),
-        )
+    ) -> anyhow::Result<crate::certificate_signing_request::CertificateSigningRequestController<S>>
+    {
+        crate::certificate_signing_request::CertificateSigningRequestController::new(storage)
+            .with_approving(self.approving_enabled)
+            .with_signing_configuration(self.signing_enabled, &self.flags, self.duration, || {
+                self.signing_authority()
+            })
     }
 }

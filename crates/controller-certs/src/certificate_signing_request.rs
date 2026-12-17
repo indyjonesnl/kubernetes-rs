@@ -1,21 +1,21 @@
-use crate::controllers::worker_pool::spawn_workers;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use kubernetes_rs_common::resources::{
     CertificateSigningRequest, CertificateSigningRequestCondition, CertificateSigningRequestStatus,
     KeyUsage,
 };
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, extract_key, Storage, WorkQueue, WorkQueueConfig};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 
-use super::cert_authority::CertificateAuthority;
-use super::csr_approver_recognizers::{
+use crate::cert_authority::CertificateAuthority;
+use crate::csr_approver_recognizers::{
     is_node_client_cert, is_self_node_client_cert, parse_csr as parse_approver_csr,
 };
-use super::csr_sar_approver::{evaluate, SarDecision, SubjectAccessReviewer};
-use super::csr_signer_verify::{
+use crate::csr_sar_approver::{evaluate, SarDecision, SubjectAccessReviewer};
+use crate::csr_signer_verify::{
     csr_verification_func_for_signer_name, parse_csr, KUBELET_SERVING_SIGNER_NAME,
     KUBE_APISERVER_CLIENT_KUBELET_SIGNER_NAME, KUBE_APISERVER_CLIENT_SIGNER_NAME,
     LEGACY_UNKNOWN_SIGNER_NAME,
@@ -476,7 +476,7 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
             );
             return Ok(None);
         };
-        let x509cr = crate::controllers::csr_approver_recognizers::parse_csr(&csr.spec.request)
+        let x509cr = crate::csr_approver_recognizers::parse_csr(&csr.spec.request)
             .map_err(|e| anyhow::anyhow!("unable to parse csr {:?}: {e}", csr.metadata.name))?;
         match evaluate(csr, &x509cr, reviewer.as_ref())
             .await

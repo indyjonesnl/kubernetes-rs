@@ -3,7 +3,7 @@ pub mod cloud_provider;
 pub mod controller_selector;
 pub mod controllers;
 pub mod flags_concurrent_syncs;
-pub mod flags_csr_signing;
+pub use kubernetes_rs_controller_certs::flags_csr_signing;
 pub mod flags_endpoint;
 pub mod flags_node_lifecycle;
 pub mod flags_sync_period_volume;

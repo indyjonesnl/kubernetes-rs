@@ -40,11 +40,11 @@
 //! - A lagged event subscription re-enqueues every namespace (an informer
 //!   resync) instead of losing events.
 
-use crate::controllers::storage_list_watch::StorageListWatch;
 use anyhow::Result;
 use kubernetes_rs_client::reflector::{Reflector, StoreEvent};
 use kubernetes_rs_common::resources::Namespace;
 use kubernetes_rs_common::Error;
+use kubernetes_rs_controller_support::storage_list_watch::StorageListWatch;
 use kubernetes_rs_storage::{build_key, build_prefix, Storage, WorkQueue};
 use prometheus::{HistogramVec, IntCounterVec};
 use serde_json::{json, Value};

@@ -40,9 +40,12 @@ Work the oldest PR first. Do not wait: while a review or CI runs on one PR,
 move to the next, and come back when it finishes. Many PRs can be in flight.
 
 1. **Check the PR's state** with `scripts/pr-review-state.sh <pr>`.
-   - A PR whose base is not `main` is stacked: merge its parent first, then
-     retarget to `main` and rebase. Find the stack by following `base` to the
-     parent's `head` (`gh api repos/indyjonesnl/kubernetes-rs/pulls/<n> --jq .base.ref`).
+   - A PR whose base is not `main` is stacked: merge its parent first. The
+     parent lands as a merge commit, so the child's commits keep their SHAs and
+     GitHub retargets it to `main` (the repo deletes merged branches); no
+     rebase is needed unless `main` moved under it. Find the stack by following
+     `base` to the parent's `head`
+     (`gh api repos/indyjonesnl/kubernetes-rs/pulls/<n> --jq .base.ref`).
    - A branch can also hold a parent's commits while claiming base `main`
      (#5180 contained #5105's and #5074's commits). Compare `git log
      origin/main..<branch>` before assuming a PR is independent.
@@ -142,9 +145,14 @@ The reviewer can be wrong, and agreeing blindly is a failure too.
    before changing code: read the cited file and symbol and its tests. Example:
    a review said Kubernetes 1.35 vendors konnectivity-client `v0.31.2`; the
    PR said `v0.33.0`; `go.mod:220` confirmed the reviewer.
-2. Fix what holds up, as new commits on the PR branch (do not squash away the
-   history under review). Where a finding is wrong, say so in a PR comment with
-   the evidence instead of changing code.
+2. Fix what holds up by folding the fix into the PR's single commit
+   (`git commit --amend`, or `git rebase -i` for a larger PR that is meant to
+   be one commit) and `git push --force-with-lease origin HEAD:<branch>`. A PR
+   always holds exactly one commit, so merging it is one merge commit joining
+   one PR commit. The review comments stay on the PR, and each review is
+   recorded against the head it saw, so a force-push never loses them. Where a
+   finding is wrong, say so in a PR comment with the evidence instead of
+   changing code.
 3. Port the whole mechanism, not the cited line (see "Upstream-first" in
    `CLAUDE.md`): the review often points at one symptom of a larger gap.
 4. Prove it locally (below), push, then re-request the review (step 6).
@@ -186,11 +194,16 @@ Merge only when **all** of these hold, on the same head sha:
 4. Any non-blocking findings the reviewer left are handled (fixed, or answered
    in a comment, or tracked).
 
-Then squash-merge, pinned to the head so nothing newer can slip in:
+Then merge with a merge commit (not a squash and not a rebase), pinned to the
+head so nothing newer can slip in:
 
 ```bash
-gh pr merge <pr> --repo indyjonesnl/kubernetes-rs --squash --match-head-commit <full-head-sha>
+gh pr merge <pr> --repo indyjonesnl/kubernetes-rs --merge --match-head-commit <full-head-sha>
 ```
+
+The PR carries a single commit (see "Fixing findings"), so `main` gets that commit
+plus one merge commit. Keeping the PR commit's SHA is what lets a stacked child
+merge without a rebase.
 
 A `MERGEABLE` verdict on an older head, or with CI red or pending, is not a
 verdict to merge on. The reviewer approving does not replace CI.

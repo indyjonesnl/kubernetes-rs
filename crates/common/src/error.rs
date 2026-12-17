@@ -584,7 +584,7 @@ impl axum::response::IntoResponse for Error {
             ),
             Error::Forbidden(msg) => (StatusCode::FORBIDDEN, msg, "Forbidden", None),
             Error::Conflict(msg) => {
-                let details = extract_resource_details(&msg);
+                let details = conflict_details(&msg).or_else(|| extract_resource_details(&msg));
                 (StatusCode::CONFLICT, msg, "Conflict", details)
             }
             Error::TooManyRequests(msg) => {
@@ -722,19 +722,98 @@ fn resource_identity(msg: &str) -> Option<(String, String)> {
 fn resource_error_status(msg: &str, suffix: &str) -> (String, Option<crate::types::StatusDetails>) {
     match resource_identity(msg) {
         Some((resource, name)) => {
-            let message = format!("{resource} \"{name}\" {suffix}");
-            let details = crate::types::StatusDetails {
-                name: Some(name),
-                group: None,
-                kind: Some(resource),
-                uid: None,
-                causes: None,
-                retry_after_seconds: None,
+            let rendered = format!("{resource} \"{name}\" {suffix}");
+            // `NewGenerateNameConflict` (errors.go:176-191) keeps the
+            // `already exists` message and appends the generate-name tail, and
+            // sets `details.retryAfterSeconds = 1`.
+            let generate_name =
+                msg.starts_with(&rendered) && msg[rendered.len()..] == *GENERATE_NAME_CONFLICT_TAIL;
+            let message = if generate_name {
+                msg.to_string()
+            } else {
+                rendered
             };
+            let details = qualified_resource_details(&resource, name, generate_name.then_some(1));
             (message, Some(details))
         }
-        None => (msg.to_string(), extract_resource_details(msg)),
+        None => {
+            // `Store.Create` (registry/generic/registry/store.go:538-541)
+            // rewrites an AlreadyExists Status message to
+            // `object is being deleted: {message}` while the object has a
+            // deletionTimestamp; details stay those of the wrapped error. Only
+            // that exact prefix is recognised; any other text is left alone.
+            if let Some(inner) = msg.strip_prefix(OBJECT_BEING_DELETED_PREFIX) {
+                if let Some((resource, name)) = resource_identity(inner) {
+                    let message =
+                        format!("{OBJECT_BEING_DELETED_PREFIX}{resource} \"{name}\" {suffix}");
+                    let details = qualified_resource_details(&resource, name, None);
+                    return (message, Some(details));
+                }
+            }
+            (msg.to_string(), extract_resource_details(msg))
+        }
     }
+}
+
+/// Prefix `Store.Create` adds (registry/generic/registry/store.go:541).
+#[cfg(feature = "axum-support")]
+const OBJECT_BEING_DELETED_PREFIX: &str = "object is being deleted: ";
+
+/// Tail `NewGenerateNameConflict` appends (errors.go:176-191).
+#[cfg(feature = "axum-support")]
+const GENERATE_NAME_CONFLICT_TAIL: &str =
+    ", the server was not able to generate a unique name for the object";
+
+/// Invert `schema.GroupResource.String()`
+/// (apimachinery/pkg/runtime/schema/group_version.go:69-74: `resource` for the
+/// core group, else `resource.group`): split at the FIRST dot, so a dotted
+/// group such as `foos.example.com` yields resource `foos`, group
+/// `example.com`.
+#[cfg(feature = "axum-support")]
+fn split_qualified_resource(qualified: &str) -> (Option<String>, String) {
+    match qualified.split_once('.') {
+        Some((resource, group)) if !resource.is_empty() && !group.is_empty() => {
+            (Some(group.to_string()), resource.to_string())
+        }
+        _ => (None, qualified.to_string()),
+    }
+}
+
+/// `StatusDetails` as `NewNotFound` / `NewAlreadyExists` /
+/// `NewGenerateNameConflict` / `NewConflict` build them from a
+/// `GroupResource` (errors.go:176-246): `Group = gr.Group`,
+/// `Kind = gr.Resource`, plus the object name.
+#[cfg(feature = "axum-support")]
+fn qualified_resource_details(
+    qualified: &str,
+    name: String,
+    retry_after_seconds: Option<i32>,
+) -> crate::types::StatusDetails {
+    let (group, resource) = split_qualified_resource(qualified);
+    crate::types::StatusDetails {
+        name: Some(name),
+        group,
+        kind: Some(resource),
+        uid: None,
+        causes: None,
+        retry_after_seconds,
+    }
+}
+
+/// `NewConflict(qualifiedResource, name, err)` (errors.go:232-246): message
+/// `Operation cannot be fulfilled on {resource} "{name}": {err}` and
+/// `details {group, kind: resource, name}`. The registry raises the rendered
+/// message, so the identity is read back from that fixed prefix (Rust-only:
+/// upstream is handed the structured arguments).
+#[cfg(feature = "axum-support")]
+fn conflict_details(msg: &str) -> Option<crate::types::StatusDetails> {
+    let rest = msg.strip_prefix("Operation cannot be fulfilled on ")?;
+    let (resource, rest) = rest.split_once(" \"")?;
+    let (name, _) = rest.split_once("\": ")?;
+    if resource.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(qualified_resource_details(resource, name.to_string(), None))
 }
 
 /// Extract resource name from error messages and return StatusDetails.

@@ -1484,6 +1484,7 @@ mod gv_path_tests {
     /// vendored built-in operations (built-in operations win on collision).
     #[test]
     fn v3_built_in_document_keeps_crd_paths() {
+        // Only established CRDs are published (`IsCRDConditionTrue(crd, Established)`).
         let crd = serde_json::json!({
             "spec": {
                 "group": "apps",
@@ -1491,7 +1492,8 @@ mod gv_path_tests {
                 "names": {"kind": "Widget", "listKind": "WidgetList", "plural": "widgets"},
                 "versions": [{"name": "v1", "served": true, "storage": true,
                     "schema": {"openAPIV3Schema": {"type": "object"}}}]
-            }
+            },
+            "status": {"conditions": [{"type": "Established", "status": "True"}]}
         });
         let doc = build_local_document("apis/apps/v1", &[crd]).expect("apps/v1 document");
         let paths = doc["paths"].as_object().unwrap();

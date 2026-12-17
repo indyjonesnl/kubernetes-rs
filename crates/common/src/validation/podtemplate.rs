@@ -12,12 +12,12 @@
 use std::collections::HashMap;
 
 use crate::resources::workloads::{PodTemplate, PodTemplateSpec};
-use crate::validation::field::{ErrorList, Path};
+use crate::validation::field::{Error, ErrorList, Path};
 use crate::validation::metav1::validate_labels;
 use crate::validation::objectmeta::{
     name_is_dns_subdomain, validate_annotations, validate_object_meta, validate_object_meta_update,
 };
-use crate::validation::pod::validate_pod_spec_with_options;
+use crate::validation::pod::validate_pod_spec_for;
 use crate::validation::pod_options::get_validation_options_from_pod_template;
 use crate::validation::pod_status::{
     get_deletion_cost_from_pod_annotations, validate_pod_specific_annotations,
@@ -142,15 +142,29 @@ fn validate_pod_template_spec_opts(
         allow_invalid_pod_deletion_cost,
     ));
 
-    // Pod spec (also forbids ephemeral containers — upstream forbids them in a
-    // pod template).
+    // Pod spec. `ValidatePodSpec` does not forbid ephemeral containers itself;
+    // "cannot be set on create" belongs to `ValidatePodCreate` (validation.go:5605).
     let mut opts = get_validation_options_from_pod_template(Some(template), old);
     opts.allow_relaxed_dns_search_validation |= allow_relaxed_dns_search;
-    errs.extend(validate_pod_spec_with_options(
+    errs.extend(validate_pod_spec_for(
         &template.spec,
         &fld_path.child("spec"),
         &opts,
+        false,
     ));
+
+    // `ValidatePodTemplateSpec` (validation.go:7077-7079).
+    if template
+        .spec
+        .ephemeral_containers
+        .as_ref()
+        .is_some_and(|e| !e.is_empty())
+    {
+        errs.push(Error::forbidden(
+            &fld_path.child("spec").child("ephemeralContainers"),
+            "ephemeral containers not allowed in pod template",
+        ));
+    }
 
     errs
 }

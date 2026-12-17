@@ -342,7 +342,7 @@ fn validate_host_users(spec: &PodSpec, fld_path: &Path, opts: &PodValidationOpti
     errs
 }
 
-fn validate_pod_spec_for(
+pub(crate) fn validate_pod_spec_for(
     spec: &PodSpec,
     fld_path: &Path,
     opts: &PodValidationOptions,
@@ -376,12 +376,10 @@ fn validate_pod_spec_for(
     // `os` into validateContainers → validateLifecycle → validateStopSignal).
     let os = spec.os.as_ref();
 
-    // Containers must be non-empty.
+    // Containers must be non-empty: `field.Required(fldPath, "")`, no detail
+    // (validateContainers, validation.go:4027-4029).
     if spec.containers.is_empty() {
-        errs.push(Error::required(
-            &containers_path,
-            "must have at least one container",
-        ));
+        errs.push(Error::required(&containers_path, ""));
     }
 
     // Validate containers and collect names for uniqueness check.

@@ -19,27 +19,6 @@
    "status": "Failure"
   }
  },
- "ConfigMap/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ConfigMap",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ConfigMap \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ConfigMap/update/combo-3:data-key-dotdot+data-huge#status": {
   "rust": {
    "apiVersion": "v1",
@@ -134,33 +113,6 @@
    "status": "Failure"
   }
  },
- "CronJob/create/combo-9:jt-no-containers+success-history-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.jobTemplate.spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.successfulJobsHistoryLimit",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "CronJob",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "CronJob.batch \"x\" is invalid: [spec.jobTemplate.spec.template.spec.containers: Required value: must have at least one container, spec.successfulJobsHistoryLimit: Invalid value: -1: must be greater than or equal to 0]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "CronJob/create/jt-manual-selector#status": {
   "rust": {
    "apiVersion": "v1",
@@ -183,28 +135,6 @@
    "status": "Failure"
   }
  },
- "CronJob/create/jt-no-containers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.jobTemplate.spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "CronJob",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "CronJob.batch \"x\" is invalid: spec.jobTemplate.spec.template.spec.containers: Required value: must have at least one container",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "CronJob/create/jt-selector-set#status": {
   "rust": {
    "apiVersion": "v1",
@@ -223,28 +153,6 @@
    },
    "kind": "Status",
    "message": "CronJob.batch \"x\" is invalid: spec.jobTemplate.spec.selector: Invalid value: \"\": `selector` will be auto-generated",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "CronJob/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "CronJob",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "CronJob.batch \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -345,33 +253,6 @@
    "status": "Failure"
   }
  },
- "DaemonSet/create/combo-0:template-ephemeral+template-volume-dup#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
-      "reason": "FieldValueForbidden"
-     },
-     {
-      "field": "spec.template.spec.volumes[1].name",
-      "message": "Duplicate value: \"v\"",
-      "reason": "FieldValueDuplicate"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: [spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create, spec.template.spec.volumes[1].name: Duplicate value: \"v\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "DaemonSet/create/combo-10:minready-neg+template-no-containers#status": {
   "rust": {
    "apiVersion": "v1",
@@ -468,43 +349,6 @@
    "status": "Failure"
   }
  },
- "DaemonSet/create/combo-4:template-no-containers+template-ephemeral#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.containers[0].name",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.template.spec.containers[0].image",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.template.spec.containers[0].ports[0].containerPort",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: [spec.template.spec.containers[0].name: Required value, spec.template.spec.containers[0].image: Required value, spec.template.spec.containers[0].ports[0].containerPort: Required value, spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "DaemonSet/create/maxsurge-and-unavail#status": {
   "rust": {
    "apiVersion": "v1",
@@ -577,28 +421,6 @@
    }
   }
  },
- "DaemonSet/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "DaemonSet/create/selector-missing#status": {
   "rust": {
    "apiVersion": "v1",
@@ -621,28 +443,6 @@
    "status": "Failure"
   }
  },
- "DaemonSet/create/template-ephemeral#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "DaemonSet/create/update-strategy-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -661,38 +461,6 @@
    },
    "kind": "Status",
    "message": "DaemonSet.apps \"x\" is invalid: spec.updateStrategy: Unsupported value: \"Bogus\": supported values: \"RollingUpdate\", \"OnDelete\"",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "DaemonSet/update/combo-1:selector-op-bad+template-ephemeral#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {\"matchExpressions\":[{\"key\":\"a\",\"operator\":\"Bogus\",\"values\":[\"b\"]}]}: field is immutable",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector.matchExpressions[0].operator",
-      "message": "Invalid value: \"Bogus\": not a valid selector operator",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: [spec.selector: Invalid value: {\"matchExpressions\":[{\"key\":\"a\",\"operator\":\"Bogus\",\"values\":[\"b\"]}]}: field is immutable, spec.selector.matchExpressions[0].operator: Invalid value: \"Bogus\": not a valid selector operator, spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -737,7 +505,7 @@
     "causes": [
      {
       "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
+      "message": "Forbidden: ephemeral containers not allowed in pod template",
       "reason": "FieldValueForbidden"
      }
     ],
@@ -746,29 +514,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/create/combo-11:template-ephemeral+template-name-set#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create",
+   "message": "Deployment.apps \"x\" is invalid: spec.template.spec.ephemeralContainers: Forbidden: ephemeral containers not allowed in pod template",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1067,7 +813,7 @@
      },
      {
       "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
+      "message": "Forbidden: ephemeral containers not allowed in pod template",
       "reason": "FieldValueForbidden"
      }
     ],
@@ -1076,7 +822,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.progressDeadlineSeconds: Invalid value: 0: must be greater than 0, spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create]",
+   "message": "Deployment.apps \"x\" is invalid: [spec.progressDeadlineSeconds: Invalid value: 0: must be greater than 0, spec.template.spec.ephemeralContainers: Forbidden: ephemeral containers not allowed in pod template]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1131,7 +877,7 @@
      },
      {
       "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
+      "message": "Forbidden: ephemeral containers not allowed in pod template",
       "reason": "FieldValueForbidden"
      }
     ],
@@ -1140,7 +886,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.revisionHistoryLimit: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.containers[0].ports[0].containerPort: Required value, spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create]",
+   "message": "Deployment.apps \"x\" is invalid: [spec.revisionHistoryLimit: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.containers[0].ports[0].containerPort: Required value, spec.template.spec.ephemeralContainers: Forbidden: ephemeral containers not allowed in pod template]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1209,33 +955,6 @@
    "status": "Failure"
   }
  },
- "Deployment/create/combo-8:template-ephemeral+replicas-neg+maxsurge-pct-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.replicas",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Deployment/create/combo-9:selector-empty+selector-missing#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1276,28 +995,6 @@
    },
    "kind": "Status",
    "message": "Deployment.apps \"x\" is invalid: spec.strategy.rollingUpdate.maxUnavailable: Invalid value: \"\": may not be 0 when `maxSurge` is 0",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1412,50 +1109,6 @@
    "status": "Failure"
   }
  },
- "Deployment/create/template-ephemeral#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/create/template-no-containers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.template.spec.containers: Required value: must have at least one container",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Deployment/create/template-restart-never#outcome": {
   "rust": "ok"
  },
@@ -1563,28 +1216,6 @@
    "status": "Failure"
   }
  },
- "EndpointSlice/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "discovery.k8s.io",
-    "kind": "EndpointSlice",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "EndpointSlice.discovery.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Endpoints/create/combo-6:ip-bad+name-upper#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1653,27 +1284,6 @@
    "status": "Failure"
   }
  },
- "Endpoints/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Endpoints",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Endpoints/update/combo-0:no-addresses+ip-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1691,50 +1301,6 @@
    },
    "kind": "Status",
    "message": "Endpoints \"x\" is invalid: subsets[0].addresses[0].ip: Invalid value: \"999.1.1.1\": must be a valid IP address",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "HorizontalPodAutoscaler/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "autoscaling",
-    "kind": "HorizontalPodAutoscaler",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "HorizontalPodAutoscaler.autoscaling \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Ingress/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "networking.k8s.io",
-    "kind": "Ingress",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Ingress.networking.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1847,33 +1413,6 @@
    },
    "kind": "Status",
    "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"<uuid>\",\"x\":\"y\"}}: `selector` not auto-generated, spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\", spec.podFailurePolicy.rules[0].onExitCodes.values[0]: Invalid value: 0: must not be 0 for the In operator, spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"<uuid>\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"<uuid>\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/create/combo-13:template-no-containers+ads-zero+restart-missing#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.template.spec.restartPolicy",
-      "message": "Required value: valid values: \"OnFailure\", \"Never\"",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.template.spec.containers: Required value: must have at least one container, spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2820,28 +2359,6 @@
    }
   }
  },
- "Job/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Job/create/podfailurepolicy-both#status": {
   "rust": {
    "apiVersion": "v1",
@@ -3210,28 +2727,6 @@
    }
   }
  },
- "Job/create/template-no-containers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.template.spec.containers: Required value: must have at least one container",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Job/create/valid#object": {
   "rust": {
    "apiVersion": "batch/v1",
@@ -3596,7 +3091,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      },
      {
@@ -3611,7 +3106,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      },
      {
@@ -3645,7 +3140,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.backoffLimitPerIndex: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.containers: Required value: must have at least one container, spec.selector: Required value, spec.completions: Invalid value: 3: can only be modified in tandem with spec.parallelism, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"Never\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable, spec.completionMode: Invalid value: \"Indexed\": field is immutable, spec.backoffLimitPerIndex: Invalid value: -1: field is immutable]",
+   "message": "Job.batch \"x\" is invalid: [spec.backoffLimitPerIndex: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.containers: Required value, spec.selector: Required value, spec.completions: Invalid value: 3: can only be modified in tandem with spec.parallelism, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"Never\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable, spec.completionMode: Invalid value: \"Indexed\": field is immutable, spec.backoffLimitPerIndex: Invalid value: -1: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -4501,27 +3996,6 @@
    "status": "Failure"
   }
  },
- "LimitRange/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "LimitRange",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "LimitRange \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "LimitRange/create/ratio-lt-1#status": {
   "rust": {
    "apiVersion": "v1",
@@ -4758,49 +4232,6 @@
    "status": "Failure"
   }
  },
- "Namespace/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Namespace",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Namespace \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "NetworkPolicy/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "networking.k8s.io",
-    "kind": "NetworkPolicy",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "NetworkPolicy.networking.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Node/create/combo-1:podcidr-bad+name-upper#status": {
   "rust": {
    "apiVersion": "v1",
@@ -4860,27 +4291,6 @@
    },
    "kind": "Status",
    "message": "Node \"x\" is invalid: metadata.taints[0].key: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -5148,27 +4558,6 @@
    },
    "kind": "Status",
    "message": "PersistentVolume \"x\" is invalid: [spec.capacity: Required value, spec.capacity: Unsupported value: \"<capacity>\": supported values: \"storage\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolume/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "PersistentVolume",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolume \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -5634,27 +5023,6 @@
    },
    "kind": "Status",
    "message": "PersistentVolumeClaim \"x\" is invalid: spec.resources.requests.storage: Required value",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PersistentVolumeClaim/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "PersistentVolumeClaim",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PersistentVolumeClaim \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -6224,48 +5592,6 @@
  "Pod/create/limit-badname#outcome": {
   "rust": "ok"
  },
- "Pod/create/no-containers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.containers: Required value: must have at least one container",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Pod/create/port-high#outcome": {
   "rust": "decode"
  },
@@ -6438,50 +5764,6 @@
    "status": "Failure"
   }
  },
- "PodDisruptionBudget/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "policy",
-    "kind": "PodDisruptionBudget",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PodDisruptionBudget.policy \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "PriorityClass/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "scheduling.k8s.io",
-    "kind": "PriorityClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "PriorityClass.scheduling.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ReplicaSet/create/combo-10:template-hostnet-ports+selector-op-bad+selector-in-novalues#status": {
   "rust": {
    "apiVersion": "v1",
@@ -6600,28 +5882,6 @@
    "status": "Failure"
   }
  },
- "ReplicaSet/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ReplicaSet/create/selector-missing#status": {
   "rust": {
    "apiVersion": "v1",
@@ -6640,50 +5900,6 @@
    },
    "kind": "Status",
    "message": "ReplicaSet.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for deployment",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/create/template-ephemeral#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/create/template-no-containers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: spec.template.spec.containers: Required value: must have at least one container",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -6812,7 +6028,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      }
     ],
@@ -6820,7 +6036,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
+   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -6838,7 +6054,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      },
      {
@@ -6851,7 +6067,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container, spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\"]",
+   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value, spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -6869,7 +6085,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      }
     ],
@@ -6877,38 +6093,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicationController/create/combo-2:no-template+selector-mismatch+selector-key-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "ReplicationController",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [metadata.labels: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.template.labels: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.template.spec.containers: Required value: must have at least one container]",
+   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -6998,7 +6183,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      }
     ],
@@ -7006,7 +6191,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.selector: Required value, spec.template.spec.containers: Required value: must have at least one container]",
+   "message": "ReplicationController \"x\" is invalid: [spec.selector: Required value, spec.template.spec.containers: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7029,7 +6214,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      }
     ],
@@ -7037,43 +6222,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicationController/create/combo-8:no-template+restart-bad+selector-key-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.template.spec.restartPolicy",
-      "message": "Unsupported value: \"Never\": supported values: \"Always\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "ReplicationController",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [metadata.labels: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.template.labels: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.template.spec.containers: Required value: must have at least one container, spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\"]",
+   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7094,7 +6243,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      }
     ],
@@ -7102,28 +6251,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicationController/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ReplicationController",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
+   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7141,7 +6269,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      }
     ],
@@ -7149,7 +6277,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
+   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7167,7 +6295,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      }
     ],
@@ -7175,7 +6303,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
+   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7198,7 +6326,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      }
     ],
@@ -7206,7 +6334,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
+   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7331,27 +6459,6 @@
    "status": "Failure"
   }
  },
- "ResourceQuota/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ResourceQuota/update/combo-2:hard-neg+hard-fractional-count#status": {
   "rust": {
    "apiVersion": "v1",
@@ -7442,50 +6549,6 @@
    },
    "kind": "Status",
    "message": "ResourceQuota \"x\" is invalid: [spec.hard[Bad Name]: Invalid value: \"Bad Name\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.scopeSelector.matchExpressions.operator: Invalid value: \"Bogus\": not a valid selector operator]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Role/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "RoleBinding/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "RoleBinding",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "RoleBinding.rbac.authorization.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7613,50 +6676,8 @@
    "status": "Failure"
   }
  },
- "Secret/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Secret",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Secret \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Secret/update/data-change#outcome": {
   "rust": "ok"
- },
- "ServiceAccount/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ServiceAccount",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ServiceAccount \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
  },
  "StatefulSet/create/combo-11:template-volume-dup+template-restart-never+template-no-containers#status": {
   "rust": {
@@ -7671,7 +6692,7 @@
      },
      {
       "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
+      "message": "Required value",
       "reason": "FieldValueRequired"
      },
      {
@@ -7685,7 +6706,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\", spec.template.spec.containers: Required value: must have at least one container, spec.template.spec.volumes[1].name: Duplicate value: \"v\"]",
+   "message": "StatefulSet.apps \"x\" is invalid: [spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\", spec.template.spec.containers: Required value, spec.template.spec.volumes[1].name: Duplicate value: \"v\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7884,28 +6905,6 @@
    "status": "Failure"
   }
  },
- "StatefulSet/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "StatefulSet/create/selector-missing#status": {
   "rust": {
    "apiVersion": "v1",
@@ -7924,50 +6923,6 @@
    },
    "kind": "Status",
    "message": "StatefulSet.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for statefulset",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/create/template-ephemeral#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/create/template-no-containers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: spec.template.spec.containers: Required value: must have at least one container",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8113,65 +7068,6 @@
      }
     ]
    }
-  }
- },
- "StatefulSet/update/combo-0:replicas-neg+template-ephemeral#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.replicas",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.ephemeralContainers",
-      "message": "Forbidden: cannot be set on create",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/update/combo-4:selector-nomatch+template-no-containers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers",
-      "message": "Required value: must have at least one container",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec",
-      "message": "Forbidden: updates to statefulset spec for fields other than 'replicas', 'ordinals', 'template', 'updateStrategy', 'revisionHistoryLimit', 'persistentVolumeClaimRetentionPolicy' and 'minReadySeconds' are forbidden",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container, spec: Forbidden: updates to statefulset spec for fields other than 'replicas', 'ordinals', 'template', 'updateStrategy', 'revisionHistoryLimit', 'persistentVolumeClaimRetentionPolicy' and 'minReadySeconds' are forbidden]",
-   "reason": "Invalid",
-   "status": "Failure"
   }
  },
  "StatefulSet/update/combo-6:template-labels-empty+update-strategy-bad#status": {
@@ -8329,28 +7225,6 @@
    },
    "kind": "Status",
    "message": "StorageClass.storage.k8s.io \"x\" is invalid: [provisioner: Invalid value: \"Bad Name!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), allowedTopologies[0].matchLabelExpressions[0].key: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StorageClass/create/ownerref-two-controllers#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences",
-      "message": "Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "storage.k8s.io",
-    "kind": "StorageClass",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StorageClass.storage.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
    "reason": "Invalid",
    "status": "Failure"
   }

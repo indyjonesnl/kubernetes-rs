@@ -60,6 +60,36 @@ mod tests {
             "initContainers":[{"name":"init-ctr","image":"x"}]})
     }
 
+    /// `ValidatePodTemplateSpec` forbids ephemeral containers with its own message
+    /// (validation.go:7077-7079). `ValidatePodSpec` does not forbid them, so the
+    /// create-time "cannot be set on create" must not appear for a template.
+    #[test]
+    fn template_forbids_ephemeral_containers_with_the_template_message() {
+        let errs = tpl_errs(
+            &[],
+            serde_json::json!({"containers":[{"name":"ctr","image":"x"}],
+                "ephemeralContainers":[{"name":"dbg","image":"x"}]}),
+        );
+        assert_eq!(
+            errs,
+            vec![
+                "template.spec.ephemeralContainers: Forbidden: ephemeral containers not allowed in pod template"
+            ]
+        );
+    }
+
+    /// `validateContainers` reports `field.Required(fldPath, "")`: no detail
+    /// (validation.go:4027-4029).
+    #[test]
+    fn empty_containers_is_a_bare_required_error() {
+        let errs = tpl_errs(&[], serde_json::json!({"containers":[]}));
+        assert!(
+            errs.iter()
+                .any(|e| e == "template.spec.containers: Required value"),
+            "{errs:?}"
+        );
+    }
+
     /// `json.Unmarshal` of `null` into a slice is not an error
     /// (`GetTolerationsFromPodAnnotations`, helpers.go:398-407).
     #[test]

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 use crate::types::{ObjectMeta, OwnerReference};
-use crate::validation::field::{Error, ErrorList, Path};
+use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::metav1::{is_qualified_name, validate_labels, validate_managed_fields};
 
 /// Total allowed byte size of all annotations on an object. Mirrors upstream
@@ -279,11 +279,39 @@ fn render_gvk(api_version: &str, kind: &str) -> String {
     format!("{group}/{version}, Kind={kind}")
 }
 
-fn render_owner_ref(owner: &OwnerReference) -> serde_json::Value {
-    // Match upstream's `%v` of an OwnerReference struct value. We don't need
-    // byte-for-byte parity here because the only test that observes the bad
-    // value (the "is disallowed" case) only matches the *detail* substring.
-    serde_json::to_value(owner).unwrap_or(serde_json::Value::Null)
+/// `metav1.OwnerReference` in Go field order (types.go:295-320): `apiVersion`,
+/// `kind`, `name`, `uid`, then `controller` and `blockOwnerDeletion` when set.
+/// `field.Error` marshals the bad value with `json.Marshal`, which keeps struct
+/// order; `serde_json::Value` would sort the keys instead.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GoOwnerReference<'a> {
+    api_version: &'a str,
+    kind: &'a str,
+    name: &'a str,
+    uid: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    controller: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_owner_deletion: Option<bool>,
+}
+
+impl<'a> From<&'a OwnerReference> for GoOwnerReference<'a> {
+    fn from(o: &'a OwnerReference) -> Self {
+        Self {
+            api_version: &o.api_version,
+            kind: &o.kind,
+            name: &o.name,
+            uid: &o.uid,
+            controller: o.controller,
+            block_owner_deletion: o.block_owner_deletion,
+        }
+    }
+}
+
+fn render_owner_ref(owner: &OwnerReference) -> BadValue {
+    // `field.Invalid(fldPath, ownerReference, ...)` (objectmeta.go:86).
+    BadValue::marshal(&GoOwnerReference::from(owner))
 }
 
 /// Upstream `ValidateOwnerReferences`.
@@ -310,8 +338,10 @@ pub fn validate_owner_references(refs: &[OwnerReference], fld_path: &Path) -> Er
     errs
 }
 
-fn render_owner_refs(refs: &[OwnerReference]) -> serde_json::Value {
-    serde_json::to_value(refs).unwrap_or(serde_json::Value::Null)
+fn render_owner_refs(refs: &[OwnerReference]) -> BadValue {
+    // `field.Invalid(fldPath, ownerReferences, ...)` (objectmeta.go:100).
+    let go: Vec<GoOwnerReference<'_>> = refs.iter().map(GoOwnerReference::from).collect();
+    BadValue::marshal(&go)
 }
 
 // ---------------------------------------------------------------------------

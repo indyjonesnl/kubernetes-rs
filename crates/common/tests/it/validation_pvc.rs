@@ -71,11 +71,7 @@ fn missing_storage_request_required() {
     spec["resources"] = json!({"requests": {}});
     let errs = validate_persistent_volume_claim(&pvc(spec));
     assert!(
-        has(
-            &errs,
-            "spec.resources.requests.storage",
-            ErrorType::Required
-        ),
+        has(&errs, "spec.resources[storage]", ErrorType::Required),
         "got: {errs:?}"
     );
 }
@@ -86,7 +82,7 @@ fn zero_storage_request_rejected() {
     spec["resources"] = json!({"requests": {"storage": "0"}});
     let errs = validate_persistent_volume_claim(&pvc(spec));
     assert!(
-        has(&errs, "spec.resources.requests.storage", ErrorType::Invalid),
+        has(&errs, "spec.resources[storage]", ErrorType::Invalid),
         "got: {errs:?}"
     );
 }
@@ -225,5 +221,30 @@ fn invalid_volume_attributes_class_name_rejected() {
     assert!(
         has(&errs, "spec.volumeAttributesClassName", ErrorType::Invalid),
         "got: {errs:?}"
+    );
+}
+
+/// Create-path storage errors key the path as `resources[storage]`
+/// (`fldPath.Child("resources").Key("storage")`, validation.go:2489-2495), and a
+/// non-positive quantity says "must be greater than zero" (`isNotPositiveErrorMsg`).
+#[test]
+fn storage_request_errors_use_the_keyed_path_and_upstream_wording() {
+    let errs = validate_persistent_volume_claim(&pvc(json!({
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {"requests": {"storage": "0"}}
+    })));
+    assert!(
+        errs.iter().any(|e| e.to_string()
+            == r#"spec.resources[storage]: Invalid value: "0": must be greater than zero"#),
+        "{errs:?}"
+    );
+    let errs = validate_persistent_volume_claim(&pvc(json!({
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {}
+    })));
+    assert!(
+        errs.iter()
+            .any(|e| e.to_string() == "spec.resources[storage]: Required value"),
+        "{errs:?}"
     );
 }

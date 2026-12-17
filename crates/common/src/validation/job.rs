@@ -277,14 +277,16 @@ fn validate_job_spec_core(
         if let Some(bpi) = spec.backoff_limit_per_index {
             errs.push(Error::invalid(
                 &fld_path.child("backoffLimitPerIndex"),
-                bpi.to_string(),
+                // `*spec.BackoffLimitPerIndex` is an int32, so it renders as a bare
+                // number (batch validation.go:255), not a quoted string.
+                bpi,
                 "requires indexed completion mode",
             ));
         }
         if let Some(mfi) = spec.max_failed_indexes {
             errs.push(Error::invalid(
                 &fld_path.child("maxFailedIndexes"),
-                mfi.to_string(),
+                mfi,
                 "requires indexed completion mode",
             ));
         }

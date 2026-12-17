@@ -287,11 +287,11 @@ pub fn validate_persistent_volume_claim_spec_with_opts(
         ));
     }
 
-    // resources.requests[storage] is required and must be a positive quantity.
-    let storage_path = fld_path
-        .child("resources")
-        .child("requests")
-        .child("storage");
+    // resources[storage] is required and must be a positive quantity. Upstream keys
+    // the path as `fldPath.Child("resources").Key("storage")` (validation.go:2489-2495),
+    // i.e. `spec.resources[storage]`; only the update-path "can not be less than
+    // status.capacity" error uses the dotted `spec.resources.requests.storage` (:2593).
+    let storage_path = fld_path.child("resources").key("storage");
     match spec
         .resources
         .requests
@@ -307,10 +307,12 @@ pub fn validate_persistent_volume_claim_spec_with_opts(
             )),
             Ok(q) => {
                 if q.is_negative() || q.is_zero() {
+                    // `ValidatePositiveQuantityValue` (validation.go:397-403) with
+                    // `isNotPositiveErrorMsg` (:77).
                     errs.push(Error::invalid(
                         &storage_path,
                         val.clone(),
-                        "must be greater than 0",
+                        "must be greater than zero",
                     ));
                 }
             }

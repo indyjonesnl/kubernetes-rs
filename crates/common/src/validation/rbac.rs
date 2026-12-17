@@ -287,11 +287,7 @@ pub fn validate_cluster_role_binding(crb: &ClusterRoleBinding) -> ErrorList {
 pub fn validate_role_binding_update(new: &RoleBinding, old: &RoleBinding) -> ErrorList {
     let mut errs = validate_role_binding(new);
     if new.role_ref != old.role_ref {
-        errs.push(Error::invalid(
-            &Path::new("roleRef"),
-            new.role_ref.name.clone(),
-            "cannot change roleRef",
-        ));
+        errs.push(role_ref_changed(&new.role_ref));
     }
     errs
 }
@@ -305,13 +301,34 @@ pub fn validate_cluster_role_binding_update(
 ) -> ErrorList {
     let mut errs = validate_cluster_role_binding(new);
     if new.role_ref != old.role_ref {
-        errs.push(Error::invalid(
-            &Path::new("roleRef"),
-            new.role_ref.name.clone(),
-            "cannot change roleRef",
-        ));
+        errs.push(role_ref_changed(&new.role_ref));
     }
     errs
+}
+
+/// `field.Invalid(field.NewPath("roleRef"), roleBinding.RoleRef, "cannot change roleRef")`
+/// (rbac validation.go:166 and :210). The bad value is the whole `rbac.RoleRef`. The
+/// internal type has no JSON tags (rbac/types.go:83-90), so it marshals with the Go
+/// field names, in declaration order.
+fn role_ref_changed(role_ref: &RoleRef) -> Error {
+    #[derive(serde::Serialize)]
+    struct GoRoleRef<'a> {
+        #[serde(rename = "APIGroup")]
+        api_group: &'a str,
+        #[serde(rename = "Kind")]
+        kind: &'a str,
+        #[serde(rename = "Name")]
+        name: &'a str,
+    }
+    Error::invalid(
+        &Path::new("roleRef"),
+        BadValue::marshal(&GoRoleRef {
+            api_group: &role_ref.api_group,
+            kind: &role_ref.kind,
+            name: &role_ref.name,
+        }),
+        "cannot change roleRef",
+    )
 }
 
 /// Port of upstream `SetDefaults_Subject` (`pkg/apis/rbac/v1/defaults.go`): an

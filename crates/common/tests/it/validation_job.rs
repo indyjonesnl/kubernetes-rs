@@ -348,3 +348,22 @@ fn success_policy_on_a_non_indexed_job_reports_the_go_struct() {
         "{errs:?}"
     );
 }
+
+/// `field.Invalid(fldPath.Child("backoffLimitPerIndex"), *spec.BackoffLimitPerIndex, ...)`
+/// (batch validation.go:253-258): an int32 renders as a bare number, not a quoted string.
+#[test]
+fn per_index_limits_on_a_non_indexed_job_render_as_numbers() {
+    let mut j = valid_job();
+    j.spec.backoff_limit_per_index = Some(1);
+    j.spec.max_failed_indexes = Some(2);
+    let errs = validate_job(&j);
+    for want in [
+        "spec.backoffLimitPerIndex: Invalid value: 1: requires indexed completion mode",
+        "spec.maxFailedIndexes: Invalid value: 2: requires indexed completion mode",
+    ] {
+        assert!(
+            errs.iter().any(|e| e.to_string() == want),
+            "{want}: {errs:?}"
+        );
+    }
+}

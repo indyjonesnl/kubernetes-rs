@@ -19,12 +19,12 @@
 use serde_json::{json, Map, Value};
 
 use crate::resources::JSONSchemaProps;
-use crate::validation::field::Path;
-use crate::validation::structural::{
+use crate::structural::{
     int_or_string_any_of, is_int_or_string_all_of_pattern, is_int_or_string_any_of_pattern,
     new_structural, validate_structural, NestedValueValidation, Structural, StructuralOrBool,
     ValueValidation,
 };
+use kubernetes_rs_validation_base::field::Path;
 
 /// `builder.Options`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -291,7 +291,7 @@ fn num(f: f64) -> Value {
     }
 }
 
-fn generic_to_openapi(g: &crate::validation::structural::Generic, ret: &mut Map<String, Value>) {
+fn generic_to_openapi(g: &crate::structural::Generic, ret: &mut Map<String, Value>) {
     if !g.type_.is_empty() {
         ret.insert("type".into(), json!(g.type_));
     }
@@ -309,10 +309,7 @@ fn generic_to_openapi(g: &crate::validation::structural::Generic, ret: &mut Map<
     }
 }
 
-fn extensions_to_openapi(
-    x: &crate::validation::structural::Extensions,
-    ret: &mut Map<String, Value>,
-) {
+fn extensions_to_openapi(x: &crate::structural::Extensions, ret: &mut Map<String, Value>) {
     if x.x_preserve_unknown_fields {
         ret.insert("x-kubernetes-preserve-unknown-fields".into(), json!(true));
     }
@@ -339,7 +336,7 @@ fn extensions_to_openapi(
 /// `ValidationRule` marshals through the internal type: `rule` always, the
 /// other fields when set.
 fn validation_extensions_to_openapi(
-    x: &crate::validation::structural::ValidationExtensions,
+    x: &crate::structural::ValidationExtensions,
     ret: &mut Map<String, Value>,
 ) {
     if x.x_validations.is_empty() {
@@ -757,7 +754,7 @@ fn wrap_refs_with_siblings(value: &mut Value) {
 
 /// `SchemaHasInvalidTypes`.
 fn schema_has_invalid_types(s: &JSONSchemaProps) -> bool {
-    crate::validation::crd::schema_has(s, &|s| {
+    crate::resources::crd::schema_has(s, &|s| {
         let t = s.type_.as_deref().unwrap_or("");
         !t.is_empty() && !OPENAPI_V3_TYPES.contains(&t)
     })

@@ -23,8 +23,8 @@ use crate::correlated::Corr;
 use crate::resources::crd::{
     JSONSchemaProps, JSONSchemaPropsOrArray, JSONSchemaPropsOrBool, JSONSchemaPropsOrStringArray,
 };
-use crate::validation::field::{BadValue, Error as FieldError, ErrorType, Path};
 use kubernetes_rs_validation_base::field::go_quote;
+use kubernetes_rs_validation_base::field::{BadValue, Error as FieldError, ErrorType, Path};
 use serde_json::Value;
 
 // ---------------------------------------------------------------------------
@@ -693,7 +693,7 @@ fn string_validate(schema: &JSONSchemaProps, path: &str, data: &Value) -> Res {
                 format!("{path} in {IN} should match '{shown}'"),
             ))
         };
-        if let Err(e) = crate::validation::go_regexp::compile(pattern) {
+        if let Err(e) = kubernetes_rs_validation_base::go_regexp::compile(pattern) {
             return fail(format!("{pattern}, but pattern is invalid: {e}"));
         }
         match crate::schema_validation::compile_regex_cached(pattern) {
@@ -1498,7 +1498,7 @@ fn is_request_uri(s: &str) -> bool {
 }
 
 fn is_email(s: &str) -> bool {
-    crate::validation::gomail::parse_address_ok(s)
+    kubernetes_rs_validation_base::gomail::parse_address_ok(s)
 }
 
 fn is_hostname(s: &str) -> bool {
@@ -1512,7 +1512,7 @@ fn is_hostname(s: &str) -> bool {
 }
 
 fn is_ipv4(s: &str) -> bool {
-    crate::validation::service::parse_ip_sloppy(s).is_some() && s.contains('.')
+    kubernetes_rs_validation_base::sloppy::parse_ip_sloppy(s).is_some() && s.contains('.')
 }
 
 fn is_ipv6(s: &str) -> bool {
@@ -1520,7 +1520,7 @@ fn is_ipv6(s: &str) -> bool {
 }
 
 fn is_cidr(s: &str) -> bool {
-    crate::validation::service::parse_cidr_sloppy(s).is_some()
+    kubernetes_rs_validation_base::sloppy::parse_cidr_sloppy(s).is_some()
 }
 
 /// `xtoi2`: two hex digits, followed by `e` (or the end when `e == 0`).

@@ -28,7 +28,7 @@
 use crate::resources::{
     ConversionStrategyType, CustomResourceColumnDefinition, CustomResourceDefinition,
     CustomResourceDefinitionNames, CustomResourceDefinitionSpec, CustomResourceSubresources,
-    JSONSchemaProps, JSONSchemaPropsOrBool, ResourceScope, SelectableField,
+    JSONSchemaProps, ResourceScope, SelectableField,
 };
 use crate::validation::crd_openapi_schema::OpenApiSchemaOptions;
 use crate::validation::field::{BadValue, Error, ErrorList, Path};
@@ -803,55 +803,7 @@ fn spec_has_kubernetes_extensions(spec: &CustomResourceDefinitionSpec) -> bool {
     })
 }
 
-/// `SchemaHas` (`validation.go:1659-1730`): `pred` on the schema or any
-/// sub-schema.
-pub fn schema_has(s: &JSONSchemaProps, pred: &dyn Fn(&JSONSchemaProps) -> bool) -> bool {
-    use crate::resources::JSONSchemaPropsOrArray;
-    if pred(s) {
-        return true;
-    }
-    match s.items.as_deref() {
-        Some(JSONSchemaPropsOrArray::Schema(i)) if schema_has(i, pred) => return true,
-        Some(JSONSchemaPropsOrArray::Schemas(l)) if l.iter().any(|i| schema_has(i, pred)) => {
-            return true
-        }
-        _ => {}
-    }
-    let lists = [&s.all_of, &s.any_of, &s.one_of];
-    if lists.iter().any(|l| {
-        l.as_ref()
-            .is_some_and(|l| l.iter().any(|i| schema_has(i, pred)))
-    }) {
-        return true;
-    }
-    if s.not.as_deref().is_some_and(|n| schema_has(n, pred)) {
-        return true;
-    }
-    let maps = [&s.properties, &s.pattern_properties, &s.definitions];
-    if maps.iter().any(|m| {
-        m.as_ref()
-            .is_some_and(|m| m.values().any(|i| schema_has(i, pred)))
-    }) {
-        return true;
-    }
-    for or_bool in [&s.additional_properties, &s.additional_items] {
-        if let Some(JSONSchemaPropsOrBool::Schema(i)) = or_bool.as_deref() {
-            if schema_has(i, pred) {
-                return true;
-            }
-        }
-    }
-    if let Some(deps) = &s.dependencies {
-        for d in deps.values() {
-            if let crate::resources::JSONSchemaPropsOrStringArray::Schema(i) = d {
-                if schema_has(i, pred) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
+pub use kubernetes_rs_resources::crd::schema_has;
 
 /// The spec-level required names (`validation.go:456-470`) on top of
 /// `ValidateCustomResourceDefinitionNames` (`:785`). `singular` and `listKind`

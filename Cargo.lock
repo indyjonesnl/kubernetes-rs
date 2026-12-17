@@ -3909,6 +3909,7 @@ dependencies = [
 name = "kubernetes-rs-validation-base"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "once_cell",
  "regex",
  "serde",

@@ -1,6 +1,8 @@
 //! Name helpers shared by the validators.
 //! Upstream: `k8s.io/apimachinery/pkg/api/validation/objectmeta.go` (release-1.35).
 
+use std::collections::HashMap;
+
 use crate::metav1::{is_dns1123_label, is_dns1123_subdomain};
 
 /// Upstream `maskTrailingDash`: when a trailing dash is present and the name
@@ -54,4 +56,21 @@ pub fn name_is_dns_label(name: &str, prefix: bool) -> Vec<String> {
         name.to_string()
     };
     is_dns1123_label(&name)
+}
+
+/// Total allowed byte size of all annotations on an object. Mirrors upstream
+/// `TotalAnnotationSizeLimitB` (256 KiB).
+pub const TOTAL_ANNOTATION_SIZE_LIMIT_B: usize = 256 * 1024;
+
+/// Upstream `ValidateAnnotationsSize`. Returns an `Err` description when the
+/// combined annotation byte size exceeds the limit, `None` otherwise.
+pub fn validate_annotations_size(annotations: &HashMap<String, String>) -> Option<String> {
+    let total: usize = annotations.iter().map(|(k, v)| k.len() + v.len()).sum();
+    if total > TOTAL_ANNOTATION_SIZE_LIMIT_B {
+        Some(format!(
+            "annotations size {total} is larger than limit {TOTAL_ANNOTATION_SIZE_LIMIT_B}"
+        ))
+    } else {
+        None
+    }
 }

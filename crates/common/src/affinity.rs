@@ -193,7 +193,7 @@ pub fn matches_node_selector_term(node: &Node, term: &NodeSelectorTerm) -> bool 
 pub fn preferred_scheduling_terms_error(
     terms: &[crate::resources::pod::PreferredSchedulingTerm],
 ) -> Option<String> {
-    use crate::validation::field::{Error as FieldError, Path};
+    use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
     let root = Path::default();
     let mut errs: Vec<FieldError> = Vec::new();
     for (i, term) in terms.iter().enumerate() {
@@ -214,10 +214,10 @@ pub fn preferred_scheduling_terms_error(
 /// `matchExpressions` first, then `matchFields`, appended to `errs`.
 fn node_selector_term_errors(
     term: &NodeSelectorTerm,
-    path: &crate::validation::field::Path,
-    errs: &mut Vec<crate::validation::field::Error>,
+    path: &kubernetes_rs_validation_base::field::Path,
+    errs: &mut Vec<kubernetes_rs_validation_base::field::Error>,
 ) {
-    use crate::validation::field::{BadValue, Error as FieldError};
+    use kubernetes_rs_validation_base::field::{BadValue, Error as FieldError};
     if let Some(exprs) = term.match_expressions.as_ref().filter(|v| !v.is_empty()) {
         // `nodeSelectorRequirementsAsSelector` (:214-257).
         let p = path.child("matchExpressions");
@@ -292,7 +292,7 @@ fn node_selector_term_errors(
 /// term parses. Callers of `NodeMatches` (`pools_stable.go:30-44`) turn it
 /// into an error instead of a non-match.
 pub fn node_selector_error(selector: &NodeSelector) -> Option<String> {
-    use crate::validation::field::{Error as FieldError, Path};
+    use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
     let path = Path::default().child("nodeSelectorTerms");
     let mut errs: Vec<FieldError> = Vec::new();
     for (i, term) in selector.node_selector_terms.iter().enumerate() {

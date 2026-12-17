@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use crate::validation::structural::{Structural, StructuralOrBool};
+use crate::structural::{Structural, StructuralOrBool};
 
 /// `schema.ElementRelationship` of a list, with the associative keys.
 #[derive(Debug, Clone, PartialEq)]

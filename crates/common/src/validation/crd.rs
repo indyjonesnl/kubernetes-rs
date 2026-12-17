@@ -31,7 +31,7 @@ use crate::resources::{
     JSONSchemaProps, JSONSchemaPropsOrBool, ResourceScope, SelectableField,
 };
 use crate::validation::crd_openapi_schema::OpenApiSchemaOptions;
-use crate::validation::field::{Error, ErrorList, Path};
+use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::metav1::{is_dns1035_label, is_dns1123_subdomain};
 use crate::validation::structural::Structural;
 use crate::validation::webhookconfiguration::{validate_webhook_service, validate_webhook_url};
@@ -1272,9 +1272,10 @@ fn validate_conversion_review_versions(versions: &[String], fld_path: &Path) -> 
         }
     }
     if !has_accepted {
+        // `field.Invalid(fldPath, versions, ...)` (apiextensions validation.go:548-551).
         errs.push(Error::invalid(
             fld_path,
-            versions.join(","),
+            BadValue::from(versions.to_vec()),
             format!(
                 "must include at least one of {}",
                 ACCEPTED_CONVERSION_REVIEW_VERSIONS.join(", ")

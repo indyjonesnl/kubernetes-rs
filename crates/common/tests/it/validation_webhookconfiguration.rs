@@ -289,3 +289,18 @@ fn empty_pointer_enum_values_are_not_supported() {
         }
     }
 }
+
+/// `validateAdmissionReviewVersions` passes `versions` (a `[]string`) as the bad
+/// value, so it renders as a JSON list, not a joined string.
+#[test]
+fn unrecognized_admission_review_versions_render_as_a_list() {
+    let mut webhook = valid_webhook();
+    webhook["admissionReviewVersions"] = json!(["v2", "v3"]);
+    let errs = validate_validating_webhook_configuration(&vwc(webhook));
+    assert!(
+        errs.iter().any(|e| e
+            .to_string()
+            .contains(r#"Invalid value: ["v2","v3"]: must include at least one of"#)),
+        "{errs:?}"
+    );
+}

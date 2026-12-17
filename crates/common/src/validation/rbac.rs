@@ -9,7 +9,7 @@
 use crate::resources::rbac::{
     ClusterRole, ClusterRoleBinding, PolicyRule, Role, RoleBinding, RoleRef, Subject,
 };
-use crate::validation::field::{Error, ErrorList, Path};
+use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::metav1::{
     is_dns1123_subdomain, validate_label_selector, LabelSelectorValidationOptions,
 };
@@ -51,7 +51,9 @@ fn validate_policy_rule(rule: &PolicyRule, is_namespaced: bool, fld_path: &Path)
 
     let non_resource_urls = rule.non_resource_urls.as_deref().unwrap_or(&[]);
     if !non_resource_urls.is_empty() {
-        let joined = non_resource_urls.join(",");
+        // `field.Invalid(..., rule.NonResourceURLs, ...)` (rbac validation.go:111, :114):
+        // the `[]string`, not a joined string.
+        let joined: BadValue = non_resource_urls.to_vec().into();
         if is_namespaced {
             errs.push(Error::invalid(
                 &fld_path.child("nonResourceURLs"),

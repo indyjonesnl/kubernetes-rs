@@ -436,28 +436,6 @@
    "status": "Failure"
   }
  },
- "DaemonSet/create/combo-1:template-labels-nomatch+template-nodename#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"x=y\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"x=y\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "DaemonSet/create/combo-2:selector-missing+template-hostnet-ports+history-neg#status": {
   "rust": {
    "apiVersion": "v1",
@@ -466,7 +444,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for daemonset",
+      "message": "Invalid value: {}: empty selector is invalid for daemonset",
       "reason": "FieldValueInvalid"
      },
      {
@@ -485,7 +463,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: [spec.selector: Invalid value: \"{}\": empty selector is invalid for daemonset, spec.revisionHistoryLimit: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.containers[0].ports[0].hostPort: Invalid value: 81: must match `containerPort` when `hostNetwork` is true]",
+   "message": "DaemonSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for daemonset, spec.revisionHistoryLimit: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.containers[0].ports[0].hostPort: Invalid value: 81: must match `containerPort` when `hostNetwork` is true]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -523,28 +501,6 @@
    },
    "kind": "Status",
    "message": "DaemonSet.apps \"x\" is invalid: [spec.template.spec.containers[0].name: Required value, spec.template.spec.containers[0].image: Required value, spec.template.spec.containers[0].ports[0].containerPort: Required value, spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "DaemonSet/create/combo-6:template-labels-empty+ondelete-rolling#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -643,28 +599,6 @@
    "status": "Failure"
   }
  },
- "DaemonSet/create/selector-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for daemonset",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for daemonset",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "DaemonSet/create/selector-missing#status": {
   "rust": {
    "apiVersion": "v1",
@@ -673,7 +607,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for daemonset",
+      "message": "Invalid value: {}: empty selector is invalid for daemonset",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -682,29 +616,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for daemonset",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "DaemonSet/create/selector-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`",
+   "message": "DaemonSet.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for daemonset",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -731,50 +643,6 @@
    "status": "Failure"
   }
  },
- "DaemonSet/create/template-labels-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "DaemonSet/create/template-labels-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"x=y\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"x=y\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "DaemonSet/create/update-strategy-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -793,33 +661,6 @@
    },
    "kind": "Status",
    "message": "DaemonSet.apps \"x\" is invalid: spec.updateStrategy: Unsupported value: \"Bogus\": supported values: \"RollingUpdate\", \"OnDelete\"",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "DaemonSet/update/combo-0:selector-missing+selector-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: field is immutable",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for daemonset",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: field is immutable, spec.selector: Invalid value: \"{}\": empty selector is invalid for daemonset]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -940,7 +781,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
+      "message": "Invalid value: {}: empty selector is invalid for deployment",
       "reason": "FieldValueInvalid"
      },
      {
@@ -954,7 +795,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment, spec.strategy.type: Unsupported value: \"Bogus\": supported values: \"Recreate\", \"RollingUpdate\"]",
+   "message": "Deployment.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for deployment, spec.strategy.type: Unsupported value: \"Bogus\": supported values: \"Recreate\", \"RollingUpdate\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1050,33 +891,6 @@
    "status": "Failure"
   }
  },
- "Deployment/create/combo-18:template-container-image-empty+template-labels-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers[0].image",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers[0].image: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Deployment/create/combo-19:template-ns-set+template-restart-never+selector-empty#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1085,7 +899,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
+      "message": "Invalid value: {}: empty selector is invalid for deployment",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -1094,7 +908,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment",
+   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for deployment",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1107,7 +921,7 @@
     "causes": [
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
+      "message": "Invalid value: {}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -1121,7 +935,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.strategy.rollingUpdate.maxSurge: Invalid value: -1: must be greater than or equal to 0]",
+   "message": "Deployment.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.strategy.rollingUpdate.maxSurge: Invalid value: -1: must be greater than or equal to 0]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1213,33 +1027,6 @@
    "status": "Failure"
   }
  },
- "Deployment/create/combo-28:template-labels-empty+history-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.revisionHistoryLimit",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.revisionHistoryLimit: Invalid value: -1: must be greater than or equal to 0]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Deployment/create/combo-2:selector-empty+progress-zero#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1248,7 +1035,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
+      "message": "Invalid value: {}: empty selector is invalid for deployment",
       "reason": "FieldValueInvalid"
      },
      {
@@ -1262,7 +1049,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment, spec.progressDeadlineSeconds: Invalid value: 0: must be greater than 0]",
+   "message": "Deployment.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for deployment, spec.progressDeadlineSeconds: Invalid value: 0: must be greater than 0]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1322,50 +1109,6 @@
    },
    "kind": "Status",
    "message": "Deployment.apps \"x\" is invalid: [spec.selector.matchExpressions[0].operator: Invalid value: \"Bogus\": not a valid selector operator, spec.selector: Invalid value: {\"matchExpressions\":[{\"key\":\"a\",\"operator\":\"Bogus\",\"values\":[\"b\"]}]}: invalid label selector, spec.strategy.type: Unsupported value: \"Bogus\": supported values: \"Recreate\", \"RollingUpdate\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/create/combo-33:template-labels-empty+selector-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/create/combo-34:selector-empty+template-name-set#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1430,82 +1173,6 @@
    },
    "kind": "Status",
    "message": "Deployment.apps \"x\" is invalid: [spec.strategy.rollingUpdate.maxSurge: Invalid value: -1: must be greater than or equal to 0, spec.progressDeadlineSeconds: Invalid value: 5: must be greater than minReadySeconds (10), spec.template.spec.containers[0].ports[0].containerPort: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/create/combo-39:selector-missing+selector-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/create/combo-5:template-hostnet-ports+selector-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers[0].ports[0].hostPort",
-      "message": "Invalid value: 81: must match `containerPort` when `hostNetwork` is true",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`, spec.template.spec.containers[0].ports[0].hostPort: Invalid value: 81: must match `containerPort` when `hostNetwork` is true]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/create/combo-6:paused+template-container-image-empty+template-labels-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers[0].image",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers[0].image: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1577,7 +1244,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
+      "message": "Invalid value: {}: empty selector is invalid for deployment",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -1586,7 +1253,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment",
+   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for deployment",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1679,28 +1346,6 @@
    "status": "Failure"
   }
  },
- "Deployment/create/selector-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Deployment/create/selector-missing#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1709,7 +1354,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
+      "message": "Invalid value: {}: empty selector is invalid for deployment",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -1718,29 +1363,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/create/selector-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`",
+   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for deployment",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -1811,50 +1434,6 @@
    "status": "Failure"
   }
  },
- "Deployment/create/template-labels-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/create/template-labels-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"x=y\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"x=y\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Deployment/create/template-no-containers#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1891,7 +1470,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
+      "message": "Invalid value: {}: empty selector is invalid for deployment",
       "reason": "FieldValueInvalid"
      },
      {
@@ -1905,34 +1484,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment, spec.selector: Invalid value: {}: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Deployment/update/combo-3:maxsurge-pct-bad+selector-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment, spec.selector: Invalid value: {}: field is immutable]",
+   "message": "Deployment.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for deployment, spec.selector: Invalid value: {}: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2270,7 +1822,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated",
+      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"<uuid>\",\"x\":\"y\"}}: `selector` not auto-generated",
       "reason": "FieldValueInvalid"
      },
      {
@@ -2285,7 +1837,7 @@
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`",
+      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"<uuid>\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"<uuid>\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -2294,7 +1846,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated, spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\", spec.podFailurePolicy.rules[0].onExitCodes.values[0]: Invalid value: 0: must not be 0 for the In operator, spec.template.metadata.labels: Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`]",
+   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"<uuid>\",\"x\":\"y\"}}: `selector` not auto-generated, spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\", spec.podFailurePolicy.rules[0].onExitCodes.values[0]: Invalid value: 0: must not be 0 for the In operator, spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"<uuid>\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"<uuid>\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2322,33 +1874,6 @@
    },
    "kind": "Status",
    "message": "Job.batch \"x\" is invalid: [spec.template.spec.containers: Required value: must have at least one container, spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/create/combo-20:indexed-no-completions+selector-set-no-manual#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated, spec.template.metadata.labels: Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2403,43 +1928,6 @@
      }
     }
    }
-  }
- },
- "Job/create/combo-22:selector-set-no-manual+podfailurepolicy-container-bad+backoff-per-index-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.backoffLimitPerIndex",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.podFailurePolicy.rules[0].onExitCodes.containerName",
-      "message": "Invalid value: \"nope\": must be one of the container or initContainer names in the pod template",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated, spec.backoffLimitPerIndex: Invalid value: -1: must be greater than or equal to 0, spec.podFailurePolicy.rules[0].onExitCodes.containerName: Invalid value: \"nope\": must be one of the container or initContainer names in the pod template, spec.template.metadata.labels: Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`]",
-   "reason": "Invalid",
-   "status": "Failure"
   }
  },
  "Job/create/combo-25:podfailurepolicy-values-dup+ttl-and-no-restart#status": {
@@ -2784,65 +2272,6 @@
    },
    "kind": "Status",
    "message": "Job.batch \"x\" is invalid: [spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\", spec.podFailurePolicy.rules[0].onExitCodes.values[0]: Invalid value: 0: must not be 0 for the In operator]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/create/combo-6:selector-set-no-manual+successpolicy-indexes-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.successPolicy.rules[0].succeededIndexes",
-      "message": "Invalid value: \"a-b\": error parsing succeededIndexes: cannot convert string to integer for index: \"a\"",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated, spec.successPolicy.rules[0].succeededIndexes: Invalid value: \"a-b\": error parsing succeededIndexes: cannot convert string to integer for index: \"a\", spec.template.metadata.labels: Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/create/combo-7:selector-set-no-manual+podfailurepolicy-no-rules#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated, spec.template.metadata.labels: Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -3603,33 +3032,6 @@
      }
     }
    }
-  }
- },
- "Job/create/selector-set-no-manual#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: \"batch.kubernetes.io/controller-uid=<uuid>,x=y\": `selector` not auto-generated, spec.template.metadata.labels: Invalid value: \"a=b,batch.kubernetes.io/controller-uid=<uuid>,batch.kubernetes.io/job-name=x,controller-uid=<uuid>,job-name=x\": `selector` does not match template `labels`]",
-   "reason": "Invalid",
-   "status": "Failure"
   }
  },
  "Job/create/successpolicy-no-indexed#status": {
@@ -4757,53 +4159,6 @@
    "status": "Failure"
   }
  },
- "Job/update/selector-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels[controller-uid]",
-      "message": "Required value: must be '<uuid>'",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.template.metadata.labels[job-name]",
-      "message": "Required value: must be 'x'",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"x=y\": `selector` not auto-generated",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {\"matchLabels\":{\"x\":\"y\"}}: field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.template.metadata.labels[controller-uid]: Required value: must be '<uuid>', spec.template.metadata.labels[job-name]: Required value: must be 'x', spec.selector: Invalid value: \"x=y\": `selector` not auto-generated, spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`, spec.selector: Invalid value: {\"matchLabels\":{\"x\":\"y\"}}: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Job/update/suspend-change#status": {
   "rust": {
    "apiVersion": "v1",
@@ -5446,27 +4801,6 @@
    "status": "Failure"
   }
  },
- "Node/create/combo-11:podcidr-bad+podcidrs-v4v4+config-source-two#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.podCIDRs",
-      "message": "Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: spec.podCIDRs: Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Node/create/combo-1:podcidr-bad+name-upper#status": {
   "rust": {
    "apiVersion": "v1",
@@ -5484,53 +4818,6 @@
    },
    "kind": "Status",
    "message": "Node \"Node_A\" is invalid: metadata.name: Invalid value: \"Node_A\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/create/combo-3:taint-dup+providerid-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.taints[1]",
-      "message": "Duplicate value: \"k\": taints must be unique by key and effect pair",
-      "reason": "FieldValueDuplicate"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: metadata.taints[1]: Duplicate value: \"k\": taints must be unique by key and effect pair",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/create/combo-4:config-source-two+podcidrs-dup+name-upper#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Node_A\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.podCIDRs",
-      "message": "Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Node",
-    "name": "Node_A"
-   },
-   "kind": "Status",
-   "message": "Node \"Node_A\" is invalid: [metadata.name: Invalid value: \"Node_A\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), spec.podCIDRs: Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -5601,242 +4888,8 @@
  "Node/create/podcidr-bad#outcome": {
   "rust": "ok"
  },
- "Node/create/podcidrs-dup#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.podCIDRs",
-      "message": "Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: spec.podCIDRs: Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/create/podcidrs-v4v4#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.podCIDRs",
-      "message": "Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: spec.podCIDRs: Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/create/taint-dup#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.taints[1]",
-      "message": "Duplicate value: \"k\": taints must be unique by key and effect pair",
-      "reason": "FieldValueDuplicate"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: metadata.taints[1]: Duplicate value: \"k\": taints must be unique by key and effect pair",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/update/combo-0:taint-dup+config-source-two#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.taints[1]",
-      "message": "Duplicate value: \"k\": taints must be unique by key and effect pair",
-      "reason": "FieldValueDuplicate"
-     },
-     {
-      "field": "metadata.taints[1]",
-      "message": "Duplicate value: \"k\": taints must be unique by key and effect pair",
-      "reason": "FieldValueDuplicate"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: metadata.taints[1]: Duplicate value: \"k\": taints must be unique by key and effect pair",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/update/combo-1:providerid-bad+podcidrs-dup#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.podCIDRs",
-      "message": "Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: spec.podCIDRs: Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Node/update/combo-2:podcidr-bad+config-source-two#outcome": {
   "rust": "ok"
- },
- "Node/update/combo-3:taint-dup+capacity-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.taints[1]",
-      "message": "Duplicate value: \"k\": taints must be unique by key and effect pair",
-      "reason": "FieldValueDuplicate"
-     },
-     {
-      "field": "metadata.taints[1]",
-      "message": "Duplicate value: \"k\": taints must be unique by key and effect pair",
-      "reason": "FieldValueDuplicate"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: metadata.taints[1]: Duplicate value: \"k\": taints must be unique by key and effect pair",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/update/combo-4:podcidrs-dup+providerid-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.podCIDRs",
-      "message": "Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Node",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Node \"x\" is invalid: spec.podCIDRs: Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/update/combo-5:name-upper+taint-dup#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Node_A\": field is immutable",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Node_A\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.taints[1]",
-      "message": "Duplicate value: \"k\": taints must be unique by key and effect pair",
-      "reason": "FieldValueDuplicate"
-     },
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Node_A\": field is immutable",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.taints[1]",
-      "message": "Duplicate value: \"k\": taints must be unique by key and effect pair",
-      "reason": "FieldValueDuplicate"
-     }
-    ],
-    "kind": "Node",
-    "name": "Node_A"
-   },
-   "kind": "Status",
-   "message": "Node \"Node_A\" is invalid: [metadata.name: Invalid value: \"Node_A\": field is immutable, metadata.name: Invalid value: \"Node_A\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), metadata.taints[1]: Duplicate value: \"k\": taints must be unique by key and effect pair]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Node/update/combo-6:podcidrs-v4v4+name-upper#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Node_A\": field is immutable",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Node_A\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.podCIDRs",
-      "message": "Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Node_A\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Node",
-    "name": "Node_A"
-   },
-   "kind": "Status",
-   "message": "Node \"Node_A\" is invalid: [metadata.name: Invalid value: \"Node_A\": field is immutable, metadata.name: Invalid value: \"Node_A\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), spec.podCIDRs: Invalid value: \"10.0.0.0/24,10.0.1.0/24\": may specify no more than one CIDR for each IP family]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
  },
  "Node/update/podcidr-set#object": {
   "rust": {
@@ -7493,50 +6546,6 @@
    "status": "Failure"
   }
  },
- "ReplicaSet/create/combo-1:selector-nomatch+selector-missing+selector-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/create/combo-2:template-name-set+template-labels-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"x=y\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"x=y\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ReplicaSet/create/combo-5:template-volume-dup+template-restart-onfailure#status": {
   "rust": {
    "apiVersion": "v1",
@@ -7572,7 +6581,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
+      "message": "Invalid value: {}: empty selector is invalid for deployment",
       "reason": "FieldValueInvalid"
      },
      {
@@ -7586,34 +6595,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: [spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment, spec.template.spec.containers[0].ports[0].containerPort: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/create/combo-9:template-hostnet-ports+selector-nomatch+template-labels-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers[0].ports[0].hostPort",
-      "message": "Invalid value: 81: must match `containerPort` when `hostNetwork` is true",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers[0].ports[0].hostPort: Invalid value: 81: must match `containerPort` when `hostNetwork` is true]",
+   "message": "ReplicaSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for deployment, spec.template.spec.containers[0].ports[0].containerPort: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7640,28 +6622,6 @@
    "status": "Failure"
   }
  },
- "ReplicaSet/create/selector-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ReplicaSet/create/selector-missing#status": {
   "rust": {
    "apiVersion": "v1",
@@ -7670,7 +6630,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
+      "message": "Invalid value: {}: empty selector is invalid for deployment",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -7679,29 +6639,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/create/selector-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`",
+   "message": "ReplicaSet.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for deployment",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7728,50 +6666,6 @@
    "status": "Failure"
   }
  },
- "ReplicaSet/create/template-labels-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/create/template-labels-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"x=y\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"x=y\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ReplicaSet/create/template-no-containers#status": {
   "rust": {
    "apiVersion": "v1",
@@ -7790,38 +6684,6 @@
    },
    "kind": "Status",
    "message": "ReplicaSet.apps \"x\" is invalid: spec.template.spec.containers: Required value: must have at least one container",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/update/combo-1:template-restart-never+selector-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.restartPolicy",
-      "message": "Unsupported value: \"Never\": supported values: \"Always\"",
-      "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {\"matchLabels\":{\"x\":\"y\"}}: field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`, spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\", spec.selector: Invalid value: {\"matchLabels\":{\"x\":\"y\"}}: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7859,33 +6721,6 @@
    },
    "kind": "Status",
    "message": "ReplicaSet.apps \"x\" is invalid: [spec.selector.matchLabels: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.selector: Invalid value: {\"matchLabels\":{\"bad key!\":\"v\"}}: invalid label selector, spec.template.spec.containers[0].ports[0].containerPort: Required value, spec.selector: Invalid value: {\"matchLabels\":{\"bad key!\":\"v\"}}: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/update/combo-4:selector-nomatch+template-nodename#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {\"matchLabels\":{\"x\":\"y\"}}: field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`, spec.selector: Invalid value: {\"matchLabels\":{\"x\":\"y\"}}: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7935,7 +6770,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for deployment",
+      "message": "Invalid value: {}: empty selector is invalid for deployment",
       "reason": "FieldValueInvalid"
      },
      {
@@ -7954,34 +6789,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: [spec.selector: Invalid value: \"{}\": empty selector is invalid for deployment, spec.template.spec.containers[0].ports[0].hostPort: Invalid value: 81: must match `containerPort` when `hostNetwork` is true, spec.selector: Invalid value: {}: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/update/combo-7:template-labels-nomatch+template-container-image-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"x=y\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers[0].image",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"x=y\": `selector` does not match template `labels`, spec.template.spec.containers[0].image: Required value]",
+   "message": "ReplicaSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for deployment, spec.template.spec.containers[0].ports[0].hostPort: Invalid value: 81: must match `containerPort` when `hostNetwork` is true, spec.selector: Invalid value: {}: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -7999,7 +6807,7 @@
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
+      "message": "Invalid value: {}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -8012,7 +6820,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
+   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8025,7 +6833,7 @@
     "causes": [
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
+      "message": "Invalid value: {}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -8043,7 +6851,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container, spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\"]",
+   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container, spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8056,7 +6864,7 @@
     "causes": [
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
+      "message": "Invalid value: {}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -8069,7 +6877,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
+   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8216,7 +7024,7 @@
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
+      "message": "Invalid value: {}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -8229,7 +7037,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
+   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8270,32 +7078,6 @@
    "status": "Failure"
   }
  },
- "ReplicationController/create/combo-9:restart-bad+selector-mismatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.restartPolicy",
-      "message": "Unsupported value: \"Never\": supported values: \"Always\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "ReplicationController",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`, spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ReplicationController/create/generatename-bad#outcome": {
   "rust": "invalid"
  },
@@ -8307,7 +7089,7 @@
     "causes": [
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
+      "message": "Invalid value: {}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -8320,7 +7102,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
+   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8346,27 +7128,6 @@
    "status": "Failure"
   }
  },
- "ReplicationController/create/selector-mismatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ReplicationController",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ReplicationController/update/combo-0:restart-bad+no-template#status": {
   "rust": {
    "apiVersion": "v1",
@@ -8375,7 +7136,7 @@
     "causes": [
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
+      "message": "Invalid value: {}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -8388,33 +7149,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicationController/update/combo-3:replicas-neg+selector-mismatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.replicas",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ReplicationController",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`]",
+   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8427,7 +7162,7 @@
     "causes": [
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
+      "message": "Invalid value: {}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -8440,33 +7175,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicationController/update/combo-5:selector-mismatch+minready-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.minReadySeconds",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ReplicationController",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.minReadySeconds: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`]",
+   "message": "ReplicationController \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8484,7 +7193,7 @@
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
+      "message": "Invalid value: {}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -8497,59 +7206,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/create/combo-0:scope-selector-in-novalues+scope-conflict#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": conflicting scopes",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopeSelector.matchExpressions.values",
-      "message": "Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.scopes: Invalid value: \"Terminating,NotTerminating\": conflicting scopes, spec.scopeSelector.matchExpressions.values: Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/create/combo-10:scope-selector-bad-op+scope-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Bogus\": unsupported scope",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopeSelector.matchExpressions.operator",
-      "message": "Invalid value: \"Bogus\": not a valid selector operator",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.scopes: Invalid value: \"Bogus\": unsupported scope, spec.scopeSelector.matchExpressions.operator: Invalid value: \"Bogus\": not a valid selector operator]",
+   "message": "ReplicationController \"x\" is invalid: [spec.replicas: Invalid value: -1: must be greater than or equal to 0, spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8593,7 +7250,7 @@
      },
      {
       "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": conflicting scopes",
+      "message": "Invalid value: [\"Terminating\",\"NotTerminating\"]: conflicting scopes",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -8601,64 +7258,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"1.5\": must be an integer, spec.scopes: Invalid value: \"Terminating,NotTerminating\": conflicting scopes]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/create/combo-4:hard-neg+scope-conflict#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.hard[pods]",
-      "message": "Invalid value: \"-1\": must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": conflicting scopes",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"-1\": must be greater than or equal to 0, spec.scopes: Invalid value: \"Terminating,NotTerminating\": conflicting scopes]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/create/combo-5:hard-neg+scope-conflict+scope-selector-bad-op#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.hard[pods]",
-      "message": "Invalid value: \"-1\": must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": conflicting scopes",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopeSelector.matchExpressions.operator",
-      "message": "Invalid value: \"Bogus\": not a valid selector operator",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"-1\": must be greater than or equal to 0, spec.scopes: Invalid value: \"Terminating,NotTerminating\": conflicting scopes, spec.scopeSelector.matchExpressions.operator: Invalid value: \"Bogus\": not a valid selector operator]",
+   "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"1.5\": must be an integer, spec.scopes: Invalid value: [\"Terminating\",\"NotTerminating\"]: conflicting scopes]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8685,58 +7285,6 @@
    },
    "kind": "Status",
    "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"1.5\": must be an integer, spec.scopeSelector.matchExpressions.values: Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/create/combo-7:hard-neg+scope-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.hard[pods]",
-      "message": "Invalid value: \"-1\": must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Bogus\": unsupported scope",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"-1\": must be greater than or equal to 0, spec.scopes: Invalid value: \"Bogus\": unsupported scope]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/create/combo-9:scope-selector-in-novalues+scope-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Bogus\": unsupported scope",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopeSelector.matchExpressions.values",
-      "message": "Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.scopes: Invalid value: \"Bogus\": unsupported scope, spec.scopeSelector.matchExpressions.values: Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -8804,79 +7352,6 @@
    "status": "Failure"
   }
  },
- "ResourceQuota/create/scope-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Bogus\": unsupported scope",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: spec.scopes: Invalid value: \"Bogus\": unsupported scope",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/create/scope-conflict#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": conflicting scopes",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: spec.scopes: Invalid value: \"Terminating,NotTerminating\": conflicting scopes",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/update/combo-1:scope-selector-exists-values+scope-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Bogus\": unsupported scope",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopeSelector.matchExpressions.values",
-      "message": "Invalid value: [\"a\"]: must be no value when `operator` is 'Exist' or 'DoesNotExist' for scope selector",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Bogus\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.scopes: Invalid value: \"Bogus\": unsupported scope, spec.scopeSelector.matchExpressions.values: Invalid value: [\"a\"]: must be no value when `operator` is 'Exist' or 'DoesNotExist' for scope selector, spec.scopes: Invalid value: \"Bogus\": field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ResourceQuota/update/combo-2:hard-neg+hard-fractional-count#status": {
   "rust": {
    "apiVersion": "v1",
@@ -8920,37 +7395,6 @@
    },
    "kind": "Status",
    "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"1.5\": must be an integer, spec.scopeSelector.matchExpressions.values: Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/update/combo-4:scope-selector-in-novalues+scope-conflict#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": conflicting scopes",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopeSelector.matchExpressions.values",
-      "message": "Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.scopes: Invalid value: \"Terminating,NotTerminating\": conflicting scopes, spec.scopeSelector.matchExpressions.values: Required value: must be at least one value when `operator` is 'In' or 'NotIn' for scope selector, spec.scopes: Invalid value: \"Terminating,NotTerminating\": field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -9002,188 +7446,6 @@
    "status": "Failure"
   }
  },
- "ResourceQuota/update/combo-7:hard-neg+scope-conflict#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.hard[pods]",
-      "message": "Invalid value: \"-1\": must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": conflicting scopes",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating,NotTerminating\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: [spec.hard[pods]: Invalid value: \"-1\": must be greater than or equal to 0, spec.scopes: Invalid value: \"Terminating,NotTerminating\": conflicting scopes, spec.scopes: Invalid value: \"Terminating,NotTerminating\": field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ResourceQuota/update/scopes-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.scopes",
-      "message": "Invalid value: \"Terminating\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "ResourceQuota",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ResourceQuota \"x\" is invalid: spec.scopes: Invalid value: \"Terminating\": field is immutable",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Role/create/combo-10:resources-and-nonurl+resourcenames-with-create#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: [rules[0].nonResourceURLs: Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs, rules[0].nonResourceURLs: Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Role/create/combo-4:resources-and-nonurl+no-resources#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: [rules[0].nonResourceURLs: Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs, rules[0].nonResourceURLs: Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Role/create/combo-8:resources-and-nonurl+no-resources#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: [rules[0].nonResourceURLs: Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs, rules[0].nonResourceURLs: Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Role/create/combo-9:resourcename-empty+resources-and-nonurl#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: [rules[0].nonResourceURLs: Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs, rules[0].nonResourceURLs: Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Role/create/nonurl-in-role#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: rules[0].nonResourceURLs: Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Role/create/ownerref-two-controllers#status": {
   "rust": {
    "apiVersion": "v1",
@@ -9202,114 +7464,6 @@
    },
    "kind": "Status",
    "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: metadata.ownerReferences: Invalid value: [{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"o\",\"uid\":\"u1\"},{\"apiVersion\":\"v1\",\"controller\":true,\"kind\":\"ConfigMap\",\"name\":\"p\",\"uid\":\"u2\"}]: Only one reference can have Controller set to true. Found \"true\" in references for ConfigMap/o and ConfigMap/p",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Role/create/resources-and-nonurl#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: [rules[0].nonResourceURLs: Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs, rules[0].nonResourceURLs: Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Role/update/combo-1:no-resources+resources-and-nonurl#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: [rules[0].nonResourceURLs: Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs, rules[0].nonResourceURLs: Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Role/update/combo-3:resources-and-nonurl+verb-star-mixed#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: [rules[0].nonResourceURLs: Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs, rules[0].nonResourceURLs: Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Role/update/combo-5:resources-and-nonurl+subresource-star#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "rules[0].nonResourceURLs",
-      "message": "Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "rbac.authorization.k8s.io",
-    "kind": "Role",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Role.rbac.authorization.k8s.io \"x\" is invalid: [rules[0].nonResourceURLs: Invalid value: \"/x\": namespaced rules cannot apply to non-resource URLs, rules[0].nonResourceURLs: Invalid value: \"/x\": rules cannot apply to both regular resources and non-resource URLs]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -9576,7 +7730,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for statefulset",
+      "message": "Invalid value: {}: empty selector is invalid for statefulset",
       "reason": "FieldValueInvalid"
      },
      {
@@ -9590,7 +7744,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.selector: Invalid value: \"{}\": empty selector is invalid for statefulset, spec.template.spec.volumes[1].name: Duplicate value: \"v\"]",
+   "message": "StatefulSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for statefulset, spec.template.spec.volumes[1].name: Duplicate value: \"v\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -9628,33 +7782,6 @@
    },
    "kind": "Status",
    "message": "StatefulSet.apps \"x\" is invalid: [spec.volumeClaimTemplates[0].spec.accessModes: Required value: at least 1 access mode is required, spec.volumeClaimTemplates[0].spec.resources.requests.storage: Required value, spec.selector.matchLabels: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.selector: Invalid value: {\"matchLabels\":{\"bad key!\":\"v\"}}]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/create/combo-5:template-restart-never+template-labels-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.restartPolicy",
-      "message": "Unsupported value: \"Never\": supported values: \"Always\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`, spec.template.spec.restartPolicy: Unsupported value: \"Never\": supported values: \"Always\"]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -9716,7 +7843,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for statefulset",
+      "message": "Invalid value: {}: empty selector is invalid for statefulset",
       "reason": "FieldValueInvalid"
      },
      {
@@ -9730,7 +7857,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.selector: Invalid value: \"{}\": empty selector is invalid for statefulset, spec.template.spec.containers[0].ports[0].containerPort: Required value]",
+   "message": "StatefulSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for statefulset, spec.template.spec.containers[0].ports[0].containerPort: Required value]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -9779,28 +7906,6 @@
    "status": "Failure"
   }
  },
- "StatefulSet/create/selector-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for statefulset",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for statefulset",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "StatefulSet/create/selector-missing#status": {
   "rust": {
    "apiVersion": "v1",
@@ -9809,7 +7914,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: \"{}\": empty selector is invalid for statefulset",
+      "message": "Invalid value: {}: empty selector is invalid for statefulset",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -9818,29 +7923,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: spec.selector: Invalid value: \"{}\": empty selector is invalid for statefulset",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/create/selector-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`",
+   "message": "StatefulSet.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for statefulset",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -9863,50 +7946,6 @@
    },
    "kind": "Status",
    "message": "StatefulSet.apps \"x\" is invalid: spec.template.spec.ephemeralContainers: Forbidden: cannot be set on create",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/create/template-labels-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/create/template-labels-nomatch#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"x=y\": `selector` does not match template `labels`",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: spec.template.metadata.labels: Invalid value: \"x=y\": `selector` does not match template `labels`",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -10111,7 +8150,7 @@
     "causes": [
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"a=b\": `selector` does not match template `labels`",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -10130,7 +8169,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: \"a=b\": `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container, spec: Forbidden: updates to statefulset spec for fields other than 'replicas', 'ordinals', 'template', 'updateStrategy', 'revisionHistoryLimit', 'persistentVolumeClaimRetentionPolicy' and 'minReadySeconds' are forbidden]",
+   "message": "StatefulSet.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.template.spec.containers: Required value: must have at least one container, spec: Forbidden: updates to statefulset spec for fields other than 'replicas', 'ordinals', 'template', 'updateStrategy', 'revisionHistoryLimit', 'persistentVolumeClaimRetentionPolicy' and 'minReadySeconds' are forbidden]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -10148,7 +8187,7 @@
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: \"\": `selector` does not match template `labels`",
+      "message": "Invalid value: {}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -10157,7 +8196,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.updateStrategy: Invalid value: \"Bogus\": must be 'RollingUpdate' or 'OnDelete', spec.template.metadata.labels: Invalid value: \"\": `selector` does not match template `labels`]",
+   "message": "StatefulSet.apps \"x\" is invalid: [spec.updateStrategy: Invalid value: \"Bogus\": must be 'RollingUpdate' or 'OnDelete', spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`]",
    "reason": "Invalid",
    "status": "Failure"
   }

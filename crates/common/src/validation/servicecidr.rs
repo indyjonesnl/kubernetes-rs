@@ -8,7 +8,7 @@
 //! project contract.
 
 use crate::resources::servicecidr::ServiceCIDR;
-use crate::validation::field::{Error, ErrorList, Path};
+use crate::validation::field::{BadValue, Error, ErrorList, Path};
 use crate::validation::objectmeta::{
     name_is_dns_subdomain, validate_object_meta, validate_object_meta_update,
 };
@@ -62,9 +62,16 @@ fn validate_service_cidr_spec(sc: &ServiceCIDR) -> ErrorList {
         return errs;
     }
     if cidrs.len() > 2 {
+        // `field.Invalid(fieldPath, cidrConfigSpec, ...)` (networking validation.go:835):
+        // the whole `ServiceCIDRSpec`, which has no JSON tags, so Go's field name.
+        #[derive(serde::Serialize)]
+        struct GoServiceCidrSpec<'a> {
+            #[serde(rename = "CIDRs")]
+            cidrs: &'a [String],
+        }
         errs.push(Error::invalid(
             &cidrs_path,
-            cidrs.join(","),
+            BadValue::marshal(&GoServiceCidrSpec { cidrs }),
             "may only hold up to 2 values",
         ));
         return errs;
@@ -87,9 +94,10 @@ fn validate_service_cidr_spec(sc: &ServiceCIDR) -> ErrorList {
     if cidrs.len() == 2 {
         if let (Some(a), Some(b)) = (families[0], families[1]) {
             if a == b {
+                // `cidrConfigSpec.CIDRs`, a `[]string` (validation.go:847).
                 errs.push(Error::invalid(
                     &cidrs_path,
-                    cidrs.join(","),
+                    BadValue::from(cidrs.to_vec()),
                     "may specify no more than one IP for each IP family, i.e 192.168.0.0/24 and 2001:db8::/64",
                 ));
             }
@@ -131,7 +139,12 @@ pub fn validate_service_cidr_update(new_sc: &ServiceCIDR, old_sc: &ServiceCIDR) 
         // Validate the (now dual-stack) cidrs set.
         errs.extend(validate_service_cidr_spec(new_sc));
     } else {
-        errs.push(Error::invalid(&p, new.join(","), "field is immutable"));
+        // `update.Spec.CIDRs`, a `[]string` (validation.go:877).
+        errs.push(Error::invalid(
+            &p,
+            BadValue::from(new.clone()),
+            "field is immutable",
+        ));
     }
     errs
 }

@@ -168,7 +168,11 @@ async fn strict_merge_patch_reports_pruner_paths() {
 }
 
 /// A server-side apply keeps the typed conversion's message
-/// (field_validation.go:458-461).
+/// (field_validation.go:458-461). The field manager's `fmt.Errorf` (structuredmerge.go
+/// :133-136) is not a Status, and `applyPatcher.applyPatchToCurrentObject`
+/// (patch.go:514-516) returns it before the strict decode runs, so
+/// `ErrorToAPIStatus`'s default branch (responsewriters/status.go:60-83)
+/// answers code 500, reason `StatusReasonUnknown` (omitted) and the raw message.
 #[tokio::test]
 async fn strict_apply_patch_reports_not_declared_in_schema() {
     let api = seeded().await;
@@ -180,12 +184,17 @@ async fn strict_apply_patch_reports_not_declared_in_schema() {
                "metadata": {"name": "w1"}, "unknownField": "u"}),
     )
     .await;
-    assert!(status.is_client_error(), "{status} {v}");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    assert_eq!(v["code"], 500, "{v}");
     assert!(
-        v["message"]
-            .as_str()
-            .unwrap()
-            .contains(".unknownField: field not declared in schema"),
+        v.get("reason").is_none_or(|r| r.is_null() || r == ""),
+        "reason must be Unknown (empty): {v}"
+    );
+    assert_eq!(
+        v["message"],
+        format!(
+            "failed to create typed patch object (/w1; {GROUP}/v1, Kind=Widget): .unknownField: field not declared in schema"
+        ),
         "{v}"
     );
 }

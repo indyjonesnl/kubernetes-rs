@@ -73,6 +73,33 @@ pub fn retain_live_system_metadata(applied: &mut Value, live: Option<&Value>) {
     }
 }
 
+/// `GroupVersionKind.String()` of an `apiVersion` and `kind`
+/// (apimachinery schema/group_version.go): `group/version, Kind=kind`.
+fn gvk_string(api_version: &str, kind: &str) -> String {
+    let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+    format!("{group}/{version}, Kind={kind}")
+}
+
+/// `objectGVKNN` (structuredmerge.go:79-88): `namespace/name; gvk`.
+fn object_gvknn(obj: &Value) -> String {
+    let field = |k: &str| {
+        obj.pointer(&format!("/metadata/{k}"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    format!(
+        "{}/{}; {}",
+        field("namespace"),
+        field("name"),
+        gvk_string(
+            obj.get("apiVersion")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            obj.get("kind").and_then(Value::as_str).unwrap_or_default(),
+        )
+    )
+}
+
 /// One `merge.Conflict`: a path owned by another manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyConflict {
@@ -99,6 +126,24 @@ impl FieldManager {
         manager: &str,
         force: bool,
     ) -> Result<Value, UpdateFailure> {
+        // versionCheckManager.Apply (versioncheck.go:46-52): the outermost
+        // manager of `NewDefaultFieldManager`.
+        if let Some((api_version, kind)) = &self.gvk {
+            let applied_version = config
+                .get("apiVersion")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let applied_kind = config
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if applied_version != api_version || applied_kind != kind {
+                return Err(UpdateFailure::BadRequest(format!(
+                    "invalid object type: {}",
+                    gvk_string(applied_version, applied_kind)
+                )));
+            }
+        }
         let result = self.apply_value_last_applied(live, config, manager, force)?;
         Ok(super::lastapplied::last_applied_updater_apply(
             result, config, manager,
@@ -113,6 +158,15 @@ impl FieldManager {
         manager: &str,
         force: bool,
     ) -> Result<Value, UpdateFailure> {
+        // structuredMergeManager.Apply (structuredmerge.go:111-113).
+        if config
+            .pointer("/metadata/managedFields")
+            .is_some_and(|m| !m.is_null())
+        {
+            return Err(UpdateFailure::BadRequest(
+                "metadata.managedFields must be nil".to_string(),
+            ));
+        }
         let mut live_json = live.cloned().unwrap_or_else(|| Value::Object(Map::new()));
         let managed = live
             .and_then(|l| l.pointer("/metadata/managedFields"))
@@ -130,6 +184,16 @@ impl FieldManager {
                         "failed to convert live object to proper version: {e}"
                     ))
                 })?;
+        }
+        // `ObjectToTyped(patchObj)` (structuredmerge.go:133-136): the applied
+        // configuration must fit the kind's schema, duplicates not allowed.
+        if let Some(schema) = &self.schema {
+            if let Some(errs) = super::validate::validate(config, schema) {
+                return Err(UpdateFailure::Convert(format!(
+                    "failed to create typed patch object ({}): {errs}",
+                    object_gvknn(config)
+                )));
+            }
         }
         let mut config = config.clone();
         remove_managed_fields(&mut config);

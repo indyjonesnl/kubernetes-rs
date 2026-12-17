@@ -33,7 +33,9 @@ use kubernetes_rs_apiserver_registry::rest::{
     conflict, ensure_object_namespace_matches_request_namespace, expected_namespace_for_scope,
     not_found, DefaultUpdatedObjectInfo, Object, RequestContext, TransformFunc,
 };
-use kubernetes_rs_apiserver_registry::ssa::{decode_apply_body, ApplyOptions, ApplyOutcome};
+use kubernetes_rs_apiserver_registry::ssa::{
+    decode_apply_body, ApplyError, ApplyOptions, ApplyOutcome,
+};
 
 const JSON_PATCH_TYPE: &str = "application/json-patch+json";
 const MERGE_PATCH_TYPE: &str = "application/merge-patch+json";
@@ -101,7 +103,9 @@ pub async fn patch_resource<T: Object>(
                     .with_schema(scope.store.field_schema())
                     .with_converter(scope.store.field_converter())
                     // buildManagerInfoManager.subresource (buildmanagerinfo.go:55-61).
-                    .with_subresource(scope.subresource),
+                    .with_subresource(scope.subresource)
+                    // NewVersionCheckManager's gvk (fieldmanager.go:46-61).
+                    .with_gvk(&scope.api_version(), &scope.kind.kind),
             }
         }
     };
@@ -366,9 +370,15 @@ impl<T: Object> Patcher<'_, T> {
     ) -> Result<T> {
         let desired = decode_apply_body(self.content_type, self.body)
             .map_err(|e| Error::BadRequest(format!("error decoding YAML: {e}")))?;
-        match apply(current, &desired, options)
-            .map_err(|e| Error::InvalidResource(e.to_string()))?
-        {
+        match apply(current, &desired, options).map_err(|e| match e {
+            ApplyError::BadRequest(m) => Error::BadRequest(m),
+            // A plain `fmt.Errorf` from the field manager (structuredmerge.go:
+            // "failed to create typed patch object"): `ErrorToAPIStatus`'s default
+            // branch (responsewriters/status.go:60-83) answers 500, reason
+            // `StatusReasonUnknown`, `Message: err.Error()`.
+            ApplyError::Unknown(m) => Error::unknown_error(m),
+            e => Error::InvalidResource(e.to_string()),
+        })? {
             ApplyOutcome::Applied { object, .. } => {
                 // Strict-decode the body once the apply has succeeded, as
                 // upstream does (patch.go:517-527); Warn turns each

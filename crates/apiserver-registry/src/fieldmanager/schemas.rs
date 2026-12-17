@@ -14,16 +14,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use kubernetes_rs_common::fieldmanager::schema::Type;
 
-/// `Pod`'s root is not vendored, but its `metadata` and `spec` types are;
-/// `status` (and anything else) stays name-driven.
-const POD_FIELDS: &[(&str, &str)] = &[
-    (
-        "metadata",
-        "io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta",
-    ),
-    ("spec", "io.k8s.api.core.v1.PodSpec"),
-];
-
 /// The schema of `kind` in `api_version` (`group/version`, or `version` for
 /// the core group), built once.
 pub fn builtin(api_version: &str, kind: &str) -> Option<Arc<Type>> {
@@ -39,19 +29,23 @@ pub fn builtin(api_version: &str, kind: &str) -> Option<Arc<Type>> {
     built
 }
 
+/// The definition whose `x-kubernetes-group-version-kind` names this kind:
+/// how `NewTypeConverter` keys the models by GVK (typeconverter.go:62-81,
+/// `openapi.GetModelName` of each served type).
 fn build(api_version: &str, kind: &str) -> Option<Type> {
     use crate::upstream_schemas::upstream_v3_schemas;
-    match api_version {
-        "v1" if kind == "Pod" => {
-            // The core types are vendored inside the apps/v1 document.
-            let schemas = upstream_v3_schemas("apps", "v1")?;
-            Type::root_of(schemas, POD_FIELDS)
-        }
-        "apps/v1" | "batch/v1" => {
-            let (group, version) = api_version.split_once('/')?;
-            let schemas = upstream_v3_schemas(group, version)?;
-            Type::from_openapi(schemas, &format!("io.k8s.api.{group}.{version}.{kind}"))
-        }
-        _ => None,
-    }
+    let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+    let schemas = upstream_v3_schemas(group, version)?;
+    let definition = schemas.iter().find_map(|(name, def)| {
+        def.get("x-kubernetes-group-version-kind")?
+            .as_array()?
+            .iter()
+            .any(|g| {
+                g.get("group").and_then(|v| v.as_str()).unwrap_or_default() == group
+                    && g.get("version").and_then(|v| v.as_str()) == Some(version)
+                    && g.get("kind").and_then(|v| v.as_str()) == Some(kind)
+            })
+            .then_some(name)
+    })?;
+    Type::from_openapi(schemas, definition)
 }

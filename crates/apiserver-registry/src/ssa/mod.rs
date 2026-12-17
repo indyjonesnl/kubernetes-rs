@@ -98,6 +98,9 @@ pub struct ApplyOptions {
     /// (#2736).
     pub converter:
         Option<std::sync::Arc<dyn kubernetes_rs_common::fieldmanager::versionconverter::Converter>>,
+    /// The served `(apiVersion, kind)`: `NewVersionCheckManager`'s `gvk`
+    /// (versioncheck.go). `None` skips the check.
+    pub gvk: Option<(String, String)>,
 }
 
 impl ApplyOptions {
@@ -109,7 +112,13 @@ impl ApplyOptions {
             subresource: None,
             schema: None,
             converter: None,
+            gvk: None,
         }
+    }
+
+    pub fn with_gvk(mut self, api_version: &str, kind: &str) -> Self {
+        self.gvk = Some((api_version.to_string(), kind.to_string()));
+        self
     }
 
     pub fn with_converter(
@@ -171,6 +180,15 @@ pub enum ApplyError {
 
     #[error("internal serialisation error: {0}")]
     Internal(String),
+
+    /// A plain Go `error` from the field manager (`fmt.Errorf`, e.g. "failed to
+    /// create typed patch object"): not an `APIStatus`.
+    #[error("{0}")]
+    Unknown(String),
+
+    /// `errors.NewBadRequest` from the field manager.
+    #[error("{0}")]
+    BadRequest(String),
 }
 
 impl ApplyError {
@@ -250,6 +268,10 @@ pub fn apply_legacy<T: Serialize + DeserializeOwned>(
     )
     .with_schema(schema)
     .with_converter(opts.converter.clone());
+    let field_manager = match &opts.gvk {
+        Some((api_version, kind)) => field_manager.with_gvk(api_version, kind),
+        None => field_manager,
+    };
     match field_manager.apply_value(current.as_ref(), desired, &opts.field_manager, opts.force) {
         Ok(mut applied) => {
             kubernetes_rs_common::fieldmanager::apply::retain_live_system_metadata(
@@ -263,7 +285,10 @@ pub fn apply_legacy<T: Serialize + DeserializeOwned>(
             })
         }
         Err(kubernetes_rs_common::fieldmanager::versionconverter::UpdateFailure::Convert(e)) => {
-            Err(ApplyError::Internal(e))
+            Err(ApplyError::Unknown(e))
+        }
+        Err(kubernetes_rs_common::fieldmanager::versionconverter::UpdateFailure::BadRequest(e)) => {
+            Err(ApplyError::BadRequest(e))
         }
         Err(kubernetes_rs_common::fieldmanager::versionconverter::UpdateFailure::Conflicts(
             conflicts,

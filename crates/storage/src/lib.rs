@@ -996,7 +996,10 @@ where
                         conflicts.len()
                     )))
                 }
-                Err(UpdateFailure::Convert(e)) => return Err(Error::Internal(e)),
+                // A plain `fmt.Errorf` upstream: `ErrorToAPIStatus` default branch
+                // (responsewriters/status.go:60-83), 500 with reason Unknown.
+                Err(UpdateFailure::Convert(e)) => return Err(Error::unknown_error(e)),
+                Err(UpdateFailure::BadRequest(e)) => return Err(Error::BadRequest(e)),
             };
         retain_live_system_metadata(&mut applied, current.as_ref());
         let written = if current.is_some() {

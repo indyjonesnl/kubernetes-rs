@@ -137,6 +137,12 @@ impl FieldManager {
         Self(self.0.with_schema(schema))
     }
 
+    /// `NewVersionCheckManager`, see
+    /// [`kubernetes_rs_common::fieldmanager::FieldManager::with_gvk`].
+    pub fn with_gvk(self, api_version: &str, kind: &str) -> Self {
+        Self(self.0.with_gvk(api_version, kind))
+    }
+
     /// `UpdateNoErrors` (fieldmanager.go:140-160): `live` is `None` for a
     /// create. On failure the object comes back with no `managedFields`.
     pub fn update_no_errors<T: Object>(&self, live: Option<&T>, new: T, manager: &str) -> T {

@@ -38,6 +38,7 @@ pub mod apply;
 pub mod fieldset;
 pub mod lastapplied;
 pub mod schema;
+pub mod validate;
 pub mod versionconverter;
 
 use std::collections::BTreeMap;
@@ -313,6 +314,9 @@ pub struct FieldManager {
     schema: Option<Arc<schema::Type>>,
     /// `merge.Updater.Converter`: converts the objects to a manager's version.
     converter: Option<Arc<dyn Converter>>,
+    /// `versionCheckManager.gvk` (versioncheck.go:30-38): the served
+    /// `(apiVersion, kind)`, when the caller supplies one.
+    gvk: Option<(String, String)>,
 }
 
 impl FieldManager {
@@ -328,7 +332,15 @@ impl FieldManager {
             reset_fields,
             schema: None,
             converter: None,
+            gvk: None,
         }
+    }
+
+    /// `NewVersionCheckManager(fieldManager, gvk)` (versioncheck.go:33-35): an
+    /// applied configuration must carry exactly this `apiVersion` and `kind`.
+    pub fn with_gvk(mut self, api_version: &str, kind: &str) -> Self {
+        self.gvk = Some((api_version.to_string(), kind.to_string()));
+        self
     }
 
     /// Drive the field sets and the merge by `schema`
@@ -396,7 +408,7 @@ impl FieldManager {
         let comparison = self
             .update_versions(live, new, &mut managed, None, true)
             .map_err(|e| match e {
-                UpdateFailure::Convert(m) => m,
+                UpdateFailure::Convert(m) | UpdateFailure::BadRequest(m) => m,
                 UpdateFailure::Conflicts(_) => "unexpected conflicts on update".to_string(),
             })?;
         let changed = comparison.modified.union(&comparison.added);

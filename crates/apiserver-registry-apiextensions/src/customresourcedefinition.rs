@@ -174,8 +174,8 @@ fn schema_rule_errors(
     schema_rule_errors_in(
         crd,
         old,
-        &kubernetes_rs_common::cel_versions::EnvSet::must_base_env_set(
-            kubernetes_rs_common::cel_versions::default_compatibility_version(),
+        &kubernetes_rs_cel::cel_versions::EnvSet::must_base_env_set(
+            kubernetes_rs_cel::cel_versions::default_compatibility_version(),
         ),
     )
 }
@@ -184,7 +184,7 @@ fn schema_rule_errors(
 pub fn schema_rule_errors_in(
     crd: &CustomResourceDefinition,
     old: Option<&CustomResourceDefinition>,
-    env_set: &kubernetes_rs_common::cel_versions::EnvSet,
+    env_set: &kubernetes_rs_cel::cel_versions::EnvSet,
 ) -> ErrorList {
     // `findPreexistingExpressions(&oldObj.Spec)` (validation.go:241); empty
     // on create (validation.go:153).

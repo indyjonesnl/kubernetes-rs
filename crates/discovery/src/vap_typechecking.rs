@@ -16,13 +16,13 @@
 use crate::restmapper::{
     new_discovery_rest_mapper, served_group_resources, Gvr, PriorityRestMapper,
 };
-use kubernetes_rs_common::cel_openapi_resolver::{DefinitionsSchemaResolver, Gvk, ResolveError};
-use kubernetes_rs_common::cel_policy_types::{
+use kubernetes_rs_cel::cel_openapi_resolver::{DefinitionsSchemaResolver, Gvk, ResolveError};
+use kubernetes_rs_cel::cel_policy_types::{
     check_policy_expression_with, CheckOptions, DeclType, ParamsType, PolicyCheck,
     PolicyTypeContext,
 };
-use kubernetes_rs_common::cel_schema_types::schema_decl_type;
-use kubernetes_rs_common::cel_versions::{self, EnvSet, EnvType};
+use kubernetes_rs_cel::cel_schema_types::schema_decl_type;
+use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::resources::{
     ExpressionWarning, ValidatingAdmissionPolicy, ValidatingAdmissionPolicySpec,
 };

@@ -41,6 +41,7 @@ members = [
     "crates/types",
     "crates/resources",
     "crates/validation",
+    "crates/cel",
     "crates/protobuf",
     "crates/admission-webhook",
     "crates/storage",

@@ -27,7 +27,7 @@ use crate::pod::validate_node_selector;
 use crate::resourceslice::{
     validate_device_binding_parameters, validate_device_name, validate_pool_name,
 };
-use kubernetes_rs_common::cel_versions::{self, EnvSet, EnvType};
+use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_resources::{
     AllocatedDeviceStatus, AllocationConfigSource, AllocationResult, DeviceAllocationConfiguration,
     DeviceAllocationMode, DeviceClaim, DeviceClaimConfiguration, DeviceRequestAllocationResult,
@@ -593,8 +593,7 @@ pub fn validate_selector_slice_in(
                         &expr_path,
                         CEL_SELECTOR_EXPRESSION_MAX_LENGTH,
                     ));
-                } else if let Some(detail) =
-                    kubernetes_rs_common::cel::parse_failure(&cel.expression)
+                } else if let Some(detail) = kubernetes_rs_cel::cel::parse_failure(&cel.expression)
                 {
                     errs.push(Error::invalid(&expr_path, cel.expression.clone(), detail));
                 } else if let Some(detail) =
@@ -607,12 +606,13 @@ pub fn validate_selector_slice_in(
                     // `CompileCELExpression` type-checks against the DRA
                     // environment and estimates the cost (compile.go:150-218);
                     // `validateCELSelector` converts the result (:331-334).
-                    match kubernetes_rs_common::cel_dra::compile_selector(&cel.expression) {
-                        kubernetes_rs_common::cel_dra::SelectorCompilation::Invalid(detail) => {
+                    match kubernetes_rs_cel::cel_dra::compile_selector(&cel.expression) {
+                        kubernetes_rs_cel::cel_dra::SelectorCompilation::Invalid(detail) => {
                             errs.push(Error::invalid(&expr_path, cel.expression.clone(), detail));
                         }
-                        kubernetes_rs_common::cel_dra::SelectorCompilation::Ok { max_cost }
-                            if max_cost > kubernetes_rs_common::cel_dra::CEL_SELECTOR_EXPRESSION_MAX_COST =>
+                        kubernetes_rs_cel::cel_dra::SelectorCompilation::Ok { max_cost }
+                            if max_cost
+                                > kubernetes_rs_cel::cel_dra::CEL_SELECTOR_EXPRESSION_MAX_COST =>
                         {
                             errs.push(Error::forbidden(
                                 &expr_path,

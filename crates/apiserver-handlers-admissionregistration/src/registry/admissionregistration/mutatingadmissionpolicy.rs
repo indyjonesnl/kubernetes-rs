@@ -9,10 +9,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use kubernetes_rs_cel::cel_env::{mutation_env_failure, ExpectedOutput, MutationEnv};
+use kubernetes_rs_cel::cel_mutation_types::{observe_expression, PolicyExpression};
+use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::authz::Authorizer;
-use kubernetes_rs_common::cel_env::{mutation_env_failure, ExpectedOutput, MutationEnv};
-use kubernetes_rs_common::cel_mutation_types::{observe_expression, PolicyExpression};
-use kubernetes_rs_common::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::resources::mutating_admission_policy::PatchType;
 use kubernetes_rs_common::resources::MutatingAdmissionPolicy;
 use kubernetes_rs_storage::StorageBackend;
@@ -116,12 +116,12 @@ struct Policy<'a> {
 /// shape rules, and is not compiled.
 ///
 /// The environments are the three upstream builds, see
-/// [`kubernetes_rs_common::cel_env`] for what of the cel-go checker the `cel`
+/// [`kubernetes_rs_cel::cel_env`] for what of the cel-go checker the `cel`
 /// crate lets this port (declarations, `variables` fields, `Object` /
 /// `JSONPatch` type names, the output type of the unambiguous shapes) and what
 /// it does not (type inference). `environment.StoredExpressions`, which
 /// `preexistingExpressions` selects, gates library versions
-/// ([`kubernetes_rs_common::cel_versions`]): see [`compile_error`].
+/// ([`kubernetes_rs_cel::cel_versions`]): see [`compile_error`].
 fn compile_errors(
     obj: &MutatingAdmissionPolicy,
     ignore_match_conditions: bool,

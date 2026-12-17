@@ -10,25 +10,6 @@
 //! below. A stray `tests/<name>.rs` still compiles -- it just silently
 //! reintroduces a separate binary, which is what this layout avoids.
 mod authz_rbac_node;
-mod cel_checker_shadow;
-mod cel_crd_cost;
-mod cel_crd_cost_goldens;
-mod cel_ext_runtime;
-mod cel_format;
-mod cel_list_type;
-mod cel_lists;
-mod cel_mutation_types;
-mod cel_net;
-mod cel_openapi_resolver;
-mod cel_output_types;
-mod cel_policy_types;
-mod cel_quantity;
-mod cel_schema_types;
-mod cel_schema_values;
-mod cel_semver;
-mod cel_struct_literals_test;
-mod cel_typed_env;
-mod cel_urls;
 mod common_unit;
 mod crd_jsonschemaprops_roundtrip_test;
 mod decode_parity;
@@ -62,12 +43,8 @@ mod storage_value_cbc;
 mod storage_value_transformer;
 mod wire_field_shape_guard;
 
-mod cel_ext_sets;
-mod cel_regex_lib;
 mod field_selector_escape;
 mod oracle_authznode;
-mod oracle_crdratchet;
-mod oracle_crdvalidate;
 mod oracle_selectable_fields;
 mod oracle_selectors;
 mod wait_backoff;

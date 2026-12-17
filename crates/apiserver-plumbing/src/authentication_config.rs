@@ -307,12 +307,12 @@ fn validate_certificate_authority(ca: &str, path: &str) -> Vec<String> {
 
 /// The base environment set the compiler is built from
 /// (`NewDefaultCompiler`: `environment.MustBaseEnvSet(DefaultCompatibilityVersion())`).
-fn base_env_set() -> &'static kubernetes_rs_common::cel_versions::EnvSet {
-    static SET: std::sync::OnceLock<kubernetes_rs_common::cel_versions::EnvSet> =
+fn base_env_set() -> &'static kubernetes_rs_cel::cel_versions::EnvSet {
+    static SET: std::sync::OnceLock<kubernetes_rs_cel::cel_versions::EnvSet> =
         std::sync::OnceLock::new();
     SET.get_or_init(|| {
-        kubernetes_rs_common::cel_versions::EnvSet::must_base_env_set(
-            kubernetes_rs_common::cel_versions::default_compatibility_version(),
+        kubernetes_rs_cel::cel_versions::EnvSet::must_base_env_set(
+            kubernetes_rs_cel::cel_versions::default_compatibility_version(),
         )
     })
 }
@@ -326,21 +326,21 @@ fn compile_cel(
     expr: &str,
     path: &str,
     var: &str,
-    return_type: kubernetes_rs_common::cel_authn::ReturnType,
-) -> Result<kubernetes_rs_common::cel_authn::Compiled, String> {
-    kubernetes_rs_common::cel_authn::compile(base_env_set(), var, expr, return_type)
+    return_type: kubernetes_rs_cel::cel_authn::ReturnType,
+) -> Result<kubernetes_rs_cel::cel_authn::Compiled, String> {
+    kubernetes_rs_cel::cel_authn::compile(base_env_set(), var, expr, return_type)
         .map_err(|detail| invalid(path, expr, &detail))
 }
 
 fn compile_claims(
     expr: &str,
     path: &str,
-    return_type: kubernetes_rs_common::cel_authn::ReturnType,
-) -> Result<kubernetes_rs_common::cel_authn::Compiled, String> {
+    return_type: kubernetes_rs_cel::cel_authn::ReturnType,
+) -> Result<kubernetes_rs_cel::cel_authn::Compiled, String> {
     compile_cel(
         expr,
         path,
-        kubernetes_rs_common::cel_authn::CLAIMS_VAR,
+        kubernetes_rs_cel::cel_authn::CLAIMS_VAR,
         return_type,
     )
 }
@@ -394,9 +394,9 @@ fn validate_prefixed(
     m: &PrefixedClaimOrExpression,
     path: &str,
     claim_or_expression_required: bool,
-) -> (Vec<String>, kubernetes_rs_common::cel_authn::Compiled) {
+) -> (Vec<String>, kubernetes_rs_cel::cel_authn::Compiled) {
     let mut errs = vec![];
-    let mut compiled = kubernetes_rs_common::cel_authn::Compiled::default();
+    let mut compiled = kubernetes_rs_cel::cel_authn::Compiled::default();
     if !m.expression.is_empty() && !m.claim.is_empty() {
         errs.push(invalid(path, "", "claim and expression can't both be set"));
     } else if m.expression.is_empty() && m.claim.is_empty() && claim_or_expression_required {
@@ -412,7 +412,7 @@ fn validate_prefixed(
         match compile_claims(
             &m.expression,
             &format!("{path}.expression"),
-            kubernetes_rs_common::cel_authn::ReturnType::Any,
+            kubernetes_rs_cel::cel_authn::ReturnType::Any,
         ) {
             Ok(c) => compiled = c,
             Err(e) => errs.push(e),
@@ -433,7 +433,7 @@ fn validate_prefixed(
 /// `ValidateAuthenticationConfiguration` (validation.go:47-93) with the
 /// `StructuredAuthenticationConfiguration` gate on (GA in 1.35). CEL
 /// expressions are compiled with the `claims` / `user` environments of
-/// `authentication/cel/compile.go` (`kubernetes_rs_common::cel_authn`).
+/// `authentication/cel/compile.go` (`kubernetes_rs_cel::cel_authn`).
 ///
 /// `disallowed_issuers` is `serviceAccountIssuers` (`--service-account-issuer`):
 /// a JWT issuer URL equal to one of them is rejected.
@@ -594,7 +594,7 @@ fn validate_jwt_authenticator(
             match compile_claims(
                 &r.expression,
                 &format!("{rp}.expression"),
-                kubernetes_rs_common::cel_authn::ReturnType::Bool,
+                kubernetes_rs_cel::cel_authn::ReturnType::Bool,
             ) {
                 Err(e) => errs.push(e),
                 Ok(c) => uses_email_verified |= c.uses_email_verified_claim,
@@ -623,7 +623,7 @@ fn validate_jwt_authenticator(
             compile_claims(
                 &uid.expression,
                 &format!("{mp}.uid.expression"),
-                kubernetes_rs_common::cel_authn::ReturnType::Any,
+                kubernetes_rs_cel::cel_authn::ReturnType::Any,
             )
             .err(),
         );
@@ -654,7 +654,7 @@ fn validate_jwt_authenticator(
         match compile_claims(
             &e.value_expression,
             &format!("{xp}.valueExpression"),
-            kubernetes_rs_common::cel_authn::ReturnType::Any,
+            kubernetes_rs_cel::cel_authn::ReturnType::Any,
         ) {
             Err(err) => errs.push(err),
             Ok(c) => uses_email_verified |= c.uses_email_verified_claim,
@@ -688,8 +688,8 @@ fn validate_jwt_authenticator(
             compile_cel(
                 &r.expression,
                 &format!("{rp}.expression"),
-                kubernetes_rs_common::cel_authn::USER_VAR,
-                kubernetes_rs_common::cel_authn::ReturnType::Bool,
+                kubernetes_rs_cel::cel_authn::USER_VAR,
+                kubernetes_rs_cel::cel_authn::ReturnType::Bool,
             )
             .err(),
         );

@@ -7,9 +7,9 @@ mod __parent {
         GroupResource, NamespaceScopedStrategy, RequestContext, RestCreateStrategy,
         RestDeleteStrategy, RestUpdateStrategy,
     };
-    pub use kubernetes_rs_common::cel::compile_failure;
-    pub use kubernetes_rs_common::cel_env::{output_type_failure, ExpectedOutput};
-    pub use kubernetes_rs_common::cel_versions::{self, EnvSet, EnvType};
+    pub use kubernetes_rs_cel::cel::compile_failure;
+    pub use kubernetes_rs_cel::cel_env::{output_type_failure, ExpectedOutput};
+    pub use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
     pub use kubernetes_rs_common::resources::admission_webhook::MatchCondition;
     pub use kubernetes_rs_common::resources::{
         MutatingWebhookConfiguration, ValidatingWebhookConfiguration,

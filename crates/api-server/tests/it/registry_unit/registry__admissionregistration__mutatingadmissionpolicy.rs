@@ -10,9 +10,9 @@ mod __parent {
         GroupResource, NamespaceScopedStrategy, RequestContext, RestCreateStrategy,
         RestDeleteStrategy, RestUpdateStrategy, ValidateFuture,
     };
+    pub use kubernetes_rs_cel::cel_env::{mutation_env_failure, ExpectedOutput, MutationEnv};
+    pub use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
     pub use kubernetes_rs_common::authz::Authorizer;
-    pub use kubernetes_rs_common::cel_env::{mutation_env_failure, ExpectedOutput, MutationEnv};
-    pub use kubernetes_rs_common::cel_versions::{self, EnvSet, EnvType};
     pub use kubernetes_rs_common::resources::mutating_admission_policy::PatchType;
     pub use kubernetes_rs_common::resources::MutatingAdmissionPolicy;
     pub use kubernetes_rs_storage::StorageBackend;

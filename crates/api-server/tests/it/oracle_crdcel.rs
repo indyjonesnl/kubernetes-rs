@@ -8,7 +8,7 @@
 //! every mismatch as JSON instead of failing.
 
 use kubernetes_rs_api_server::handlers::cel_validation::validate_cel_expressions;
-use kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET;
+use kubernetes_rs_cel::cel_cost::RUNTIME_CEL_COST_BUDGET;
 use kubernetes_rs_common::resources::crd::JSONSchemaProps;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

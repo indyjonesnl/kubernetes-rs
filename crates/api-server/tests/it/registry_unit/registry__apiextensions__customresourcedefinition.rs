@@ -226,7 +226,7 @@ mod tests {
     /// (validation.go:158-163) even below the library's introduced version.
     #[test]
     fn update_compiles_preexisting_rules_in_the_stored_environment() {
-        use kubernetes_rs_common::cel_versions::EnvSet;
+        use kubernetes_rs_cel::cel_versions::EnvSet;
         use kubernetes_rs_common::feature_gates::Version;
         let rule = "semver('1.2.3').major() > 0";
         let env_set = EnvSet::must_base_env_set(Version::major_minor(1, 32));
@@ -254,8 +254,8 @@ mod tests {
     const SEMVER_RULE: &str = "semver('1.2.3').major() > 0";
     const P: &str = "spec.versions[0].schema.openAPIV3Schema";
 
-    fn env_1_32() -> kubernetes_rs_common::cel_versions::EnvSet {
-        kubernetes_rs_common::cel_versions::EnvSet::must_base_env_set(
+    fn env_1_32() -> kubernetes_rs_cel::cel_versions::EnvSet {
+        kubernetes_rs_cel::cel_versions::EnvSet::must_base_env_set(
             kubernetes_rs_common::feature_gates::Version::major_minor(1, 32),
         )
     }

@@ -5,8 +5,8 @@
 | Upstream | apiextensions-apiserver `pkg/registry/customresource` (`customResourceStrategy.ValidateUpdate`, `customResourceValidator.ValidateUpdate`), `pkg/apiserver/validation` (`ValidateCustomResourceUpdate`, `RatchetingSchemaValidator`), apiserver `pkg/cel/common` (`CorrelatedObject`, `MapList`) |
 | Pin | `UPSTREAM` |
 | Regenerate | `bash conformance/oracle/regen.sh crdratchet` |
-| Rust under test | `crates/common/src/openapi_validate.rs` (`validate_custom_resource_update`), `crates/common/src/correlated.rs` (`Corr`), wired into `crates/api-server/src/handlers/custom_resource.rs` (update path) |
-| Rust test | `crates/common/tests/it/oracle_crdratchet.rs`; handler wiring: `crates/api-server/tests/it/custom_resource_update_validation_test.rs` |
+| Rust under test | `crates/cel/src/openapi_validate.rs` (`validate_custom_resource_update`), `crates/common/src/correlated.rs` (`Corr`), wired into `crates/api-server/src/handlers/custom_resource.rs` (update path) |
+| Rust test | `crates/cel/tests/it/oracle_crdratchet.rs`; handler wiring: `crates/api-server/tests/it/custom_resource_update_validation_test.rs` |
 
 ## Inputs
 4156 cases of (schema, old, new) from `gen_cases.py`: every (old, new) pair over

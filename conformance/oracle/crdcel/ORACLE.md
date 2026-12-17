@@ -43,7 +43,7 @@ evaluator, 62 of 98 cases differed. Fixed:
 `url()`, `isURL`, `getScheme/Host/Hostname/Port/EscapedPath/Query` were
 undeclared (85 mismatching cases when the corpus was added, red before the
 fix). Ported from `apiserver/pkg/cel/library/{quantity,urls}.go` in
-`crates/common/src/cel_k8s_libs.rs`, with Go's `net/url` parser ported rather
+`crates/cel/src/cel_k8s_libs.rs`, with Go's `net/url` parser ported rather
 than the WHATWG `url` crate. The corpus also pins `ParseQuantity` edge cases
 (`quantity-parse-*`, `quantity-int-*`): upstream accepts `Mi`, `.`, `-` as 0,
 and `AsInt64` only succeeds for an `int64Amount` with scale >= 0 (`1500m`,

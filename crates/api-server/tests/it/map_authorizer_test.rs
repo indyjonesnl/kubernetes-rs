@@ -14,13 +14,13 @@ use kubernetes_rs_api_server::admission::policy_matching::Attributes;
 use kubernetes_rs_api_server::admission::policy_mutating::{
     PatchRequest, Patcher, VersionedAttributes,
 };
+use kubernetes_rs_cel::cel_cost::RUNTIME_CEL_COST_BUDGET;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource, Operation};
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::authz::{
     AlwaysAllowAuthorizer, AlwaysDenyAuthorizer, Authorizer, Decision, RequestAttributes,
     UserRulesOutcome,
 };
-use kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET;
 use serde_json::{json, Value};
 
 /// Allows everything and records what it was asked.

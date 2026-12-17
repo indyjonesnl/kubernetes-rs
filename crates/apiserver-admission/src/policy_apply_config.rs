@@ -8,8 +8,8 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use kubernetes_rs_common::cel::CELEvaluator;
-use kubernetes_rs_common::cel_struct::{self, TypeCheck};
+use kubernetes_rs_cel::cel::CELEvaluator;
+use kubernetes_rs_cel::cel_struct::{self, TypeCheck};
 use serde_json::{Map, Value};
 
 use super::policy_json_patch::evaluate_expression_budgeted;

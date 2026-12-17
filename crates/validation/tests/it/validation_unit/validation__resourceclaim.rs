@@ -2,7 +2,7 @@
 #![allow(unused_imports, dead_code)]
 
 mod __parent {
-    pub use kubernetes_rs_common::cel_versions::{self, EnvSet, EnvType};
+    pub use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
     pub use kubernetes_rs_common::resources::{
         AllocatedDeviceStatus, AllocationConfigSource, AllocationResult,
         DeviceAllocationConfiguration, DeviceAllocationMode, DeviceClaim, DeviceClaimConfiguration,

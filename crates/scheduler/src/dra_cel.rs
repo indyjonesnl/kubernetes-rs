@@ -13,7 +13,7 @@
 //! library) and `capacity` (`apiservercel.Quantity`, the `quantity()`
 //! library) need those CEL libraries at runtime, which the `cel` crate lacks.
 //! A device carrying either returns an explicit error instead of a wrong
-//! answer; compile-time checking lives in `kubernetes_rs_common::cel_dra`.
+//! answer; compile-time checking lives in `kubernetes_rs_cel::cel_dra`.
 //!
 //! Deviation (Rust `cel` crate): it has no `ext.Bindings`, so
 //! `cel.bind(v, init, body)` (enabled by compile.go:174-186) is rewritten to

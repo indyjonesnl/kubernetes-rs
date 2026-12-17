@@ -7,6 +7,7 @@ license.workspace = true
 description = "The kubernetes-rs API validators: one module per resource group, ported from the upstream validation packages."
 
 [dependencies]
+kubernetes-rs-cel = { path = "../cel" }
 kubernetes-rs-common = { path = "../common" }
 kubernetes-rs-types = { path = "../types" }
 kubernetes-rs-resources = { path = "../resources" }

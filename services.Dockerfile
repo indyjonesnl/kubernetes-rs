@@ -162,9 +162,11 @@ COPY crates/api-server/Cargo.toml         crates/api-server/Cargo.toml
 COPY crates/client/Cargo.toml             crates/client/Cargo.toml
 COPY crates/common/Cargo.toml             crates/common/Cargo.toml
 COPY crates/validation-base/Cargo.toml             crates/validation-base/Cargo.toml
+COPY crates/cel-base/Cargo.toml             crates/cel-base/Cargo.toml
 COPY crates/types/Cargo.toml             crates/types/Cargo.toml
 COPY crates/resources/Cargo.toml             crates/resources/Cargo.toml
 COPY crates/validation/Cargo.toml             crates/validation/Cargo.toml
+COPY crates/cel/Cargo.toml             crates/cel/Cargo.toml
 COPY crates/controller-manager/Cargo.toml crates/controller-manager/Cargo.toml
 COPY crates/controller-core/Cargo.toml   crates/controller-core/Cargo.toml
 COPY crates/cri/Cargo.toml                crates/cri/Cargo.toml
@@ -234,7 +236,7 @@ COPY crates/kubelet/proto        crates/kubelet/proto
 #                 kube-proxy, scheduler
 # `echo "fn main(){}"` in every main.rs; empty lib.rs is fine.
 RUN set -eux; \
-    for c in client common validation-base types resources validation controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-registry-core apiserver-registry-apiextensions apiserver-service-alloc apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-core-network apiserver-handlers-core-config apiserver-handlers-core-capacity apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-bootstrap apiserver-handlers-openapi apiserver-aggregator apiserver-handlers-ops apiserver-handlers-apiextensions apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
+    for c in client common validation-base types resources validation cel controller-core storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-registry-core apiserver-registry-apiextensions apiserver-service-alloc apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-core-network apiserver-handlers-core-config apiserver-handlers-core-capacity apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-bootstrap apiserver-handlers-openapi apiserver-aggregator apiserver-handlers-ops apiserver-handlers-apiextensions apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubernetes-rs; do \
@@ -291,6 +293,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-types \
         -p kubernetes-rs-resources \
         -p kubernetes-rs-validation \
+        -p kubernetes-rs-cel \
         -p kubernetes-rs-cel-checker \
         -p kubernetes-rs-apiserver-defaults \
         -p kubernetes-rs-apiserver-plumbing \
@@ -351,9 +354,11 @@ COPY crates/protobuf/src             crates/protobuf/src
 COPY crates/client/src               crates/client/src
 COPY crates/common/src               crates/common/src
 COPY crates/validation-base/src               crates/validation-base/src
+COPY crates/cel-base/src               crates/cel-base/src
 COPY crates/types/src               crates/types/src
 COPY crates/resources/src               crates/resources/src
 COPY crates/validation/src               crates/validation/src
+COPY crates/cel/src               crates/cel/src
 COPY crates/cel-checker/src               crates/cel-checker/src
 COPY crates/apiserver-defaults/src        crates/apiserver-defaults/src
 COPY crates/apiserver-plumbing/src        crates/apiserver-plumbing/src

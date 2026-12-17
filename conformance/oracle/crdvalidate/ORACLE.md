@@ -5,8 +5,8 @@
 | Upstream | apiextensions-apiserver `pkg/apiserver/validation` (`NewSchemaValidator`, `ValidateCustomResource`, `kubeOpenAPIResultToFieldErrors`, `formats.go`); kube-openapi `pkg/validation/{validate,errors,strfmt}` |
 | Pin | `UPSTREAM` |
 | Regenerate | `bash conformance/oracle/regen.sh crdvalidate` |
-| Rust under test | `crates/common/src/openapi_validate.rs` (`validate_custom_resource`), wired into `crates/api-server/src/handlers/custom_resource.rs` (create path) |
-| Rust test | `crates/common/tests/it/oracle_crdvalidate.rs` |
+| Rust under test | `crates/cel/src/openapi_validate.rs` (`validate_custom_resource`), wired into `crates/api-server/src/handlers/custom_resource.rs` (create path) |
+| Rust test | `crates/cel/tests/it/oracle_crdvalidate.rs` |
 
 ## Inputs
 6843 cases (`gen_cases.py`): type/nullable/int-or-string, string

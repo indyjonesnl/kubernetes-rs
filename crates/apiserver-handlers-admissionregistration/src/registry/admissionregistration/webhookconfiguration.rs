@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 
-use kubernetes_rs_common::cel_mutation_types::{observe_expression, PolicyExpression};
-use kubernetes_rs_common::cel_versions::{self, EnvSet, EnvType};
+use kubernetes_rs_cel::cel_mutation_types::{observe_expression, PolicyExpression};
+use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::resources::admission_webhook::MatchCondition;
 use kubernetes_rs_common::resources::{
     MutatingWebhookConfiguration, ValidatingWebhookConfiguration,
@@ -30,8 +30,8 @@ use kubernetes_rs_apiserver_registry::rest::{
     RestUpdateStrategy,
 };
 
-pub(super) use kubernetes_rs_common::cel::compile_failure;
-use kubernetes_rs_common::cel_env::{output_type_failure, ExpectedOutput};
+pub(super) use kubernetes_rs_cel::cel::compile_failure;
+use kubernetes_rs_cel::cel_env::{output_type_failure, ExpectedOutput};
 
 /// The compile half of `validateMatchCondition` (validation.go:984-997): each
 /// non-blank `matchConditions[j].expression` of each webhook, as a

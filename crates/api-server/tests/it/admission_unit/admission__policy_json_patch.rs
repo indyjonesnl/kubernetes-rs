@@ -9,13 +9,13 @@ mod __parent {
     pub use kubernetes_rs_api_server::admission::policy_mutating::{
         PatchError, PatchRequest, Patcher,
     };
+    pub use kubernetes_rs_cel::cel::{CELContext, CELEvaluator};
+    pub use kubernetes_rs_cel::cel_authz_library;
+    pub use kubernetes_rs_cel::cel_cost::{charge_budget, CostOptions};
+    pub use kubernetes_rs_cel::cel_struct::{self, TypeCheck};
     pub use kubernetes_rs_common::admission::GroupVersionKind;
     pub use kubernetes_rs_common::admission::Operation as AdmissionOperation;
     pub use kubernetes_rs_common::auth::UserInfo;
-    pub use kubernetes_rs_common::cel::{CELContext, CELEvaluator};
-    pub use kubernetes_rs_common::cel_authz_library;
-    pub use kubernetes_rs_common::cel_cost::{charge_budget, CostOptions};
-    pub use kubernetes_rs_common::cel_struct::{self, TypeCheck};
     pub use serde_json::{json, Value};
     pub use std::sync::{Arc, Mutex};
 }
@@ -25,9 +25,9 @@ mod tests {
     use kubernetes_rs_api_server::admission::policy_json_patch::*;
     use kubernetes_rs_api_server::admission::policy_matching::Attributes;
     use kubernetes_rs_api_server::admission::policy_mutating::VersionedAttributes;
+    use kubernetes_rs_cel::cel_cost::RUNTIME_CEL_COST_BUDGET;
     use kubernetes_rs_common::admission::Operation as AdmissionOperation;
     use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
-    use kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET;
     use serde_json::json;
 
     fn attributes(object: &Value) -> Attributes {
@@ -495,8 +495,8 @@ mod budget_tests {
     use kubernetes_rs_api_server::admission::policy_json_patch::*;
     use kubernetes_rs_api_server::admission::policy_matching::Attributes;
     use kubernetes_rs_api_server::admission::policy_mutating::VersionedAttributes;
+    use kubernetes_rs_cel::cel_cost::RUNTIME_CEL_COST_BUDGET;
     use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource, Operation};
-    use kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET;
     use serde_json::json;
 
     const OUT_OF_BUDGET: &str =

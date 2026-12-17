@@ -24,7 +24,7 @@
 //!   dispatcher.go:196, :205) are ported (#3229, `policy_mutating_metrics.rs`).
 //!   `NewCachingAuthorizer` is (#3228, `caching_authorizer.rs`) and reaches
 //!   the matcher and, as `OptionalVariables.Authorizer`, the `Patcher`; the CEL
-//!   `authorizer` library it feeds is `kubernetes_rs_common::cel_authz_library` (#3300).
+//!   `authorizer` library it feeds is `kubernetes_rs_cel::cel_authz_library` (#3300).
 //! - `CompositionEnv.CreateContext` (:131-133) belongs to the CEL compiler and
 //!   is the evaluator's business, not the dispatcher's.
 
@@ -34,9 +34,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use kubernetes_rs_cel::cel_cost::RUNTIME_CEL_COST_BUDGET;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
 use kubernetes_rs_common::authz::Authorizer;
-use kubernetes_rs_common::cel_cost::RUNTIME_CEL_COST_BUDGET;
 use kubernetes_rs_common::resources::mutating_admission_policy::ReinvocationPolicyType;
 use kubernetes_rs_common::resources::{MutatingAdmissionPolicy, MutatingAdmissionPolicyBinding};
 use kubernetes_rs_common::Error;

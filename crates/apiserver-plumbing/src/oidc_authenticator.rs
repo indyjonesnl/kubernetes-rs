@@ -367,7 +367,7 @@ pub struct OidcAuthenticator {
     /// expression when the authenticator is created). Immutable afterwards, so
     /// concurrent authentications evaluate without any lock; only the
     /// per-call activation (variables) is built per evaluation.
-    programs: HashMap<String, Result<kubernetes_rs_common::cel_struct::CompiledExpression, String>>,
+    programs: HashMap<String, Result<kubernetes_rs_cel::cel_struct::CompiledExpression, String>>,
     /// `claimResolver.client`: the HTTP client for distributed claim endpoints.
     http: Result<reqwest::Client, String>,
     /// `claimResolver.verifierPerIssuer`: keys per distributed-claim issuer.
@@ -395,7 +395,7 @@ impl OidcAuthenticator {
             .chain(c.claim_validation.iter().map(|(e, _)| e))
             .chain(c.user_validation.iter().map(|(e, _)| e));
         let programs = exprs
-            .map(|e| (e.clone(), kubernetes_rs_common::cel_struct::compile(e)))
+            .map(|e| (e.clone(), kubernetes_rs_cel::cel_struct::compile(e)))
             .collect();
         let http = http_client(opts.ca_pem.as_deref());
         Self {
@@ -519,7 +519,7 @@ impl OidcAuthenticator {
     /// `user`). Takes `&self` and no lock: the program is shared and
     /// immutable, the activation is per call.
     fn eval_cel(&self, expr: &str, var: &str, val: &Value) -> Result<cel::Value, String> {
-        use kubernetes_rs_common::cel_struct;
+        use kubernetes_rs_cel::cel_struct;
         let program = match self.programs.get(expr) {
             Some(Ok(p)) => p,
             Some(Err(e)) => {
@@ -531,7 +531,7 @@ impl OidcAuthenticator {
         // `add_variable` cannot fail for a `Value` (the evaluator ignored it too).
         let _ = ctx.add_variable(
             var.to_string(),
-            kubernetes_rs_common::cel::json_to_cel_value(val).map_err(|e| e.to_string())?,
+            kubernetes_rs_cel::cel::json_to_cel_value(val).map_err(|e| e.to_string())?,
         );
         cel_struct::execute(program, &ctx)
             .map_err(|e| format!("Failed to execute CEL expression '{expr}': {e}"))

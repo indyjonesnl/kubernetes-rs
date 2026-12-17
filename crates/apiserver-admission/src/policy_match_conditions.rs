@@ -16,7 +16,7 @@
 //! (`Match`'s `authz` argument, a `NewCachingAuthorizer` from the dispatcher,
 //! #3228) is bound to the CEL `authorizer` / `authorizer.requestResource`
 //! variables (`OptionalVariableBindings.Authorizer`, matcher.go:80-86;
-//! `kubernetes_rs_common::cel_authz_library`, #3300). A non-`bool` result is an
+//! `kubernetes_rs_cel::cel_authz_library`, #3300). A non-`bool` result is an
 //! evaluation error here; the compile-time rejection (`ReturnTypes`) happens at
 //! policy / configuration validation (`cel_env::output_type_failure`).
 
@@ -25,11 +25,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use kubernetes_rs_cel::cel::CELEvaluator;
+use kubernetes_rs_cel::cel_cost::{charge_budget, RUNTIME_CEL_COST_BUDGET_MATCH_CONDITIONS};
+use kubernetes_rs_cel::cel_struct::TypeCheck;
 use kubernetes_rs_common::admission::Operation;
 use kubernetes_rs_common::authz::Authorizer;
-use kubernetes_rs_common::cel::CELEvaluator;
-use kubernetes_rs_common::cel_cost::{charge_budget, RUNTIME_CEL_COST_BUDGET_MATCH_CONDITIONS};
-use kubernetes_rs_common::cel_struct::TypeCheck;
 use kubernetes_rs_common::resources::admission_webhook::MatchCondition;
 use kubernetes_rs_common::resources::validating_admission_policy::FailurePolicy;
 use serde_json::Value;

@@ -15,7 +15,7 @@ the real thing.
 K8S_SRC=/path/to/kubernetes tools/cel-oracle/build.sh /tmp/celoracle
 
 # regenerate crates/cel-checker/tests/corpus/goldens.jsonl from requests.jsonl,
-# and crates/common/tests/corpus/crd_goldens.jsonl from crd_requests.jsonl
+# and crates/cel/tests/corpus/crd_goldens.jsonl from crd_requests.jsonl
 CEL_ORACLE=/tmp/celoracle tools/cel-oracle/gen-goldens.sh
 
 # check that the checked-in goldens are what the oracle says today

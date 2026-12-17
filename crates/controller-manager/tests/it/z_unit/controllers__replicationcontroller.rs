@@ -61,7 +61,7 @@ pub(crate) mod tests {
             spec: ReplicationControllerSpec {
                 replicas: Some(replicas),
                 selector: Some(selector),
-                template: PodTemplateSpec {
+                template: Some(PodTemplateSpec {
                     metadata: template_labels.map(|labels| {
                         let mut m = ObjectMeta::new("");
                         m.labels = Some(labels);
@@ -136,7 +136,7 @@ pub(crate) mod tests {
                         resources: None,
                         ..Default::default()
                     },
-                },
+                }),
                 min_ready_seconds: None,
             },
             status: None,

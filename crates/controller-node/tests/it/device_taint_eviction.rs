@@ -16,11 +16,11 @@ mod __parent {
     };
     pub use kubernetes_rs_common::types::Condition;
     pub use kubernetes_rs_common::Error;
-    pub use kubernetes_rs_controller_manager::controllers::device_taint_eviction_metrics::{
+    pub use kubernetes_rs_controller_node::device_taint_eviction_metrics::{
         self as metrics, Metrics,
     };
-    pub use kubernetes_rs_controller_manager::controllers::taint_eviction::update_pod_condition;
-    pub use kubernetes_rs_controller_manager::controllers::typed_workqueue::{
+    pub use kubernetes_rs_controller_node::taint_eviction::update_pod_condition;
+    pub use kubernetes_rs_controller_node::typed_workqueue::{
         NopQueue, RateLimitingQueue, WorkItemQueue,
     };
     pub use kubernetes_rs_storage::{build_key, build_prefix, EventRecorder, Storage, WatchEvent};
@@ -47,8 +47,8 @@ mod tests {
     use chrono::TimeZone;
     use futures::future::BoxFuture;
     use kubernetes_rs_common::resources::dra::ResourceClaimConsumerReference;
-    use kubernetes_rs_controller_manager::controllers::device_taint_eviction::*;
-    use kubernetes_rs_controller_manager::controllers::typed_workqueue::WorkItemQueue;
+    use kubernetes_rs_controller_node::device_taint_eviction::*;
+    use kubernetes_rs_controller_node::typed_workqueue::WorkItemQueue;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use serde_json::json;
 

@@ -1,0 +1,28 @@
+[package]
+name = "kubernetes-rs-controller-node"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Node lifecycle and eviction controllers: node lifecycle (zones, queues, metrics), node IPAM, taint eviction, device-tain"
+
+[dependencies]
+kubernetes-rs-controller-core = { path = "../controller-core" }
+kubernetes-rs-controller-support = { path = "../controller-support" }
+anyhow.workspace = true
+chrono.workspace = true
+futures.workspace = true
+ipnet = "2"
+kubernetes-rs-client = { path = "../client" }
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
+prometheus.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+kubernetes-rs-controller-support = { path = "../controller-support" }
+tokio = { version = "1", features = ["test-util"] }

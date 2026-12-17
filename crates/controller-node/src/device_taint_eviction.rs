@@ -45,9 +45,9 @@
 //! - Go's `evictPodHook` / `cancelEvictHook` (benchmark-only test seams) are
 //!   not ported.
 
-use crate::controllers::device_taint_eviction_metrics::{self as metrics, Metrics};
-use crate::controllers::taint_eviction::update_pod_condition;
-use crate::controllers::typed_workqueue::{NopQueue, RateLimitingQueue, WorkItemQueue};
+use crate::device_taint_eviction_metrics::{self as metrics, Metrics};
+use crate::taint_eviction::update_pod_condition;
+use crate::typed_workqueue::{NopQueue, RateLimitingQueue, WorkItemQueue};
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures::StreamExt;

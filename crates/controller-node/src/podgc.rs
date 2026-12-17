@@ -28,8 +28,8 @@
 //! The status patch is a CAS-free `update_status` of the new status after a UID
 //! check rather than a two-way strategic merge patch.
 
-use crate::controllers::podgc_metrics as metrics;
-use crate::controllers::taint_eviction::update_pod_condition;
+use crate::podgc_metrics as metrics;
+use crate::taint_eviction::update_pod_condition;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use kubernetes_rs_common::resources::{Node, Pod, PodCondition};

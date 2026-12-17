@@ -4,7 +4,7 @@
 //! subsystem `node_collector`, series keyed by the `zone` label. Upstream
 //! registers them in `legacyregistry` once (`registerMetrics sync.Once`);
 //! here a process-global [`Registry`] plays that role (same pattern as
-//! [`super::cidrset_metrics`]) and is served by `gather_metrics`.
+//! [`crate::cidrset_metrics`]) and is served by `gather_metrics`.
 //!
 //! All six series are ported: `zone_health`, `zone_size`,
 //! `unhealthy_nodes_in_zone`, `evictions_total` and the two

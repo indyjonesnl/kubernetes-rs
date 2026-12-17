@@ -9,7 +9,7 @@ mod __parent {
     pub use kubernetes_rs_common::resources::{
         EventSource, EventType, Node, Pod, PodCondition, Taint, Toleration,
     };
-    pub use kubernetes_rs_controller_manager::controllers::taint_eviction_timed_workers::{
+    pub use kubernetes_rs_controller_node::taint_eviction_timed_workers::{
         TimedWorkerQueue, WorkArgs,
     };
     pub use kubernetes_rs_storage::{
@@ -27,7 +27,7 @@ mod tests {
     //! The fake clientset's "patch"/"delete" actions become: the pod gaining a
     //! `DisruptionTarget` condition (status patch) and being deleted.
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::taint_eviction::*;
+    use kubernetes_rs_controller_node::taint_eviction::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use serde_json::json;
 
@@ -773,7 +773,7 @@ mod tests {
     /// storage that stalls node reads must not block a node on another shard.
     #[tokio::test]
     async fn node_updates_run_on_more_than_one_worker() {
-        use kubernetes_rs_controller_manager::controllers::worker_pool::test_support::StallStorage;
+        use kubernetes_rs_controller_support::test_support::StallStorage;
         // Pick two node names that land on different shards.
         let a = "node-a".to_string();
         let b = (0..64)

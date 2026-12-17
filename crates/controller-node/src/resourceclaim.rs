@@ -42,9 +42,7 @@
 //! - The pod status patch (`ApplyStatus` with `Force`) goes through [`Storage::apply`].
 //! - Events are written through the in-process `EventRecorder`.
 
-use crate::controllers::device_taint_eviction::{resource_claim_name, ClaimNameError};
-use crate::controllers::storage_list_watch::StorageListWatch;
-use crate::controllers::worker_pool::spawn_workers;
+use crate::device_taint_eviction::{resource_claim_name, ClaimNameError};
 use anyhow::Result;
 use kubernetes_rs_client::reflector::{Reflector, StoreEvent};
 use kubernetes_rs_common::resources::dra::ResourceClaimConsumerReference;
@@ -55,6 +53,8 @@ use kubernetes_rs_common::resources::{
 };
 use kubernetes_rs_common::types::{ObjectMeta, OwnerReference, Phase};
 use kubernetes_rs_common::Error;
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+use kubernetes_rs_controller_support::storage_list_watch::StorageListWatch;
 use kubernetes_rs_storage::{build_key, build_prefix, EventRecorder, Storage, WorkQueue};
 use prometheus::core::{Collector, Desc};
 use prometheus::proto::MetricFamily;

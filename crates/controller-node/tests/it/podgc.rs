@@ -6,8 +6,8 @@ mod __parent {
     pub use chrono::{DateTime, Duration as ChronoDuration, Utc};
     pub use kubernetes_rs_common::resources::{Node, Pod, PodCondition};
     pub use kubernetes_rs_common::types::Phase;
-    pub use kubernetes_rs_controller_manager::controllers::podgc_metrics as metrics;
-    pub use kubernetes_rs_controller_manager::controllers::taint_eviction::update_pod_condition;
+    pub use kubernetes_rs_controller_node::podgc_metrics as metrics;
+    pub use kubernetes_rs_controller_node::taint_eviction::update_pod_condition;
     pub use kubernetes_rs_storage::{build_key, build_prefix, Storage};
     pub use std::collections::{HashMap, HashSet};
     pub use std::sync::{Arc, Mutex};
@@ -24,7 +24,7 @@ mod tests {
     //! process-global and tests run in parallel (upstream resets them).
     use super::__parent::*;
     use chrono::TimeZone;
-    use kubernetes_rs_controller_manager::controllers::podgc::*;
+    use kubernetes_rs_controller_node::podgc::*;
     use kubernetes_rs_storage::MemoryStorage;
     use serde_json::json;
 

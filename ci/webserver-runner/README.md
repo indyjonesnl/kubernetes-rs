@@ -1,0 +1,70 @@
+# webserver runner (light CI jobs)
+
+A small GitHub Actions runner for a shared Ubuntu 24.04 x86_64 VM (the
+"webserver": 2 vCPU, about 1 GiB RAM, no swap, production services on the same
+host). It serves only the cheap job: `Verify formatting with cargo fmt`
+(`fmt.yml`, peaks well under 100 MiB). It must NOT serve clippy, nextest or
+anything that compiles the workspace: those need several GiB.
+
+`fmt.yml` already uses `runs-on: [self-hosted, arc-runner-set-small]`, a label
+list that any ordinary self-hosted runner carrying every label matches
+(docs/CI.md). So no workflow change is needed: registering this runner with the
+extra label `arc-runner-set-small` makes it join the pool next to the ARC
+scale set.
+
+## What `setup.sh install` does
+
+- creates an unprivileged user `gh-runner` (no sudo, no docker group, home 0750);
+- downloads the pinned runner release and verifies its SHA-256;
+- installs rustup and the toolchain pinned in `rust-toolchain.toml` (minimal
+  profile plus rustfmt and clippy);
+- registers the runner (token from the `RUNNER_TOKEN` env var only, never stored);
+- installs a systemd unit with `MemoryMax=400M`, `MemoryHigh=320M`,
+  `MemorySwapMax=0`, `CPUQuota=100%`, `Nice=15`, idle I/O class,
+  `OOMScoreAdjust=800` (the runner dies before production services do),
+  `NoNewPrivileges`, read-only system, and no access to other users' homes.
+
+## Install
+
+```bash
+scp ci/webserver-runner/setup.sh webserver:/tmp/gh-runner-setup.sh
+gh api -X POST repos/indyjonesnl/kubernetes-rs/actions/runners/registration-token --jq .token \
+  | ssh webserver 'read -r T; sudo RUNNER_TOKEN="$T" RUNNER_LABELS=webserver bash /tmp/gh-runner-setup.sh install'
+```
+
+Register with a private label first (`webserver`), prove a job on it, then add
+the pool label so real PRs can land on it:
+
+```bash
+id=$(gh api repos/indyjonesnl/kubernetes-rs/actions/runners --jq '.runners[]|select(.name|endswith("-fmt")).id')
+gh api -X POST repos/indyjonesnl/kubernetes-rs/actions/runners/$id/labels -f 'labels[]=arc-runner-set-small'
+```
+
+Take it out of the pool again with `DELETE .../runners/$id/labels/arc-runner-set-small`.
+
+## Security
+
+The repo is public and the runner is not ephemeral (an ephemeral runner needs a
+token minted per job, and that would put a repo-admin credential on the host).
+Mitigations: dedicated user, sandboxed unit, memory cap, and the repository's
+"Approve and run workflows from outside collaborators" gate. Keep that gate on.
+Do not add this runner to a workflow that handles secrets.
+
+## Operate
+
+```bash
+sudo ci/webserver-runner/setup.sh status
+journalctl -u github-runner-gh-runner -f
+sudo RUNNER_REMOVE_TOKEN=<token> ci/webserver-runner/setup.sh uninstall
+```
+
+The script is idempotent; re-run `install` to repair the unit or the toolchain
+(it restarts the service, which interrupts a job running at that moment)
+(bump `RUST_TOOLCHAIN` together with `rust-toolchain.toml`). The runner
+self-updates in place.
+
+## Tests
+
+`ci/webserver-runner/test.sh` installs into a clean `ubuntu:24.04` container
+(no systemd, no registration) and runs the fmt job's commands as the runner
+user. It needs Docker.

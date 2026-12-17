@@ -127,10 +127,10 @@ fn create_test_deployment(name: &str, namespace: &str, replicas: i32) -> Deploym
         },
         spec: DeploymentSpec {
             replicas: Some(replicas),
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             min_ready_seconds: None,
             revision_history_limit: None,
             template: PodTemplateSpec {
@@ -1576,4 +1576,99 @@ async fn test_hpa_object_metric_routing() {
             .any(|m| m.metric_type == "Object" && m.object.is_some()),
         "Status should expose an Object metric snapshot"
     );
+}
+
+/// `validateAndParseSelector` (podautoscaler/horizontal.go:392-404): a target
+/// whose scale has no selector is refused ("selector is required"), it is not
+/// treated as selecting every pod. A nil selector is `labels.Nothing()` and `{}`
+/// is `labels.Everything()`; both render as "" in `scale.status.selector`.
+#[tokio::test]
+async fn test_hpa_target_without_a_selector_is_refused() {
+    for selector in [None, Some(LabelSelector::default())] {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = HorizontalPodAutoscalerController::with_metrics_client(
+            storage.clone(),
+            Arc::new(FakeMetricsClient::new()),
+        );
+        let mut deployment = create_test_deployment("web-app", "default", 2);
+        deployment.spec.selector = selector.clone();
+        storage
+            .create(
+                &build_key("deployments", Some("default"), "web-app"),
+                &deployment,
+            )
+            .await
+            .unwrap();
+        let hpa = create_test_hpa(
+            "web-hpa",
+            "default",
+            "web-app",
+            "Deployment",
+            Some(2),
+            10,
+            80,
+        );
+        let metric = hpa.spec.metrics.as_ref().unwrap()[0].clone();
+        let err = controller
+            .calculate_replicas_for_metric(&metric, 2, "default", &hpa)
+            .await
+            .expect_err("a target without a selector must be refused");
+        assert!(
+            err.to_string().contains("selector is required"),
+            "selector {selector:?}: got {err}"
+        );
+    }
+}
+
+/// `scaleForResourceMappings` failing is an error before any selector is read
+/// (podautoscaler/horizontal.go:807-815, "failed to query scale subresource").
+/// A target that cannot be read must not become an empty selector, which would
+/// select every pod in the namespace.
+#[tokio::test]
+async fn test_hpa_unreadable_target_is_an_error_not_an_empty_selector() {
+    for kind in ["Deployment", "ReplicaSet", "StatefulSet"] {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = HorizontalPodAutoscalerController::with_metrics_client(
+            storage.clone(),
+            Arc::new(FakeMetricsClient::new()),
+        );
+        // No target is created.
+        let hpa = create_test_hpa("web-hpa", "default", "web-app", kind, Some(2), 10, 80);
+        let metric = hpa.spec.metrics.as_ref().unwrap()[0].clone();
+        let err = controller
+            .calculate_replicas_for_metric(&metric, 2, "default", &hpa)
+            .await
+            .expect_err("an unreadable target must be an error");
+        assert!(
+            err.to_string().contains(&format!(
+                "failed to query scale subresource for {kind}/web-app"
+            )),
+            "{kind}: got {err}"
+        );
+    }
+}
+
+/// `RESTMappings(targetGK)` failing is an error (horizontal.go:797-805), never
+/// an empty selector: a misspelled or unsupported `scaleTargetRef.kind` must not
+/// make the HPA read metrics for every pod in the namespace.
+#[tokio::test]
+async fn test_hpa_unsupported_target_kind_is_an_error_not_an_empty_selector() {
+    for kind in ["ReplicationController", "Pod", "Deploymnet"] {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = HorizontalPodAutoscalerController::with_metrics_client(
+            storage.clone(),
+            Arc::new(FakeMetricsClient::new()),
+        );
+        let hpa = create_test_hpa("web-hpa", "default", "web-app", kind, Some(2), 10, 80);
+        let metric = hpa.spec.metrics.as_ref().unwrap()[0].clone();
+        let err = controller
+            .calculate_replicas_for_metric(&metric, 2, "default", &hpa)
+            .await
+            .expect_err("an unsupported target kind must be an error");
+        assert!(
+            err.to_string()
+                .contains("unable to determine resource for scale target reference"),
+            "{kind}: got {err}"
+        );
+    }
 }

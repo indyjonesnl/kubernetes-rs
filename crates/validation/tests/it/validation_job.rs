@@ -367,3 +367,39 @@ fn per_index_limits_on_a_non_indexed_job_render_as_numbers() {
         );
     }
 }
+
+#[test]
+fn nil_selector_is_required_and_does_not_match_the_template() {
+    // `validateJobSpec` (batch validation.go:172-187): nil is `Required`, and
+    // `LabelSelectorAsSelector(nil)` matches nothing, so the mismatch is also
+    // reported, with the template labels as the bad value.
+    let mut j = valid_job();
+    j.spec.selector = None;
+    let errs: Vec<String> = validate_job(&j).iter().map(|e| e.to_string()).collect();
+    assert!(
+        errs.contains(&"spec.selector: Required value".to_string()),
+        "got: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(
+            |e| e.starts_with("spec.template.metadata.labels: Invalid value: {")
+                && e.ends_with("`selector` does not match template `labels`")
+        ),
+        "got: {errs:?}"
+    );
+}
+
+#[test]
+fn nil_selector_and_no_template_labels_renders_null() {
+    let mut j = valid_job();
+    j.spec.selector = None;
+    j.spec.template.metadata = None;
+    let errs: Vec<String> = validate_job(&j).iter().map(|e| e.to_string()).collect();
+    assert!(
+        errs.contains(
+            &"spec.template.metadata.labels: Invalid value: null: `selector` does not match template `labels`"
+                .to_string()
+        ),
+        "got: {errs:?}"
+    );
+}

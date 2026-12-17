@@ -162,8 +162,8 @@ pub struct ReplicaSetSpec {
     pub replicas: i32,
 
     /// Selector for pods
-    #[serde(default)]
-    pub selector: LabelSelector,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<LabelSelector>,
 
     /// Template for pod creation
     #[serde(default)]
@@ -279,8 +279,8 @@ pub struct StatefulSetSpec {
     pub replicas: Option<i32>,
 
     /// Selector for pods
-    #[serde(default)]
-    pub selector: LabelSelector,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<LabelSelector>,
 
     /// Service name for network identity
     #[serde(default, alias = "serviceName")]
@@ -492,8 +492,8 @@ pub const DEPRECATED_TEMPLATE_GENERATION: &str = "deprecated.daemonset.template.
 #[serde(rename_all = "camelCase")]
 pub struct DaemonSetSpec {
     /// Selector for pods
-    #[serde(default)]
-    pub selector: LabelSelector,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<LabelSelector>,
 
     /// Template for pod creation
     #[serde(default)]

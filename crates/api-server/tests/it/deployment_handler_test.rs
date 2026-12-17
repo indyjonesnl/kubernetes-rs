@@ -38,10 +38,10 @@ fn create_test_deployment(name: &str, namespace: &str, replicas: i32) -> Deploym
         },
         spec: DeploymentSpec {
             replicas: Some(replicas),
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             min_ready_seconds: None,
             revision_history_limit: None,
             template: PodTemplateSpec {
@@ -344,10 +344,10 @@ async fn test_deployment_label_selector() {
 
     let mut deployment = create_test_deployment("test-labels", "default", 3);
     deployment.metadata.labels = Some(labels.clone());
-    deployment.spec.selector = LabelSelector {
+    deployment.spec.selector = Some(LabelSelector {
         match_labels: Some(labels),
         match_expressions: None,
-    };
+    });
 
     let key = build_key("deployments", Some("default"), "test-labels");
 

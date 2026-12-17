@@ -698,11 +698,11 @@ where
         Some((OwnerKind::ReplicaSet, name)) => data
             .get_namespaced::<ReplicaSet>("replicasets", "/apis/apps/v1", ns, &name)
             .await?
-            .map(|rs| OwnerSelector::Selector(Some(rs.spec.selector))),
+            .map(|rs| OwnerSelector::Selector(rs.spec.selector)),
         Some((OwnerKind::StatefulSet, name)) => data
             .get_namespaced::<StatefulSet>("statefulsets", "/apis/apps/v1", ns, &name)
             .await?
-            .map(|ss| OwnerSelector::Selector(Some(ss.spec.selector))),
+            .map(|ss| OwnerSelector::Selector(ss.spec.selector)),
     };
     Ok(DefaultSelectorInputs {
         service_selectors,

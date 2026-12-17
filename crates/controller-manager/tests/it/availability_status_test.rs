@@ -117,10 +117,10 @@ fn make_replicaset(name: &str, namespace: &str, replicas: i32) -> ReplicaSet {
         },
         spec: ReplicaSetSpec {
             replicas,
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             min_ready_seconds: None,
             template: PodTemplateSpec {
                 metadata: Some({
@@ -143,7 +143,12 @@ fn make_ready_pod_with_phase(
     rs: &ReplicaSet,
     phase: Phase,
 ) -> Pod {
-    let labels = rs.spec.selector.match_labels.clone().unwrap_or_default();
+    let labels = rs
+        .spec
+        .selector
+        .as_ref()
+        .and_then(|s| s.match_labels.clone())
+        .unwrap_or_default();
 
     let owner_ref = OwnerReference::new(
         "apps/v1",
@@ -254,10 +259,10 @@ fn make_deployment(name: &str, namespace: &str, replicas: i32) -> Deployment {
         },
         spec: DeploymentSpec {
             replicas: Some(replicas),
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             min_ready_seconds: None,
             revision_history_limit: None,
             template: PodTemplateSpec {

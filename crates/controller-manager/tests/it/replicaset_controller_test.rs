@@ -25,10 +25,10 @@ fn create_test_replicaset(name: &str, namespace: &str, replicas: i32) -> Replica
         },
         spec: ReplicaSetSpec {
             replicas,
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             min_ready_seconds: None,
             template: PodTemplateSpec {
                 metadata: Some({
@@ -268,10 +268,10 @@ async fn test_replicaset_selector_matching() {
         },
         spec: ReplicaSetSpec {
             replicas: 2,
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             min_ready_seconds: None,
             template: PodTemplateSpec {
                 metadata: Some({

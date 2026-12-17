@@ -90,23 +90,101 @@ pub fn template_labels_match_selector(
 /// gates on `err == nil` (`:446-449`) and adds nothing, so it keeps calling
 /// [`template_labels_match_selector`] directly (#2034).
 fn selector_parses_and_matches_template(
-    selector: &LabelSelector,
-    template_labels: &std::collections::HashMap<String, String>,
+    selector: Option<&LabelSelector>,
+    template_labels: Option<&std::collections::HashMap<String, String>>,
     fld_path: &Path,
     invalid_detail: &str,
 ) -> ErrorList {
-    if kubernetes_rs_types::types::label_selector_as_selector(Some(selector)).is_err() {
-        return vec![Error::invalid(
-            &fld_path.child("selector"),
-            BadValue::marshal(selector),
-            invalid_detail,
-        )];
+    if let Some(selector) = selector {
+        if kubernetes_rs_types::types::label_selector_as_selector(Some(selector)).is_err() {
+            return vec![Error::invalid(
+                &fld_path.child("selector"),
+                BadValue::marshal(selector),
+                invalid_detail,
+            )];
+        }
     }
-    template_labels_match_selector(
+    template_labels_mismatch(
         selector,
         template_labels,
         &fld_path.child("template").child("metadata").child("labels"),
     )
+}
+
+/// `selector.Matches(labels.Set(template.Labels))` for what
+/// `metav1.LabelSelectorAsSelector` returns. A nil selector is
+/// `labels.Nothing()` (apimachinery meta/v1 helpers.go:36-39), which matches
+/// nothing, so a missing selector is a mismatch; an empty one is
+/// `labels.Everything()`, which matches everything.
+fn selector_matches_template(
+    selector: Option<&LabelSelector>,
+    template_labels: Option<&std::collections::HashMap<String, String>>,
+) -> bool {
+    match selector {
+        None => false,
+        Some(sel) => {
+            let empty = std::collections::HashMap::new();
+            selector_matches_labels(sel, template_labels.unwrap_or(&empty))
+        }
+    }
+}
+
+/// The ```selector` does not match template `labels``` error, or nothing when
+/// the selector matches. The bad value is `template.Labels` itself: a nil Go
+/// map marshals as `null`, an empty one as `{}`.
+fn template_labels_mismatch(
+    selector: Option<&LabelSelector>,
+    template_labels: Option<&std::collections::HashMap<String, String>>,
+    labels_path: &Path,
+) -> ErrorList {
+    if selector_matches_template(selector, template_labels) {
+        return Vec::new();
+    }
+    vec![Error::invalid(
+        labels_path,
+        match template_labels {
+            Some(labels) => BadValue::string_map(labels),
+            None => BadValue::Json(serde_json::Value::Null),
+        },
+        "`selector` does not match template `labels`",
+    )]
+}
+
+/// The selector block Deployment, ReplicaSet and StatefulSet share
+/// (apps validation.go:642-650, :813-821, :179-187): a nil selector is
+/// `Required`; otherwise it is validated, and an empty one is `Invalid`.
+fn validate_required_selector(
+    selector: Option<&LabelSelector>,
+    fld_path: &Path,
+    empty_detail: &str,
+) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
+    match selector {
+        None => errs.push(Error::required(fld_path, "")),
+        Some(sel) => {
+            errs.extend(validate_label_selector(
+                sel,
+                LabelSelectorValidationOptions::default(),
+                fld_path,
+            ));
+            if selector_is_empty(sel) {
+                errs.push(Error::invalid(
+                    fld_path,
+                    BadValue::marshal(sel),
+                    empty_detail,
+                ));
+            }
+        }
+    }
+    errs
+}
+
+/// The labels of a pod template, kept as `None` when the template has none (a
+/// nil Go map), so a mismatch can render it as `null`.
+fn template_labels_of(
+    template: &PodTemplateSpec,
+) -> Option<&std::collections::HashMap<String, String>> {
+    template.metadata.as_ref().and_then(|m| m.labels.as_ref())
 }
 
 /// Validate a workload pod template's `restartPolicy` / `activeDeadlineSeconds`
@@ -422,45 +500,20 @@ fn validate_deployment_spec(
         }
     }
 
-    // selector is required and must be non-empty. Upstream (lines 642-649)
-    // first validates the selector structure, then emits
-    // Invalid("empty selector is invalid for deployment") when both matchLabels
-    // and matchExpressions are empty. (The `Required` "nil selector" arm cannot
-    // happen here — `LabelSelector` is non-optional in kubernetes-rs.)
-    if selector_is_empty(&spec.selector) {
-        errs.extend(validate_label_selector(
-            &spec.selector,
-            LabelSelectorValidationOptions::default(),
-            &fld_path.child("selector"),
-        ));
-        errs.push(Error::invalid(
-            &fld_path.child("selector"),
-            BadValue::marshal(&spec.selector),
-            "empty selector is invalid for deployment",
-        ));
-    } else {
-        // validate selector structure
-        errs.extend(validate_label_selector(
-            &spec.selector,
-            LabelSelectorValidationOptions::default(),
-            &fld_path.child("selector"),
-        ));
-
-        // template labels must match selector
-        let template_labels = spec
-            .template
-            .metadata
-            .as_ref()
-            .and_then(|m| m.labels.clone())
-            .unwrap_or_default();
-
-        errs.extend(selector_parses_and_matches_template(
-            &spec.selector,
-            &template_labels,
-            fld_path,
-            "invalid label selector",
-        ));
-    }
+    // `ValidateDeploymentSpec` (validation.go:642-657): a nil selector is
+    // `Required`, an empty one `Invalid`, and the template is matched against
+    // `LabelSelectorAsSelector(spec.Selector)`, which for nil matches nothing.
+    errs.extend(validate_required_selector(
+        spec.selector.as_ref(),
+        &fld_path.child("selector"),
+        "empty selector is invalid for deployment",
+    ));
+    errs.extend(selector_parses_and_matches_template(
+        spec.selector.as_ref(),
+        template_labels_of(&spec.template),
+        fld_path,
+        "invalid label selector",
+    ));
 
     // strategy
     if let Some(ref strategy) = spec.strategy {
@@ -678,40 +731,19 @@ fn validate_replicaset_spec(
         }
     }
 
-    // selector is required and must be non-empty + structurally valid; the
-    // template's labels must satisfy it. Upstream (lines 813-820) emits
-    // Invalid("empty selector is invalid for deployment") — note ReplicaSet
-    // reuses the "deployment" string verbatim.
-    if selector_is_empty(&spec.selector) {
-        errs.extend(validate_label_selector(
-            &spec.selector,
-            LabelSelectorValidationOptions::default(),
-            &fld_path.child("selector"),
-        ));
-        errs.push(Error::invalid(
-            &fld_path.child("selector"),
-            BadValue::marshal(&spec.selector),
-            "empty selector is invalid for deployment",
-        ));
-    } else {
-        errs.extend(validate_label_selector(
-            &spec.selector,
-            LabelSelectorValidationOptions::default(),
-            &fld_path.child("selector"),
-        ));
-        let template_labels = spec
-            .template
-            .metadata
-            .as_ref()
-            .and_then(|m| m.labels.clone())
-            .unwrap_or_default();
-        errs.extend(selector_parses_and_matches_template(
-            &spec.selector,
-            &template_labels,
-            fld_path,
-            "invalid label selector",
-        ));
-    }
+    // `ValidateReplicaSetSpec` (validation.go:813-828): the same selector block
+    // as Deployment. ReplicaSet reuses the "deployment" string verbatim.
+    errs.extend(validate_required_selector(
+        spec.selector.as_ref(),
+        &fld_path.child("selector"),
+        "empty selector is invalid for deployment",
+    ));
+    errs.extend(selector_parses_and_matches_template(
+        spec.selector.as_ref(),
+        template_labels_of(&spec.template),
+        fld_path,
+        "invalid label selector",
+    ));
 
     // template.spec.restartPolicy must be Always; activeDeadlineSeconds
     // forbidden (upstream `ValidatePodTemplateSpecForReplicaSet`, lines 847-852).
@@ -967,39 +999,19 @@ fn validate_statefulset_spec(
         }
     }
 
-    // selector is required and must be non-empty + valid; template labels must
-    // satisfy it. Upstream (lines 179-187) emits
-    // Invalid("empty selector is invalid for statefulset") when present-but-empty.
-    if selector_is_empty(&spec.selector) {
-        errs.extend(validate_label_selector(
-            &spec.selector,
-            LabelSelectorValidationOptions::default(),
-            &fld_path.child("selector"),
-        ));
-        errs.push(Error::invalid(
-            &fld_path.child("selector"),
-            BadValue::marshal(&spec.selector),
-            "empty selector is invalid for statefulset",
-        ));
-    } else {
-        errs.extend(validate_label_selector(
-            &spec.selector,
-            LabelSelectorValidationOptions::default(),
-            &fld_path.child("selector"),
-        ));
-        let template_labels = spec
-            .template
-            .metadata
-            .as_ref()
-            .and_then(|m| m.labels.clone())
-            .unwrap_or_default();
-        errs.extend(selector_parses_and_matches_template(
-            &spec.selector,
-            &template_labels,
-            fld_path,
-            "",
-        ));
-    }
+    // `ValidateStatefulSetSpec` (validation.go:179-190): a nil selector is
+    // `Required`, an empty one `Invalid`, then the template is matched.
+    errs.extend(validate_required_selector(
+        spec.selector.as_ref(),
+        &fld_path.child("selector"),
+        "empty selector is invalid for statefulset",
+    ));
+    errs.extend(selector_parses_and_matches_template(
+        spec.selector.as_ref(),
+        template_labels_of(&spec.template),
+        fld_path,
+        "",
+    ));
 
     // template.spec.restartPolicy must be Always; activeDeadlineSeconds
     // forbidden (upstream lines 217-222).
@@ -1249,36 +1261,34 @@ fn validate_daemonset_spec(
 ) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
 
-    // selector required + valid + non-empty; template labels must match.
-    // Upstream (lines 450-452) emits Invalid("empty selector is invalid for
-    // daemonset") when present-but-empty.
-    if selector_is_empty(&spec.selector) {
+    // `ValidateDaemonSetSpec` (validation.go:444-452). A nil selector is not
+    // `Required` here (`ValidateLabelSelector(nil)` yields nothing), but it still
+    // fails the template match, since `LabelSelectorAsSelector(nil)` matches
+    // nothing. The match is only reported when the selector parses
+    // (`err == nil`), and "empty selector" comes last.
+    if let Some(sel) = spec.selector.as_ref() {
         errs.extend(validate_label_selector(
-            &spec.selector,
+            sel,
             LabelSelectorValidationOptions::default(),
             &fld_path.child("selector"),
         ));
+    }
+    let selector_parses = spec
+        .selector
+        .as_ref()
+        .is_none_or(|s| kubernetes_rs_types::types::label_selector_as_selector(Some(s)).is_ok());
+    if selector_parses {
+        errs.extend(template_labels_mismatch(
+            spec.selector.as_ref(),
+            template_labels_of(&spec.template),
+            &fld_path.child("template").child("metadata").child("labels"),
+        ));
+    }
+    if let Some(sel) = spec.selector.as_ref().filter(|s| selector_is_empty(s)) {
         errs.push(Error::invalid(
             &fld_path.child("selector"),
-            BadValue::marshal(&spec.selector),
+            BadValue::marshal(sel),
             "empty selector is invalid for daemonset",
-        ));
-    } else {
-        errs.extend(validate_label_selector(
-            &spec.selector,
-            LabelSelectorValidationOptions::default(),
-            &fld_path.child("selector"),
-        ));
-        let template_labels = spec
-            .template
-            .metadata
-            .as_ref()
-            .and_then(|m| m.labels.clone())
-            .unwrap_or_default();
-        errs.extend(template_labels_match_selector(
-            &spec.selector,
-            &template_labels,
-            &fld_path.child("template").child("metadata").child("labels"),
         ));
     }
 

@@ -346,3 +346,20 @@ fn int_typed_max_unavailable_renders_unquoted_in_the_error_body() {
         "upstream: `intstr.FromInt32(-1)` => `Invalid value: -1`"
     );
 }
+
+#[test]
+fn nil_selector_only_fails_the_template_match() {
+    // `ValidateDaemonSetSpec` (validation.go:444-452): `ValidateLabelSelector(nil)`
+    // adds nothing, so no `Required`; but `LabelSelectorAsSelector(nil)` is
+    // `labels.Nothing()`, so the template match still fails.
+    let mut spec = valid_spec();
+    spec.as_object_mut().unwrap().remove("selector");
+    let errs: Vec<String> = validate_daemonset(&ds(spec))
+        .iter()
+        .map(|e| e.to_string())
+        .collect();
+    assert_eq!(
+        errs,
+        vec!["spec.template.metadata.labels: Invalid value: {\"app\":\"agent\"}: `selector` does not match template `labels`".to_string()]
+    );
+}

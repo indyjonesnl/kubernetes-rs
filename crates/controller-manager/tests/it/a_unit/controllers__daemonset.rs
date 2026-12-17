@@ -99,10 +99,10 @@ mod tests {
                 managed_fields: None,
             },
             spec: kubernetes_rs_common::resources::DaemonSetSpec {
-                selector: kubernetes_rs_common::types::LabelSelector {
+                selector: Some(kubernetes_rs_common::types::LabelSelector {
                     match_labels: None,
                     match_expressions: None,
-                },
+                }),
                 template: kubernetes_rs_common::resources::PodTemplateSpec {
                     metadata: Some(kubernetes_rs_common::types::ObjectMeta {
                         name: "".to_string(),
@@ -397,10 +397,10 @@ mod tests {
                 m
             },
             spec: kubernetes_rs_common::resources::DaemonSetSpec {
-                selector: kubernetes_rs_common::types::LabelSelector {
+                selector: Some(kubernetes_rs_common::types::LabelSelector {
                     match_labels: Some(match_labels.clone()),
                     match_expressions: None,
-                },
+                }),
                 template: kubernetes_rs_common::resources::PodTemplateSpec {
                     metadata: Some(kubernetes_rs_common::types::ObjectMeta {
                         name: "".to_string(),

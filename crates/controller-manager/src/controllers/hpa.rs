@@ -498,41 +498,77 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             .collect()
     }
 
+    /// The target's selector, as the HPA reads it from the target's scale
+    /// (`scale.Status.Selector`). `validateAndParseSelector`
+    /// (podautoscaler/horizontal.go:392-420) refuses an empty selector with
+    /// `SelectorRequired` ("selector is required") rather than going on: a nil
+    /// selector is `labels.Nothing()` and `{}` is `labels.Everything()`, and both
+    /// render as "" in the scale, so neither may select the namespace's pods.
     async fn target_selector(
         &self,
         namespace: &str,
         target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
-    ) -> kubernetes_rs_common::types::LabelSelector {
+    ) -> Result<kubernetes_rs_common::types::LabelSelector> {
         use kubernetes_rs_common::types::LabelSelector;
-        match target_ref.kind.as_str() {
+        // `scaleForResourceMappings` / `GetScale` failing is an error before any
+        // selector is read (podautoscaler/horizontal.go:807-815, "failed to query
+        // scale subresource"): an unreadable target must not become an empty
+        // selector, which would select every pod.
+        let kind = target_ref.kind.as_str();
+        let name = &target_ref.name;
+        let unreadable = |e: &dyn std::fmt::Display| {
+            anyhow::anyhow!("failed to query scale subresource for {kind}/{name}: {e}")
+        };
+        let selector: Option<LabelSelector> = match kind {
             "Deployment" => {
-                let key = build_key("deployments", Some(namespace), &target_ref.name);
+                let key = build_key("deployments", Some(namespace), name);
                 self.storage
                     .get::<Deployment>(&key)
                     .await
-                    .ok()
-                    .map(|d| d.spec.selector)
-                    .unwrap_or_default()
+                    .map_err(|e| unreadable(&e))?
+                    .spec
+                    .selector
             }
             "ReplicaSet" => {
-                let key = build_key("replicasets", Some(namespace), &target_ref.name);
+                let key = build_key("replicasets", Some(namespace), name);
                 self.storage
                     .get::<ReplicaSet>(&key)
                     .await
-                    .ok()
-                    .map(|r| r.spec.selector)
-                    .unwrap_or_default()
+                    .map_err(|e| unreadable(&e))?
+                    .spec
+                    .selector
             }
             "StatefulSet" => {
-                let key = build_key("statefulsets", Some(namespace), &target_ref.name);
+                let key = build_key("statefulsets", Some(namespace), name);
                 self.storage
                     .get::<StatefulSet>(&key)
                     .await
-                    .ok()
-                    .map(|s| s.spec.selector)
-                    .unwrap_or_default()
+                    .map_err(|e| unreadable(&e))?
+                    .spec
+                    .selector
             }
-            _ => LabelSelector::default(),
+            // `a.mapper.RESTMappings(targetGK)` failing (horizontal.go:797-805):
+            // the HPA cannot get the target's scale, it does not fall back to
+            // an empty selector, which would select every pod. Only these three
+            // kinds are scalable here (`get_current_replicas` / `scale_target`
+            // refuse the rest too).
+            other => {
+                return Err(anyhow::anyhow!(
+                    "unable to determine resource for scale target reference: unsupported scale target kind: {other}"
+                ))
+            }
+        };
+        let rendered = match &selector {
+            Some(selector) => selector.as_selector_string().map_err(|e| {
+                anyhow::anyhow!(
+                    "couldn't convert selector into a corresponding internal selector object: {e}"
+                )
+            })?,
+            None => String::new(),
+        };
+        match selector {
+            Some(selector) if !rendered.is_empty() => Ok(selector),
+            _ => Err(anyhow::anyhow!("selector is required")),
         }
     }
 
@@ -643,7 +679,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
     ) -> Result<(i32, MetricStatus)> {
         let selector = self
             .target_selector(namespace, &hpa.spec.scale_target_ref)
-            .await;
+            .await?;
         // horizontal.go tolerancesForHpa (--horizontal-pod-autoscaler-tolerance
         // default 0.1, overridden by spec.behavior.{scaleUp,scaleDown}.tolerance).
         let tolerances = calc::tolerances_for_hpa(hpa.spec.behavior.as_ref(), self.tolerance);

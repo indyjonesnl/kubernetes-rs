@@ -331,7 +331,9 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 continue;
             }
             // Check if RS labels match deployment selector
-            let labels_match = if let Some(match_labels) = &selector.match_labels {
+            let labels_match = if let Some(match_labels) =
+                selector.as_ref().and_then(|s| s.match_labels.as_ref())
+            {
                 if let Some(rs_labels) = &rs.metadata.labels {
                     match_labels
                         .iter()
@@ -1326,7 +1328,9 @@ impl<S: Storage + 'static> DeploymentController<S> {
         template_labels.insert("pod-template-hash".to_string(), pod_template_hash.clone());
 
         // Add pod-template-hash to the selector matchLabels
-        let mut selector = deployment.spec.selector.clone();
+        // `CloneSelectorAndAddLabel` (util/labels.go:70-86) dereferences the
+        // selector: upstream validation rejects a nil one, so none gets here.
+        let mut selector = deployment.spec.selector.clone().unwrap_or_default();
         let match_labels = selector.match_labels.get_or_insert_with(Default::default);
         match_labels.insert("pod-template-hash".to_string(), pod_template_hash.clone());
 
@@ -1338,7 +1342,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
             metadata,
             spec: ReplicaSetSpec {
                 replicas,
-                selector,
+                selector: Some(selector),
                 template,
                 min_ready_seconds: deployment.spec.min_ready_seconds,
             },
@@ -1987,18 +1991,22 @@ impl<S: Storage + 'static> DeploymentController<S> {
 
             if !owned {
                 // Fallback: check label selector match
-                let labels_match =
-                    if let Some(match_labels) = rs.spec.selector.match_labels.as_ref() {
-                        if let Some(pod_labels) = &pod.metadata.labels {
-                            match_labels
-                                .iter()
-                                .all(|(k, v)| pod_labels.get(k) == Some(v))
-                        } else {
-                            false
-                        }
+                let labels_match = if let Some(match_labels) = rs
+                    .spec
+                    .selector
+                    .as_ref()
+                    .and_then(|s| s.match_labels.as_ref())
+                {
+                    if let Some(pod_labels) = &pod.metadata.labels {
+                        match_labels
+                            .iter()
+                            .all(|(k, v)| pod_labels.get(k) == Some(v))
                     } else {
                         false
-                    };
+                    }
+                } else {
+                    false
+                };
                 if !labels_match {
                     continue;
                 }

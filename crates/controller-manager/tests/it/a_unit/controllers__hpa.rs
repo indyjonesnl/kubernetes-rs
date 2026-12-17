@@ -27,7 +27,7 @@ mod tests {
         CrossVersionObjectReference, DeploymentSpec, HorizontalPodAutoscalerSpec, MetricSpec,
         MetricTarget, ResourceMetricSource,
     };
-    use kubernetes_rs_common::types::ObjectMeta;
+    use kubernetes_rs_common::types::{LabelSelector, ObjectMeta};
     use kubernetes_rs_controller_manager::controllers::hpa::*;
     use kubernetes_rs_controller_manager::controllers::hpa_metrics_client::FakeMetricsClient;
     use kubernetes_rs_storage::MemoryStorage;
@@ -45,6 +45,32 @@ mod tests {
         HorizontalPodAutoscalerController::with_metrics_client(storage, std::sync::Arc::new(fake))
     }
 
+    /// Storage holding the `Deployment` the tests' `scaleTargetRef` points at.
+    /// `calculate_replicas_for_metric` reads the target's selector, and a
+    /// target that cannot be read is an error (horizontal.go:807-815), so it must exist.
+    async fn seeded_storage() -> std::sync::Arc<MemoryStorage> {
+        let storage = std::sync::Arc::new(MemoryStorage::new());
+        let mut deployment = Deployment::new(
+            "web-app",
+            DeploymentSpec {
+                selector: Some(LabelSelector {
+                    match_labels: Some(HashMap::from([("app".to_string(), "web".to_string())])),
+                    match_expressions: None,
+                }),
+                ..DeploymentSpec::default()
+            },
+        );
+        deployment.metadata = ObjectMeta::new("web-app").with_namespace("default");
+        storage
+            .create(
+                &build_key("deployments", Some("default"), "web-app"),
+                &deployment,
+            )
+            .await
+            .unwrap();
+        storage
+    }
+
     #[tokio::test]
     async fn test_get_current_replicas_deployment() {
         let storage = Arc::new(MemoryStorage::new());
@@ -59,10 +85,10 @@ mod tests {
             metadata: ObjectMeta::new("web-app").with_namespace("default"),
             spec: DeploymentSpec {
                 replicas: Some(3),
-                selector: kubernetes_rs_common::types::LabelSelector {
+                selector: Some(kubernetes_rs_common::types::LabelSelector {
                     match_labels: Some(HashMap::from([("app".to_string(), "web".to_string())])),
                     match_expressions: None,
-                },
+                }),
                 template: kubernetes_rs_common::resources::PodTemplateSpec {
                     metadata: Some(ObjectMeta::new("web-pod")),
                     spec: kubernetes_rs_common::resources::PodSpec {
@@ -138,7 +164,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_calculate_desired_replicas_with_bounds() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = seeded_storage().await;
         let controller = controller_with_cpu_util(storage, 85);
 
         let spec = HorizontalPodAutoscalerSpec {
@@ -238,7 +264,7 @@ mod tests {
                 FakeMetricsClient::pods_info(&[("pod-a", 0, Some(70))]),
             );
             let controller = HorizontalPodAutoscalerController::with_metrics_client(
-                Arc::new(MemoryStorage::new()),
+                seeded_storage().await,
                 Arc::new(fake),
             )
             .with_tolerance(tolerance);
@@ -337,7 +363,7 @@ mod tests {
                 FakeMetricsClient::pods_info(&[("pod-a", 0, Some(usage))]),
             );
             let controller = HorizontalPodAutoscalerController::with_metrics_client(
-                Arc::new(MemoryStorage::new()),
+                seeded_storage().await,
                 Arc::new(fake),
             )
             .with_tolerance(0.5);
@@ -352,7 +378,7 @@ mod tests {
     #[tokio::test]
     async fn container_resource_metric_scales_on_container_utilization() {
         use kubernetes_rs_common::resources::ContainerResourceMetricSource;
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = seeded_storage().await;
         let mut fake = FakeMetricsClient::new();
         // Keyed "{resource}/{container}" — 100% util vs 50% target -> ratio 2.
         fake.resource.insert(
@@ -422,7 +448,7 @@ mod tests {
     #[tokio::test]
     async fn external_status_reports_sum_over_replicas() {
         use kubernetes_rs_common::resources::{ExternalMetricSource, MetricIdentifier};
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = seeded_storage().await;
         let mut fake = FakeMetricsClient::new();
         fake.external.insert("queue".to_string(), vec![90_000]);
         let controller =
@@ -460,7 +486,7 @@ mod tests {
     #[tokio::test]
     async fn object_average_value_target_reports_average_value() {
         use kubernetes_rs_common::resources::{MetricIdentifier, ObjectMetricSource};
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = seeded_storage().await;
         let mut fake = FakeMetricsClient::new();
         fake.object.insert("hits".to_string(), 200_000);
         let controller =
@@ -516,10 +542,10 @@ mod tests {
             metadata: ObjectMeta::new("web-app").with_namespace("default"),
             spec: DeploymentSpec {
                 replicas: Some(2),
-                selector: kubernetes_rs_common::types::LabelSelector {
+                selector: Some(kubernetes_rs_common::types::LabelSelector {
                     match_labels: Some(HashMap::from([("app".to_string(), "web".to_string())])),
                     match_expressions: None,
-                },
+                }),
                 template: kubernetes_rs_common::resources::PodTemplateSpec {
                     metadata: Some(ObjectMeta::new("web-pod")),
                     spec: kubernetes_rs_common::resources::PodSpec {
@@ -610,10 +636,10 @@ mod tests {
         // Minimal Deployment with replicas matching what the HPA will compute.
         let mut deployment_spec = DeploymentSpec {
             replicas: Some(3),
-            selector: kubernetes_rs_common::types::LabelSelector {
+            selector: Some(kubernetes_rs_common::types::LabelSelector {
                 match_labels: Some(HashMap::from([("app".to_string(), "web".to_string())])),
                 match_expressions: None,
-            },
+            }),
             template: kubernetes_rs_common::resources::PodTemplateSpec {
                 metadata: Some(ObjectMeta::new("web-pod")),
                 spec: kubernetes_rs_common::resources::PodSpec::default(),

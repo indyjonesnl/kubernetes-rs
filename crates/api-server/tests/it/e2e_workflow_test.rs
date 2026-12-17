@@ -229,10 +229,10 @@ async fn test_deployment_workflow() {
         },
         spec: DeploymentSpec {
             replicas: Some(3),
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             min_ready_seconds: None,
             revision_history_limit: None,
             template: PodTemplateSpec {

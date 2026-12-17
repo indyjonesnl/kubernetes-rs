@@ -324,8 +324,8 @@
    "details": {
     "causes": [
      {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for daemonset",
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      },
      {
@@ -344,7 +344,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for daemonset, spec.revisionHistoryLimit: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.containers[0].ports[0].hostPort: Invalid value: 81: must match `containerPort` when `hostNetwork` is true]",
+   "message": "DaemonSet.apps \"x\" is invalid: [spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.revisionHistoryLimit: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.containers[0].ports[0].hostPort: Invalid value: 81: must match `containerPort` when `hostNetwork` is true]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -419,28 +419,6 @@
      "type": "OnDelete"
     }
    }
-  }
- },
- "DaemonSet/create/selector-missing#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for daemonset",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "DaemonSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "DaemonSet.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for daemonset",
-   "reason": "Invalid",
-   "status": "Failure"
   }
  },
  "DaemonSet/create/update-strategy-bad#status": {
@@ -955,28 +933,6 @@
    "status": "Failure"
   }
  },
- "Deployment/create/combo-9:selector-empty+selector-missing#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for deployment",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Deployment/create/maxsurge-zero-unavail-zero#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1043,28 +999,6 @@
    "status": "Failure"
   }
  },
- "Deployment/create/selector-missing#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for deployment",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Deployment/create/strategy-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -1114,33 +1048,6 @@
  },
  "Deployment/create/template-restart-onfailure#outcome": {
   "rust": "ok"
- },
- "Deployment/update/combo-1:template-name-set+selector-missing#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "Deployment",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Deployment.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for deployment, spec.selector: Invalid value: {}: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
  },
  "Deployment/update/combo-6:history-neg+template-restart-never#status": {
   "rust": {
@@ -1615,38 +1522,6 @@
    }
   }
  },
- "Job/create/combo-34:podfailurepolicy-container-bad+manual-selector+backoff-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.backoffLimit",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.podFailurePolicy.rules[0].onExitCodes.containerName",
-      "message": "Invalid value: \"nope\": must be one of the container or initContainer names in the pod template",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.backoffLimit: Invalid value: -1: must be greater than or equal to 0, spec.podFailurePolicy.rules[0].onExitCodes.containerName: Invalid value: \"nope\": must be one of the container or initContainer names in the pod template, spec.selector: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Job/create/combo-35:podfailurepolicy-values-dup+podfailurepolicy-never-ok#object": {
   "rust": {
    "apiVersion": "batch/v1",
@@ -2081,28 +1956,6 @@
      }
     }
    }
-  }
- },
- "Job/create/manual-selector#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.selector: Required value",
-   "reason": "Invalid",
-   "status": "Failure"
   }
  },
  "Job/create/name-dotdot#status": {
@@ -2659,60 +2512,6 @@
    }
   }
  },
- "Job/update/ads-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.selector: Required value",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/backoff-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.selector: Required value",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Job/update/combo-0:ttl-neg+ttl-and-no-restart#status": {
   "rust": {
    "apiVersion": "v1",
@@ -2730,6 +2529,11 @@
       "reason": "FieldValueRequired"
      },
      {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
+     },
+     {
       "field": "spec.template.spec.restartPolicy",
       "message": "Required value: valid values: \"OnFailure\", \"Never\"",
       "reason": "FieldValueRequired"
@@ -2738,6 +2542,11 @@
       "field": "spec.selector",
       "message": "Required value",
       "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.template",
@@ -2750,7 +2559,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\", spec.selector: Required value, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[{\"image\":\"busybox\",\"imagePullPolicy\":\"Always\",\"name\":\"c\",\"terminationMessagePath\":\"/dev/termination-log\",\"terminationMessagePolicy\":\"File\"}],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"Always\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable]",
+   "message": "Job.batch \"x\" is invalid: [spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\", spec.selector: Required value, spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[{\"image\":\"busybox\",\"imagePullPolicy\":\"Always\",\"name\":\"c\",\"terminationMessagePath\":\"/dev/termination-log\",\"terminationMessagePolicy\":\"File\"}],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"Always\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2777,6 +2586,11 @@
       "reason": "FieldValueRequired"
      },
      {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
+     },
+     {
       "field": "spec.managedBy",
       "message": "Invalid value: \"Bad Controller\": must be a domain-prefixed path (such as \"acme.io/foo\")",
       "reason": "FieldValueInvalid"
@@ -2790,6 +2604,11 @@
       "field": "spec.selector",
       "message": "Required value",
       "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.podFailurePolicy",
@@ -2807,7 +2626,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.managedBy: Invalid value: \"Bad Controller\": must be a domain-prefixed path (such as \"acme.io/foo\"), spec.podFailurePolicy.rules[0].onExitCodes.values[1]: Duplicate value: 1, spec.selector: Required value, spec.podFailurePolicy: Invalid value: {\"rules\":[{\"action\":\"Ignore\",\"onExitCodes\":{\"operator\":\"In\",\"values\":[1,1]}}]}: field is immutable, spec.managedBy: Invalid value: \"Bad Controller\": field is immutable]",
+   "message": "Job.batch \"x\" is invalid: [spec.managedBy: Invalid value: \"Bad Controller\": must be a domain-prefixed path (such as \"acme.io/foo\"), spec.podFailurePolicy.rules[0].onExitCodes.values[1]: Duplicate value: 1, spec.selector: Required value, spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.podFailurePolicy: Invalid value: {\"rules\":[{\"action\":\"Ignore\",\"onExitCodes\":{\"operator\":\"In\",\"values\":[1,1]}}]}: field is immutable, spec.managedBy: Invalid value: \"Bad Controller\": field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2834,6 +2653,11 @@
       "reason": "FieldValueRequired"
      },
      {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
+     },
+     {
       "field": "spec.managedBy",
       "message": "Invalid value: \"Bad Controller\": must be a domain-prefixed path (such as \"acme.io/foo\")",
       "reason": "FieldValueInvalid"
@@ -2847,6 +2671,11 @@
       "field": "spec.selector",
       "message": "Required value",
       "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.podFailurePolicy",
@@ -2864,7 +2693,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.managedBy: Invalid value: \"Bad Controller\": must be a domain-prefixed path (such as \"acme.io/foo\"), spec.podFailurePolicy.rules[0].onExitCodes.containerName: Invalid value: \"nope\": must be one of the container or initContainer names in the pod template, spec.selector: Required value, spec.podFailurePolicy: Invalid value: {\"rules\":[{\"action\":\"Ignore\",\"onExitCodes\":{\"containerName\":\"nope\",\"operator\":\"In\",\"values\":[1]}}]}: field is immutable, spec.managedBy: Invalid value: \"Bad Controller\": field is immutable]",
+   "message": "Job.batch \"x\" is invalid: [spec.managedBy: Invalid value: \"Bad Controller\": must be a domain-prefixed path (such as \"acme.io/foo\"), spec.podFailurePolicy.rules[0].onExitCodes.containerName: Invalid value: \"nope\": must be one of the container or initContainer names in the pod template, spec.selector: Required value, spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.podFailurePolicy: Invalid value: {\"rules\":[{\"action\":\"Ignore\",\"onExitCodes\":{\"containerName\":\"nope\",\"operator\":\"In\",\"values\":[1]}}]}: field is immutable, spec.managedBy: Invalid value: \"Bad Controller\": field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2886,6 +2715,11 @@
       "reason": "FieldValueRequired"
      },
      {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
+     },
+     {
       "field": "spec.template.spec.restartPolicy",
       "message": "Required value: valid values: \"OnFailure\", \"Never\"",
       "reason": "FieldValueRequired"
@@ -2894,6 +2728,11 @@
       "field": "spec.selector",
       "message": "Required value",
       "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.template",
@@ -2906,7 +2745,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\", spec.selector: Required value, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[{\"image\":\"busybox\",\"imagePullPolicy\":\"Always\",\"name\":\"c\",\"terminationMessagePath\":\"/dev/termination-log\",\"terminationMessagePolicy\":\"File\"}],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"Always\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable]",
+   "message": "Job.batch \"x\" is invalid: [spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\", spec.selector: Required value, spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[{\"image\":\"busybox\",\"imagePullPolicy\":\"Always\",\"name\":\"c\",\"terminationMessagePath\":\"/dev/termination-log\",\"terminationMessagePolicy\":\"File\"}],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"Always\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2928,6 +2767,11 @@
       "reason": "FieldValueRequired"
      },
      {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
+     },
+     {
       "field": "spec.template.spec.restartPolicy",
       "message": "Invalid value: \"OnFailure\": only \"Never\" is supported when podFailurePolicy is specified",
       "reason": "FieldValueInvalid"
@@ -2936,6 +2780,11 @@
       "field": "spec.selector",
       "message": "Required value",
       "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.template",
@@ -2953,7 +2802,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.template.spec.restartPolicy: Invalid value: \"OnFailure\": only \"Never\" is supported when podFailurePolicy is specified, spec.selector: Required value, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[{\"image\":\"busybox\",\"imagePullPolicy\":\"Always\",\"name\":\"c\",\"terminationMessagePath\":\"/dev/termination-log\",\"terminationMessagePolicy\":\"File\"}],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"OnFailure\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable, spec.podFailurePolicy: Invalid value: {\"rules\":[{\"action\":\"Ignore\",\"onPodConditions\":[{\"status\":\"True\",\"type\":\"DisruptionTarget\"}]}]}: field is immutable]",
+   "message": "Job.batch \"x\" is invalid: [spec.template.spec.restartPolicy: Invalid value: \"OnFailure\": only \"Never\" is supported when podFailurePolicy is specified, spec.selector: Required value, spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[{\"image\":\"busybox\",\"imagePullPolicy\":\"Always\",\"name\":\"c\",\"terminationMessagePath\":\"/dev/termination-log\",\"terminationMessagePolicy\":\"File\"}],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"OnFailure\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable, spec.podFailurePolicy: Invalid value: {\"rules\":[{\"action\":\"Ignore\",\"onPodConditions\":[{\"status\":\"True\",\"type\":\"DisruptionTarget\"}]}]}: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -2980,6 +2829,11 @@
       "reason": "FieldValueRequired"
      },
      {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
+     },
+     {
       "field": "spec.backoffLimitPerIndex",
       "message": "Invalid value: -1: must be greater than or equal to 0",
       "reason": "FieldValueInvalid"
@@ -2993,6 +2847,11 @@
       "field": "spec.selector",
       "message": "Required value",
       "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.completions",
@@ -3020,7 +2879,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.backoffLimitPerIndex: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.containers: Required value, spec.selector: Required value, spec.completions: Invalid value: 3: can only be modified in tandem with spec.parallelism, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"Never\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable, spec.completionMode: Invalid value: \"Indexed\": field is immutable, spec.backoffLimitPerIndex: Invalid value: -1: field is immutable]",
+   "message": "Job.batch \"x\" is invalid: [spec.backoffLimitPerIndex: Invalid value: -1: must be greater than or equal to 0, spec.template.spec.containers: Required value, spec.selector: Required value, spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.completions: Invalid value: 3: can only be modified in tandem with spec.parallelism, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"Never\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable, spec.completionMode: Invalid value: \"Indexed\": field is immutable, spec.backoffLimitPerIndex: Invalid value: -1: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -3042,6 +2901,11 @@
       "reason": "FieldValueRequired"
      },
      {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
+     },
+     {
       "field": "spec.podFailurePolicy.rules[0].onExitCodes.values[0]",
       "message": "Invalid value: 0: must not be 0 for the In operator",
       "reason": "FieldValueInvalid"
@@ -3050,6 +2914,11 @@
       "field": "spec.selector",
       "message": "Required value",
       "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.podFailurePolicy",
@@ -3062,501 +2931,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.podFailurePolicy.rules[0].onExitCodes.values[0]: Invalid value: 0: must not be 0 for the In operator, spec.selector: Required value, spec.podFailurePolicy: Invalid value: {\"rules\":[{\"action\":\"Ignore\",\"onExitCodes\":{\"operator\":\"In\",\"values\":[0]}}]}: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/combo-7:parallelism-neg+ads-zero#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.parallelism",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.parallelism",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.completions",
-      "message": "Invalid value: null: field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.parallelism: Invalid value: -1: must be greater than or equal to 0, spec.selector: Required value, spec.completions: Invalid value: null: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/completion-mode-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.completionMode",
-      "message": "Invalid value: \"Indexed\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Required value, spec.completionMode: Invalid value: \"Indexed\": field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/completions-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.completions",
-      "message": "Invalid value: 5: field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Required value, spec.completions: Invalid value: 5: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/finalizer-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers",
-      "message": "Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "metadata.finalizers[0]",
-      "message": "Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [metadata.finalizers: Invalid value: \"not a finalizer!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), metadata.finalizers[0]: Invalid value: \"not a finalizer!\": name is neither a standard finalizer name nor is it fully qualified, spec.selector: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/generation-set#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.selector: Required value",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/label-key-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "metadata.labels",
-      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [metadata.labels: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.selector: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/managedby-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.managedBy",
-      "message": "Invalid value: \"example.com/c\": field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Required value, spec.managedBy: Invalid value: \"example.com/c\": field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/name-upper#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Bad_Name\": field is immutable",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*')",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "metadata.name",
-      "message": "Invalid value: \"Bad_Name\": field is immutable",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "Bad_Name"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"Bad_Name\" is invalid: [metadata.name: Invalid value: \"Bad_Name\": field is immutable, metadata.name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), spec.selector: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/noop#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.selector: Required value",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/ownerref-empty#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "metadata.ownerReferences.apiVersion",
-      "message": "Invalid value: \"\": version must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.kind",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.name",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.uid",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.apiVersion",
-      "message": "Invalid value: \"\": version must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.kind",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.name",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.uid",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.apiVersion",
-      "message": "Invalid value: \"\": version must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.kind",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.name",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.uid",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "metadata.ownerReferences.apiVersion",
-      "message": "Invalid value: \"\": version must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.kind",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.name",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "metadata.ownerReferences.uid",
-      "message": "Invalid value: \"\": must not be empty",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [metadata.ownerReferences.apiVersion: Invalid value: \"\": version must not be empty, metadata.ownerReferences.kind: Invalid value: \"\": must not be empty, metadata.ownerReferences.name: Invalid value: \"\": must not be empty, metadata.ownerReferences.uid: Invalid value: \"\": must not be empty, spec.selector: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/parallelism-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.completions",
-      "message": "Invalid value: null: field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Required value, spec.completions: Invalid value: null: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/suspend-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.selector: Required value",
+   "message": "Job.batch \"x\" is invalid: [spec.podFailurePolicy.rules[0].onExitCodes.values[0]: Invalid value: 0: must not be 0 for the In operator, spec.selector: Required value, spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.podFailurePolicy: Invalid value: {\"rules\":[{\"action\":\"Ignore\",\"onExitCodes\":{\"operator\":\"In\",\"values\":[0]}}]}: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -3573,9 +2948,19 @@
       "reason": "FieldValueRequired"
      },
      {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
+     },
+     {
       "field": "spec.selector",
       "message": "Required value",
       "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.template.metadata.labels",
+      "message": "Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`",
+      "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.template",
@@ -3588,34 +2973,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Required value, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[{\"image\":\"other\",\"imagePullPolicy\":\"Always\",\"name\":\"c\",\"terminationMessagePath\":\"/dev/termination-log\",\"terminationMessagePolicy\":\"File\"}],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"Never\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Job/update/ttl-change#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "batch",
-    "kind": "Job",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: spec.selector: Required value",
+   "message": "Job.batch \"x\" is invalid: [spec.selector: Required value, spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.template: Invalid value: {\"metadata\":{\"labels\":{\"a\":\"b\"}},\"spec\":{\"containers\":[{\"image\":\"other\",\"imagePullPolicy\":\"Always\",\"name\":\"c\",\"terminationMessagePath\":\"/dev/termination-log\",\"terminationMessagePolicy\":\"File\"}],\"dnsPolicy\":\"ClusterFirst\",\"restartPolicy\":\"Never\",\"schedulerName\":\"default-scheduler\",\"securityContext\":{},\"terminationGracePeriodSeconds\":30}}: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -5351,55 +4709,6 @@
    "status": "Failure"
   }
  },
- "ReplicaSet/create/combo-7:selector-missing+template-port-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers[0].ports[0].containerPort",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for deployment, spec.template.spec.containers[0].ports[0].containerPort: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/create/selector-missing#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for deployment",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "ReplicaSet/update/combo-2:selector-key-bad+template-port-bad#status": {
   "rust": {
    "apiVersion": "v1",
@@ -5470,38 +4779,6 @@
    },
    "kind": "Status",
    "message": "ReplicaSet.apps \"x\" is invalid: [spec.selector.matchExpressions[0].values: Forbidden: may not be specified when `operator` is 'Exists' or 'DoesNotExist', spec.selector: Invalid value: {\"matchExpressions\":[{\"key\":\"a\",\"operator\":\"Exists\",\"values\":[\"b\"]}]}: invalid label selector, spec.template.spec.containers[0].image: Required value, spec.selector: Invalid value: {\"matchExpressions\":[{\"key\":\"a\",\"operator\":\"Exists\",\"values\":[\"b\"]}]}: field is immutable]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "ReplicaSet/update/combo-6:selector-missing+template-hostnet-ports#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for deployment",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers[0].ports[0].hostPort",
-      "message": "Invalid value: 81: must match `containerPort` when `hostNetwork` is true",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: field is immutable",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "ReplicaSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "ReplicaSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for deployment, spec.template.spec.containers[0].ports[0].hostPort: Invalid value: 81: must match `containerPort` when `hostNetwork` is true, spec.selector: Invalid value: {}: field is immutable]",
    "reason": "Invalid",
    "status": "Failure"
   }
@@ -5638,33 +4915,6 @@
    "status": "Failure"
   }
  },
- "StatefulSet/create/combo-3:selector-missing+template-volume-dup#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for statefulset",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.volumes[1].name",
-      "message": "Duplicate value: \"v\"",
-      "reason": "FieldValueDuplicate"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for statefulset, spec.template.spec.volumes[1].name: Duplicate value: \"v\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "StatefulSet/create/combo-7:template-ns-set+template-name-set+ondelete-rolling#status": {
   "rust": {
    "apiVersion": "v1",
@@ -5714,33 +4964,6 @@
    "status": "Failure"
   }
  },
- "StatefulSet/create/combo-9:selector-missing+template-port-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for statefulset",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.template.spec.containers[0].ports[0].containerPort",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: [spec.selector: Invalid value: {}: empty selector is invalid for statefulset, spec.template.spec.containers[0].ports[0].containerPort: Required value]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "StatefulSet/create/ondelete-rolling#status": {
   "rust": {
    "apiVersion": "v1",
@@ -5759,28 +4982,6 @@
    },
    "kind": "Status",
    "message": "StatefulSet.apps \"x\" is invalid: spec.updateStrategy.rollingUpdate: Invalid value: \"<set>\": only allowed for updateStrategy 'RollingUpdate'",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "StatefulSet/create/selector-missing#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.selector",
-      "message": "Invalid value: {}: empty selector is invalid for statefulset",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "group": "apps",
-    "kind": "StatefulSet",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "StatefulSet.apps \"x\" is invalid: spec.selector: Invalid value: {}: empty selector is invalid for statefulset",
    "reason": "Invalid",
    "status": "Failure"
   }

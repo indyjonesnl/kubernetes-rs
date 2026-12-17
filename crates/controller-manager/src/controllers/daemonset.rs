@@ -502,7 +502,12 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             );
 
             // Copy DaemonSet's matchLabels to ControllerRevision labels for label selector matching
-            if let Some(match_labels) = &daemonset.spec.selector.match_labels {
+            if let Some(match_labels) = daemonset
+                .spec
+                .selector
+                .as_ref()
+                .and_then(|s| s.match_labels.as_ref())
+            {
                 for (k, v) in match_labels {
                     cr_labels.insert(k.clone(), v.clone());
                 }
@@ -1774,7 +1779,7 @@ impl<S: Storage + 'static> PodEventTarget for DaemonSetController<S> {
         sets.into_iter()
             .filter(|ds| {
                 matches!(
-                    label_selector_as_selector(Some(&ds.spec.selector)),
+                    label_selector_as_selector(ds.spec.selector.as_ref()),
                     Ok(selector @ Selector::Requirements(_)) if selector.matches(Some(pod_labels))
                 )
             })

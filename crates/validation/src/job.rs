@@ -413,22 +413,30 @@ fn validate_job_spec(
     // Whether manually or automatically generated, the selector of the job must
     // match the pods it will produce — honoring `matchExpressions`, not only
     // `matchLabels` (upstream validation.go:182-187 via `LabelSelectorAsSelector`).
-    if let Some(sel) = &spec.selector {
-        let empty_labels = std::collections::HashMap::new();
-        let template_labels = spec
-            .template
-            .metadata
-            .as_ref()
-            .and_then(|m| m.labels.as_ref())
-            .unwrap_or(&empty_labels);
-        if !label_selector_matches_labels(sel, template_labels) {
-            errs.push(Error::invalid(
-                &fld_path.child("template").child("metadata").child("labels"),
-                // `field.Invalid(..., spec.Template.Labels, ...)` (batch validation.go:185).
-                BadValue::string_map(template_labels),
-                "`selector` does not match template `labels`",
-            ));
-        }
+    // A nil selector is `labels.Nothing()` (apimachinery meta/v1 helpers.go:36-39),
+    // which matches nothing, so a missing selector reports the mismatch as well
+    // as `Required value`.
+    let empty_labels = std::collections::HashMap::new();
+    let template_labels = spec
+        .template
+        .metadata
+        .as_ref()
+        .and_then(|m| m.labels.as_ref());
+    let matches = match &spec.selector {
+        Some(sel) => label_selector_matches_labels(sel, template_labels.unwrap_or(&empty_labels)),
+        None => false,
+    };
+    if !matches {
+        errs.push(Error::invalid(
+            &fld_path.child("template").child("metadata").child("labels"),
+            // `field.Invalid(..., spec.Template.Labels, ...)` (batch validation.go:185):
+            // a nil Go map marshals as `null`, an empty one as `{}`.
+            match template_labels {
+                Some(labels) => BadValue::string_map(labels),
+                None => BadValue::Json(serde_json::Value::Null),
+            },
+            "`selector` does not match template `labels`",
+        ));
     }
 
     errs

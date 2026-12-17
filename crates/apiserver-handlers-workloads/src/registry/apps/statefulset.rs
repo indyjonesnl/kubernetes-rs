@@ -249,7 +249,12 @@ pub fn new_status_store(storage: Arc<StorageBackend>) -> Store<StatefulSet, Stor
 
 /// `scaleFromStatefulSet` (storage/storage.go:260-282).
 pub fn scale_from_stateful_set(ss: &StatefulSet) -> Result<Scale, String> {
-    let selector = ss.spec.selector.as_selector_string()?;
+    // `metav1.LabelSelectorAsSelector(nil)` is `labels.Nothing()`, whose `String()`
+    // is empty (labels/selector.go:104).
+    let selector = match ss.spec.selector.as_ref() {
+        Some(selector) => selector.as_selector_string()?,
+        None => String::new(),
+    };
     let meta = &ss.metadata;
     Ok(Scale {
         type_meta: TypeMeta {

@@ -50,10 +50,10 @@ fn build_deployment(name: &str, namespace: &str, replicas: i32, image: &str) -> 
         },
         spec: DeploymentSpec {
             replicas: Some(replicas),
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(labels.clone()),
                 match_expressions: None,
-            },
+            }),
             min_ready_seconds: None,
             revision_history_limit: None,
             template: PodTemplateSpec {
@@ -188,10 +188,10 @@ fn build_active_rs(
         },
         spec: ReplicaSetSpec {
             replicas,
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(selector_labels),
                 match_expressions: None,
-            },
+            }),
             template,
             min_ready_seconds: None,
         },
@@ -286,10 +286,10 @@ fn build_old_rs(
         },
         spec: ReplicaSetSpec {
             replicas,
-            selector: LabelSelector {
+            selector: Some(LabelSelector {
                 match_labels: Some(selector_labels),
                 match_expressions: None,
-            },
+            }),
             template,
             min_ready_seconds: None,
         },

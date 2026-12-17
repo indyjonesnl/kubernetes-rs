@@ -318,7 +318,7 @@ fn deployment_strategy() -> impl Strategy<Value = Deployment> {
                     metadata,
                     spec: DeploymentSpec {
                         replicas,
-                        selector,
+                        selector: Some(selector),
                         template,
                         strategy,
                         min_ready_seconds: None,

@@ -1925,3 +1925,20 @@ fn test_validate_pod_spec_rejects_bad_names_and_selectors() {
     ok.service_account_name = Some("good-sa".to_string());
     check(&pod_with_spec(ok), true, "valid names");
 }
+
+/// `Pod.Spec` is a value type upstream, so an omitted spec is a zero PodSpec and
+/// `validateContainers` reports a bare `field.Required(fldPath, "")`
+/// (validation.go:4027-4029): no "must have at least one container" detail.
+#[test]
+fn omitted_spec_reports_a_bare_required_containers_error() {
+    let mut pod = pod_with_spec(PodSpec::default());
+    pod.spec = None;
+    let msgs: Vec<String> = validate_pod_create(&pod, false)
+        .iter()
+        .map(|e| e.to_string())
+        .collect();
+    assert!(
+        msgs.contains(&"spec.containers: Required value".to_string()),
+        "{msgs:?}"
+    );
+}

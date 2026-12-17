@@ -147,11 +147,10 @@ pub fn validate_pod_create_with_options(pod: &Pod, opts: &PodValidationOptions) 
     let mut errs: ErrorList = Vec::new();
     let spec_path = Path::new("spec");
 
+    // `Pod.Spec` is a value type upstream, so an omitted spec is a zero PodSpec and
+    // `validateContainers` reports `field.Required(fldPath, "")` (validation.go:4027-4029).
     let Some(ref spec) = pod.spec else {
-        errs.push(Error::required(
-            &spec_path.child("containers"),
-            "must have at least one container",
-        ));
+        errs.push(Error::required(&spec_path.child("containers"), ""));
         return errs;
     };
 

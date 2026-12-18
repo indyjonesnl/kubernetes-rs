@@ -72,6 +72,28 @@ pub struct Args {
     #[arg(long)]
     pub config: Option<String>,
 
+    /// QPS to use while talking with kubernetes apiserver (default 50).
+    /// Ignored if a config file is specified in `--config`. Upstream
+    /// `--kube-api-qps` (cmd/kube-scheduler/app/options/deprecated.go:49),
+    /// applied by `ApplyDeprecated` (options.go:135-160).
+    #[arg(long)]
+    pub kube_api_qps: Option<f32>,
+
+    /// Burst to use while talking with kubernetes apiserver (default 100).
+    /// Ignored if a config file is specified in `--config`. Upstream
+    /// `--kube-api-burst` (deprecated.go:50).
+    #[arg(long)]
+    pub kube_api_burst: Option<i32>,
+
+    /// Content type of requests sent to apiserver (default
+    /// application/vnd.kubernetes.protobuf). Ignored if a config file is
+    /// specified in `--config`. Upstream `--kube-api-content-type`
+    /// (deprecated.go:48). The api client's content negotiation lands in
+    /// #5793; until then the value is recorded in the effective config but
+    /// does not change the wire format.
+    #[arg(long)]
+    pub kube_api_content_type: Option<String>,
+
     /// If set, write the defaulted configuration values to this file and exit
     /// (cmd/kube-scheduler/app/options/options.go:204, configfile.go
     /// `LogOrWriteConfig`).
@@ -87,7 +109,7 @@ pub struct Args {
     /// status PUT, and event POSTs, with no direct storage handle. Used by the
     /// in-cluster static pod. When unset, the scheduler uses the storage backend
     /// (all-in-one binary path).
-    #[arg(long)]
+    #[arg(long, alias = "master")]
     pub api_server_url: Option<String>,
 
     /// Path to a kubeconfig for API mode (client cert/CA + server URL). When
@@ -300,6 +322,54 @@ pub fn aggregate_errors(errs: &[String]) -> String {
     }
 }
 
+/// `createClients` (cmd/kube-scheduler/app/options/options.go:397-412): the
+/// scheduling client and the event client are each built from the same
+/// kubeConfig with `clientset.NewForConfig`, and `RESTClientFor` gives every
+/// client that carries no limiter its own (client-go
+/// rest/config.go:370-381). So `clientConnection.qps/burst` is a budget per
+/// client, not one shared by both: two clients, two limiters.
+///
+/// The scheduling client is `AddUserAgent(kubeConfig, "scheduler")`; the event
+/// client keeps the plain default User-Agent. Returns `(client, event_client)`.
+pub fn build_scheduler_clients(
+    base_url: &str,
+    insecure: bool,
+    ca_pem: Option<Vec<u8>>,
+    client_cert: Option<String>,
+    client_key: Option<String>,
+    qps: f64,
+    burst: f64,
+) -> Result<(
+    Arc<kubernetes_rs_client::http::ApiClient>,
+    Arc<kubernetes_rs_client::http::ApiClient>,
+)> {
+    use kubernetes_rs_client::http::ApiClient;
+    let build_client = |user_agent_suffix: Option<&str>| -> Result<Arc<ApiClient>> {
+        // The CA validates the server's TLS cert; client cert/key (when the
+        // kubeconfig provides them) authenticate this component via mTLS (#1578).
+        let client = ApiClient::with_tls(
+            base_url,
+            insecure,
+            ca_pem.clone(),
+            client_cert.clone().map(|p| p.into_bytes()),
+            client_key.clone().map(|p| p.into_bytes()),
+            None,
+        )?
+        // `rest.SetKubernetesDefaults`: the component's default User-Agent.
+        .with_default_user_agent(
+            kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
+        )
+        // `kubeConfig.QPS/Burst = config.QPS/Burst` (options.go:390-391); QPS 0 and
+        // burst 0 take client-go's defaults (rest/config.go:370-381).
+        .with_client_go_rate_limit(qps, burst);
+        Ok(Arc::new(match user_agent_suffix {
+            Some(name) => client.with_added_user_agent(name),
+            None => client,
+        }))
+    };
+    Ok((build_client(Some("scheduler"))?, build_client(None)?))
+}
+
 /// The scheduler's `ComponentConfig` (`--config` or the defaults), defaulted:
 /// what `cc.ComponentConfig` holds in `Run`.
 pub fn load_component_config(
@@ -367,6 +437,21 @@ pub fn effective_component_config(
     }
     if let Some(lock) = &args.leader_elect_resource_lock {
         l.resource_lock = lock.clone();
+    }
+    // `Options.ApplyDeprecated` (options.go:135-160), reached only when
+    // `--config` is unset (ApplyTo, options.go:224-227): each deprecated
+    // client flag overrides the defaulted value only if it was passed.
+    if no_file {
+        let cc = &mut cfg.client_connection;
+        if let Some(ct) = &args.kube_api_content_type {
+            cc.content_type = ct.clone();
+        }
+        if let Some(qps) = args.kube_api_qps {
+            cc.qps = qps;
+        }
+        if let Some(burst) = args.kube_api_burst {
+            cc.burst = burst;
+        }
     }
     Ok(cfg)
 }
@@ -763,7 +848,6 @@ pub async fn run_api_mode(
     profiles: &profile::Map,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
 ) -> Result<()> {
-    use kubernetes_rs_client::http::ApiClient;
     use kubernetes_rs_client::kubeconfig::KubeConfig;
 
     // Metrics server (same as storage mode).
@@ -829,22 +913,22 @@ pub async fn run_api_mode(
         insecure
     );
 
-    // The CA validates the server's TLS cert; client cert/key (when the
-    // kubeconfig provides them) authenticate this component via mTLS (#1578).
-    let client = Arc::new(
-        ApiClient::with_tls(
-            &base_url,
-            insecure,
-            ca_pem,
-            client_cert.map(|p| p.into_bytes()),
-            client_key.map(|p| p.into_bytes()),
-            None,
-        )?
-        // `rest.SetKubernetesDefaults`: the component's default User-Agent.
-        .with_default_user_agent(
-            kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-        ),
-    );
+    // `createClients` (cmd/kube-scheduler/app/options/options.go:397-412):
+    // the main client and the event client are each built from the same
+    // kubeConfig with `clientset.NewForConfig`, and `RESTClientFor` gives
+    // every client that carries no limiter its own (client-go
+    // rest/config.go:370-381). So `clientConnection.qps/burst` is a budget per
+    // client, not one shared by both: two clients, two limiters.
+    let cc = &component_config.client_connection;
+    let (client, event_client) = build_scheduler_clients(
+        &base_url,
+        insecure,
+        ca_pem.clone(),
+        client_cert.clone(),
+        client_key.clone(),
+        f64::from(cc.qps),
+        f64::from(cc.burst),
+    )?;
 
     let extenders = match &args.config {
         Some(path) => {
@@ -852,7 +936,7 @@ pub async fn run_api_mode(
         }
         None => Vec::new(),
     };
-    let backend = data_plane::ApiBackend::new(client);
+    let backend = data_plane::ApiBackend::new(client).with_event_client(event_client);
     let scheduler = Arc::new(
         Scheduler::new_api_with_profiles(backend, args.interval, profiles.clone())
             .with_extenders(extenders)

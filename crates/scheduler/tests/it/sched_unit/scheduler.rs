@@ -2854,3 +2854,97 @@ mod tests {
         assert_eq!(r, Err(CallError::Other("context canceled".to_string())));
     }
 }
+
+/// A server that records every request head (+ first body read), replying 201 `{}`.
+async fn capture_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let rec = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let rec = rec.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 16384];
+                while let Ok(n) = sock.read(&mut buf).await {
+                    if n == 0 {
+                        return;
+                    }
+                    rec.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                    let resp = "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}";
+                    if sock.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+/// `createClients` (cmd/kube-scheduler/app/options/options.go:397-412) builds
+/// the main and the event clientset separately. The recorder must POST its
+/// event through the event client, and the scheduling client must see none.
+#[tokio::test]
+async fn event_recorder_posts_through_the_event_client_only() {
+    use kubernetes_rs_client::http::ApiClient;
+    let (main_url, main_seen) = capture_server().await;
+    let (event_url, event_seen) = capture_server().await;
+    let main = std::sync::Arc::new(ApiClient::new(&main_url, true, None).unwrap());
+    let events = std::sync::Arc::new(ApiClient::new(&event_url, true, None).unwrap());
+    let backend =
+        kubernetes_rs_scheduler::data_plane::ApiBackend::new(main).with_event_client(events);
+    let rec = backend.new_recorder("default-scheduler");
+    rec.event(
+        "ns",
+        "Scheduled",
+        "m",
+        "Normal",
+        ("Pod", "ns", "web", "uid-1"),
+    )
+    .await;
+    let ev = event_seen.lock().unwrap().clone();
+    assert!(
+        ev.iter()
+            .any(|r| r.starts_with("post /api/v1/namespaces/ns/events")),
+        "event POST must reach the event client's server: {ev:?}"
+    );
+    assert!(
+        main_seen.lock().unwrap().is_empty(),
+        "the scheduling client must receive no event POST"
+    );
+}
+
+/// `createClients`: two clients, two limiters; exhausting the scheduling
+/// client's burst does not consume the event client's tokens
+/// (rest/config.go:370-381).
+#[tokio::test]
+async fn scheduler_clients_have_independent_limiters_and_user_agents() {
+    use kubernetes_rs_scheduler::cli::build_scheduler_clients;
+    let (url, seen) = capture_server().await;
+    let (main, events) = build_scheduler_clients(&url, true, None, None, None, 1.0, 1.0).unwrap();
+    assert!(!main.shares_limiter_with(&events));
+    let _: serde_json::Value = main.get("/main").await.unwrap(); // spends main's only token
+    let t = std::time::Instant::now();
+    let _: serde_json::Value = events.get("/event").await.unwrap();
+    assert!(
+        t.elapsed() < std::time::Duration::from_millis(500),
+        "the event client must not wait on the scheduling client's bucket"
+    );
+    let heads = seen.lock().unwrap().clone();
+    let ua = |path: &str| {
+        let h = heads
+            .iter()
+            .find(|h| h.starts_with(&format!("get {path} ")))
+            .unwrap();
+        h.lines()
+            .find(|l| l.starts_with("user-agent:"))
+            .unwrap()
+            .to_string()
+    };
+    assert!(ua("/main").ends_with("/scheduler"), "{}", ua("/main"));
+    assert!(!ua("/event").ends_with("/scheduler"), "{}", ua("/event"));
+}

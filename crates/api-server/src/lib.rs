@@ -33,7 +33,11 @@ pub use kubernetes_rs_apiserver_plumbing::{
     streaming, trace_provider, tracing_config, watcher_bookmark, webhook_transport,
 };
 pub use kubernetes_rs_middleware::cbor;
+#[doc(hidden)]
+pub mod cli;
 pub mod handlers;
+#[doc(hidden)]
+pub mod upstream_flags;
 pub use kubernetes_rs_admission_webhook::service_resolver;
 pub use kubernetes_rs_middleware as middleware;
 /// The registry layer: the shared base crate plus the slices that moved into the handler crates (#5497),

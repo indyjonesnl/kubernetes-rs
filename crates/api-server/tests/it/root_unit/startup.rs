@@ -47,11 +47,12 @@ mod aggregator_hooks {
 }
 
 mod startup_hooks_single_path {
-    const MAIN_RS: &str = include_str!("../../../src/main.rs");
+    // The bin's startup path lives in `cli.rs` (`main.rs` is a thin wrapper).
+    const CLI_RS: &str = include_str!("../../../src/cli.rs");
     const LIB_RS: &str = include_str!("../../../src/lib.rs");
 
     /// Every hook/bootstrap entry point `register_post_start_hooks` owns. A
-    /// call to any of these in `main.rs` or `lib.rs` means a second startup
+    /// call to any of these in `cli.rs` or `lib.rs` means a second startup
     /// path is growing back (#2613, #2490).
     const HOOK_CALLS: &[&str] = &[
         "bootstrap::bootstrap_kubernetes_service",
@@ -75,7 +76,7 @@ mod startup_hooks_single_path {
 
     #[test]
     fn both_entry_points_call_the_shared_registration() {
-        for (name, src) in [("main.rs", MAIN_RS), ("lib.rs", LIB_RS)] {
+        for (name, src) in [("cli.rs", CLI_RS), ("lib.rs", LIB_RS)] {
             assert_eq!(
                 production(src)
                     .matches("startup::register_post_start_hooks(")
@@ -88,7 +89,7 @@ mod startup_hooks_single_path {
 
     #[test]
     fn entry_points_register_no_hooks_of_their_own() {
-        for (name, src) in [("main.rs", MAIN_RS), ("lib.rs", LIB_RS)] {
+        for (name, src) in [("cli.rs", CLI_RS), ("lib.rs", LIB_RS)] {
             for call in HOOK_CALLS {
                 assert!(
                     !production(src).contains(call),

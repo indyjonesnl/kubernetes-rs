@@ -140,9 +140,9 @@ fn validate_resource_quota_resource_name(name: &str, fld_path: &Path) -> ErrorLi
     for msg in is_qualified_name(name) {
         errs.push(Error::invalid(fld_path, name.to_string(), msg));
     }
-    if !errs.is_empty() {
-        return errs;
-    }
+    // No early return: upstream `ValidateResourceQuotaResourceName`
+    // (validation.go:7474) appends the standard-resource check to the
+    // `validateResourceName` errors.
     // Unprefixed names (a single "/"-split segment) must be standard.
     if name.split('/').count() == 1 && !is_standard_quota_resource_name(name) {
         errs.push(Error::invalid(

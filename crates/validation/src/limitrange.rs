@@ -28,7 +28,9 @@ fn parse_quantities(m: &Option<HashMap<String, String>>) -> HashMap<String, (Str
     if let Some(map) = m {
         for (k, v) in map {
             if let Ok(q) = Quantity::parse(v) {
-                out.insert(k.clone(), (v.clone(), q));
+                // Upstream renders `Quantity.String()` (canonical form), e.g. a
+                // ratio of `0.5` shows as `500m`.
+                out.insert(k.clone(), (q.canonical_string(), q));
             }
         }
     }
@@ -110,8 +112,18 @@ fn validate_item(item: &LimitRangeItem, fld_path: &Path) -> ErrorList {
         "maxLimitRequestRatio",
     );
 
-    let defaults = parse_quantities(&item.default);
-    let default_requests = parse_quantities(&item.default_request);
+    // Only non-Pod limits record `default`/`defaultRequest` into the
+    // comparison maps (validation.go: the `else` branch of
+    // `limit.Type == core.LimitTypePod`); a Pod limit's are Forbidden above and
+    // never compared.
+    let (defaults, default_requests) = if item.item_type == "Pod" {
+        (HashMap::new(), HashMap::new())
+    } else {
+        (
+            parse_quantities(&item.default),
+            parse_quantities(&item.default_request),
+        )
+    };
     let ratios = parse_quantities(&item.max_limit_request_ratio);
 
     let mut keys: HashSet<&String> = HashSet::new();

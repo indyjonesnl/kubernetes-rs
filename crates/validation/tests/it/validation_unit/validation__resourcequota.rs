@@ -144,9 +144,10 @@ mod hard_resource_tests {
     fn invalid_qualified_name_rejected() {
         let e = errs(serde_json::json!({ "hard": { "Bad Name!": "10" } }));
         assert!(!e.is_empty(), "expected a qualified-name error, got {e:?}");
-        // A bad qualified name short-circuits the standard-resource check.
+        // Upstream does not short-circuit: ValidateResourceQuotaResourceName
+        // appends the standard-resource error (validation.go:7474).
         assert!(
-            !e.iter()
+            e.iter()
                 .any(|m| m.contains("must be a standard resource for quota")),
             "{e:?}"
         );

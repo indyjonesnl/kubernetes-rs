@@ -163,8 +163,13 @@ impl RestUpdateStrategy<PersistentVolume> for Strategy {
         obj: &PersistentVolume,
         old: &PersistentVolume,
     ) -> ErrorList {
-        let mut errs = validate_persistent_volume_update(obj, old);
+        // strategy.go:104-111: `ValidatePersistentVolume`, the volume-plugin
+        // validation, then `ValidatePersistentVolumeUpdate`, which runs
+        // `ValidatePersistentVolume` again (validation.go:2271). Every create
+        // error therefore appears twice on update, as upstream.
+        let mut errs = validate_persistent_volume(obj);
         errs.extend(validate_persistent_volume_plugin(obj));
+        errs.extend(validate_persistent_volume_update(obj, old));
         errs
     }
 

@@ -171,7 +171,13 @@ pub fn validate_storage_class(sc: &StorageClass) -> ErrorList {
     // (upstream validateAllowedTopologies).
     if let Some(topologies) = &sc.allowed_topologies {
         let at_path = Path::new("allowedTopologies");
-        let mut seen: Vec<BTreeMap<String, BTreeSet<String>>> = Vec::new();
+        // `rawTopologies := make([]map[string]sets.Set[string], len(topologies))`
+        // (validation.go:286) pre-sizes the slice with `len` nil maps and then
+        // `append`s, so every term is compared against `len` leading nil
+        // maps. `helper.Semantic.DeepEqual` treats nil and empty maps as
+        // equal, so a term with no requirements is reported as a duplicate.
+        let mut seen: Vec<BTreeMap<String, BTreeSet<String>>> =
+            vec![BTreeMap::new(); topologies.len()];
         for (i, term) in topologies.iter().enumerate() {
             let idx_path = at_path.index(i);
             let (expr_map, term_errs) = validate_topology_selector_term(term, &idx_path);
@@ -238,8 +244,11 @@ pub fn validate_storage_class_update(new_sc: &StorageClass, old_sc: &StorageClas
         ));
     }
     if new_sc.volume_binding_mode != old_sc.volume_binding_mode {
-        errs.push(Error::forbidden(
+        // `ValidateImmutableField(storageClass.VolumeBindingMode, ...)`
+        // (validation.go:84): `field.Invalid` with the new (dereferenced) value.
+        errs.push(Error::invalid(
             &Path::new("volumeBindingMode"),
+            serde_json::to_value(&new_sc.volume_binding_mode).unwrap_or_default(),
             "field is immutable",
         ));
     }

@@ -105,7 +105,7 @@ mod create_tests {
         let errs = validate_persistent_volume(&pv(v));
         assert!(
             errs.iter()
-                .any(|e| e.detail.contains("greater than or equal to 0")),
+                .any(|e| e.detail.contains("must be a valid resource quantity")),
             "{errs:?}"
         );
     }

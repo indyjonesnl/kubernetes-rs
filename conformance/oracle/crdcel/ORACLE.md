@@ -62,8 +62,7 @@ pinned by the oracle). With a rule elsewhere the validator exists and
 the parent node (`validator(nestedToStructural(&allOf), nodeSchema, ...)`,
 :155-158): the node's type decides the reported bad value (omitted for
 object/array) and types `self` (`allof-with-gate-*`, `allof-two-branches`,
-`allof-plus-own-rule`). Rust: `CelWalk::validate_all_of`. Known gap: rules on
-properties/items declared *inside* an allOf entry use the entry's own typing.
+`allof-plus-own-rule`). Rust: `CelWalk::validate_all_of`.
 
 ## Pinned divergences (12, `known-divergences.json`)
 - Static checking: upstream compiles every rule against the schema type and

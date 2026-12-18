@@ -8,7 +8,7 @@
 # ~10+ minutes; sig-network (47 specs) ~13 minutes; several sigs (sig-apps,
 # sig-storage) have far more specs than that. Budget for a multi-hour run
 # even with the smoke gate skipping conformance on variants that never
-# converge (v1-v5 in the current harness state — see RESULTS.md). Do NOT
+# converge. Do NOT
 # invoke this from CI or an unattended script without that budget; it is
 # meant to be run directly, deliberately, by a human at a terminal:
 #

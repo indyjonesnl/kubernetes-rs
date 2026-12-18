@@ -258,18 +258,14 @@ Pod violates restricted security standard:
 
 ## Secrets Encryption at Rest
 
-**Status: not implemented.** `--encryption-provider-config` is a startup error
-(`crates/api-server/src/upstream_flags.rs`): the API server refuses to start
-rather than store Secrets unencrypted after being asked to encrypt them.
-
-Upstream's mechanism is `EncryptionConfiguration`
-(`k8s.io/apiserver/pkg/server/options/encryptionconfig/config.go`) driving the
-value transformers in `k8s.io/apiserver/pkg/storage/value/encrypt/`
-(`aes`, `envelope` (KMS v2), `identity`, `secretbox`). In this tree only the
-AES-GCM and identity transformers are ported
-(`crates/common/src/storage_value/`); nothing wires them into the storage
-layer yet, and the CBC, secretbox, envelope/KMS and config-loading halves are
-not ported.
+`--encryption-provider-config` loads an upstream `EncryptionConfiguration`
+(`k8s.io/apiserver/pkg/server/options/encryptionconfig/config.go`): a bad file
+stops startup. The value transformers follow
+`k8s.io/apiserver/pkg/storage/value/encrypt/` and live in
+`crates/common/src/storage_value/` (AES-GCM, AES-CBC, secretbox, identity). With
+`--encryption-provider-config-automatic-reload` the file is re-read while the
+server runs, and the `apiserver_encryption_config_controller_*` metrics report
+each reload (`crates/apiserver-plumbing/src/encryption_config*.rs`).
 
 ## Audit Logging
 
@@ -556,7 +552,7 @@ Before going to production:
 - [ ] Enable RBAC authorization
 - [ ] Enable admission controllers (at minimum: NamespaceLifecycle, PodSecurityStandards)
 - [ ] Configure Pod Security Standards (baseline or restricted)
-- [ ] Secrets encryption at rest (not implemented yet; see "Secrets Encryption at Rest")
+- [ ] Secrets encryption at rest (`--encryption-provider-config`; see "Secrets Encryption at Rest")
 - [ ] Enable audit logging (at least Metadata level)
 - [ ] Rotate encryption keys regularly
 - [ ] Review and update RBAC policies

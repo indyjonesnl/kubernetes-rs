@@ -308,23 +308,6 @@ See `examples/crd-example.yaml` for complete examples including:
 4. Subresources configuration
 5. Additional printer columns
 
-## Limitations
-
-### Current Limitations
-
-1. **No Conversion Webhooks**: Version conversion is not implemented. Only one storage version is supported.
-
-2. **No Strategic Merge Patch Directives**: CRD-specific merge key directives are not yet implemented.
-
-### Future Enhancements
-
-1. **Version Conversion**
-   - Webhook-based version conversion
-   - Automatic conversion between versions
-
-2. **Strategic Merge Patch**
-   - CRD-specific merge key directives
-
 ## Testing
 
 ### Unit Tests
@@ -443,11 +426,6 @@ crates/
 - ✅ Pruning unknown fields (structural pruning based on schema)
 - ✅ Dynamic route registration (`dynamic_routes.rs`, 350+ lines)
 
-### Not Yet Implemented
-
-- ⏹️ Conversion webhooks
-- ⏹️ Strategic merge patch directives
-
 ## Performance Considerations
 
 - **Schema Validation**: O(n) where n = object size
@@ -469,32 +447,12 @@ crates/
 3. **Version Validation**: Only served versions can be used
 4. **Namespace Isolation**: Namespaced resources respect namespace boundaries
 
-## Comparison with Kubernetes
-
-| Feature | Kubernetes | kubernetes-rs |
-|---------|-----------|-------------|
-| CRD Definition | ✅ | ✅ |
-| Multiple Versions | ✅ | ✅ |
-| OpenAPI v3 Schema | ✅ | ✅ |
-| Status Subresource | ✅ | ✅ |
-| Scale Subresource | ✅ | ✅ |
-| Conversion Webhooks | ✅ | ⏹️ |
-| Dynamic Routes | ✅ | ✅ |
-| Watch API | ✅ | ✅ |
-| Defaulting | ✅ | ✅ |
-| Pruning | ✅ | ✅ |
-| Categories | ✅ | ✅ |
-| Short Names | ✅ | ✅ |
-| Printer Columns | ✅ | ✅ |
-| Strategic Merge Patch | ✅ | ⏹️ |
-
 ## Migration Notes
 
 If migrating from Kubernetes:
 1. CRDs can be copied directly (YAML compatible)
 2. Custom resources work with standard tooling (kubectl, kube-rs, client-go)
 3. Watch, status subresource, scale subresource all work
-4. Conversion webhooks not implemented (single storage version only)
 
 ## Troubleshooting
 

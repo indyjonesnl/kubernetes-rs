@@ -29,6 +29,7 @@ kubernetes-rs-middleware = { path = "../middleware" }
 kubernetes-rs-csi = { path = "../csi" }
 kubernetes-rs-controller-core = { path = "../controller-core" }
 kubernetes-rs-controller-support = { path = "../controller-support" }
+kubernetes-rs-controller-ephemeral = { path = "../controller-ephemeral" }
 kubernetes-rs-controller-hpa = { path = "../controller-hpa" }
 kubernetes-rs-controller-pv = { path = "../controller-pv" }
 kubernetes-rs-controller-csi = { path = "../controller-csi" }

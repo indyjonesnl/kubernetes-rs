@@ -3630,6 +3630,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kubernetes-rs-controller-ephemeral"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "futures",
+ "kubernetes-rs-common",
+ "kubernetes-rs-storage",
+ "prometheus",
+ "serde_json",
+ "serial_test",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "kubernetes-rs-controller-hpa"
 version = "0.1.0"
 dependencies = [
@@ -3694,6 +3710,7 @@ dependencies = [
  "kubernetes-rs-controller-core",
  "kubernetes-rs-controller-csi",
  "kubernetes-rs-controller-endpoints",
+ "kubernetes-rs-controller-ephemeral",
  "kubernetes-rs-controller-hpa",
  "kubernetes-rs-controller-lifecycle",
  "kubernetes-rs-controller-node",

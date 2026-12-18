@@ -17,9 +17,9 @@
 //! re-enqueues the pods of that namespace, which is safe because
 //! `handleVolume` is idempotent. The metrics
 //! (`ephemeral_volume_controller_create_total` / `_create_failures_total`)
-//! live in [`super::ephemeral_volume_metrics`].
+//! live in [`crate::ephemeral_volume_metrics`].
 
-use super::ephemeral_volume_metrics;
+use crate::ephemeral_volume_metrics;
 use anyhow::{anyhow, Result};
 use kubernetes_rs_common::resources::service_account::ObjectReference;
 use kubernetes_rs_common::resources::volume::PersistentVolumeClaim;

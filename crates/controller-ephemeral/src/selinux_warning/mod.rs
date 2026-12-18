@@ -24,7 +24,7 @@
 //!   `volume/util.GetPodVolumeNames` and `volume/util.GetMountSELinuxLabel`.
 //!
 //! Deviations (no informer cache in this codebase, the controllers consume
-//! raw storage watches, see [`super::ephemeral_volume`]):
+//! raw storage watches, see [`crate::ephemeral_volume`]):
 //! - the pod/PVC/PV/CSIDriver "listers" are storage reads;
 //! - a watch event carries no old object, so pod and PVC/PV updates are not
 //!   diffed (`updatePod`, `updatePVC`, `updatePV`): every event enqueues. The
@@ -39,7 +39,7 @@ pub mod cache;
 pub mod metrics;
 pub mod translator;
 
-use super::ephemeral_volume::{volume_claim_name, volume_is_for_pod};
+use crate::ephemeral_volume::{volume_claim_name, volume_is_for_pod};
 use async_trait::async_trait;
 use cache::{
     Conflict, ObjectName, VolumeCache, VolumeLabelCache, SELINUX_CHANGE_POLICY_MOUNT_OPTION,

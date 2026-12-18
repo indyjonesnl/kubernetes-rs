@@ -31,7 +31,7 @@ mod tests {
         PersistentVolumeClaimSpec, PersistentVolumeSpec, PersistentVolumeStatus,
     };
     use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    use kubernetes_rs_controller_manager::controllers::pv_binder::*;
+    use kubernetes_rs_controller_pv::pv_binder::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use std::collections::HashMap;
 

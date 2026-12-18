@@ -233,7 +233,7 @@ pub struct PVBinderController<S: Storage> {
     running_operations: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// The recycler `VolumeConfig` of the hostPath and NFS plugins
     /// (`ProbeProvisionableRecyclableVolumePlugins`, `plugins.go:100-120`).
-    recycler_config: Arc<super::pv_recycler::RecyclerConfig>,
+    recycler_config: Arc<crate::pv_recycler::RecyclerConfig>,
 }
 
 impl<S: Storage + 'static> PVBinderController<S> {
@@ -248,7 +248,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
 
     /// Use the recycler plugin config built from the `--pv-recycler-*` flags
     /// (`newPersistentVolumeBinderController`, `core.go:322`).
-    pub fn with_recycler_config(mut self, config: super::pv_recycler::RecyclerConfig) -> Self {
+    pub fn with_recycler_config(mut self, config: crate::pv_recycler::RecyclerConfig) -> Self {
         self.recycler_config = Arc::new(config);
         self
     }
@@ -768,7 +768,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
 
     /// `reclaimVolume` (`pv_controller.go:1180-1223`). `Retain` does nothing;
     /// `Recycle` runs `recycleVolumeOperation` (hostPath/NFS volumes are
-    /// scrubbed by a recycler pod, [`super::pv_recycler`], in a detached
+    /// scrubbed by a recycler pod, [`crate::pv_recycler`], in a detached
     /// operation, `:1192-1198`); `Delete` runs `deleteVolumeOperation`; an
     /// unknown policy fails the volume (`:1216-1221`). A PV carrying the
     /// `pv.kubernetes.io/migrated-to` annotation is left to the external
@@ -1042,7 +1042,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
         }
 
         // Find a plugin.
-        let Some(pod) = super::pv_recycler::recycler_pod_for_volume(&volume, &self.recycler_config)
+        let Some(pod) = crate::pv_recycler::recycler_pod_for_volume(&volume, &self.recycler_config)
         else {
             // No recycler found. Emit an event and mark the volume Failed.
             if let Err(e) = self
@@ -1071,7 +1071,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
                 let recorder = self.recorder.clone();
                 let involved = object_ref_for_pv(&volume);
                 let handle = tokio::runtime::Handle::current();
-                let client = super::pv_recycler::StorageRecyclerClient::new(
+                let client = crate::pv_recycler::StorageRecyclerClient::new(
                     Arc::clone(&self.storage),
                     Box::new(move |event_type, message| {
                         let recorder = recorder.clone();
@@ -1096,7 +1096,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
                         });
                     }),
                 );
-                super::pv_recycler::recycle_volume_by_watching_pod_until_completion(
+                crate::pv_recycler::recycle_volume_by_watching_pod_until_completion(
                     &volume.metadata.name,
                     pod,
                     &client,

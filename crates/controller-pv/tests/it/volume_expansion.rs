@@ -8,7 +8,7 @@ mod __parent {
     pub use kubernetes_rs_common::resources::volume::PersistentVolumeClaimPhase;
     pub use kubernetes_rs_common::resources::{EventSource, EventType};
     pub use kubernetes_rs_common::resources::{PersistentVolume, PersistentVolumeClaim};
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
     pub use kubernetes_rs_storage::{build_key, extract_key, EventRecorder, Storage, WorkQueue};
     pub use std::sync::Arc;
     pub use std::time::Duration;
@@ -19,7 +19,7 @@ mod __parent {
 mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::Event;
-    use kubernetes_rs_controller_manager::controllers::volume_expansion::*;
+    use kubernetes_rs_controller_pv::volume_expansion::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use std::collections::HashMap;
 

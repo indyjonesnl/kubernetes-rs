@@ -13,7 +13,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::pv_recycler::*;
+    use kubernetes_rs_controller_pv::pv_recycler::*;
     use std::sync::Mutex;
 
     fn json(p: &Pod) -> serde_json::Value {

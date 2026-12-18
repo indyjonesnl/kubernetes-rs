@@ -4,6 +4,7 @@ pub mod cli;
 pub mod cloud_provider;
 pub mod controller_selector;
 pub mod controllers;
+pub mod flags_attach_detach;
 pub mod flags_concurrent_syncs;
 pub use kubernetes_rs_controller_certs::flags_csr_signing;
 pub mod flags_endpoint;

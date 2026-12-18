@@ -665,3 +665,92 @@ mod api_mode_csr_signing_tests {
         assert!(!c.signing_enabled && c.approving_enabled);
     }
 }
+
+mod attach_detach_flag_tests {
+    use super::*;
+
+    const NANOS: i64 = 1_000_000_000;
+
+    /// options/attachdetachcontroller.go:38-40 and defaults.go:35-40: the
+    /// reconciler sync period defaults to 60s, both switches to false.
+    #[test]
+    fn attach_detach_flags_default_to_upstream() {
+        let a = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert!(!a.attach_detach_flags.disable_attach_detach_reconcile_sync);
+        assert_eq!(
+            a.attach_detach_flags.attach_detach_reconcile_sync_period,
+            60 * NANOS
+        );
+        assert!(!a.attach_detach_flags.disable_force_detach_on_timeout);
+        assert!(a.attach_detach_flags.validate().is_empty());
+        assert_eq!(
+            a.attach_detach_flags.reconciler_sync_period(),
+            std::time::Duration::from_secs(60)
+        );
+    }
+
+    /// The sync period is a Go duration (pflag `DurationVar`), and the two
+    /// switches are bare booleans (pflag `BoolVar`).
+    #[test]
+    fn attach_detach_flags_parse_go_durations_and_bare_bools() {
+        let a = Args::try_parse_from([
+            "controller-manager",
+            "--attach-detach-reconcile-sync-period=2m30s",
+            "--disable-attach-detach-reconcile-sync",
+            "--disable-force-detach-on-timeout",
+        ])
+        .unwrap();
+        assert_eq!(
+            a.attach_detach_flags.attach_detach_reconcile_sync_period,
+            150 * NANOS
+        );
+        assert!(a.attach_detach_flags.disable_attach_detach_reconcile_sync);
+        assert!(a.attach_detach_flags.disable_force_detach_on_timeout);
+
+        let a = Args::try_parse_from([
+            "controller-manager",
+            "--disable-force-detach-on-timeout=false",
+        ])
+        .unwrap();
+        assert!(!a.attach_detach_flags.disable_force_detach_on_timeout);
+    }
+
+    /// `Validate()` (attachdetachcontroller.go:57-69) rejects anything below one
+    /// second, including a negative Go duration, with upstream's message.
+    #[test]
+    fn attach_detach_sync_period_below_one_second_is_rejected() {
+        let msg = "duration time must be greater than one second as set via command line option reconcile-sync-loop-period";
+        for v in ["999ms", "0s", "-5s"] {
+            let a = Args::try_parse_from([
+                "controller-manager".to_string(),
+                format!("--attach-detach-reconcile-sync-period={v}"),
+            ])
+            .unwrap();
+            assert_eq!(
+                a.attach_detach_flags.validate(),
+                vec![msg.to_string()],
+                "{v}"
+            );
+        }
+        let a = Args::try_parse_from([
+            "controller-manager",
+            "--attach-detach-reconcile-sync-period=1s",
+        ])
+        .unwrap();
+        assert!(a.attach_detach_flags.validate().is_empty());
+    }
+
+    /// The non-upstream spellings are gone.
+    #[test]
+    fn attach_detach_non_upstream_flag_names_are_rejected() {
+        for flag in [
+            "--attach-detach-reconcile-sync-period-seconds=60",
+            "--attach-detach-disable-force-detach-on-timeout",
+        ] {
+            assert!(
+                Args::try_parse_from(["controller-manager", flag]).is_err(),
+                "{flag} must not be accepted"
+            );
+        }
+    }
+}

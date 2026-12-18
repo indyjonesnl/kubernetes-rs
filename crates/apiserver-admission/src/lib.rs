@@ -351,12 +351,11 @@ pub async fn inject_service_account_token<S: Storage>(
     // Upstream's `Spec` is not optional, so a pod with none is an empty spec.
     let spec = pod.spec.get_or_insert_with(Default::default);
 
-    if spec
-        .service_account_name
-        .as_deref()
-        .is_none_or(|s| s.is_empty())
-    {
+    // The alias fills an empty name before the default does, and follows it.
+    kubernetes_rs_common::defaults::sync_deprecated_service_account(spec);
+    if spec.service_account_name.is_none() {
         spec.service_account_name = Some(service_account::DEFAULT_SERVICE_ACCOUNT_NAME.to_string());
+        kubernetes_rs_common::defaults::sync_deprecated_service_account(spec);
     }
     let sa_name = spec.service_account_name.clone().unwrap_or_default();
 

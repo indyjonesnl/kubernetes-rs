@@ -252,6 +252,7 @@ mod pod_subresources_store_test;
 mod pod_terminating_grace_test;
 mod pod_update_immutability_test;
 mod pod_volume_source_validation_test;
+mod podspec_service_account_alias_test;
 mod podtemplate_limitrange_generic_store_test;
 mod podtemplate_update_validation_test;
 mod policy_decode_when_absent_test;

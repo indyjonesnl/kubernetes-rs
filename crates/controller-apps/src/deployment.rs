@@ -1120,9 +1120,12 @@ impl<S: Storage + 'static> DeploymentController<S> {
         //
         // Compare by serializing both templates to JSON, removing pod-template-hash,
         // and comparing the resulting JSON values.
-        let mut rs_template = serde_json::to_value(&rs.spec.template).unwrap_or_default();
+        // Upstream compares internal objects, which have no `serviceAccount`
+        // alias (pkg/apis/core/v1/conversion.go:349-372).
+        use kubernetes_rs_common::defaults::template_without_service_account_alias as internal;
+        let mut rs_template = serde_json::to_value(internal(&rs.spec.template)).unwrap_or_default();
         let mut deploy_template =
-            serde_json::to_value(&deployment.spec.template).unwrap_or_default();
+            serde_json::to_value(internal(&deployment.spec.template)).unwrap_or_default();
 
         // Remove pod-template-hash from labels (K8s ignores this for comparison)
         for template in [&mut rs_template, &mut deploy_template] {

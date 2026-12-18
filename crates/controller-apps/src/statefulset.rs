@@ -1590,6 +1590,10 @@ impl<S: Storage + 'static> StatefulSetController<S> {
     pub fn compute_revision(template: &kubernetes_rs_common::resources::PodTemplateSpec) -> String {
         use sha2::{Digest, Sha256};
         // Convert to Value first to normalize HashMap ordering to sorted BTreeMap
+        // Without the `serviceAccount` alias, which only repeats the name: the
+        // revision must not move when a stored template gains it.
+        let template =
+            kubernetes_rs_common::defaults::template_without_service_account_alias(template);
         let value = serde_json::to_value(template).unwrap_or_default();
         let serialized = serde_json::to_string(&value).unwrap_or_default();
         let hash = Sha256::digest(serialized.as_bytes());

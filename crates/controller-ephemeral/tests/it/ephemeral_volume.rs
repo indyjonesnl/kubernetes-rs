@@ -8,7 +8,7 @@ mod __parent {
     pub use kubernetes_rs_common::resources::{EventSource, EventType, Pod, Volume};
     pub use kubernetes_rs_common::types::{ObjectMeta, OwnerReference, TypeMeta};
     pub use kubernetes_rs_common::Error;
-    pub use kubernetes_rs_controller_manager::controllers::ephemeral_volume_metrics;
+    pub use kubernetes_rs_controller_ephemeral::ephemeral_volume_metrics;
     pub use kubernetes_rs_storage::{
         build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
     };
@@ -22,7 +22,7 @@ mod tests {
     //! Mirrors `pkg/controller/volume/ephemeral/controller_test.go`
     //! `TestSyncHandler`.
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::ephemeral_volume::*;
+    use kubernetes_rs_controller_ephemeral::ephemeral_volume::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use serde_json::json;
 

@@ -6,7 +6,7 @@
 //! the handlers.
 
 use kubernetes_rs_common::types::Phase;
-use kubernetes_rs_controller_manager::controllers::selinux_warning::*;
+use kubernetes_rs_controller_ephemeral::selinux_warning::*;
 use kubernetes_rs_storage::memory::MemoryStorage;
 use kubernetes_rs_storage::{WatchEvent, WorkQueue};
 use serde_json::{json, Value};

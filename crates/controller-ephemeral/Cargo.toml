@@ -1,0 +1,21 @@
+[package]
+name = "kubernetes-rs-controller-ephemeral"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Ephemeral-volume and SELinux-warning controllers"
+
+[dependencies]
+anyhow.workspace = true
+async-trait = { workspace = true }
+futures.workspace = true
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
+prometheus.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serial_test = { workspace = true }

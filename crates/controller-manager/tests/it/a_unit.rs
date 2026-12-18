@@ -5,7 +5,6 @@ mod controllers__attach_detach;
 mod controllers__cascade_tests;
 mod controllers__clustertrustbundle_publisher;
 mod controllers__dynamic_provisioner;
-mod controllers__ephemeral_volume;
 mod controllers__events;
 mod flags_concurrent_syncs;
 mod flags_endpoint;

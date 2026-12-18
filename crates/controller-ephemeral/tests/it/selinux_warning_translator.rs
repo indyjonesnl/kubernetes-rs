@@ -10,7 +10,7 @@ mod tests {
     //! `TestLabelsConflict`; `internal/parse/selinux_label_test.go`
     //! `TestParseSELinuxLabel`.
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::selinux_warning::translator::*;
+    use kubernetes_rs_controller_ephemeral::selinux_warning::translator::*;
 
     fn opts(user: &str, role: &str, ty: &str, level: &str) -> SELinuxOptions {
         let s = |v: &str| (!v.is_empty()).then(|| v.to_string());

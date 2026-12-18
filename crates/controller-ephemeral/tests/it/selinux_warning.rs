@@ -18,14 +18,14 @@ mod __parent {
     };
     pub use kubernetes_rs_common::types::Phase;
     pub use kubernetes_rs_common::Error;
-    pub use kubernetes_rs_controller_manager::controllers::ephemeral_volume::{
+    pub use kubernetes_rs_controller_ephemeral::ephemeral_volume::{
         volume_claim_name, volume_is_for_pod,
     };
-    pub use kubernetes_rs_controller_manager::controllers::selinux_warning::cache::{
+    pub use kubernetes_rs_controller_ephemeral::selinux_warning::cache::{
         Conflict, ObjectName, VolumeCache, VolumeLabelCache, SELINUX_CHANGE_POLICY_MOUNT_OPTION,
         SELINUX_CHANGE_POLICY_RECURSIVE,
     };
-    pub use kubernetes_rs_controller_manager::controllers::selinux_warning::translator::ControllerSELinuxTranslator;
+    pub use kubernetes_rs_controller_ephemeral::selinux_warning::translator::ControllerSELinuxTranslator;
     pub use kubernetes_rs_storage::{
         build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
     };
@@ -43,7 +43,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::feature_gates::with_feature;
     use kubernetes_rs_common::resources::Event;
-    use kubernetes_rs_controller_manager::controllers::selinux_warning::*;
+    use kubernetes_rs_controller_ephemeral::selinux_warning::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use serde_json::{json, Value};
     use serial_test::serial;

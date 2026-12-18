@@ -163,7 +163,7 @@ pub fn validate_endpoint_slice_strict(slice: &EndpointSlice, strict_ip: bool) ->
         errs.push(Error::not_supported(
             &Path::new("addressType"),
             slice.address_type.clone(),
-            &["IPv4", "IPv6", "FQDN"],
+            &["FQDN", "IPv4", "IPv6"],
         ));
     }
 

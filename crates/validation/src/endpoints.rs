@@ -7,61 +7,25 @@
 //! carry addresses (the endpoint IPs must be valid and non-special) and
 //! well-formed ports.
 
-use std::net::IpAddr;
-use std::str::FromStr;
-
 use crate::field::{Error, ErrorList, Path};
 use crate::metav1::is_dns1123_label;
 use crate::objectmeta::{name_is_dns_subdomain, validate_object_meta, validate_object_meta_update};
+use crate::service::{is_valid_ip_for_legacy_field, validate_endpoint_ip};
 use kubernetes_rs_common::equality::semantic_equal;
 use kubernetes_rs_resources::endpoints::{EndpointAddress, EndpointPort, Endpoints};
-
-/// Mirrors upstream `ValidateEndpointIP`: a valid IP that is not unspecified,
-/// loopback, or link-local.
-fn validate_endpoint_ip(ip: &str, fld_path: &Path) -> ErrorList {
-    let mut errs: ErrorList = Vec::new();
-    let Ok(parsed) = IpAddr::from_str(ip) else {
-        errs.push(Error::invalid(
-            fld_path,
-            ip.to_string(),
-            "must be a valid IP address",
-        ));
-        return errs;
-    };
-    if parsed.is_unspecified() {
-        errs.push(Error::invalid(
-            fld_path,
-            ip.to_string(),
-            format!("may not be unspecified ({ip})"),
-        ));
-    }
-    if parsed.is_loopback() {
-        errs.push(Error::invalid(
-            fld_path,
-            ip.to_string(),
-            "may not be in the loopback range (127.0.0.0/8, ::1/128)",
-        ));
-    }
-    let link_local = match parsed {
-        IpAddr::V4(v4) => v4.is_link_local(),
-        // fe80::/10
-        IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
-    };
-    if link_local {
-        errs.push(Error::invalid(
-            fld_path,
-            ip.to_string(),
-            "may not be in the link-local range (169.254.0.0/16, fe80::/10)",
-        ));
-    }
-    errs
-}
 
 /// Upstream `validateEndpointAddress` (validation.go:8288-8302): the IP, a
 /// DNS-label hostname, and a DNS-subdomain nodeName (`ValidateNodeName` is
 /// `NameIsDNSSubdomain`).
 fn validate_endpoint_address(address: &EndpointAddress, fld_path: &Path) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
+    // `IsValidIPForLegacyField(fldPath.Child("ip"), address.IP, nil)` runs first
+    // (validation.go:8292); `ValidateEndpointIP` below repeats the parse check.
+    errs.extend(is_valid_ip_for_legacy_field(
+        &fld_path.child("ip"),
+        &address.ip,
+        &[],
+    ));
     if let Some(hostname) = address.hostname.as_deref().filter(|h| !h.is_empty()) {
         for msg in is_dns1123_label(hostname) {
             errs.push(Error::invalid(

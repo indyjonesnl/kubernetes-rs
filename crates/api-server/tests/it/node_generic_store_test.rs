@@ -198,7 +198,10 @@ async fn a_status_patch_merges_and_leaves_allocatable_alone() {
     );
 }
 
-/// `ValidateNodeUpdate` holds a PATCH: podCIDRs are immutable once set.
+/// `ValidateNodeUpdate` holds a PATCH: podCIDRs are immutable once set. The
+/// patch changes `podCIDR` too: the v1->core conversion
+/// (pkg/apis/core/v1/conversion.go:336-339) makes `podCIDR` authoritative, so a
+/// patch of `podCIDRs` alone is overridden by the stored `podCIDR`.
 #[tokio::test]
 async fn a_patch_is_validated() {
     let api = TestApiServer::new();
@@ -206,7 +209,7 @@ async fn a_patch_is_validated() {
     let (status, out) = api
         .patch(
             &format!("{NODES}/n-patch"),
-            &json!({"spec": {"podCIDRs": ["10.1.0.0/24"]}}),
+            &json!({"spec": {"podCIDR": "10.1.0.0/24", "podCIDRs": ["10.1.0.0/24"]}}),
         )
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{out}");

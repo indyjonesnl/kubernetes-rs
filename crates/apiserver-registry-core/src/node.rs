@@ -21,6 +21,24 @@ use kubernetes_rs_common::fieldmanager::ResetFields;
 /// allocatable, allocatable is capacity. `NodeStatus` is a struct upstream,
 /// never absent.
 pub fn convert_to_internal(node: &mut Node) {
+    // `Convert_v1_NodeSpec_To_core_NodeSpec` (pkg/apis/core/v1/conversion.go:
+    // 334-346): `podCIDR` is authoritative when it differs from `podCIDRs[0]`,
+    // and fills an empty `podCIDRs`. The internal type has only `PodCIDRs`;
+    // `Convert_core_NodeSpec_To_v1_NodeSpec` (:320-331) sets `podCIDR` back to
+    // `podCIDRs[0]`, so both fields end up agreeing.
+    if let Some(spec) = node.spec.as_mut() {
+        let cidr = spec.pod_cidr.clone().unwrap_or_default();
+        let first = spec.pod_cidrs.as_ref().and_then(|c| c.first()).cloned();
+        if !cidr.is_empty() && first.as_deref().is_some_and(|f| f != cidr) {
+            spec.pod_cidrs = Some(vec![cidr.clone()]);
+        }
+        if !cidr.is_empty() && spec.pod_cidrs.as_ref().is_none_or(|c| c.is_empty()) {
+            spec.pod_cidrs = Some(vec![cidr]);
+        }
+        if let Some(first) = spec.pod_cidrs.as_ref().and_then(|c| c.first()) {
+            spec.pod_cidr = Some(first.clone());
+        }
+    }
     let status = node.status.get_or_insert_with(Default::default);
     if status.allocatable.is_none() && status.capacity.is_some() {
         status.allocatable = status.capacity.clone();

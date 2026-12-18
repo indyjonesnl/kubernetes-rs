@@ -431,6 +431,7 @@ mod strategy_workloads_test;
 mod strict_decoding_client_go_pod_test;
 mod strict_decoding_empty_object_test;
 mod subject_access_review_validation_test;
+mod table_include_object_test;
 mod tls_min_version;
 mod tokenrequest_expiration_test;
 mod tokenreview_status_error_test;

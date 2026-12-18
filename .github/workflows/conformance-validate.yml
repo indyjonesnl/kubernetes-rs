@@ -65,6 +65,8 @@ on:
       - 'scripts/conformance-target-run.sh'
       # rehomed guards (compose overlays + image Dockerfiles)
       - 'scripts/tests/test-ghcr-overlays.sh'
+      - 'scripts/tests/test-node-conformance-stack-guards.sh'
+      - 'compose.node-conformance.yml'
       - 'scripts/tests/test-addon-images.sh'
       - 'deploy/addons/**'
       - 'ci/mirror/addon-images.txt'
@@ -137,6 +139,8 @@ jobs:
         run: bash scripts/tests/test-addon-images.sh
       - name: GHCR overlay sync test
         run: bash scripts/tests/test-ghcr-overlays.sh
+      - name: Node-conformance stack guards (kubelet stack size, log upload)
+        run: bash scripts/tests/test-node-conformance-stack-guards.sh
       - name: Dockerfile crate-enumeration sync test
         run: bash scripts/tests/test-dockerfile-crate-enumeration.sh
       - name: Runtime images package from `binaries` without cargo

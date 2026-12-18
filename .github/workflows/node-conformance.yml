@@ -83,6 +83,31 @@ jobs:
           path: /tmp/node-conformance/ginkgo.log
           if-no-files-found: warn
 
+      - name: Collect stack container logs
+        # The ginkgo log alone cannot say why the kubelet stopped answering on
+        # :10250 (a stack overflow, exit 139, looked like a hung node). Capture
+        # the component logs and container exit states before teardown.
+        if: always()
+        run: |
+          mkdir -p /tmp/node-conformance/containers
+          for c in kubelet api-server containerd scheduler controller-manager rhino; do
+            docker logs "kubernetes-rs-nc-$c" > "/tmp/node-conformance/containers/$c.log" 2>&1 || true
+          done
+          docker ps -a --format '{{.Names}}\t{{.Status}}' \
+            > /tmp/node-conformance/containers/ps.txt 2>&1 || true
+          for c in kubelet api-server containerd; do
+            docker inspect -f '{{.Name}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} finished={{.State.FinishedAt}}' \
+              "kubernetes-rs-nc-$c" >> /tmp/node-conformance/containers/state.txt 2>&1 || true
+          done
+
+      - name: Upload container logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-conformance-containers-${{ github.run_id }}
+          path: /tmp/node-conformance/containers/
+          if-no-files-found: warn
+
       - name: Update node-conformance badge
         # Only publish from a FULL [NodeConformance] sweep. A focus-narrowed
         # manual dispatch (e.g. focus="should function for intra-pod

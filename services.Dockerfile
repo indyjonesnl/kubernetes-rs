@@ -526,6 +526,11 @@ LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
 # ---------------------------------------------------------------------
 FROM debian:sid-slim AS api-server
 
+# 8 MiB tokio worker stacks (the default is 2 MiB): the api-server aborts with
+# "thread 'tokio-rt-worker' has overflowed its stack" (exit 139) under
+# parallel pod churn otherwise. Compose files that set it explicitly still win.
+ENV RUST_MIN_STACK=8388608
+
 # iproute2: the entrypoint installs a route to the pod CIDR via the containerd
 # container so the pod/service proxy subresources can reach pod IPs (see
 # deploy/api-server/entrypoint.sh). Needs cap_add: NET_ADMIN at runtime.
@@ -560,6 +565,11 @@ CMD ["--bind-address", "0.0.0.0:6443", "--etcd-servers", "http://etcd:2379"]
 # kubernetes-rs CNI conflist on /etc/cni/net.d/.
 # ---------------------------------------------------------------------
 FROM debian:sid-slim AS kubelet
+
+# 8 MiB tokio worker stacks (the default is 2 MiB): the kubelet aborts with
+# "thread 'tokio-rt-worker' has overflowed its stack" (exit 139) under
+# parallel pod churn otherwise. Compose files that set it explicitly still win.
+ENV RUST_MIN_STACK=8388608
 
 # nfs-common provides /sbin/mount.nfs, the helper `mount -t nfs` execs for the
 # nfs volume plugin (#3333). mount(8)/umount come from the base util-linux.

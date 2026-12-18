@@ -163,6 +163,11 @@ services:
       - ./.kubernetes-rs/certs:/root/.kubernetes-rs/certs:ro
     environment:
       - RUST_LOG=info
+      # 8 MiB tokio worker stacks, as compose.sqlite.yml / compose.calico.yml.
+      # Without it the kubelet aborts ("thread 'tokio-rt-worker' has overflowed
+      # its stack", exit 139) once sidecar-probe pods restart containers under
+      # parallel load; CI then sees :10250 dead and the node go NotReady.
+      - RUST_MIN_STACK=8388608
       - CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
       - KUBERNETES_SERVICE_HOST_OVERRIDE=api-server
       - KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH:-./.kubernetes-rs/volumes}

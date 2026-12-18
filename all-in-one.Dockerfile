@@ -88,6 +88,7 @@ COPY kubernetes-rs/crates/client/Cargo.toml             ./kubernetes-rs/crates/c
 COPY kubernetes-rs/crates/common/Cargo.toml             ./kubernetes-rs/crates/common/Cargo.toml
 COPY kubernetes-rs/crates/validation-base/Cargo.toml             ./kubernetes-rs/crates/validation-base/Cargo.toml
 COPY kubernetes-rs/crates/validation-meta/Cargo.toml             ./kubernetes-rs/crates/validation-meta/Cargo.toml
+COPY kubernetes-rs/crates/logging/Cargo.toml             ./kubernetes-rs/crates/logging/Cargo.toml
 COPY kubernetes-rs/crates/types/Cargo.toml             ./kubernetes-rs/crates/types/Cargo.toml
 COPY kubernetes-rs/crates/resources/Cargo.toml             ./kubernetes-rs/crates/resources/Cargo.toml
 COPY kubernetes-rs/crates/validation/Cargo.toml             ./kubernetes-rs/crates/validation/Cargo.toml
@@ -172,7 +173,7 @@ COPY kubernetes-rs/crates/kubelet/proto        ./kubernetes-rs/crates/kubelet/pr
 #                 kube-proxy, scheduler
 RUN set -eux; \
     cd /build/kubernetes-rs; \
-    for c in client common validation-base validation-meta types resources validation cel controller-core controller-support controller-ephemeral controller-pdb controller-hpa controller-pv controller-csi controller-batch controller-apps controller-endpoints controller-node controller-lifecycle controller-certs storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-registry-core apiserver-registry-apiextensions apiserver-service-alloc apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-core-network apiserver-handlers-core-config apiserver-handlers-core-capacity apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-bootstrap apiserver-handlers-openapi apiserver-aggregator apiserver-handlers-ops apiserver-handlers-apiextensions apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
+    for c in client common validation-base validation-meta logging types resources validation cel controller-core controller-support controller-ephemeral controller-pdb controller-hpa controller-pv controller-csi controller-batch controller-apps controller-endpoints controller-node controller-lifecycle controller-certs storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-registry-core apiserver-registry-apiextensions apiserver-service-alloc apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-core-network apiserver-handlers-core-config apiserver-handlers-core-capacity apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-bootstrap apiserver-handlers-openapi apiserver-aggregator apiserver-handlers-ops apiserver-handlers-apiextensions apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubectl kubernetes-rs; do \
@@ -216,6 +217,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-common \
         -p kubernetes-rs-validation-base \
         -p kubernetes-rs-validation-meta \
+        -p kubernetes-rs-logging \
         -p kubernetes-rs-types \
         -p kubernetes-rs-resources \
         -p kubernetes-rs-validation \
@@ -273,6 +275,7 @@ COPY kubernetes-rs/crates/client/src               ./crates/client/src
 COPY kubernetes-rs/crates/common/src               ./crates/common/src
 COPY kubernetes-rs/crates/validation-base/src               ./crates/validation-base/src
 COPY kubernetes-rs/crates/validation-meta/src               ./crates/validation-meta/src
+COPY kubernetes-rs/crates/logging/src               ./crates/logging/src
 COPY kubernetes-rs/crates/types/src               ./crates/types/src
 COPY kubernetes-rs/crates/resources/src               ./crates/resources/src
 COPY kubernetes-rs/crates/validation/src               ./crates/validation/src

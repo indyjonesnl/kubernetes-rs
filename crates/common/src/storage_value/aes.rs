@@ -144,7 +144,7 @@ impl NonceGenerator {
 /// with status 255.
 fn die(msg: &str) {
     tracing::error!("{msg}");
-    std::process::exit(255);
+    crate::tracing::flush_and_exit(crate::tracing::EXIT_FLUSH_TIMEOUT, 255);
 }
 
 /// `GenerateKey` generates a random key using system randomness.

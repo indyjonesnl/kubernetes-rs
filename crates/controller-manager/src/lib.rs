@@ -489,7 +489,10 @@ where
                 // csi-attacher main.go: `klog.FlushAndExit(.., 1)`; the supervisor
                 // restarts the process rather than leaving the attacher dead.
                 error!("CSI attacher error: {e}");
-                std::process::exit(1);
+                kubernetes_rs_common::tracing::flush_and_exit(
+                    kubernetes_rs_common::tracing::EXIT_FLUSH_TIMEOUT,
+                    1,
+                );
             }
         }));
     }

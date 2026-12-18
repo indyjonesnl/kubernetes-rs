@@ -2628,6 +2628,7 @@ dependencies = [
  "kubernetes-rs-dns",
  "kubernetes-rs-kube-proxy",
  "kubernetes-rs-kubelet",
+ "kubernetes-rs-logging",
  "kubernetes-rs-scheduler",
  "kubernetes-rs-storage",
  "mimalloc",
@@ -2719,6 +2720,7 @@ dependencies = [
  "kubernetes-rs-controller-core",
  "kubernetes-rs-controller-manager",
  "kubernetes-rs-discovery",
+ "kubernetes-rs-logging",
  "kubernetes-rs-middleware",
  "kubernetes-rs-protobuf",
  "kubernetes-rs-storage",
@@ -3719,6 +3721,7 @@ dependencies = [
  "kubernetes-rs-controller-support",
  "kubernetes-rs-csi",
  "kubernetes-rs-discovery",
+ "kubernetes-rs-logging",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
  "kubernetes-rs-validation-base",
@@ -3886,6 +3889,7 @@ dependencies = [
  "hickory-server",
  "kubernetes-rs-client",
  "kubernetes-rs-common",
+ "kubernetes-rs-logging",
  "kubernetes-rs-storage",
  "mimalloc",
  "serde_json",
@@ -3907,6 +3911,7 @@ dependencies = [
  "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-controller-manager",
+ "kubernetes-rs-logging",
  "kubernetes-rs-storage",
  "kubernetes-rs-validation-base",
  "libc",
@@ -3989,6 +3994,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-cri",
  "kubernetes-rs-csi",
+ "kubernetes-rs-logging",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
  "kubernetes-rs-streamproxy",
@@ -4035,6 +4041,19 @@ dependencies = [
  "uuid",
  "x509-parser",
  "zbus",
+]
+
+[[package]]
+name = "kubernetes-rs-logging"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "kubernetes-rs-common",
+ "kubernetes-rs-types",
+ "kubernetes-rs-validation-base",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4128,6 +4147,7 @@ dependencies = [
  "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-controller-manager",
+ "kubernetes-rs-logging",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
  "kubernetes-rs-test-support",
@@ -7047,6 +7067,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracing-serde"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce3ac3b993e76bff41d19cde2460435c03546dccdbf77255452bacf9e768bba"
+dependencies = [
+ "serde",
+ "tracing-core",
+]
+
+[[package]]
 name = "tracing-subscriber"
 version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7056,12 +7086,15 @@ dependencies = [
  "nu-ansi-term",
  "once_cell",
  "regex-automata",
+ "serde",
+ "serde_json",
  "sharded-slab",
  "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
  "tracing-log",
+ "tracing-serde",
 ]
 
 [[package]]

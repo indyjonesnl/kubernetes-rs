@@ -53,6 +53,7 @@ kubernetes-rs-dns = { path = "../dns" }
 kubernetes-rs-client = { path = "../client" }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-logging = { path = "../logging" }
 tokio.workspace = true
 axum.workspace = true
 clap.workspace = true

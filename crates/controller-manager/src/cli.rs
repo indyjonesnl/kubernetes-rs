@@ -286,6 +286,11 @@ pub struct Args {
     #[arg(long, default_value = "info")]
     pub log_level: String,
 
+    /// Upstream component-base logging flags (`-v`, `--vmodule`,
+    /// `--logging-format`, `--log-flush-frequency`, `--log-*`).
+    #[command(flatten)]
+    pub logging: kubernetes_rs_logging::LoggingArgs,
+
     /// Controller sync interval in seconds
     #[arg(long, default_value = "5")]
     pub sync_interval: u64,
@@ -1124,7 +1129,11 @@ pub async fn run_cli() -> Result<()> {
         .unwrap();
     let effective_version = apply_feature_gates(&args)?;
 
-    kubernetes_rs_common::tracing::init_basic_tracing("controller-manager", &args.log_level)?;
+    let _log_flush = kubernetes_rs_logging::init_from_flags(
+        "controller-manager",
+        &args.log_level,
+        &args.logging,
+    )?;
 
     // `Validate` (options/generic.go:114-122): unknown controller names fail startup.
     let controllers_errs =
@@ -1283,7 +1292,10 @@ pub async fn run_cli() -> Result<()> {
                     on_started_leading: Arc::new(|_| {}),
                     on_stopped_leading: Arc::new(|| {
                         tracing::error!("leaderelection lost");
-                        std::process::exit(1);
+                        kubernetes_rs_logging::flush_and_exit(
+                            kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
+                            1,
+                        );
                     }),
                     on_new_leader: None,
                 },
@@ -1692,7 +1704,10 @@ pub async fn run_cli() -> Result<()> {
                 if let Err(e) = controller.run().await {
                     // klog.Fatalf / FlushAndExit(1): the supervisor restarts the process.
                     tracing::error!("CSI provisioner error: {}", e);
-                    std::process::exit(1);
+                    kubernetes_rs_logging::flush_and_exit(
+                        kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
+                        1,
+                    );
                 }
             }
         });
@@ -1725,7 +1740,10 @@ pub async fn run_cli() -> Result<()> {
                 if let Err(e) = controller.run().await {
                     // csi-attacher main.go: `klog.FlushAndExit(.., 1)`.
                     tracing::error!("CSI attacher error: {e}");
-                    std::process::exit(1);
+                    kubernetes_rs_logging::flush_and_exit(
+                        kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
+                        1,
+                    );
                 }
             }
         });

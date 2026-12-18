@@ -185,6 +185,11 @@ struct Args {
     #[arg(long, default_value = "info")]
     log_level: String,
 
+    /// Upstream component-base logging flags (`-v`, `--vmodule`,
+    /// `--logging-format`, `--log-flush-frequency`, `--log-*`).
+    #[command(flatten)]
+    logging: kubernetes_rs_logging::LoggingArgs,
+
     /// Controller sync interval in seconds
     #[arg(long, default_value = "5")]
     sync_interval: u64,
@@ -493,7 +498,8 @@ async fn async_main() -> Result<()> {
     // Built before `args` is partially moved below.
     let pv_recycler = recycler_config_from_args(&args)?;
 
-    kubernetes_rs_common::tracing::init_basic_tracing("kubernetes-rs", &args.log_level)?;
+    let _log_flush =
+        kubernetes_rs_logging::init_from_flags("kubernetes-rs", &args.log_level, &args.logging)?;
 
     kubernetes_rs_common::dump::install_panic_hook("kubernetes-rs");
 

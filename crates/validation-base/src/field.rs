@@ -7,6 +7,7 @@
 //!
 //! Upstream source (release-1.35): <https://github.com/kubernetes/kubernetes/blob/release-1.35/staging/src/k8s.io/apimachinery/pkg/util/validation/field/errors.go>
 
+use crate::isprint::is_print;
 use std::fmt;
 
 /// Typed field path. Mirrors upstream `field.Path`.
@@ -454,31 +455,37 @@ impl std::error::Error for Error {}
 /// failure, so every input row is reported.
 pub type ErrorList = Vec<Error>;
 
-/// `strconv.Quote`.
+/// `strconv.Quote` (Go's `%q` for a string): `"` and `\` and the C escapes
+/// `\a \b \f \n \r \t \v` are backslash-escaped; other non-printable
+/// runes become `\xNN` (< 0x80), `\uNNNN` (< 0x10000) or `\UNNNNNNNN`;
+/// printable runes pass through.
+///
+/// Printability is Go's own table (`isprint`).
 pub fn go_quote(s: &str) -> String {
-    let mut out = String::from("\"");
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            '\u{7}' => out.push_str("\\a"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\u{b}' => out.push_str("\\v"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02x}", c as u32))
-            }
-            c if c.is_control() => {
-                if (c as u32) < 0x10000 {
-                    out.push_str(&format!("\\u{:04x}", c as u32))
+            '\x0b' => out.push_str("\\v"),
+            c if is_print(c) => out.push(c),
+            c => {
+                let r = c as u32;
+                if r < 0x80 {
+                    out.push_str(&format!("\\x{r:02x}"));
+                } else if r < 0x10000 {
+                    out.push_str(&format!("\\u{r:04x}"));
                 } else {
-                    out.push_str(&format!("\\U{:08x}", c as u32))
+                    out.push_str(&format!("\\U{r:08x}"));
                 }
             }
-            c => out.push(c),
         }
     }
     out.push('"');

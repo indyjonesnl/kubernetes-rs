@@ -1,3 +1,4 @@
+use crate::address_type::{address_types_for_service, get_endpoint_addresses, slice_name};
 use crate::endpointslice_tracker::EndpointSliceTracker;
 use crate::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
 use anyhow::Result;
@@ -9,7 +10,7 @@ use kubernetes_rs_common::resources::{EndpointSlice, Endpoints, Pod, Service};
 use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WatchEvent, WorkQueue};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tracing::{debug, error, info};
 
@@ -1363,211 +1364,221 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         // Each group gets its own EndpointSlice with only the ports those pods serve.
         // This follows K8s's reconcileByAddressType / getEndpointPorts pattern.
         // Use (serialized ports, ports) as key since EndpointPort doesn't implement Hash.
-        let mut port_groups: HashMap<String, (Vec<EndpointPort>, Vec<Endpoint>)> = HashMap::new();
+        //
+        // Slices are built per address type (`Reconciler.Reconcile` ->
+        // `reconcileByAddressType`, reconciler.go:105-176), each from the pod
+        // addresses of that type.
+        let address_types = address_types_for_service(service);
+        let mut expected_slice_names: HashSet<String> = HashSet::new();
+        for address_type in address_types {
+            let mut port_groups: HashMap<String, (Vec<EndpointPort>, Vec<Endpoint>)> =
+                HashMap::new();
 
-        for pod in &matching_pods {
-            let endpoint_ports = self.get_endpoint_ports(service, pod);
-            if endpoint_ports.is_empty() {
-                continue; // Pod doesn't serve any of the service's ports
-            }
-
-            let pod_ip = pod
-                .status
-                .as_ref()
-                .and_then(|s| s.pod_ip.as_ref())
-                .filter(|ip| !ip.is_empty());
-
-            let Some(ip) = pod_ip else {
-                continue; // Pod has no IP
-            };
-
-            let pod_ready = pod
-                .status
-                .as_ref()
-                .and_then(|s| s.conditions.as_ref())
-                .map(|conditions| {
-                    conditions
-                        .iter()
-                        .any(|c| c.condition_type == "Ready" && c.status == "True")
-                })
-                .unwrap_or(false);
-
-            let is_terminating = pod.metadata.deletion_timestamp.is_some();
-
-            // K8s endpointslice condition semantics:
-            // - ready: pod is Ready AND not terminating, OR publishNotReadyAddresses=true
-            // - serving: pod is Ready (independent of terminating state)
-            // - terminating: pod has deletionTimestamp
-            // Ref: pkg/controller/endpointslice/utils.go — podEndpointConditions
-            let ready = if publish_not_ready {
-                true
-            } else {
-                pod_ready && !is_terminating
-            };
-            let serving = if publish_not_ready { true } else { pod_ready };
-
-            let endpoint = Endpoint {
-                addresses: vec![ip.clone()],
-                conditions: Some(EndpointConditions {
-                    ready: Some(ready),
-                    serving: Some(serving),
-                    terminating: Some(is_terminating),
-                }),
-                hostname: pod.spec.as_ref().and_then(|s| {
-                    if s.subdomain.is_some() {
-                        s.hostname.clone().or(Some(pod.metadata.name.clone()))
-                    } else {
-                        None
-                    }
-                }),
-                target_ref: Some(EndpointReference {
-                    kind: Some("Pod".to_string()),
-                    namespace: pod.metadata.namespace.clone(),
-                    name: Some(pod.metadata.name.clone()),
-                    uid: Some(pod.metadata.uid.clone()),
-                    resource_version: None,
-                    field_path: None,
-                    ..Default::default()
-                }),
-                node_name: pod.spec.as_ref().and_then(|s| s.node_name.clone()),
-                zone: None,
-                hints: None,
-                deprecated_topology: None,
-            };
-
-            // Stamp zone + same-zone hint when topology routing is enabled and
-            // the backing node carries a topology.kubernetes.io/zone label.
-            let mut endpoint = endpoint;
-            if topology_enabled {
-                if let Some(node_name) = endpoint.node_name.as_ref() {
-                    if let Some(zone) = node_zones.get(node_name) {
-                        endpoint.zone = Some(zone.clone());
-                        endpoint.hints = Some(
-                            kubernetes_rs_common::resources::endpointslice::EndpointHints {
-                                for_zones: Some(vec![
-                                    kubernetes_rs_common::resources::endpointslice::ForZone {
-                                        name: zone.clone(),
-                                    },
-                                ]),
-                                for_nodes: None,
-                            },
-                        );
-                    }
+            for pod in &matching_pods {
+                let endpoint_ports = self.get_endpoint_ports(service, pod);
+                if endpoint_ports.is_empty() {
+                    continue; // Pod doesn't serve any of the service's ports
                 }
-            }
 
-            let port_key = serde_json::to_string(&endpoint_ports).unwrap_or_default();
-            port_groups
-                .entry(port_key)
-                .or_insert_with(|| (endpoint_ports, Vec::new()))
-                .1
-                .push(endpoint);
-        }
+                // `podToEndpoint` -> `getEndpointAddresses` (utils.go:45, :105-122);
+                // `if len(endpoint.Addresses) > 0` (reconciler.go:226): a pod with
+                // no address of this type is not an endpoint of this slice set.
+                let addresses = pod
+                    .status
+                    .as_ref()
+                    .map(|s| get_endpoint_addresses(s, address_type))
+                    .unwrap_or_default();
+                if addresses.is_empty() {
+                    continue;
+                }
 
-        // If no port groups were created but the service has ports,
-        // create an empty slice with the service's ports
-        if port_groups.is_empty() && !service.spec.ports.is_empty() {
-            let ports: Vec<EndpointPort> = service
-                .spec
-                .ports
-                .iter()
-                .map(|sp| EndpointPort {
-                    // K8s always sets port name, even if empty string.
-                    // A nil name causes kubectl describe to crash (nil pointer deref).
-                    name: Some(sp.name.clone().unwrap_or_default()),
-                    port: Some(sp.port as i32),
-                    protocol: sp.protocol.clone(),
-                    app_protocol: sp.app_protocol.clone(),
-                })
-                .collect();
-            let port_key = serde_json::to_string(&ports).unwrap_or_default();
-            port_groups.insert(port_key, (ports, Vec::new()));
-        }
+                let pod_ready = pod
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.conditions.as_ref())
+                    .map(|conditions| {
+                        conditions
+                            .iter()
+                            .any(|c| c.condition_type == "Ready" && c.status == "True")
+                    })
+                    .unwrap_or(false);
 
-        // Create/update EndpointSlices for each port group
-        let port_group_count = port_groups.len();
-        for (idx, (_key, (ports, endpoints))) in port_groups.into_iter().enumerate() {
-            let slice_name = if idx == 0 {
-                service_name.clone()
-            } else {
-                format!("{}-{}", service_name, idx)
-            };
+                let is_terminating = pod.metadata.deletion_timestamp.is_some();
 
-            let mut slice = EndpointSlice::new(&slice_name, "IPv4");
-            slice.metadata.namespace = Some(namespace.to_string());
-            slice.ports = ports;
-            slice.endpoints = endpoints;
+                // K8s endpointslice condition semantics:
+                // - ready: pod is Ready AND not terminating, OR publishNotReadyAddresses=true
+                // - serving: pod is Ready (independent of terminating state)
+                // - terminating: pod has deletionTimestamp
+                // Ref: pkg/controller/endpointslice/utils.go — podEndpointConditions
+                let ready = if publish_not_ready {
+                    true
+                } else {
+                    pod_ready && !is_terminating
+                };
+                let serving = if publish_not_ready { true } else { pod_ready };
 
-            // Set labels
-            let labels = slice.metadata.labels.get_or_insert_with(Default::default);
-            labels.insert(
-                "kubernetes.io/service-name".to_string(),
-                service_name.clone(),
-            );
-            labels.insert(
-                "endpointslice.kubernetes.io/managed-by".to_string(),
-                "endpointslice-controller.k8s.io".to_string(),
-            );
+                let endpoint = Endpoint {
+                    addresses,
+                    conditions: Some(EndpointConditions {
+                        ready: Some(ready),
+                        serving: Some(serving),
+                        terminating: Some(is_terminating),
+                    }),
+                    hostname: pod.spec.as_ref().and_then(|s| {
+                        if s.subdomain.is_some() {
+                            s.hostname.clone().or(Some(pod.metadata.name.clone()))
+                        } else {
+                            None
+                        }
+                    }),
+                    target_ref: Some(EndpointReference {
+                        kind: Some("Pod".to_string()),
+                        namespace: pod.metadata.namespace.clone(),
+                        name: Some(pod.metadata.name.clone()),
+                        uid: Some(pod.metadata.uid.clone()),
+                        resource_version: None,
+                        field_path: None,
+                        ..Default::default()
+                    }),
+                    node_name: pod.spec.as_ref().and_then(|s| s.node_name.clone()),
+                    zone: None,
+                    hints: None,
+                    deprecated_topology: None,
+                };
 
-            // Set owner reference to the Service
-            slice.metadata.owner_references =
-                Some(vec![kubernetes_rs_common::types::OwnerReference {
-                    api_version: "v1".to_string(),
-                    kind: "Service".to_string(),
-                    name: service_name.clone(),
-                    uid: service.metadata.uid.clone(),
-                    controller: Some(true),
-                    block_owner_deletion: Some(true),
-                }]);
-
-            let slice_key = build_key("endpointslices", Some(namespace), &slice_name);
-
-            // Check if existing slice matches — skip write if nothing changed
-            match self.storage.get::<EndpointSlice>(&slice_key).await {
-                Ok(existing) => {
-                    if existing.endpoints == slice.endpoints && existing.ports == slice.ports {
-                        continue;
-                    }
-                    adopt_existing_identity(&mut slice, &existing);
-                    // reconciler.go:459.
-                    add_trigger_time_annotation(&mut slice, last_change_trigger_time);
-                    match self.storage.update(&slice_key, &slice).await {
-                        Ok(updated) => {
-                            // reconciler.go:464.
-                            self.slice_tracker.update(&updated);
-                            info!(
-                                "Updated endpointslice {}/{} for service ({} endpoints)",
-                                namespace,
-                                slice_name,
-                                slice.endpoints.len()
+                // Stamp zone + same-zone hint when topology routing is enabled and
+                // the backing node carries a topology.kubernetes.io/zone label.
+                let mut endpoint = endpoint;
+                if topology_enabled {
+                    if let Some(node_name) = endpoint.node_name.as_ref() {
+                        if let Some(zone) = node_zones.get(node_name) {
+                            endpoint.zone = Some(zone.clone());
+                            endpoint.hints = Some(
+                                kubernetes_rs_common::resources::endpointslice::EndpointHints {
+                                    for_zones: Some(vec![
+                                        kubernetes_rs_common::resources::endpointslice::ForZone {
+                                            name: zone.clone(),
+                                        },
+                                    ]),
+                                    for_nodes: None,
+                                },
                             );
                         }
-                        Err(e) => return Err(e.into()),
                     }
                 }
-                // Only an ABSENT slice may be created. Treating every read
-                // error as "absent" turned a transient (or decode) failure into
-                // an endless create/AlreadyExists loop that never updated the
-                // slice, so endpoints went stale for as long as the error
-                // lasted.
-                Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                    slice.metadata.resource_version = None;
-                    // reconciler.go:444.
-                    add_trigger_time_annotation(&mut slice, last_change_trigger_time);
-                    let created = self.storage.create(&slice_key, &slice).await?;
-                    // reconciler.go:453.
-                    self.slice_tracker.update(&created);
-                    info!(
-                        "Created endpointslice {}/{} for service",
-                        namespace, slice_name
-                    );
-                }
-                Err(e) => {
-                    error!(
-                        "Cannot read endpointslice {}/{}: {} — not creating a duplicate",
-                        namespace, slice_name, e
-                    );
-                    return Err(e.into());
+
+                let port_key = serde_json::to_string(&endpoint_ports).unwrap_or_default();
+                port_groups
+                    .entry(port_key)
+                    .or_insert_with(|| (endpoint_ports, Vec::new()))
+                    .1
+                    .push(endpoint);
+            }
+
+            // If no port groups were created but the service has ports,
+            // create an empty slice with the service's ports
+            if port_groups.is_empty() && !service.spec.ports.is_empty() {
+                let ports: Vec<EndpointPort> = service
+                    .spec
+                    .ports
+                    .iter()
+                    .map(|sp| EndpointPort {
+                        // K8s always sets port name, even if empty string.
+                        // A nil name causes kubectl describe to crash (nil pointer deref).
+                        name: Some(sp.name.clone().unwrap_or_default()),
+                        port: Some(sp.port as i32),
+                        protocol: sp.protocol.clone(),
+                        app_protocol: sp.app_protocol.clone(),
+                    })
+                    .collect();
+                let port_key = serde_json::to_string(&ports).unwrap_or_default();
+                port_groups.insert(port_key, (ports, Vec::new()));
+            }
+
+            // Create/update EndpointSlices for each port group
+            // Sorted by port map so a slice keeps its name between syncs.
+            let mut port_groups: Vec<_> = port_groups.into_iter().collect();
+            port_groups.sort_by(|a, b| a.0.cmp(&b.0));
+            for (idx, (_key, (ports, endpoints))) in port_groups.into_iter().enumerate() {
+                let slice_name = slice_name(service_name, address_type, idx);
+                expected_slice_names.insert(slice_name.clone());
+
+                let mut slice = EndpointSlice::new(&slice_name, address_type);
+                slice.metadata.namespace = Some(namespace.to_string());
+                slice.ports = ports;
+                slice.endpoints = endpoints;
+
+                // Set labels
+                let labels = slice.metadata.labels.get_or_insert_with(Default::default);
+                labels.insert(
+                    "kubernetes.io/service-name".to_string(),
+                    service_name.clone(),
+                );
+                labels.insert(
+                    "endpointslice.kubernetes.io/managed-by".to_string(),
+                    "endpointslice-controller.k8s.io".to_string(),
+                );
+
+                // Set owner reference to the Service
+                slice.metadata.owner_references =
+                    Some(vec![kubernetes_rs_common::types::OwnerReference {
+                        api_version: "v1".to_string(),
+                        kind: "Service".to_string(),
+                        name: service_name.clone(),
+                        uid: service.metadata.uid.clone(),
+                        controller: Some(true),
+                        block_owner_deletion: Some(true),
+                    }]);
+
+                let slice_key = build_key("endpointslices", Some(namespace), &slice_name);
+
+                // Check if existing slice matches — skip write if nothing changed
+                match self.storage.get::<EndpointSlice>(&slice_key).await {
+                    Ok(existing) => {
+                        if existing.endpoints == slice.endpoints && existing.ports == slice.ports {
+                            continue;
+                        }
+                        adopt_existing_identity(&mut slice, &existing);
+                        // reconciler.go:459.
+                        add_trigger_time_annotation(&mut slice, last_change_trigger_time);
+                        match self.storage.update(&slice_key, &slice).await {
+                            Ok(updated) => {
+                                // reconciler.go:464.
+                                self.slice_tracker.update(&updated);
+                                info!(
+                                    "Updated endpointslice {}/{} for service ({} endpoints)",
+                                    namespace,
+                                    slice_name,
+                                    slice.endpoints.len()
+                                );
+                            }
+                            Err(e) => return Err(e.into()),
+                        }
+                    }
+                    // Only an ABSENT slice may be created. Treating every read
+                    // error as "absent" turned a transient (or decode) failure into
+                    // an endless create/AlreadyExists loop that never updated the
+                    // slice, so endpoints went stale for as long as the error
+                    // lasted.
+                    Err(kubernetes_rs_common::Error::NotFound(_)) => {
+                        slice.metadata.resource_version = None;
+                        // reconciler.go:444.
+                        add_trigger_time_annotation(&mut slice, last_change_trigger_time);
+                        let created = self.storage.create(&slice_key, &slice).await?;
+                        // reconciler.go:453.
+                        self.slice_tracker.update(&created);
+                        info!(
+                            "Created endpointslice {}/{} for service",
+                            namespace, slice_name
+                        );
+                    }
+                    Err(e) => {
+                        error!(
+                            "Cannot read endpointslice {}/{}: {} — not creating a duplicate",
+                            namespace, slice_name, e
+                        );
+                        return Err(e.into());
+                    }
                 }
             }
         }
@@ -1600,14 +1611,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             }
             // Check if this slice name was in our current set
             let slice_name = &existing.metadata.name;
-            let in_current_set = (0..port_group_count).any(|idx| {
-                let expected = if idx == 0 {
-                    service_name.clone()
-                } else {
-                    format!("{}-{}", service_name, idx)
-                };
-                slice_name == &expected
-            });
+            let in_current_set = expected_slice_names.contains(slice_name);
             if !in_current_set {
                 let stale_key = build_key("endpointslices", Some(namespace), slice_name);
                 if let Err(e) = self.storage.delete(&stale_key).await {

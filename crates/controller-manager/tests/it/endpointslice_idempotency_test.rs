@@ -74,6 +74,9 @@ fn ready_pod(name: &str, ns: &str, pod_ip: &str) -> Pod {
         status: Some(PodStatus {
             phase: Some(Phase::Running),
             pod_ip: Some(pod_ip.to_string()),
+            pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                ip: pod_ip.to_string(),
+            }]),
             conditions: Some(vec![PodCondition {
                 condition_type: "Ready".to_string(),
                 status: "True".to_string(),

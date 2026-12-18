@@ -86,6 +86,9 @@ async fn updated_slice_carries_pod_ready_transition_time() {
     let status = pod.status.as_mut().unwrap();
     status.conditions.as_mut().unwrap()[0].last_transition_time = Some(ready_at);
     status.pod_ip = Some("1.2.3.5".to_string());
+    status.pod_i_ps = Some(vec![kubernetes_rs_common::resources::PodIP {
+        ip: "1.2.3.5".to_string(),
+    }]);
     storage.update(&pod_key, &pod).await.unwrap();
     c.reconcile_all().await.unwrap();
     assert_eq!(

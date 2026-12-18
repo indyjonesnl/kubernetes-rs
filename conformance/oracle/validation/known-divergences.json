@@ -3220,77 +3220,6 @@
    "status": "Failure"
   }
  },
- "Pod/create/combo-11:pull-policy-bad+port-name-dup+req-neg#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].ports[1].name",
-      "message": "Duplicate value: \"a\"",
-      "reason": "FieldValueDuplicate"
-     },
-     {
-      "field": "spec.containers[0].imagePullPolicy",
-      "message": "Unsupported value: \"Sometimes\": supported values: \"Always\", \"IfNotPresent\", \"Never\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.containers[0].ports[1].name: Duplicate value: \"a\", spec.containers[0].imagePullPolicy: Unsupported value: \"Sometimes\": supported values: \"Always\", \"IfNotPresent\", \"Never\"]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/create/combo-12:hugepages-nolimit+env-name-bad#outcome": {
-  "rust": "ok"
- },
- "Pod/create/combo-20:resize-policy-resource+limit-badname#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].resizePolicy",
-      "message": "Unsupported value: \"disk\": supported values: \"cpu\", \"memory\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.containers[0].resizePolicy: Unsupported value: \"disk\": supported values: \"cpu\", \"memory\"",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/create/combo-22:probe-period-neg+limit-badname#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].livenessProbe.periodSeconds",
-      "message": "Invalid value: -1: must be greater than or equal to 0",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.containers[0].livenessProbe.periodSeconds: Invalid value: -1: must be greater than or equal to 0",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
  "Pod/create/combo-24:resource-claims-both+workingdir-rel#status": {
   "rust": {
    "apiVersion": "v1",
@@ -3314,27 +3243,6 @@
  },
  "Pod/create/combo-27:port-neg+port-hostport-high#outcome": {
   "rust": "decode"
- },
- "Pod/create/combo-30:limit-badname+volume-name-bad#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.volumes[0].name",
-      "message": "Invalid value: \"Bad_V\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.volumes[0].name: Invalid value: \"Bad_V\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
  },
  "Pod/create/combo-35:port-neg+probe-noaction#outcome": {
   "rust": "decode"
@@ -3457,15 +3365,6 @@
    "status": "Failure"
   }
  },
- "Pod/create/ext-resource-fractional#outcome": {
-  "rust": "ok"
- },
- "Pod/create/hugepages-nolimit#outcome": {
-  "rust": "ok"
- },
- "Pod/create/limit-badname#outcome": {
-  "rust": "ok"
- },
  "Pod/create/port-high#outcome": {
   "rust": "decode"
  },
@@ -3474,30 +3373,6 @@
  },
  "Pod/create/port-neg#outcome": {
   "rust": "decode"
- },
- "Pod/create/req-gt-limit#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].resources.requests[cpu]",
-      "message": "Invalid value: \"2\": must be less than or equal to cpu limit",
-      "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: spec.containers[0].resources.requests[cpu]: Invalid value: \"2\": must be less than or equal to cpu limit",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
- },
- "Pod/create/req-neg#outcome": {
-  "rust": "ok"
  },
  "Pod/create/resource-claims-both#status": {
   "rust": {
@@ -3546,32 +3421,6 @@
  },
  "Pod/update/combo-1:port-high+termination-msg-policy#outcome": {
   "rust": "decode"
- },
- "Pod/update/combo-2:hugepages-nolimit+probe-httpget-scheme#status": {
-  "rust": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.containers[0].livenessProbe.httpGet.scheme",
-      "message": "Unsupported value: \"FTP\": supported values: \"HTTP\", \"HTTPS\"",
-      "reason": "FieldValueNotSupported"
-     },
-     {
-      "field": "spec",
-      "message": "Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -13,7 +13,9 @@\n    \"Env\": null,\n    \"Resources\": {\n     \"Limits\": null,\n-    \"Requests\": null,\n+    \"Requests\": {\n+     \"hugepages-2Mi\": \"2Mi\"\n+    },\n     \"Claims\": null\n    },\n    \"ResizePolicy\": null,\n@@ -21,7 +23,24 @@\n    \"RestartPolicyRules\": null,\n    \"VolumeMounts\": null,\n    \"VolumeDevices\": null,\n-   \"LivenessProbe\": null,\n+   \"LivenessProbe\": {\n+    \"Exec\": null,\n+    \"HTTPGet\": {\n+     \"Path\": \"/\",\n+     \"Port\": 80,\n+     \"Host\": \"\",\n+     \"Scheme\": \"FTP\",\n+     \"HTTPHeaders\": null\n+    },\n+    \"TCPSocket\": null,\n+    \"GRPC\": null,\n+    \"InitialDelaySeconds\": 0,\n+    \"TimeoutSeconds\": 1,\n+    \"PeriodSeconds\": 10,\n+    \"SuccessThreshold\": 1,\n+    \"FailureThreshold\": 3,\n+    \"TerminationGracePeriodSeconds\": null\n+   },\n    \"ReadinessProbe\": null,\n    \"StartupProbe\": null,\n    \"Lifecycle\": null,\n",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "Pod",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Pod \"x\" is invalid: [spec.containers[0].livenessProbe.httpGet.scheme: Unsupported value: \"FTP\": supported values: \"HTTP\", \"HTTPS\", spec: Forbidden: pod updates may not change fields other than `spec.containers[*].image`,`spec.initContainers[*].image`,`spec.activeDeadlineSeconds`,`spec.tolerations` (only additions to existing tolerations),`spec.terminationGracePeriodSeconds` (allow it to be set to 1 if it was previously negative)\n@@ -13,7 +13,9 @@\n    \"Env\": null,\n    \"Resources\": {\n     \"Limits\": null,\n-    \"Requests\": null,\n+    \"Requests\": {\n+     \"hugepages-2Mi\": \"2Mi\"\n+    },\n     \"Claims\": null\n    },\n    \"ResizePolicy\": null,\n@@ -21,7 +23,24 @@\n    \"RestartPolicyRules\": null,\n    \"VolumeMounts\": null,\n    \"VolumeDevices\": null,\n-   \"LivenessProbe\": null,\n+   \"LivenessProbe\": {\n+    \"Exec\": null,\n+    \"HTTPGet\": {\n+     \"Path\": \"/\",\n+     \"Port\": 80,\n+     \"Host\": \"\",\n+     \"Scheme\": \"FTP\",\n+     \"HTTPHeaders\": null\n+    },\n+    \"TCPSocket\": null,\n+    \"GRPC\": null,\n+    \"InitialDelaySeconds\": 0,\n+    \"TimeoutSeconds\": 1,\n+    \"PeriodSeconds\": 10,\n+    \"SuccessThreshold\": 1,\n+    \"FailureThreshold\": 3,\n+    \"TerminationGracePeriodSeconds\": null\n+   },\n    \"ReadinessProbe\": null,\n    \"StartupProbe\": null,\n    \"Lifecycle\": null,\n]",
-   "reason": "Invalid",
-   "status": "Failure"
-  }
  },
  "ReplicationController/create/generatename-bad#outcome": {
   "rust": "invalid"

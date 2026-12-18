@@ -461,6 +461,9 @@ pub(crate) fn validate_pod_spec_for(
 
     // Order follows upstream `ValidatePodSpec` (validation.go:4624-4731), not the
     // field order of the struct.
+    // `gatherPodResourceClaimNames(spec.ResourceClaims)` (validation.go:4638).
+    let pod_claim_names =
+        gather_pod_resource_claim_names(spec.resource_claims.as_deref().unwrap_or(&[]));
     // Volumes: unique names.
     if let Some(ref vols) = spec.volumes {
         errs.extend(validate_volumes(vols, &fld_path.child("volumes"), opts));
@@ -490,6 +493,7 @@ pub(crate) fn validate_pod_spec_for(
         errs.extend(validate_container_common(
             c,
             &volume_names,
+            &pod_claim_names,
             spec.restart_policy.as_deref(),
             host_users,
             &path,
@@ -530,6 +534,7 @@ pub(crate) fn validate_pod_spec_for(
             errs.extend(validate_container_common(
                 c,
                 &volume_names,
+                &pod_claim_names,
                 spec.restart_policy.as_deref(),
                 host_users,
                 &path,
@@ -578,12 +583,6 @@ pub(crate) fn validate_pod_spec_for(
 
     // `:4645`: pod-level resources, behind `PodLevelResourcesEnabled`.
     if opts.pod_level_resources_enabled {
-        let pod_claim_names: std::collections::BTreeSet<String> = spec
-            .resource_claims
-            .iter()
-            .flatten()
-            .map(|c| c.name.clone())
-            .collect();
         errs.extend(crate::pod_resources::validate_pod_resources(
             spec,
             &pod_claim_names,
@@ -1216,6 +1215,19 @@ fn validate_os(pod_os: &PodOS, fld_path: &Path) -> ErrorList {
 /// (`pkg/apis/core/validation/validation.go:3201-3245`): a required, unique,
 /// DNS-1123-label `name`, and at most one of `resourceClaimName` /
 /// `resourceClaimTemplateName`.
+/// `gatherPodResourceClaimNames` (validation.go:3212-3220): the set of all
+/// NON-empty `PodResourceClaim.Name` values. Whether the names are valid is
+/// `validatePodResourceClaims`' job.
+pub(crate) fn gather_pod_resource_claim_names(
+    claims: &[PodResourceClaim],
+) -> std::collections::BTreeSet<String> {
+    claims
+        .iter()
+        .filter(|c| !c.name.is_empty())
+        .map(|c| c.name.clone())
+        .collect()
+}
+
 fn validate_pod_resource_claims(claims: &[PodResourceClaim], fld_path: &Path) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
@@ -1472,6 +1484,7 @@ pub(crate) fn validate_host_sysctl(
 pub(crate) fn validate_container_common(
     c: &Container,
     volume_names: &HashSet<&str>,
+    pod_claim_names: &std::collections::BTreeSet<String>,
     pod_restart_policy: Option<&str>,
     host_users: bool,
     fld_path: &Path,
@@ -1558,13 +1571,17 @@ pub(crate) fn validate_container_common(
         }
     }
 
-    // resources.
+    // `ValidateContainerResourceRequirements(&ctr.Resources, podClaimNames, ...)`
+    // (validation.go:3912, :7823-7825).
     if let Some(ref res) = c.resources {
-        errs.extend(validate_resource_requirements(
-            res,
-            &fld_path.child("resources"),
-            opts,
-        ));
+        errs.extend(
+            crate::pod_resources::validate_container_resource_requirements(
+                res,
+                pod_claim_names,
+                &fld_path.child("resources"),
+                opts,
+            ),
+        );
     }
 
     // resizePolicy (upstream `validateContainerCommon`, `:3914`).
@@ -1741,6 +1758,7 @@ pub fn validate_container(
     c: &Container,
     is_init: bool,
     volume_names: &HashSet<&str>,
+    pod_claim_names: &std::collections::BTreeSet<String>,
     grace_period: Option<i64>,
     os: Option<&PodOS>,
     pod_restart_policy: Option<&str>,
@@ -1751,6 +1769,7 @@ pub fn validate_container(
     let mut errs = validate_container_common(
         c,
         volume_names,
+        pod_claim_names,
         pod_restart_policy,
         host_users,
         fld_path,
@@ -4804,80 +4823,6 @@ fn validate_readiness_probe(
     errs
 }
 
-/// Validates a container's resource requirements: requests <= limits for each
-/// named resource. Does NOT parse Quantity strings (deferred — no
-/// `IsValidQuantity` port yet); only compares using the existing
-/// `Quantity::parse` if both sides parse. If parsing fails the field is
-/// still accepted (conservative).
-///
-/// Mirrors upstream `validateResourceRequirements` / `validateResourceList`
-/// (`pkg/apis/core/validation/validation.go`, release-1.35).
-fn validate_resource_requirements(
-    res: &kubernetes_rs_types::types::ResourceRequirements,
-    fld_path: &Path,
-    opts: &PodValidationOptions,
-) -> ErrorList {
-    let mut errs: ErrorList = Vec::new();
-
-    // Validate that Quantity strings are parseable.
-    if let Some(ref limits) = res.limits {
-        for (name, qty_str) in limits {
-            match kubernetes_rs_types::quantity::Quantity::parse(qty_str) {
-                Err(_) => errs.push(Error::invalid(
-                    &fld_path.child("limits").key(name),
-                    qty_str.clone(),
-                    "quantities must match the regular expression '[+-]?([0-9]+\\.?[0-9]*|\\.?[0-9]+)[mMkKgGtTpPeE]*'",
-                )),
-                Ok(q) => errs.extend(validate_resource_quantity_hugepage_value(
-                    name,
-                    &q,
-                    &fld_path.child("limits").key(name),
-                    opts,
-                )),
-            }
-        }
-    }
-    if let Some(ref requests) = res.requests {
-        for (name, qty_str) in requests {
-            match kubernetes_rs_types::quantity::Quantity::parse(qty_str) {
-                Err(_) => errs.push(Error::invalid(
-                    &fld_path.child("requests").key(name),
-                    qty_str.clone(),
-                    "quantities must match the regular expression '[+-]?([0-9]+\\.?[0-9]*|\\.?[0-9]+)[mMkKgGtTpPeE]*'",
-                )),
-                Ok(q) => errs.extend(validate_resource_quantity_hugepage_value(
-                    name,
-                    &q,
-                    &fld_path.child("requests").key(name),
-                    opts,
-                )),
-            }
-        }
-    }
-
-    // requests must not exceed limits for any resource.
-    // Upstream: `pkg/apis/core/validation/validation.go validateResourceRequirements`
-    if let (Some(ref limits), Some(ref requests)) = (&res.limits, &res.requests) {
-        for (name, req_str) in requests {
-            if let Some(lim_str) = limits.get(name) {
-                let req_q = kubernetes_rs_types::quantity::Quantity::parse(req_str);
-                let lim_q = kubernetes_rs_types::quantity::Quantity::parse(lim_str);
-                if let (Ok(r), Ok(l)) = (req_q, lim_q) {
-                    if r.cmp_value(&l) == std::cmp::Ordering::Greater {
-                        errs.push(Error::invalid(
-                            &fld_path.child("requests").key(name),
-                            req_str.clone(),
-                            format!("must be less than or equal to {name} limit",),
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    errs
-}
-
 /// `core.SecurityContext` as Go marshals the internal struct (no json tags):
 /// the bad value of the privileged/allowPrivilegeEscalation conflicts
 /// (validation.go:7480-7489 via `field.Invalid(fldPath, sc, ...)`).
@@ -4955,31 +4900,6 @@ fn security_context_bad_value(sc: &kubernetes_rs_resources::pod::SecurityContext
         ("SeccompProfile", seccomp),
         ("AppArmorProfile", apparmor),
     ]))
-}
-
-/// `validateResourceQuantityHugePageValue` (`validation.go:7955-7964`), wrapped
-/// in the `field.Invalid(fldPath, quantity.String(), err.Error())` the two
-/// call sites in `validateResourceRequirements` (`:7846`, `:7877`) make.
-fn validate_resource_quantity_hugepage_value(
-    name: &str,
-    quantity: &kubernetes_rs_types::quantity::Quantity,
-    fld_path: &Path,
-    opts: &PodValidationOptions,
-) -> ErrorList {
-    if !kubernetes_rs_common::quota::is_hugepage_resource_name(name) {
-        return Vec::new();
-    }
-    if !opts.allow_indivisible_huge_pages_values
-        && !kubernetes_rs_common::quota::is_hugepage_resource_value_divisible(name, quantity)
-    {
-        let q = quantity.canonical_string();
-        return vec![Error::invalid(
-            fld_path,
-            q.clone(),
-            format!("{q} is not positive integer multiple of {name}"),
-        )];
-    }
-    Vec::new()
 }
 
 /// Validates `restartPolicy` — must be one of Always / OnFailure / Never.

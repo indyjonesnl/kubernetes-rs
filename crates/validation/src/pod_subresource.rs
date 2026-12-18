@@ -99,6 +99,8 @@ fn validate_ephemeral_containers(
         .map(|v| v.name.as_str())
         .collect();
 
+    let pod_claim_names =
+        crate::pod::gather_pod_resource_claim_names(spec.resource_claims.as_deref().unwrap_or(&[]));
     for (i, ec) in ecs.iter().enumerate() {
         let idx_path = fld_path.index(i);
         // `validateContainerCommon`, on the `EphemeralContainerCommon` seen as
@@ -107,6 +109,7 @@ fn validate_ephemeral_containers(
             &ephemeral_as_container(ec),
             false,
             &volume_names,
+            &pod_claim_names,
             spec.termination_grace_period_seconds,
             spec.os.as_ref(),
             spec.restart_policy.as_deref(),

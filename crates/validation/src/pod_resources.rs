@@ -17,7 +17,9 @@ use crate::limitrange::is_overcommit_allowed;
 use crate::metav1::is_dns1123_label;
 use crate::pod_options::PodValidationOptions;
 use crate::resourcequota::validate_resource_quantity_value;
-use crate::runtimeclass::{is_huge_page_resource_name, validate_resource_name};
+use crate::runtimeclass::{
+    is_huge_page_resource_name, validate_container_resource_name, validate_resource_name,
+};
 use kubernetes_rs_common::quota::aggregate_container_resources;
 use kubernetes_rs_resources::pod::PodSpec;
 use kubernetes_rs_resources::Pod;
@@ -197,6 +199,24 @@ fn validate_pod_resource_requirements(
     validate_resource_requirements(
         requirements,
         validate_pod_resource_name,
+        pod_claim_names,
+        fld_path,
+        opts,
+    )
+}
+
+/// `ValidateContainerResourceRequirements` (validation.go:7823-7825): the
+/// container-level caller of [`validate_resource_requirements`], used by
+/// `validateContainerCommon` (:3912) and `validateOverhead`.
+pub(crate) fn validate_container_resource_requirements(
+    requirements: &ResourceRequirements,
+    pod_claim_names: &BTreeSet<String>,
+    fld_path: &Path,
+    opts: &PodValidationOptions,
+) -> ErrorList {
+    validate_resource_requirements(
+        requirements,
+        validate_container_resource_name,
         pod_claim_names,
         fld_path,
         opts,

@@ -6,6 +6,8 @@ pub mod async_preemption;
 pub mod batch;
 pub mod cache;
 pub mod call_queue;
+#[doc(hidden)]
+pub mod cli;
 pub mod component_config;
 pub mod configz;
 pub mod data_plane;

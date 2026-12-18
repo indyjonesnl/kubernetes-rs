@@ -1013,6 +1013,24 @@ mod tests {
         assert!(parse(&["--cors-allowed-origins=a\\.io"]).cors().is_err());
     }
 
+    /// The vanilla-swap recipe (`ci/vanilla-swap/kind/apiserver-patch.yaml`)
+    /// stands in for kubeadm's kube-apiserver manifest. kubeadm passes
+    /// `--allow-privileged=true` (cmd/kubeadm/app/phases/controlplane/
+    /// manifests.go:200); without it the restored kube-proxy DaemonSet is
+    /// rejected ("disallowed by cluster policy") and no kube-proxy runs.
+    #[test]
+    fn vanilla_swap_recipe_args_parse_and_allow_privileged() {
+        let recipe = include_str!("../../../ci/vanilla-swap/kind/apiserver-patch.yaml");
+        let mut argv = vec!["api-server".to_string()];
+        argv.extend(recipe.lines().filter_map(|l| {
+            let l = l.trim().strip_prefix("- \"")?;
+            let l = l.strip_suffix('"')?;
+            l.starts_with("--").then(|| l.to_string())
+        }));
+        let a = Args::try_parse_from(argv).expect("recipe argv must parse");
+        assert_eq!(a.upstream.allow_privileged, Some(true));
+    }
+
     #[test]
     fn anonymous_auth_is_enforced() {
         let parse = |v: &[&str]| {

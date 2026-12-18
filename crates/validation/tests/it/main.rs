@@ -54,6 +54,7 @@ mod validation_replicationcontroller;
 mod validation_resource_divisor;
 mod validation_resourcequota;
 mod validation_resourcequota_update;
+mod validation_robfig_cron;
 mod validation_runtimeclass;
 mod validation_scale;
 mod validation_secret;

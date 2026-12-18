@@ -102,7 +102,9 @@ pub fn validate_config_map(cfg: &ConfigMap) -> ErrorList {
     // Upstream emits `field.TooLong(field.NewPath(""), "", MaxSecretSize)` —
     // the empty path indicates the error refers to the whole object.
     if total_size > MAX_SECRET_SIZE {
-        errs.push(Error::too_long(&Path::new(""), MAX_SECRET_SIZE));
+        // `field.NewPath("")` (validation.go:7785): a root with an empty name renders
+        // as `[]` (field/path.go `Path.String`, which formats the empty index).
+        errs.push(Error::too_long(&Path::new("[]"), MAX_SECRET_SIZE));
     }
 
     errs

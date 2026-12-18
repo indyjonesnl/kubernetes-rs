@@ -303,14 +303,14 @@ async fn an_ignored_failure_is_never_counted_even_after_the_pod_is_gone() {
     let mut job = make_job("ignored", "default", 1, 1);
     job.spec.backoff_limit = Some(0);
     job.spec.pod_failure_policy = Some(PodFailurePolicy {
-        rules: vec![PodFailurePolicyRule {
+        rules: Some(vec![PodFailurePolicyRule {
             action: "Ignore".to_string(),
             on_exit_codes: None,
-            on_pod_conditions: vec![PodFailurePolicyOnPodConditionsPattern {
+            on_pod_conditions: Some(vec![PodFailurePolicyOnPodConditionsPattern {
                 condition_type: "DisruptionTarget".to_string(),
                 status: Some("True".to_string()),
-            }],
-        }],
+            }]),
+        }]),
     });
     let key = build_key("jobs", Some("default"), "ignored");
     storage.create(&key, &job).await.unwrap();

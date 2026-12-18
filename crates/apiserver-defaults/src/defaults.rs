@@ -641,9 +641,9 @@ fn default_pod_failure_policy_status(spec: &mut kubernetes_rs_common::resources:
     for rule in spec
         .pod_failure_policy
         .iter_mut()
-        .flat_map(|p| p.rules.iter_mut())
+        .flat_map(|p| p.rules.iter_mut().flatten())
     {
-        for pat in &mut rule.on_pod_conditions {
+        for pat in rule.on_pod_conditions.iter_mut().flatten() {
             if pat.status.as_deref().is_none_or(str::is_empty) {
                 pat.status = Some("True".to_string());
             }

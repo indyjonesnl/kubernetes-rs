@@ -15,7 +15,6 @@ import (
 	"os"
 	"sort"
 	"sync"
-	"time"
 
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -55,6 +54,8 @@ type Case struct {
 	ID      string      `json:"id"`
 	Lists   []ListStep  `json:"lists"`
 	Watches []WatchStep `json:"watches"`
+	// Consumer: "fast" (default) or "lagging"; see gatedStore.
+	Consumer string `json:"consumer,omitempty"`
 }
 
 type Call struct {
@@ -286,6 +287,55 @@ func processDeltas(h *handler, store cache.Store, deltas cache.Deltas, initial b
 	return nil
 }
 
+// gatedStore is the reflector's store: the unmodified DeltaFIFO, with the
+// consumer's Pop calls gated so that every case is deterministic. A real
+// informer's consumer goroutine races the reflector; whether Replace or a
+// watch Deleted meets a not-yet-popped key then depends on scheduling. Here
+// the DeltaFIFO is closed up front, which makes Pop drain what is queued and
+// then return ErrFIFOClosed (delta_fifo.go:499-553) while Add / Update /
+// Delete / Replace keep queueing (they never look at `closed`), so
+// drain() is "pop until the queue is empty", synchronously.
+//
+//   consumer "fast" (default): drain after every queue write, i.e. a consumer
+//     that is never behind the reflector.
+//   consumer "lagging": drain only once the script is over, i.e. a consumer
+//     that is behind for the whole run (everything still queued when the
+//     next list or watch event arrives).
+type gatedStore struct {
+	*cache.DeltaFIFO
+	drain func()
+	fast  bool
+}
+
+func (g *gatedStore) Add(o interface{}) error {
+	err := g.DeltaFIFO.Add(o)
+	if g.fast {
+		g.drain()
+	}
+	return err
+}
+func (g *gatedStore) Update(o interface{}) error {
+	err := g.DeltaFIFO.Update(o)
+	if g.fast {
+		g.drain()
+	}
+	return err
+}
+func (g *gatedStore) Delete(o interface{}) error {
+	err := g.DeltaFIFO.Delete(o)
+	if g.fast {
+		g.drain()
+	}
+	return err
+}
+func (g *gatedStore) Replace(l []interface{}, rv string) error {
+	err := g.DeltaFIFO.Replace(l, rv)
+	if g.fast {
+		g.drain()
+	}
+	return err
+}
+
 func run(c Case) Out {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -295,50 +345,28 @@ func run(c Case) Out {
 		KnownObjects:          indexer,
 		EmitDeltaTypeReplaced: true,
 	})
-	r := cache.NewReflectorWithOptions(lw, &v1.ConfigMap{}, fifo, cache.ReflectorOptions{Name: "oracle"})
 	h := &handler{}
-
-	var popped, processed int64
-	var pm sync.Mutex
-	go func() {
+	fifo.Close()
+	drain := func() {
 		for {
+			// processDeltas updates KnownObjects (the indexer) from inside
+			// the synchronous Pop callback, as the real consumer does.
 			_, err := fifo.Pop(func(obj interface{}, initial bool) error {
-				pm.Lock()
-				popped++
-				pm.Unlock()
-				err := processDeltas(h, indexer, obj.(cache.Deltas), initial)
-				pm.Lock()
-				processed++
-				pm.Unlock()
-				return err
+				return processDeltas(h, indexer, obj.(cache.Deltas), initial)
 			})
 			if err != nil {
 				return
 			}
 		}
-	}()
+	}
+	gs := &gatedStore{DeltaFIFO: fifo, drain: drain, fast: c.Consumer != "lagging"}
+	r := cache.NewReflectorWithOptions(lw, &v1.ConfigMap{}, gs, cache.ReflectorOptions{Name: "oracle"})
 
 	for ctx.Err() == nil {
 		_ = r.ListAndWatchWithContext(ctx)
 	}
-	// Drain: the reflector has stopped; wait for the consumer to go quiet
-	// (DeltaFIFO has no length accessor): nothing popped for 150ms and every
-	// popped item processed.
-	time.Sleep(150 * time.Millisecond)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		pm.Lock()
-		p0 := popped
-		pm.Unlock()
-		time.Sleep(60 * time.Millisecond)
-		pm.Lock()
-		quiet := popped == p0 && popped == processed
-		pm.Unlock()
-		if quiet {
-			break
-		}
-	}
-	fifo.Close()
+	// The script is over; a lagging consumer runs now.
+	drain()
 
 	out := Out{ID: c.ID, Events: h.log, LastSyncRV: r.LastSyncResourceVersion(), Calls: lw.calls}
 	for _, o := range indexer.List() {

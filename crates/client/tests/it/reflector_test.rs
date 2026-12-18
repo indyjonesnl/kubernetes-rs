@@ -1,5 +1,5 @@
 use futures::stream::BoxStream;
-use kubernetes_rs_client::reflector::{ListWatch, Reflector, StoreEvent, WatchItem};
+use kubernetes_rs_client::reflector::{ListWatch, Processing, Reflector, StoreEvent, WatchItem};
 use kubernetes_rs_client::watch::WatchEvent;
 use std::sync::{Arc, Mutex};
 
@@ -507,28 +507,62 @@ async fn transform_applies_to_watch_modified() {
     }
 }
 
-/// Deleted events are transformed too, and the key is taken from the object
-/// as received (KeyOf precedes the transformer), so a transform that changes
-/// the key field still removes the right entry.
+/// Deleted events are transformed too (queueActionInternalLocked runs for
+/// every non-Sync action); the key is taken from the object as received.
 #[tokio::test]
-async fn transform_applies_to_watch_deleted_with_original_key() {
+async fn transform_applies_to_watch_deleted() {
     let lw = mock_with(
         vec![obj("a", 1), obj("b", 1)],
         vec![(WatchEvent::Deleted(obj("a", 1)), Some("11".into()))],
     );
     let r = Reflector::new(lw, key).with_transform(|mut o: Obj| {
-        o.name = format!("renamed-{}", o.name);
+        o.v += 100;
         Ok(o)
     });
     let mut rx = r.subscribe();
     r.sync_once().await.unwrap();
-    // List keyed by the original name.
-    assert!(r.store().get("a").is_none(), "deleted by original key");
+    assert!(r.store().get("a").is_none());
     assert!(r.store().get("b").is_some());
     match rx.recv().await.unwrap() {
-        StoreEvent::Deleted(o) => assert_eq!(o.name, "renamed-a"),
+        StoreEvent::Deleted(o) => assert_eq!(o.v, 101),
         other => panic!("unexpected {other:?}"),
     }
+}
+
+/// `Processing::Manual`: the reflector only fills the DeltaFIFO; the store,
+/// the subscribers and `has_synced` (the queue's `HasSynced`: populated and
+/// every initial item popped) move when the queue is processed
+/// (controller.go `processLoop` -> `processDeltas`).
+#[tokio::test]
+async fn manual_processing_defers_store_events_and_has_synced() {
+    let lw = mock_with(
+        vec![obj("a", 1), obj("b", 1)],
+        vec![(WatchEvent::Added(obj("c", 1)), Some("11".into()))],
+    );
+    let r = Reflector::new(lw, key).with_processing(Processing::Manual);
+    let mut rx = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert!(r.store().is_empty(), "nothing popped yet");
+    assert!(!r.has_synced());
+    assert!(!r.is_idle());
+    assert!(rx.try_recv().is_err());
+    assert_eq!(r.process_pending(), 3, "a, b and c: one pop per key");
+    assert!(r.is_idle());
+    assert!(r.has_synced());
+    assert_eq!(r.store().len(), 3);
+}
+
+/// `run` runs the consumer next to the reflector: the store fills and
+/// `has_synced` turns true without anyone calling `process_pending`.
+#[tokio::test(start_paused = true)]
+async fn run_processes_deltas_with_a_consumer_task() {
+    let lw = mock_with(vec![obj("a", 1), obj("b", 1)], vec![]);
+    let r = Arc::new(Reflector::new(lw, key));
+    let r2 = r.clone();
+    let h = tokio::spawn(async move { r2.run().await });
+    r.wait_for_cache_sync().await;
+    assert_eq!(r.store().len(), 2);
+    h.abort();
 }
 
 /// A failing transform on a watch event is an error: nothing stored, nothing

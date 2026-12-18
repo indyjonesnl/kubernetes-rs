@@ -20,9 +20,8 @@
 //! Differences that are Rust expression, not mechanism:
 //! - `pop` is `async` (`sync.Cond` -> `tokio::sync::Notify`); the process
 //!   callback runs with the queue lock held, as in Go.
-//! - Go's `Replace` ranges over the `items` map (random order); here keys are
-//!   visited in queue order, and `KnownObjects.ListKeys()` order is kept as
-//!   the store returns it.
+//! - Go's `Replace` ranges over the `items` map and over `ListKeys()` (random
+//!   order); here queued keys are visited in queue order and known keys sorted.
 //! - The key function is required (Go defaults to `MetaNamespaceKeyFunc`,
 //!   which needs object metadata a generic `T` does not have).
 //! - `Deltas` are not shared through pointers: `T: Clone` is needed where Go
@@ -345,44 +344,69 @@ impl<T: Clone> DeltaFifo<T> {
         Ok(())
     }
 
-    /// `Pop` (delta_fifo.go:499-553): block until a key is queued, remove it
-    /// and call `process` with its `Deltas` and whether the initial list is
-    /// still being delivered (`isInInitialList`), holding the queue lock as Go
-    /// does. A process error is returned in [`Popped::result`]; the item is
-    /// not re-queued.
+    /// One non-blocking step of `Pop` (delta_fifo.go:499-553): remove the
+    /// first queued key and call `process` with its `Deltas` and whether the
+    /// initial list is still being delivered (`isInInitialList`), holding the
+    /// queue lock as Go does. When nothing is queued the closure is handed
+    /// back, with whether the queue is closed.
+    #[allow(clippy::type_complexity)]
+    fn pop_once<F>(&self, process: F) -> std::result::Result<Popped<T>, (F, bool)>
+    where
+        F: FnOnce(&[Delta<T>], bool) -> Result<()>,
+    {
+        let mut inner = self.lock();
+        loop {
+            let Some(id) = inner.queue.pop_front() else {
+                let closed = inner.closed;
+                return Err((process, closed));
+            };
+            let is_in_initial_list = !Self::has_synced_locked(&inner);
+            if inner.initial_population_count > 0 {
+                inner.initial_population_count -= 1;
+            }
+            // "Inconceivable! Item was in f.queue but not f.items".
+            let Some(deltas) = inner.items.remove(&id) else {
+                continue;
+            };
+            let result = process(&deltas, is_in_initial_list);
+            return Ok(Popped { deltas, result });
+        }
+    }
+
+    /// `Pop`: block until a key is queued, then [`Self::pop_once`]. A process
+    /// error is returned in [`Popped::result`]; the item is not re-queued.
     pub async fn pop(
         &self,
         process: impl FnOnce(&[Delta<T>], bool) -> Result<()>,
     ) -> Result<Popped<T>, FifoClosed> {
+        let mut process = process;
         loop {
             // Register for wake-ups before looking at the queue so a
             // notification between the check and the wait is not lost.
             let notified = self.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            {
-                let mut inner = self.lock();
-                loop {
-                    let Some(id) = inner.queue.pop_front() else {
-                        if inner.closed {
-                            return Err(FifoClosed);
-                        }
-                        break;
-                    };
-                    let is_in_initial_list = !Self::has_synced_locked(&inner);
-                    if inner.initial_population_count > 0 {
-                        inner.initial_population_count -= 1;
-                    }
-                    // "Inconceivable! Item was in f.queue but not f.items".
-                    let Some(deltas) = inner.items.remove(&id) else {
-                        continue;
-                    };
-                    let result = process(&deltas, is_in_initial_list);
-                    return Ok(Popped { deltas, result });
-                }
+            match self.pop_once(process) {
+                Ok(p) => return Ok(p),
+                Err((_, true)) => return Err(FifoClosed),
+                Err((p, false)) => process = p,
             }
             notified.await;
         }
+    }
+
+    /// `Pop` without blocking: `None` when nothing is queued. Used where no
+    /// consumer task runs (a caller draining the queue itself).
+    pub fn try_pop(
+        &self,
+        process: impl FnOnce(&[Delta<T>], bool) -> Result<()>,
+    ) -> Option<Popped<T>> {
+        self.pop_once(process).ok()
+    }
+
+    /// `Transformer` option, set before the queue is shared.
+    pub fn set_transformer(&mut self, f: TransformFn<T>) {
+        self.transformer = Some(f);
     }
 
     /// `Replace` (delta_fifo.go:555-637): atomically replace the contents with
@@ -449,7 +473,10 @@ impl<T: Clone> DeltaFifo<T> {
         if let Some(known) = &self.known_objects {
             // Detect deletions for objects not present in the queue, but
             // present in KnownObjects.
-            for k in known.list_keys() {
+            // (Go ranges over a map here; sorted for a deterministic order.)
+            let mut known_keys = known.list_keys();
+            known_keys.sort();
+            for k in known_keys {
                 if keys.contains(&k) {
                     continue;
                 }

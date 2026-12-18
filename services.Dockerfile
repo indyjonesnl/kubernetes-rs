@@ -341,7 +341,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-storage \
         -p kubernetes-rs-streamproxy \
         -p kubernetes-rs-csi \
- && { [ "$USE_SCCACHE" = "1" ] && sccache --show-stats || true; }
+ && { [ "$USE_SCCACHE" = "1" ] && sccache --show-stats || true; } \
+ && rm -rf /app/target-deps \
+ && cp -a target /app/target-deps
 
 # ----- PASS 2: real source compile (only changed workspace crates rebuild) -----
 
@@ -445,10 +447,20 @@ COPY crates/test_support/src         crates/test_support/src
 # dependency cache from busting on every commit.
 ARG KUBERNETES_RS_GIT_SHA=""
 ENV KUBERNETES_RS_GIT_SHA=${KUBERNETES_RS_GIT_SHA}
+# Cache-mount contents are NOT part of the image layer and are NOT exported
+# by `--cache-to` (type=gha / registry): on an ephemeral CI runner the
+# /app/target mount is empty even when the Pass-1 layer is a cache hit, so
+# Pass 2 would recompile every external crate. Pass 1 therefore also copies
+# the finished dependency build into the layer (/app/target-deps), and Pass 2
+# restores it when the mount is empty. A warm local mount already holds
+# target/release-fast and is left alone (keeps the incremental fast path).
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/app/target \
     --mount=type=cache,target=/sccache,id=sccache-kubernetes-rs,sharing=locked \
+    if [ ! -d target/release-fast ]; then \
+        mkdir -p target && cp -a /app/target-deps/. target/; \
+    fi; \
     if [ "$USE_SCCACHE" = "1" ]; then \
         export RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0; \
     else \

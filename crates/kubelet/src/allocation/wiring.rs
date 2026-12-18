@@ -445,6 +445,8 @@ pub struct ResizeWiring<S: kubernetes_rs_storage::Storage + ?Sized + 'static> {
     pub node_allocatable: std::collections::HashMap<String, String>,
     pub pod_cache: Arc<crate::podcertificate::wiring::PodCache>,
     pub storage: Arc<S>,
+    /// `kubeDeps.Recorder`. `None` records through a recorder over `storage`.
+    pub event_recorder: Option<Arc<crate::events::SharedEventRecorder<S>>>,
     /// `podWorkers`: `triggerPodSync` signals the pod's worker.
     pub pod_workers: crate::kubelet::PodWorkerSenders,
     /// `sourcesReady.AllReady()`: the first sync pass listed every pod.
@@ -491,9 +493,14 @@ pub fn build_resize_lifecycle<S: kubernetes_rs_storage::Storage + ?Sized + 'stat
     let active_cache = w.pod_cache.clone();
     let workers = w.pod_workers.clone();
     let synced = w.pods_synced.clone();
-    let recorder: Arc<dyn EventSink> = Arc::new(crate::events::RecorderEventSink(Arc::new(
-        kubernetes_rs_storage::EventRecorder::new(w.storage.clone()),
-    )));
+    // `kubeDeps.Recorder`: the kubelet's shared recorder when it has one, so
+    // resize events use the event client.
+    let recorder: Arc<dyn EventSink> = match &w.event_recorder {
+        Some(shared) => shared.clone(),
+        None => Arc::new(crate::events::RecorderEventSink(Arc::new(
+            kubernetes_rs_storage::EventRecorder::new(w.storage.clone()),
+        ))),
+    };
     let actuated: Arc<dyn State> = if gates.in_place_pod_vertical_scaling {
         Arc::new(StateCheckpoint::new(&w.root_dir, ACTUATED_PODS_STATE_FILE)?)
     } else {

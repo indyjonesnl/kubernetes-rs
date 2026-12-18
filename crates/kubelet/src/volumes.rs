@@ -177,6 +177,12 @@ pub struct VolumeManager {
     /// The cell behind `VolumeHost::get_node_name`, shared with the host the
     /// plugins were built with.
     node_name_cell: Arc<std::sync::RwLock<String>>,
+    /// The kubelet's shared event recorder (`kubeDeps.Recorder`,
+    /// `pkg/kubelet/kubelet.go:996-1006`), set by
+    /// [`VolumeManager::with_event_recorder`]. Without it the events go through
+    /// a recorder over `storage`.
+    event_recorder:
+        Option<Arc<crate::events::SharedEventRecorder<kubernetes_rs_storage::StorageBackend>>>,
     /// Each mounted pod volume's `Mounter.GetAttributes()` result plus the
     /// `SELinuxLabeled` bit, keyed by (pod UID, volume name). Stands in for the
     /// `VolumeInfo{Mounter, SELinuxLabeled}` map upstream's `makeMounts` reads
@@ -445,6 +451,7 @@ impl VolumeManager {
             plugin_mgr,
             node_name: String::new(),
             node_name_cell,
+            event_recorder: None,
             mounted: Arc::default(),
             pod_certificate_manager,
             volume_manager: Arc::default(),
@@ -472,6 +479,39 @@ impl VolumeManager {
     ) -> Self {
         self.block_util = block_util;
         self
+    }
+
+    /// Record events through the kubelet's shared recorder instead of one built
+    /// over `storage`, so they use the event client (`kubeDeps.Recorder`).
+    #[must_use]
+    pub fn with_event_recorder(
+        mut self,
+        recorder: Arc<crate::events::SharedEventRecorder<kubernetes_rs_storage::StorageBackend>>,
+    ) -> Self {
+        self.event_recorder = Some(recorder);
+        self
+    }
+
+    /// The shared recorder set by [`VolumeManager::with_event_recorder`].
+    pub fn shared_event_recorder(
+        &self,
+    ) -> Option<&Arc<crate::events::SharedEventRecorder<kubernetes_rs_storage::StorageBackend>>>
+    {
+        self.event_recorder.as_ref()
+    }
+
+    /// The recorder for this manager's events: the shared one when set, else a
+    /// recorder over `storage`; `None` without a client.
+    fn event_recorder(
+        &self,
+    ) -> Option<kubernetes_rs_storage::EventRecorder<kubernetes_rs_storage::StorageBackend>> {
+        match &self.event_recorder {
+            Some(shared) => Some(shared.get()),
+            None => self
+                .storage
+                .as_ref()
+                .map(|s| kubernetes_rs_storage::EventRecorder::new(s.clone())),
+        }
     }
 
     /// Give the manager the kubelet's node name, the `nodeName` argument of
@@ -1646,11 +1686,8 @@ impl VolumeManager {
             "",
             // `og.recorder`: the kubelet's event recorder over the same API
             // the volumes are read through.
-            self.storage.as_ref().map(|s| {
-                crate::volume_plugins::plugin::MounterRecorder(
-                    kubernetes_rs_storage::EventRecorder::new(s.clone()),
-                )
-            }),
+            self.event_recorder()
+                .map(crate::volume_plugins::plugin::MounterRecorder),
             Some(mount_state),
         )
         .await
@@ -1809,7 +1846,9 @@ impl VolumeManager {
         let Some(storage) = self.storage.as_ref() else {
             return Ok(());
         };
-        let recorder = kubernetes_rs_storage::EventRecorder::new(storage.clone());
+        let recorder = self
+            .event_recorder()
+            .expect("storage is set, so a recorder exists");
         let og = crate::volume_plugins::util::operation_generator::OperationGenerator {
             volume_plugin_mgr: &self.plugin_mgr,
             kube_client: storage.as_ref(),

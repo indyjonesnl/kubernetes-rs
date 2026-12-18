@@ -11,9 +11,10 @@
 //! * the metrics collector (`metrics/collectors/podcertificate_metrics.go`).
 
 use super::{IssuingManager, Manager, NoOpManager, PodManager, RealClock};
+use crate::events::SharedEventRecorder;
 use kubernetes_rs_common::feature_gates::{self, Feature};
 use kubernetes_rs_common::resources::Pod;
-use kubernetes_rs_storage::{EventRecorder, Storage};
+use kubernetes_rs_storage::Storage;
 use prometheus::core::{Collector, Desc};
 use prometheus::proto::{Gauge, LabelPair, Metric, MetricFamily, MetricType};
 use std::collections::{HashMap, HashSet};
@@ -296,13 +297,14 @@ impl Collector for PodCertificateCollector {
 pub fn new_pod_certificate_manager<S: Storage + ?Sized + 'static>(
     storage: Arc<S>,
     pods: Arc<dyn PodManager>,
+    recorder: Arc<SharedEventRecorder<S>>,
     node_name: &str,
 ) -> (Arc<dyn Manager>, Option<Arc<IssuingManager<S>>>) {
     if feature_gates::enabled(Feature::PodCertificateRequest) {
-        let issuing = IssuingManager::new(
+        let issuing = IssuingManager::new_with_shared_recorder(
             storage.clone(),
             pods,
-            Some(EventRecorder::new(storage)),
+            Some(recorder),
             node_name,
             Arc::new(RealClock),
         );

@@ -372,6 +372,18 @@ struct ExecIdentityClients {
     timeouts: (Option<std::time::Duration>, Option<std::time::Duration>),
     client: Client,
     stream_client: Client,
+    /// HTTP/1.1-only, no total timeout: the websocket upgrade connection
+    /// (`websocket.RoundTripperFor` builds its own `tls.Config` from the same
+    /// `GetCertHolder`, so the plugin's certificate is presented there too).
+    upgrade_client: Client,
+}
+
+/// Which of the clients a request is sent on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClientKind {
+    Crud,
+    Stream,
+    Upgrade,
 }
 
 /// A reqwest client: `with_tls`'s connect timeout and keepalive, the trust
@@ -380,6 +392,17 @@ fn build_reqwest_client(
     tls: &BaseTls,
     identity: Option<&ClientIdentity>,
     total_timeout: Option<std::time::Duration>,
+) -> Result<Client> {
+    build_reqwest_client_with(tls, identity, total_timeout, false)
+}
+
+/// [`build_reqwest_client`], optionally HTTP/1.1 only (no ALPN `h2`): a
+/// websocket upgrade cannot be carried over HTTP/2.
+fn build_reqwest_client_with(
+    tls: &BaseTls,
+    identity: Option<&ClientIdentity>,
+    total_timeout: Option<std::time::Duration>,
+    http1_only: bool,
 ) -> Result<Client> {
     let mut builder = Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
@@ -419,6 +442,9 @@ fn build_reqwest_client(
         // from the URL, not the `Host` header) would be wrong. HTTP/1.1 only:
         // no ALPN h2, and the `Host` header keeps the original authority.
         builder = builder.dns_resolver(resolver.clone()).http1_only();
+    }
+    if http1_only {
+        builder = builder.http1_only();
     }
     builder.build().context("Failed to build HTTP client")
 }
@@ -1307,6 +1333,23 @@ impl ApiClient {
         reqwest::RequestBuilder,
         Option<Arc<crate::exec_auth::Credentials>>,
     )> {
+        let kind = if stream {
+            ClientKind::Stream
+        } else {
+            ClientKind::Crud
+        };
+        self.with_exec_creds_on(request, kind).await
+    }
+
+    /// [`Self::with_exec_creds`] for the client of `kind`.
+    async fn with_exec_creds_on(
+        &self,
+        request: reqwest::RequestBuilder,
+        kind: ClientKind,
+    ) -> Result<(
+        reqwest::RequestBuilder,
+        Option<Arc<crate::exec_auth::Credentials>>,
+    )> {
         let Some(auth) = &self.exec_auth else {
             return Ok((request, None));
         };
@@ -1343,7 +1386,7 @@ impl ApiClient {
         // whose identity is it.
         let request = match &creds.cert {
             Some(cert) => {
-                let client = self.exec_identity_client(cert, stream)?;
+                let client = self.exec_identity_client_of(cert, kind)?;
                 let built = request
                     .build()
                     .context("building request for the exec client certificate")?;
@@ -1357,10 +1400,26 @@ impl ApiClient {
 
     /// The client presenting `cert`. A changed certificate replaces the
     /// clients, closing the old connections (`connTracker.CloseAll`, exec.go:326).
+    #[cfg(test)]
     fn exec_identity_client(
         &self,
         cert: &crate::exec_auth::ClientCert,
         stream: bool,
+    ) -> Result<Client> {
+        self.exec_identity_client_of(
+            cert,
+            if stream {
+                ClientKind::Stream
+            } else {
+                ClientKind::Crud
+            },
+        )
+    }
+
+    fn exec_identity_client_of(
+        &self,
+        cert: &crate::exec_auth::ClientCert,
+        kind: ClientKind,
     ) -> Result<Client> {
         let mut identity_pem = cert.certificate_pem.clone();
         if !identity_pem.ends_with('\n') {
@@ -1386,15 +1445,21 @@ impl ApiClient {
                     Some(&identity),
                     self.stream_timeout,
                 )?,
+                upgrade_client: build_reqwest_client_with(
+                    &self.base_tls,
+                    Some(&identity),
+                    None,
+                    true,
+                )?,
                 timeouts,
                 identity_pem,
             });
         }
         let c = guard.as_ref().expect("just set");
-        Ok(if stream {
-            c.stream_client.clone()
-        } else {
-            c.client.clone()
+        Ok(match kind {
+            ClientKind::Crud => c.client.clone(),
+            ClientKind::Stream => c.stream_client.clone(),
+            ClientKind::Upgrade => c.upgrade_client.clone(),
         })
     }
 
@@ -1658,6 +1723,61 @@ impl ApiClient {
         }
 
         Ok(response)
+    }
+
+    /// Send the HTTP/1.1 upgrade request that opens a websocket to `path` (a
+    /// path and query, e.g. `/api/v1/namespaces/ns/pods/p/exec?...`) and return
+    /// the response, whatever its status, for the caller to complete the
+    /// handshake (`Response::upgrade`).
+    ///
+    /// Upstream builds the websocket round tripper from the same rest config as
+    /// every other request (`websocket.RoundTripperFor(config)`,
+    /// `client-go/transport/websocket/roundtripper.go`: `TLSConfigFor` and
+    /// `HTTPWrappersForConfig`), so the connection is verified against the
+    /// kubeconfig CA, presents the client certificate and carries the
+    /// credentials in the `Authorization` header, never in the URL. This does
+    /// the same through this client's own trust settings, credentials,
+    /// impersonation headers and `User-Agent`.
+    ///
+    /// A client certificate supplied by an exec credential plugin is presented
+    /// as well, and follows its rotation (the connection is built per call). Like gorilla's `Dialer`, the request is sent
+    /// once, without the REST retry loop or the client rate limiter.
+    pub async fn websocket_upgrade_request(
+        &self,
+        path: &str,
+        key: &str,
+        protocols: &[&str],
+    ) -> Result<reqwest::Response> {
+        let url = format!("{}{}", self.base_url, path);
+        let client =
+            build_reqwest_client_with(&self.base_tls, self.base_tls.identity.as_ref(), None, true)?;
+        let mut request = client
+            .get(&url)
+            .version(reqwest::Version::HTTP_11)
+            .header(reqwest::header::CONNECTION, "Upgrade")
+            .header(reqwest::header::UPGRADE, "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", key);
+        if !protocols.is_empty() {
+            request = request.header("Sec-WebSocket-Protocol", protocols.join(", "));
+        }
+        request = self.with_user_agent(request);
+        request = self.with_auth(request);
+        // An exec plugin's client certificate is presented on the upgrade
+        // connection too (`TLSConfigFor` reads the same `GetCertHolder`,
+        // transport.go:149-189), over an HTTP/1.1-only client: an upgrade cannot
+        // ride on h2, and gorilla's dialer never offers it (no `NextProtos`).
+        let (request, creds) = self
+            .with_exec_creds_on(request, ClientKind::Upgrade)
+            .await?;
+        let resp = request
+            .send()
+            .await
+            .context("sending the websocket upgrade request")?;
+        // `roundTripper.RoundTrip` (exec.go:356-374): a 401 makes
+        // `maybeRefreshCreds`.
+        self.exec_after_response(&creds, resp.status()).await;
+        Ok(resp)
     }
 
     pub async fn post<T: Serialize, R: DeserializeOwned>(&self, path: &str, body: &T) -> Result<R> {

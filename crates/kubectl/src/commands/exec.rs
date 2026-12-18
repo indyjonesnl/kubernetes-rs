@@ -586,11 +586,9 @@ pub async fn execute(
     url_path.push('?');
     url_path.push_str(&query_params.join("&"));
 
-    // Convert HTTP(S) URL to WebSocket URL
-    let ws_url = client.get_ws_url(&url_path)?;
-
-    // Execute with WebSocket streaming
-    websocket::exec_stream(ws_url, stdin, tty).await
+    // Execute with WebSocket streaming, through the client's own connection
+    // settings (CA, client certificate, Authorization header).
+    websocket::exec_stream(client, &url_path, stdin, tty).await
 }
 
 pub mod urlencoding {

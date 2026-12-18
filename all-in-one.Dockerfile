@@ -39,7 +39,7 @@
 # both compose stacks share the same rustc and the BuildKit
 # /app/target cache stays valid. See the comment in
 # services.Dockerfile for the rationale.
-FROM rust:1.100 AS builder
+FROM rust:1.100.1 AS builder
 
 # sccache wraps rustc so identical (crate, source, flags) compilations
 # hit the BuildKit cache mount below. Shares cache id `sccache-kubernetes-rs`

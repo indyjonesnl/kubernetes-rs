@@ -139,6 +139,9 @@ services:
     command:
       - "--bind-address"
       - "0.0.0.0:6443"
+      # kubeadm passes --allow-privileged=true; upstream default is false
+      # (options.go:107) and rejects privileged containers.
+      - "--allow-privileged=true"
       # Node names (node-1, node-2) are not DNS names on the compose network, so
       # prefer the InternalIP like kind and kubeadm do; the upstream default
       # (Hostname first) makes kubectl logs/exec fail with 502 (#5406).
@@ -175,6 +178,9 @@ services:
     command:
       - "--bind-address"
       - "0.0.0.0:6443"
+      # kubeadm passes --allow-privileged=true; upstream default is false
+      # (options.go:107) and rejects privileged containers.
+      - "--allow-privileged=true"
       # Node names (node-1, node-2) are not DNS names on the compose network, so
       # prefer the InternalIP like kind and kubeadm do; the upstream default
       # (Hostname first) makes kubectl logs/exec fail with 502 (#5406).
@@ -211,6 +217,9 @@ services:
     command:
       - "--bind-address"
       - "0.0.0.0:6443"
+      # kubeadm passes --allow-privileged=true; upstream default is false
+      # (options.go:107) and rejects privileged containers.
+      - "--allow-privileged=true"
       # Node names (node-1, node-2) are not DNS names on the compose network, so
       # prefer the InternalIP like kind and kubeadm do; the upstream default
       # (Hostname first) makes kubectl logs/exec fail with 502 (#5406).

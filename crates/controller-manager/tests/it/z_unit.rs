@@ -5,7 +5,6 @@ mod controllers__ingress;
 mod controllers__limitrange;
 mod controllers__network_policy;
 mod controllers__pcr_cleaner;
-mod controllers__pod_disruption_budget;
 mod controllers__priorityclass;
 mod controllers__service;
 mod controllers__servicecidr;

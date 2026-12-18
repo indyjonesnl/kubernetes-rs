@@ -3714,6 +3714,7 @@ dependencies = [
  "kubernetes-rs-controller-hpa",
  "kubernetes-rs-controller-lifecycle",
  "kubernetes-rs-controller-node",
+ "kubernetes-rs-controller-pdb",
  "kubernetes-rs-controller-pv",
  "kubernetes-rs-controller-support",
  "kubernetes-rs-csi",
@@ -3763,6 +3764,23 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "kubernetes-rs-controller-pdb"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "futures",
+ "kubernetes-rs-common",
+ "kubernetes-rs-storage",
+ "kubernetes-rs-validation-base",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

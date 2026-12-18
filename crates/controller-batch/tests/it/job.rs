@@ -9,21 +9,19 @@ mod __parent {
     };
     pub use kubernetes_rs_common::resources::{Pod, PodStatus};
     pub use kubernetes_rs_common::types::{OwnerReference, Phase};
-    pub use kubernetes_rs_controller_manager::controllers::controller_utils::{
-        is_pod_ready, sort_active_pods,
-    };
-    pub use kubernetes_rs_controller_manager::controllers::expectations::ControllerExpectations;
-    pub use kubernetes_rs_controller_manager::controllers::job_tracking::{
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_support::controller_utils::{is_pod_ready, sort_active_pods};
+    pub use kubernetes_rs_controller_support::expectations::ControllerExpectations;
+    pub use kubernetes_rs_controller_support::job_tracking::{
         clean_uncounted_pods_without_finalizers, has_job_tracking_finalizer, push_uncounted_failed,
         push_uncounted_succeeded, remove_tracking_finalizer, uncounted_has_failed,
         uncounted_has_succeeded, FinalizerExpectations, JOB_TRACKING_FINALIZER,
     };
-    pub use kubernetes_rs_controller_manager::controllers::pod_informer::{
-        ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
-    };
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
     pub use kubernetes_rs_controller_support::pod_creation::{
         generate_pod_name, slow_start_batches_capped, MAX_NAME_GENERATION_CREATE_ATTEMPTS,
+    };
+    pub use kubernetes_rs_controller_support::pod_informer::{
+        ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
     };
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::collections::{HashMap, HashSet};
@@ -41,7 +39,7 @@ mod tests {
         ContainerStatus, Pod, PodCondition, PodSpec, PodStatus,
     };
     use kubernetes_rs_common::types::{ObjectMeta, Phase, TypeMeta};
-    use kubernetes_rs_controller_manager::controllers::job::*;
+    use kubernetes_rs_controller_batch::job::*;
     use kubernetes_rs_storage::MemoryStorage;
     use std::collections::HashMap;
 
@@ -533,7 +531,9 @@ mod tests {
             .create_pod(&job, "default", 0, false, None)
             .await
             .unwrap_err();
-        assert!(kubernetes_rs_controller_manager::controllers::is_already_exists_anyhow(&err));
+        assert!(
+            kubernetes_rs_controller_support::controller_helpers::is_already_exists_anyhow(&err)
+        );
         let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
         assert!(pods.is_empty());
     }
@@ -3566,7 +3566,7 @@ mod tests {
     }
 
     // ---- #3869: the pod handlers on the shared pod informer ----------------
-    use kubernetes_rs_controller_manager::controllers::pod_informer::apply_pod_observation;
+    use kubernetes_rs_controller_support::pod_informer::apply_pod_observation;
     //
     // Ports of `TestAddPod*`/`TestUpdatePod*`/`TestDeletePod*`-style cases
     // (job_controller_test.go) and the handler bodies they pin

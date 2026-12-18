@@ -8,7 +8,7 @@ mod __parent {
     pub use kubernetes_rs_common::resources::workloads::{CronJob, Job};
     pub use kubernetes_rs_common::resources::{EventSource, EventType};
     pub use kubernetes_rs_common::types::OwnerReference;
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
     pub use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
     pub use kubernetes_rs_storage::{build_key, extract_key, EventRecorder, Storage, WorkQueue};
     pub use std::sync::Arc;
@@ -48,8 +48,7 @@ mod tests {
     async fn should_run_now_honours_time_zone() {
         use std::sync::Arc;
         let storage = Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
-        let ctrl =
-            kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(storage);
+        let ctrl = kubernetes_rs_controller_batch::cronjob::CronJobController::new(storage);
 
         let now = chrono::DateTime::parse_from_rfc3339("2025-01-15T06:00:00Z")
             .unwrap()
@@ -100,8 +99,7 @@ mod tests {
     async fn should_run_now_honours_inline_tz_prefix() {
         use std::sync::Arc;
         let storage = Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
-        let ctrl =
-            kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(storage);
+        let ctrl = kubernetes_rs_controller_batch::cronjob::CronJobController::new(storage);
         let now = chrono::DateTime::parse_from_rfc3339("2025-01-15T06:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
@@ -173,9 +171,8 @@ mod tests {
 
         // Unparseable schedule -> UnparseableSchedule, `unparseable schedule: %q : %s`.
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let cj = mk("not a cron", serde_json::Value::Null);
         assert!(!ctrl.should_run_now("not a cron", now, &cj).await.unwrap());
         let evs = events(&storage).await;
@@ -193,9 +190,8 @@ mod tests {
 
         // TZ in schedule -> UnsupportedSchedule (and it still schedules).
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let s = "CRON_TZ=UTC 0 0 * * *";
         let cj = mk(s, serde_json::Value::Null);
         ctrl.should_run_now(s, now, &cj).await.unwrap();
@@ -209,9 +205,8 @@ mod tests {
 
         // Invalid spec.timeZone -> UnknownTimeZone, `invalid timeZone: %q: %s`.
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let cj = mk("0 0 * * *", serde_json::json!("Mars/Phobos"));
         assert!(!ctrl.should_run_now("0 0 * * *", now, &cj).await.unwrap());
         let evs = events(&storage).await;
@@ -224,9 +219,8 @@ mod tests {
 
         // A valid schedule records nothing.
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let cj = mk("0 0 * * *", serde_json::Value::Null);
         ctrl.should_run_now("0 0 * * *", now, &cj).await.unwrap();
         assert!(events(&storage).await.is_empty());
@@ -306,8 +300,7 @@ mod tests {
     async fn first_run_starts_from_creation_timestamp() {
         use std::sync::Arc;
         let storage = Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
-        let ctrl =
-            kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(storage);
+        let ctrl = kubernetes_rs_controller_batch::cronjob::CronJobController::new(storage);
         let now = chrono::DateTime::parse_from_rfc3339("2025-01-15T06:02:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
@@ -341,16 +334,15 @@ mod tests {
         use kubernetes_rs_storage::Storage;
         use std::sync::Arc;
         let storage = Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let t = chrono::DateTime::parse_from_rfc3339("2025-01-15T06:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
         let key = |cj: &str| {
             format!(
                 "/registry/jobs/default/{}",
-                kubernetes_rs_controller_manager::controllers::cronjob::job_name_for(cj, t)
+                kubernetes_rs_controller_batch::cronjob::job_name_for(cj, t)
             )
         };
         const ANN: &str = "batch.kubernetes.io/cronjob-scheduled-timestamp";
@@ -382,9 +374,8 @@ mod tests {
         use kubernetes_rs_storage::Storage;
         use std::sync::Arc;
         let storage = Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let t = chrono::DateTime::parse_from_rfc3339("2025-01-15T06:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
@@ -392,7 +383,7 @@ mod tests {
         // Foreign Job with the deterministic name, no ownerReference.
         let foreign: Job = serde_json::from_value(serde_json::json!({
             "apiVersion": "batch/v1", "kind": "Job",
-            "metadata": {"name": kubernetes_rs_controller_manager::controllers::cronjob::job_name_for("cj", t), "namespace": "default", "uid": "foreign"},
+            "metadata": {"name": kubernetes_rs_controller_batch::cronjob::job_name_for("cj", t), "namespace": "default", "uid": "foreign"},
             "spec": {"template": {"spec": {"containers": [{"name": "c", "image": "busybox"}]}}},
         }))
         .unwrap();
@@ -461,9 +452,8 @@ mod tests {
         use kubernetes_rs_storage::Storage;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let cj = cj_json(
             "0 0 1 1 *",
             "Allow",
@@ -494,9 +484,8 @@ mod tests {
         use kubernetes_rs_storage::Storage;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let cj = cj_json(
             "0 0 1 1 *",
             "Allow",
@@ -519,9 +508,8 @@ mod tests {
         use kubernetes_rs_storage::Storage;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let cj = cj_json("* * * * *", "Forbid", serde_json::json!({}));
         let mut cj = seed(&storage, &cj, &[job_json("stranger", "ju2", false, None)]).await;
         ctrl.reconcile(&mut cj).await.unwrap();
@@ -541,9 +529,8 @@ mod tests {
         use kubernetes_rs_storage::Storage;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let cj = cj_json("0 0 1 1 *", "Allow", serde_json::json!({}));
         let mut cj = seed(&storage, &cj, &[job_json("orphan", "ju3", true, None)]).await;
         ctrl.reconcile(&mut cj).await.unwrap();
@@ -563,9 +550,8 @@ mod tests {
         use kubernetes_rs_storage::WatchEvent;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let job = job_json("j1", "j1-uid", true, None);
         seed(
             &storage,
@@ -596,9 +582,8 @@ mod tests {
         use kubernetes_rs_storage::WatchEvent;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         seed(
             &storage,
             &cj_json("* * * * *", "Allow", serde_json::json!({})),
@@ -681,12 +666,11 @@ mod tests {
 
     #[tokio::test]
     async fn update_cronjob_schedule_change_enqueues_after_next_slot() {
-        use kubernetes_rs_controller_manager::controllers::cronjob::CronJobEnqueue::*;
+        use kubernetes_rs_controller_batch::cronjob::CronJobEnqueue::*;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let now = just_a_second_before_the_hour();
         let key = || "cronjobs/default/cj".to_string();
         let delta = Duration::from_millis(100);
@@ -695,7 +679,7 @@ mod tests {
             &str,
             Spec,
             Spec,
-            kubernetes_rs_controller_manager::controllers::cronjob::CronJobEnqueue,
+            kubernetes_rs_controller_batch::cronjob::CronJobEnqueue,
         )> = vec![
             // "spec.schedule changed": 1s to the next minute + nextScheduleDelta.
             (
@@ -726,8 +710,7 @@ mod tests {
             ),
         ];
         for (name, old, new, want) in cases {
-            let mut cache =
-                kubernetes_rs_controller_manager::controllers::cronjob::CronJobSpecCache::new();
+            let mut cache = kubernetes_rs_controller_batch::cronjob::CronJobSpecCache::new();
             // The first event only primes the cache.
             let o = cj_event("add", old.0, old.1);
             ctrl.cronjob_event_enqueue(&mut cache, &o, now).await;
@@ -745,16 +728,14 @@ mod tests {
     /// re-aims the requeue (:397).
     #[tokio::test]
     async fn cronjob_add_delete_enqueue_now_and_timezone_change_requeues_after() {
-        use kubernetes_rs_controller_manager::controllers::cronjob::CronJobEnqueue::*;
+        use kubernetes_rs_controller_batch::cronjob::CronJobEnqueue::*;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let now = just_a_second_before_the_hour();
         let key = "cronjobs/default/cj".to_string();
-        let mut cache =
-            kubernetes_rs_controller_manager::controllers::cronjob::CronJobSpecCache::new();
+        let mut cache = kubernetes_rs_controller_batch::cronjob::CronJobSpecCache::new();
         let add = cj_event("add", "0 12 * * *", None);
         assert_eq!(
             ctrl.cronjob_event_enqueue(&mut cache, &add, now).await,
@@ -788,9 +769,8 @@ mod tests {
         use kubernetes_rs_storage::{Storage, WatchEvent};
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         seed(
             &storage,
             &cj_json("* * * * *", "Allow", serde_json::json!({})),
@@ -813,7 +793,7 @@ mod tests {
         let ev = |j: &kubernetes_rs_common::resources::Job| {
             WatchEvent::Modified(k.clone(), serde_json::to_string(j).unwrap())
         };
-        let mut cache = kubernetes_rs_controller_manager::controllers::cronjob::JobRefCache::new();
+        let mut cache = kubernetes_rs_controller_batch::cronjob::JobRefCache::new();
         // Seen as an add (or the initial list): owned by cj.
         let added = WatchEvent::Added(k.clone(), serde_json::to_string(&owned).unwrap());
         assert_eq!(
@@ -855,9 +835,7 @@ mod tests {
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
         let ctrl = Arc::new(
-            kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-                Arc::clone(&storage),
-            ),
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage)),
         );
         let cj = cj_json(
             "0 0 1 1 *",
@@ -894,8 +872,8 @@ mod tests {
     // Ported from TestNextScheduleTimeDuration
     // (pkg/controller/cronjob/utils_test.go:614-702).
 
-    fn std_schedule(s: &str) -> kubernetes_rs_controller_manager::controllers::cronjob::Schedule {
-        kubernetes_rs_controller_manager::controllers::cronjob::parse_standard_schedule(s).unwrap()
+    fn std_schedule(s: &str) -> kubernetes_rs_controller_batch::cronjob::Schedule {
+        kubernetes_rs_controller_batch::cronjob::parse_standard_schedule(s).unwrap()
     }
 
     fn at(offset: chrono::Duration) -> chrono::DateTime<chrono::Utc> {
@@ -954,14 +932,13 @@ mod tests {
         ];
         for (name, schedule, last, now, want) in cases {
             let cj = cj_at(schedule, last);
-            let got =
-                kubernetes_rs_controller_manager::controllers::cronjob::next_schedule_duration(
-                    &std_schedule(schedule),
-                    chrono_tz::UTC,
-                    &cj,
-                    at(now),
-                )
-                .unwrap();
+            let got = kubernetes_rs_controller_batch::cronjob::next_schedule_duration(
+                &std_schedule(schedule),
+                chrono_tz::UTC,
+                &cj,
+                at(now),
+            )
+            .unwrap();
             assert_eq!(got, want.to_std().unwrap(), "{name}");
         }
     }
@@ -973,9 +950,8 @@ mod tests {
     async fn sync_requeues_at_next_schedule_slot() {
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         // Yearly schedule, created 10 minutes ago: nothing due.
         let cj = cj_json("0 0 1 1 *", "Allow", serde_json::json!({}));
         let mut cj = seed(&storage, &cj, &[]).await;
@@ -985,9 +961,8 @@ mod tests {
 
         // Suspended: upstream returns nil -> no requeue (:514-517).
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let mut sus = cj_json("* * * * *", "Allow", serde_json::json!({}));
         sus.spec.suspend = Some(true);
         let mut sus = seed(&storage, &sus, &[]).await;
@@ -1000,9 +975,8 @@ mod tests {
     async fn sync_requeues_after_starting_a_job() {
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let cj = cj_json("* * * * *", "Allow", serde_json::json!({}));
         let mut cj = seed(&storage, &cj, &[]).await;
         let after = ctrl.reconcile(&mut cj).await.unwrap().unwrap();
@@ -1032,7 +1006,7 @@ mod tests {
     #[test]
     fn most_recent_schedule_time_matches_upstream_table() {
         use chrono::Duration as D;
-        use kubernetes_rs_controller_manager::controllers::cronjob::MissedSchedules::{
+        use kubernetes_rs_controller_batch::cronjob::MissedSchedules::{
             Few, Many, None as NoneMissed,
         };
         let z = D::zero();
@@ -1050,7 +1024,7 @@ mod tests {
             D,
             D,
             Option<D>,
-            kubernetes_rs_controller_manager::controllers::cronjob::MissedSchedules,
+            kubernetes_rs_controller_batch::cronjob::MissedSchedules,
         )> = vec![
             (
                 "now before next schedule",
@@ -1215,30 +1189,28 @@ mod tests {
         ];
         for (name, sched, created, last, sds, include, now, earliest, recent, missed) in cases {
             let cj = cj_sds(sched, created, last, sds);
-            let (e, r, mm) =
-                kubernetes_rs_controller_manager::controllers::cronjob::most_recent_schedule_time(
-                    &cj,
-                    at(now),
-                    &std_schedule(sched),
-                    chrono_tz::UTC,
-                    include,
-                )
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let (e, r, mm) = kubernetes_rs_controller_batch::cronjob::most_recent_schedule_time(
+                &cj,
+                at(now),
+                &std_schedule(sched),
+                chrono_tz::UTC,
+                include,
+            )
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(e, at(earliest), "{name}: earliest");
             assert_eq!(r, recent.map(at), "{name}: recent");
             assert_eq!(mm, missed, "{name}: missed");
         }
         // > 100 missed schedules and no deadline: manyMissed (utils.go:147-148).
         let cj = cj_sds("0 * * * *", z, None, None);
-        let (_, r, mm) =
-            kubernetes_rs_controller_manager::controllers::cronjob::most_recent_schedule_time(
-                &cj,
-                at(D::days(7)),
-                &std_schedule("0 * * * *"),
-                chrono_tz::UTC,
-                true,
-            )
-            .unwrap();
+        let (_, r, mm) = kubernetes_rs_controller_batch::cronjob::most_recent_schedule_time(
+            &cj,
+            at(D::days(7)),
+            &std_schedule("0 * * * *"),
+            chrono_tz::UTC,
+            true,
+        )
+        .unwrap();
         assert_eq!(r, Some(at(D::days(7))));
         assert_eq!(mm, Many);
     }
@@ -1248,15 +1220,14 @@ mod tests {
     #[test]
     fn rogue_schedule_errors() {
         let cj = cj_sds("59 23 31 2 *", chrono::Duration::seconds(10), None, None);
-        let err =
-            kubernetes_rs_controller_manager::controllers::cronjob::most_recent_schedule_time(
-                &cj,
-                at(chrono::Duration::hours(1)),
-                &std_schedule("59 23 31 2 *"),
-                chrono_tz::UTC,
-                false,
-            )
-            .unwrap_err();
+        let err = kubernetes_rs_controller_batch::cronjob::most_recent_schedule_time(
+            &cj,
+            at(chrono::Duration::hours(1)),
+            &std_schedule("59 23 31 2 *"),
+            chrono_tz::UTC,
+            false,
+        )
+        .unwrap_err();
         assert_eq!(
             err,
             "time difference between two schedules is less than 1 second"
@@ -1269,7 +1240,7 @@ mod tests {
         let s = "0 * * * *";
         let sch = std_schedule(s);
         let next = |cj: &kubernetes_rs_common::resources::CronJob, now: D| {
-            kubernetes_rs_controller_manager::controllers::cronjob::next_schedule_time(
+            kubernetes_rs_controller_batch::cronjob::next_schedule_time(
                 cj,
                 at(now),
                 &sch,
@@ -1304,15 +1275,13 @@ mod tests {
         // Case 8: the error is propagated.
         let cj = cj_sds("59 23 31 2 *", D::seconds(10), None, None);
         let rogue = std_schedule("59 23 31 2 *");
-        assert!(
-            kubernetes_rs_controller_manager::controllers::cronjob::next_schedule_time(
-                &cj,
-                at(D::hours(1)),
-                &rogue,
-                chrono_tz::UTC
-            )
-            .is_err()
-        );
+        assert!(kubernetes_rs_controller_batch::cronjob::next_schedule_time(
+            &cj,
+            at(D::hours(1)),
+            &rogue,
+            chrono_tz::UTC
+        )
+        .is_err());
     }
 
     /// TooManyMissedTimes (utils.go:170-173), recorded as a Warning when more
@@ -1323,9 +1292,8 @@ mod tests {
         use kubernetes_rs_storage::Storage;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let mut cj = cj_json("* * * * *", "Allow", serde_json::json!({}));
         cj.metadata.creation_timestamp = Some(chrono::Utc::now() - chrono::Duration::hours(10));
         let mut cj = seed(&storage, &cj, &[]).await;
@@ -1351,9 +1319,8 @@ mod tests {
         use kubernetes_rs_storage::Storage;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let mut cj = cj_json("* * * * *", "Allow", serde_json::json!({}));
         cj.metadata.creation_timestamp = Some(chrono::Utc::now() - chrono::Duration::hours(10));
         cj.spec.starting_deadline_seconds = Some(120);
@@ -1377,9 +1344,8 @@ mod tests {
         use kubernetes_rs_storage::Storage;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let mut cj = cj_json("59 23 31 2 *", "Allow", serde_json::json!({}));
         cj.metadata.creation_timestamp = Some(chrono::Utc::now() - chrono::Duration::hours(2));
         let mut cj = seed(&storage, &cj, &[]).await;
@@ -1417,19 +1383,14 @@ mod tests {
             next("@every 1500ms", t),
             chrono::Utc.timestamp_opt(1_001, 0).unwrap()
         );
-        let e = kubernetes_rs_controller_manager::controllers::cronjob::parse_standard_schedule(
-            "@every nope",
-        )
-        .unwrap_err();
+        let e = kubernetes_rs_controller_batch::cronjob::parse_standard_schedule("@every nope")
+            .unwrap_err();
         assert_eq!(
             e,
             "failed to parse duration @every nope: time: invalid duration \"nope\""
         );
         assert!(
-            kubernetes_rs_controller_manager::controllers::cronjob::parse_standard_schedule(
-                "@every"
-            )
-            .is_err()
+            kubernetes_rs_controller_batch::cronjob::parse_standard_schedule("@every").is_err()
         );
     }
 
@@ -1439,8 +1400,7 @@ mod tests {
     #[test]
     fn day_of_week_bounds_match_robfig() {
         let err = |s: &str| {
-            kubernetes_rs_controller_manager::controllers::cronjob::parse_standard_schedule(s)
-                .unwrap_err()
+            kubernetes_rs_controller_batch::cronjob::parse_standard_schedule(s).unwrap_err()
         };
         assert_eq!(err("0 0 * * 7"), "end of range (7) above maximum (6): 7");
         assert_eq!(
@@ -1468,8 +1428,7 @@ mod tests {
             "0 0 * * SUN-SAT",
         ] {
             assert!(
-                kubernetes_rs_controller_manager::controllers::cronjob::parse_standard_schedule(ok)
-                    .is_ok(),
+                kubernetes_rs_controller_batch::cronjob::parse_standard_schedule(ok).is_ok(),
                 "{ok}"
             );
         }
@@ -1588,10 +1547,9 @@ mod tests {
                 inner: Arc::clone(&inner),
                 message,
             });
-            let ctrl =
-                kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-                    Arc::clone(&storage),
-                );
+            let ctrl = kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(
+                &storage,
+            ));
             let cj = cj_json("* * * * *", "Allow", serde_json::json!({}));
             let mut cj = seed(&inner, &cj, &[]).await;
             assert!(ctrl.reconcile(&mut cj).await.is_err());
@@ -1611,9 +1569,8 @@ mod tests {
         use kubernetes_rs_storage::Storage;
         use std::sync::Arc;
         let storage = Arc::new(Mem::new());
-        let ctrl = kubernetes_rs_controller_manager::controllers::cronjob::CronJobController::new(
-            Arc::clone(&storage),
-        );
+        let ctrl =
+            kubernetes_rs_controller_batch::cronjob::CronJobController::new(Arc::clone(&storage));
         let jobs: Vec<_> = (0..5)
             .map(|i| {
                 job_json(

@@ -4,7 +4,6 @@ mod controller_selector;
 mod controllers__attach_detach;
 mod controllers__cascade_tests;
 mod controllers__clustertrustbundle_publisher;
-mod controllers__cronjob;
 mod controllers__csi_attacher;
 mod controllers__csi_capacity;
 mod controllers__csi_provisioner;

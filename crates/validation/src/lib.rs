@@ -6,6 +6,8 @@
 //! [`metav1`] for the metav1 validators.
 
 pub use kubernetes_rs_validation_base::{field, go_regexp, gomail};
+// Moved to `kubernetes-rs-validation-meta` so the structural-schema code does not need the per-resource validators.
+pub use kubernetes_rs_validation_meta::{metav1, objectmeta, structural};
 pub mod apiservice;
 pub mod apps;
 pub mod authorization;
@@ -36,12 +38,10 @@ pub mod job;
 pub mod lease;
 pub mod leasecandidate;
 pub mod limitrange;
-pub mod metav1;
 pub mod mutating_admission_policy;
 pub mod namespace;
 pub mod networkpolicy;
 pub mod node;
-pub mod objectmeta;
 pub mod pdb;
 pub mod persistentvolume;
 pub mod pod;
@@ -70,7 +70,6 @@ pub mod servicecidr;
 pub mod storageclass;
 pub mod storageversion;
 pub mod storageversionmigration;
-pub mod structural;
 pub mod validating_admission_policy;
 pub mod volumeattachment;
 pub mod volumeattributesclass;

@@ -39,12 +39,12 @@ use serde_json::{Map, Value};
 use super::objectmeta::{coerce_without_paths, validate as object_meta_validate};
 use super::prune::prune_with_options;
 use super::{new_structural, validate_structural, Structural};
-use crate::field::{BadValue, Error, ErrorList, Path};
 use kubernetes_rs_common::schema_validation::{PathSeg, SchemaValidator};
 use kubernetes_rs_resources::crd::{
     CustomResourceDefinition, CustomResourceDefinitionSpec, JSONSchemaProps,
     JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
 };
+use kubernetes_rs_validation_base::field::{BadValue, Error, ErrorList, Path};
 
 // ---------------------------------------------------------------------------
 // surroundingobject.go
@@ -468,7 +468,7 @@ fn prune_defaults_rec(
 
 /// `schemaHasUnprunedDefaults` (validation.go:1795-1810).
 fn schema_has_unpruned_defaults(schema: &JSONSchemaProps) -> bool {
-    if !crate::crd::schema_has(schema, &|s| s.default.is_some()) {
+    if !kubernetes_rs_resources::crd::schema_has(schema, &|s| s.default.is_some()) {
         return false;
     }
     let Ok(ss) = new_structural(schema) else {

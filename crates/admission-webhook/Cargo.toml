@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 kubernetes-rs-cel = { path = "../cel" }
-kubernetes-rs-validation = { path = "../validation" }
+kubernetes-rs-validation-meta = { path = "../validation-meta" }
 kubernetes-rs-common = { path = "../common" }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-discovery = { path = "../discovery" }

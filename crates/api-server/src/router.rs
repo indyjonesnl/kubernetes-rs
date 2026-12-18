@@ -1194,7 +1194,14 @@ pub fn build_router_with_lifecycle(
     crate::endpoints::ipaddress_loopback::install(&state);
     let skip_auth = state.skip_auth;
 
-    // Routes that don't require authentication
+    // Health, metrics and OIDC discovery routes. They are merged into
+    // `protected_routes` below, so every request runs the whole filter chain
+    // (authentication, audit, authorization), as upstream's
+    // `DefaultBuildHandlerChain` wraps every handler
+    // (`apiserver/pkg/server/config.go`); what an unauthenticated caller may
+    // read is decided by the bootstrap RBAC (`system:public-info-viewer`,
+    // `system:discovery`, `system:monitoring`,
+    // `system:service-account-issuer-discovery`), not by being unrouted.
     let public_routes = Router::new()
         .route("/healthz", get(handlers::health::healthz))
         .route("/healthz/*name", get(handlers::health::healthz_check))
@@ -1402,8 +1409,6 @@ pub fn build_router_with_lifecycle(
             },
         ));
 
-    let public_routes = public_routes.merge(discovery_routes);
-
     // Routes that require authentication (unless skip_auth is enabled)
     let mut protected_routes = Router::new()
         .route(
@@ -1451,6 +1456,12 @@ pub fn build_router_with_lifecycle(
         // Per-group routes, each defined next to its handlers (#5497).
         .merge(kubernetes_rs_apiserver_handlers_ops::routes::routes())
         .fallback(custom_resource_fallback);
+
+    // The health, metrics, OIDC and discovery routes sit behind the same
+    // filters as the resource routes (see above).
+    protected_routes = protected_routes
+        .merge(public_routes)
+        .merge(discovery_routes);
 
     // `/statusz` and `/flagz` behind ComponentStatusz / ComponentFlagz; in
     // protected_routes so they are authenticated and authorized (#3436).
@@ -1720,7 +1731,7 @@ pub fn build_router_with_lifecycle(
     }
 
     // Combine routes and add shared state.
-    let app = Router::new().merge(public_routes).merge(protected_routes);
+    let app = Router::new().merge(protected_routes);
 
     let app = app
         .layer(TraceLayer::new_for_http())

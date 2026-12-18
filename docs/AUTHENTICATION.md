@@ -280,12 +280,3 @@ The TokenManager searches for RSA keys in this order:
 3. `~/.kubernetes-rs/keys/sa-signing-key.pem` + `sa-signing-key.pub` (legacy)
 
 If none are found, HMAC-SHA256 is used with the `--jwt-secret` value. RSA is strongly preferred because it enables OIDC token verification by external systems (the public key can be distributed without exposing the signing secret).
-
-## Not Yet Implemented
-
-These authentication methods have framework code in the codebase but are not yet wired into the authentication middleware:
-
-- **OIDC Token Validation** — `OIDCTokenValidator` in `crates/common/src/auth.rs` can validate tokens against an external OIDC provider's JWKS endpoint
-- **Webhook Token Authentication** — `WebhookTokenAuthenticator` in `crates/common/src/auth.rs` can delegate token validation to an external webhook
-- **Client Certificate Identity Extraction** — mTLS enforcement works via `--client-ca-file`, but CN/O fields from the client certificate are not yet extracted into UserInfo for RBAC decisions. The plumbing exists in `UserInfo::from_client_cert()` but needs to be connected to the TLS connection layer.
-- **Static Token File** — Not implemented; K8s supports a `--token-auth-file` CSV but kubernetes-rs does not

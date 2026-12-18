@@ -188,7 +188,7 @@ success in seconds, so the required checks always report.
 The aggregate job requires both to be `success`: a failed, cancelled or
 skipped job turns it red.
 
-## Known gaps of scoping
+## What scoping does not run
 
 - A test that scans other crates' sources (for example
   `crates/controller-manager/tests/it/update_carries_stored_identity_guard_test.rs`)

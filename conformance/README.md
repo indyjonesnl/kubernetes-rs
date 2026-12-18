@@ -22,14 +22,11 @@ Consumed by `crates/kubelet/tests/it/root_unit/kubelet_config_oracle.rs`, which
 needs no Go. To add a subsystem (topology manager, ...), add a fixture dir and
 extend the oracle the same way.
 
-## Known gaps (asserted, not hidden)
+## Pinned exceptions
 
-`kubelet_config_oracle.rs` keeps two lists. An entry must still fail; when a
-fix lands the test tells you to delete it.
-
-- `KNOWN_DECODE_GAPS`: `image-maximum-gc-age-negative`. Config durations are
-  unsigned `std::time::Duration`; upstream `metav1.Duration` is signed.
-- `KNOWN_DIVERGENCES`: empty. Do not add a permanent exception.
+`kubelet_config_oracle.rs` keeps two lists, `KNOWN_DECODE_GAPS` and
+`KNOWN_DIVERGENCES`. An entry must still fail; when a fix lands the test tells
+you to delete it. Do not add a permanent exception.
 
 Per-config `featureGates` follow upstream: validation and gate-dependent
 defaulting run on `DeepCopy()` + `SetFromMap` of the process gates
@@ -40,15 +37,6 @@ text from validation.
 The oracle compares every decoded field added so far plus Go's own encoding
 (`encoded`, v1beta1 encoder): fields without a default must serialize exactly
 as Go does (`omitempty` drops empty strings, lists and maps).
-
-Upstream rules in `ValidateKubeletConfiguration` that Rust does not implement
-yet (no fixtures until they are ported): nodeLeaseDurationSeconds, eventBurst,
-eventRecordQPS, healthzPort, cpuCFSQuotaPeriod, iptables bits, kubeAPI
-QPS/burst, nodeStatusMaxImages, maxOpenFiles, maxPods, oomScoreAdj,
-podsPerCore, port, readOnlyPort, registry QPS/burst, maxParallelImagePulls,
-serverTLSBootstrap, runOnce, taints, shutdown grace periods, memorySwap,
-hairpinMode, image pull credentials policy, tracing, memoryThrottlingFactor,
-podLogsDir, showHiddenMetricsForVersion.
 
 `kubelet-config/UPSTREAM` pins the branch and exact commit. The script refuses
 to run against any other commit; move the pin on purpose with

@@ -550,8 +550,6 @@ the destination. Themes in flight:
   cross-compilation for small-board nodes.
 - **One-command install** — pre-built release binaries and a `curl | sh`-style
   installer.
-- **Conformance** — closing the remaining gaps toward 100% on the SQLite/Rhino
-  backend.
 
 ## Development
 

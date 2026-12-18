@@ -324,14 +324,14 @@ mod parity_tests {
         let mut job = valid_generated_job();
         job.spec.template.spec.restart_policy = Some("OnFailure".to_string());
         job.spec.pod_failure_policy = Some(PodFailurePolicy {
-            rules: vec![PodFailurePolicyRule {
+            rules: Some(vec![PodFailurePolicyRule {
                 action: "Ignore".to_string(),
                 on_exit_codes: None,
-                on_pod_conditions: vec![PodFailurePolicyOnPodConditionsPattern {
+                on_pod_conditions: Some(vec![PodFailurePolicyOnPodConditionsPattern {
                     condition_type: "DisruptionTarget".to_string(),
                     status: Some("True".to_string()),
-                }],
-            }],
+                }]),
+            }]),
         });
         let errs = validate_job(&job);
         assert!(
@@ -349,14 +349,14 @@ mod parity_tests {
         let mut job = valid_generated_job();
         job.spec.template.spec.restart_policy = Some("Never".to_string());
         job.spec.pod_failure_policy = Some(PodFailurePolicy {
-            rules: vec![PodFailurePolicyRule {
+            rules: Some(vec![PodFailurePolicyRule {
                 action: "Ignore".to_string(),
                 on_exit_codes: None,
-                on_pod_conditions: vec![PodFailurePolicyOnPodConditionsPattern {
+                on_pod_conditions: Some(vec![PodFailurePolicyOnPodConditionsPattern {
                     condition_type: "DisruptionTarget".to_string(),
                     status: Some("True".to_string()),
-                }],
-            }],
+                }]),
+            }]),
         });
         let errs = validate_job(&job);
         assert!(

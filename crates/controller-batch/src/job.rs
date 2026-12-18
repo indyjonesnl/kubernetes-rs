@@ -1739,7 +1739,7 @@ impl<S: Storage + 'static> JobController<S> {
         let mut pod_failure_message = String::new();
         let mut ignored_pods: HashSet<String> = HashSet::new();
         if let Some(ref policy) = job.spec.pod_failure_policy {
-            if !policy.rules.is_empty() {
+            if !policy.rules.as_deref().unwrap_or(&[]).is_empty() {
                 for pod in job_pods.iter() {
                     let phase = pod.status.as_ref().and_then(|s| s.phase.as_ref());
                     // Check ALL terminated pods (Failed AND Succeeded with non-zero exit).
@@ -1771,7 +1771,7 @@ impl<S: Storage + 'static> JobController<S> {
                         })
                         .unwrap_or_default();
 
-                    for rule in policy.rules.iter() {
+                    for rule in policy.rules.iter().flatten() {
                         let action = rule.action.as_str();
 
                         let mut rule_matched = false;
@@ -1779,7 +1779,7 @@ impl<S: Storage + 'static> JobController<S> {
                         // Check onExitCodes
                         if let Some(ref on_exit) = rule.on_exit_codes {
                             let operator = on_exit.operator.as_str();
-                            let values = &on_exit.values;
+                            let values = on_exit.values.as_deref().unwrap_or(&[]);
                             rule_matched = exit_codes.iter().any(|code| match operator {
                                 "In" => values.contains(code),
                                 "NotIn" => !values.contains(code),
@@ -1788,10 +1788,11 @@ impl<S: Storage + 'static> JobController<S> {
                         }
 
                         // Check onPodConditions
-                        if !rule_matched && !rule.on_pod_conditions.is_empty() {
+                        let on_pod_conditions = rule.on_pod_conditions.as_deref().unwrap_or(&[]);
+                        if !rule_matched && !on_pod_conditions.is_empty() {
                             let pod_conditions =
                                 pod.status.as_ref().and_then(|s| s.conditions.as_ref());
-                            rule_matched = rule.on_pod_conditions.iter().any(|cond| {
+                            rule_matched = on_pod_conditions.iter().any(|cond| {
                                 let ctype = cond.condition_type.as_str();
                                 let cstatus = cond.status.as_deref().unwrap_or("True");
                                 pod_conditions

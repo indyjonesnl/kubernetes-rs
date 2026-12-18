@@ -7,8 +7,8 @@
 //!
 //! Deviation: client-go also offers
 //! `application/vnd.kubernetes.protobuf;as=PartialObjectMetadata...` in the
-//! `Accept` header; this client cannot decode protobuf yet (#4962), so only
-//! the JSON alternatives are sent.
+//! `Accept` header; these requests still send only the JSON alternatives
+//! (#4962).
 
 use crate::http::{ApiClient, GetError};
 use serde::{Deserialize, Serialize};

@@ -427,7 +427,7 @@ fn apply_feature_gates(args: &Args) -> Result<()> {
 
 /// `GET /metrics` serving `gather()` — the controller-manager `legacyregistry`
 /// endpoint. Mirrors the standalone binary's `spawn_metrics_server`
-/// (crates/controller-manager/src/main.rs); upstream mounts it on the secure
+/// (crates/controller-manager/src/cli.rs); upstream mounts it on the secure
 /// port mux (cmd/kube-controller-manager/app/controllermanager.go).
 fn controller_manager_metrics_router(gather: fn() -> String) -> axum::Router {
     axum::Router::new().route(

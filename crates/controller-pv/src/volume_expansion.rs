@@ -1,10 +1,10 @@
-use crate::controllers::worker_pool::spawn_workers;
 use anyhow::{Context, Result};
 use kubernetes_rs_common::quantity::Quantity;
 use kubernetes_rs_common::resources::service_account::ObjectReference;
 use kubernetes_rs_common::resources::volume::PersistentVolumeClaimPhase;
 use kubernetes_rs_common::resources::{EventSource, EventType};
 use kubernetes_rs_common::resources::{PersistentVolume, PersistentVolumeClaim};
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, extract_key, EventRecorder, Storage, WorkQueue};
 use std::sync::Arc;
 use std::time::Duration;
@@ -232,7 +232,7 @@ impl<S: Storage + 'static> VolumeExpansionController<S> {
         // `plugin_manager.go:111-123`): a PV whose in-tree plugin has CSI
         // migration enabled is handed to the external resizer (:245-269).
         if let Some(plugin) = in_tree_plugin_name_from_pv(&pv)
-            .filter(|p| crate::controllers::pv_binder::is_migration_enabled_for_plugin(p))
+            .filter(|p| crate::pv_binder::is_migration_enabled_for_plugin(p))
         {
             self.record_event(
                 pvc,
@@ -243,8 +243,7 @@ impl<S: Storage + 'static> VolumeExpansionController<S> {
             )
             .await;
             // `GetCSINameFromInTreeName` (:252-257).
-            let Some(resizer) = crate::controllers::pv_binder::csi_name_from_in_tree_name(plugin)
-            else {
+            let Some(resizer) = crate::pv_binder::csi_name_from_in_tree_name(plugin) else {
                 let msg = format!("error getting CSI driver name for pvc {key}, with error could not find CSI Driver name for plugin {plugin}");
                 self.record_event(pvc, EventType::Warning, &msg).await;
                 anyhow::bail!(msg);

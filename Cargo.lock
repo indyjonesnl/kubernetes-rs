@@ -3697,6 +3697,7 @@ dependencies = [
  "kubernetes-rs-controller-hpa",
  "kubernetes-rs-controller-lifecycle",
  "kubernetes-rs-controller-node",
+ "kubernetes-rs-controller-pv",
  "kubernetes-rs-controller-support",
  "kubernetes-rs-csi",
  "kubernetes-rs-discovery",
@@ -3742,6 +3743,25 @@ dependencies = [
  "prometheus",
  "serde",
  "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "kubernetes-rs-controller-pv"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "futures",
+ "kubernetes-rs-common",
+ "kubernetes-rs-controller-core",
+ "kubernetes-rs-storage",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",

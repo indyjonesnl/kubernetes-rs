@@ -35,7 +35,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::apply::remove_path;
-use super::fieldset::Set;
+use super::fieldset::{values_equal, Set};
 
 /// What a conversion fails with: `runtime.IsNotRegisteredError` /
 /// `noCorrespondingTypeErr` (the version is unknown) or anything else.
@@ -197,15 +197,15 @@ fn value_at<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
     }
     if let Some(key) = first.strip_prefix("k:") {
         let want = serde_json::from_str::<Map<String, Value>>(key).ok()?;
-        let item = value
-            .as_array()?
-            .iter()
-            .find(|i| want.iter().all(|(k, v)| i.get(k) == Some(v)))?;
+        let item = value.as_array()?.iter().find(|i| {
+            want.iter()
+                .all(|(k, v)| i.get(k).is_some_and(|w| values_equal(w, v)))
+        })?;
         return value_at(item, rest);
     }
     if let Some(v) = first.strip_prefix("v:") {
         let want = serde_json::from_str::<Value>(v).ok()?;
-        let item = value.as_array()?.iter().find(|i| **i == want)?;
+        let item = value.as_array()?.iter().find(|i| values_equal(i, &want))?;
         return value_at(item, rest);
     }
     None
@@ -247,7 +247,10 @@ fn extract_path(out: &mut Value, merged: &Value, path: &[String]) {
             *out = Value::Array(Vec::new());
         }
         let items = out.as_array_mut().expect("just made an array");
-        let matches = |i: &Value| want.iter().all(|(k, v)| i.get(k) == Some(v));
+        let matches = |i: &Value| {
+            want.iter()
+                .all(|(k, v)| i.get(k).is_some_and(|w| values_equal(w, v)))
+        };
         let at = match items.iter().position(matches) {
             Some(at) => at,
             None => {
@@ -261,7 +264,7 @@ fn extract_path(out: &mut Value, merged: &Value, path: &[String]) {
             *out = Value::Array(Vec::new());
         }
         let items = out.as_array_mut().expect("just made an array");
-        if !items.contains(source) {
+        if !items.iter().any(|i| values_equal(i, source)) {
             items.push(source.clone());
         }
     }
@@ -478,7 +481,7 @@ impl FieldManager {
             pruned_v = if extracted.is_null() {
                 p
             } else {
-                self.merge(&p, &extracted)
+                self.merge(&p, &extracted).map_err(UpdateFailure::Convert)?
             };
             merged_v = m;
         }

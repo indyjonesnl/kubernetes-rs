@@ -157,6 +157,43 @@ mod tests {
         list(sc(ScalarKind::String), ListKind::Set)
     }
 
+    /// `observedKeys.Has(pe)` (typed/validate.go:144-146) is `PathElement.Equals`,
+    /// which compares set values by `value.Equals`: `1` and `1.0` duplicate.
+    #[test]
+    fn numeric_set_duplicates_follow_value_equality() {
+        let ty = list(sc(ScalarKind::Numeric), ListKind::Set);
+        assert_eq!(check(ty.clone(), json!([1, 2.5])), None);
+        assert_eq!(
+            check(ty.clone(), json!([1, 1.0])).unwrap(),
+            ".f: duplicate entries for key [=1]"
+        );
+        assert_eq!(
+            check(ty, json!([2.0, 2])).unwrap(),
+            ".f: duplicate entries for key [=2]"
+        );
+    }
+
+    /// `value.Equals` is not an equivalence above 2^53: the int `2^53+1` equals
+    /// the float `2^53`, but not the int `2^53` (value/value.go:142-161).
+    #[test]
+    fn numeric_set_duplicates_above_2_pow_53() {
+        let ty = list(sc(ScalarKind::Numeric), ListKind::Set);
+        assert!(check(
+            ty.clone(),
+            json!([9007199254740993_i64, 9007199254740992.0_f64])
+        )
+        .is_some());
+        assert!(check(
+            ty.clone(),
+            json!([9007199254740992.0_f64, 9007199254740993_i64])
+        )
+        .is_some());
+        assert_eq!(
+            check(ty, json!([9007199254740992_i64, 9007199254740993_i64])),
+            None
+        );
+    }
+
     #[test]
     fn set_members_are_primitives() {
         assert_eq!(check(set(), json!(["a", "b"])), None);

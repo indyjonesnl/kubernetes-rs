@@ -63,6 +63,13 @@ template: |
           - "--requestheader-extra-headers-prefix=X-Remote-Extra-"
           # Default is AlwaysAllow like upstream (#3266); kubeadm passes this.
           - "--authorization-mode=Node,RBAC"
+          # kubeadm passes --allow-privileged=true to kube-apiserver
+          # (cmd/kubeadm/app/phases/controlplane/manifests.go:200). Upstream's
+          # default is false (cmd/kube-apiserver/app/options/options.go:107), under
+          # which ValidateSecurityContext (pkg/apis/core/validation/validation.go:8366)
+          # rejects the restored kube-system/kube-proxy DaemonSet's privileged
+          # container ("disallowed by cluster policy"), so no kube-proxy ever runs.
+          - "--allow-privileged=true"
           - "--storage-backend=sqlite"
           - "--data-dir=/tmp/kubernetes-rs/api-server.db"
         volumeMounts:

@@ -18,7 +18,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
+pub use kubernetes_rs_common::deletion::mark_as_deleting;
+use kubernetes_rs_common::deletion::{
+    deletion_finalizers_for_garbage_collection, DeleteOptions, Preconditions,
+};
 use kubernetes_rs_common::types::{ObjectMeta, StatusDetails};
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::{build_key, Preconditions as StoragePreconditions, Storage};
@@ -29,19 +32,13 @@ use tracing::debug;
 use crate::rest::{
     before_create, before_delete, before_update, check_generated_name_error,
     fill_object_meta_system_fields, with_group_kind, zero_delete_options, DeletedCollection,
-    GarbageCollectionPolicy, GroupResource, Object, RequestContext, RestCreateStrategy,
-    RestDeleteStrategy, RestUpdateStrategy, TransformFunc, UpdatedObjectInfo, ValidateObject,
-    ValidateObjectUpdate,
+    GroupResource, Object, RequestContext, RestCreateStrategy, RestDeleteStrategy,
+    RestUpdateStrategy, TransformFunc, UpdatedObjectInfo, ValidateObject, ValidateObjectUpdate,
 };
 
 /// `OptimisticLockErrorMsg` (store.go:262).
 pub const OPTIMISTIC_LOCK_ERROR_MSG: &str =
     "the object has been modified; please apply your changes to the latest version and try again";
-
-/// `metav1.FinalizerOrphanDependents` (apimachinery/pkg/apis/meta/v1/types.go).
-const FINALIZER_ORPHAN_DEPENDENTS: &str = "orphan";
-/// `metav1.FinalizerDeleteDependents`.
-const FINALIZER_DELETE_DEPENDENTS: &str = "foregroundDeletion";
 
 /// The parts of `metav1.CreateOptions` the Store consults.
 #[derive(Debug, Clone, Default)]
@@ -1365,35 +1362,14 @@ impl<T: Object, S: Storage> Store<T, S> {
         meta: &ObjectMeta,
         options: &DeleteOptions,
     ) -> (bool, Vec<String>) {
-        let existing: Vec<String> = meta.finalizers.clone().unwrap_or_default();
         if !self.enable_garbage_collection {
             return (false, Vec::new());
         }
-        let policy = self.delete_strategy.default_garbage_collection_policy(ctx);
-        let should_orphan = should_orphan_dependents(policy, &existing, options);
-        let should_delete_dependents = should_delete_dependents(policy, &existing, options);
-
-        let mut new_finalizers: Vec<String> = existing
-            .iter()
-            .filter(|f| {
-                f.as_str() != FINALIZER_ORPHAN_DEPENDENTS
-                    && f.as_str() != FINALIZER_DELETE_DEPENDENTS
-            })
-            .cloned()
-            .collect();
-        if should_orphan {
-            new_finalizers.push(FINALIZER_ORPHAN_DEPENDENTS.to_string());
-        }
-        if should_delete_dependents {
-            new_finalizers.push(FINALIZER_DELETE_DEPENDENTS.to_string());
-        }
-
-        let old: std::collections::BTreeSet<&String> = existing.iter().collect();
-        let new: std::collections::BTreeSet<&String> = new_finalizers.iter().collect();
-        if old == new {
-            return (false, existing);
-        }
-        (true, new_finalizers)
+        deletion_finalizers_for_garbage_collection(
+            self.delete_strategy.default_garbage_collection_policy(ctx),
+            meta.finalizers.clone().unwrap_or_default(),
+            options,
+        )
     }
 
     /// `Store.DeleteCollection` (store.go:1237-1384): delete every listed
@@ -1716,85 +1692,6 @@ pub fn should_delete_during_update<T: Object>(obj: &T, existing: &T) -> bool {
         return false;
     }
     matches!(old_meta.deletion_grace_period_seconds, None | Some(0))
-}
-
-/// `markAsDeleting` (store.go:1009-1029).
-pub fn mark_as_deleting(meta: &mut ObjectMeta, now: chrono::DateTime<chrono::Utc>) {
-    use chrono::SubsecRound;
-    let now = now.trunc_subsecs(0);
-    // The generation bump for resources without graceful deletion; graceful
-    // ones get it in `before_delete`.
-    if meta.deletion_timestamp.is_none() {
-        if let Some(g) = meta.generation.filter(|g| *g > 0) {
-            meta.generation = Some(g + 1);
-        }
-    }
-    if meta
-        .deletion_timestamp
-        .is_none_or(|existing| existing > now)
-    {
-        meta.deletion_timestamp = Some(now);
-    }
-    meta.deletion_grace_period_seconds = Some(0);
-}
-
-/// `shouldOrphanDependents` (store.go:883-929).
-fn should_orphan_dependents(
-    policy: Option<GarbageCollectionPolicy>,
-    finalizers: &[String],
-    options: &DeleteOptions,
-) -> bool {
-    if policy == Some(GarbageCollectionPolicy::Unsupported) {
-        return false;
-    }
-    // An explicit policy set at deletion time overrides everything.
-    if let Some(orphan) = options.orphan_dependents {
-        return orphan;
-    }
-    use kubernetes_rs_common::types::DeletionPropagation;
-    match options.propagation_policy {
-        Some(DeletionPropagation::Orphan) => return true,
-        Some(DeletionPropagation::Background | DeletionPropagation::Foreground) => return false,
-        // Upstream's switch has no default case (store.go:901-908).
-        Some(DeletionPropagation::Unknown(_)) | None => {}
-    }
-    // A finalizer already on the object overrides the default.
-    for f in finalizers {
-        match f.as_str() {
-            FINALIZER_ORPHAN_DEPENDENTS => return true,
-            FINALIZER_DELETE_DEPENDENTS => return false,
-            _ => {}
-        }
-    }
-    policy == Some(GarbageCollectionPolicy::OrphanDependents)
-}
-
-/// `shouldDeleteDependents` (store.go:935-969).
-fn should_delete_dependents(
-    policy: Option<GarbageCollectionPolicy>,
-    finalizers: &[String],
-    options: &DeleteOptions,
-) -> bool {
-    if policy == Some(GarbageCollectionPolicy::Unsupported) {
-        return false;
-    }
-    if options.orphan_dependents.is_some() {
-        return false;
-    }
-    use kubernetes_rs_common::types::DeletionPropagation;
-    match options.propagation_policy {
-        Some(DeletionPropagation::Foreground) => return true,
-        Some(DeletionPropagation::Background | DeletionPropagation::Orphan) => return false,
-        Some(DeletionPropagation::Unknown(_)) | None => {}
-    }
-    for f in finalizers {
-        match f.as_str() {
-            FINALIZER_DELETE_DEPENDENTS => return true,
-            FINALIZER_ORPHAN_DEPENDENTS => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// The Store serves every verb (store.go's `Store` implements all of

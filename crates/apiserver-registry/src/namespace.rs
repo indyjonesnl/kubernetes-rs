@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
+use kubernetes_rs_common::deletion::{namespace_deletion_finalizers, DeleteOptions, Preconditions};
 use kubernetes_rs_common::resources::{Namespace, NamespaceSpec, NamespaceStatus};
-use kubernetes_rs_common::types::{DeletionPropagation, Phase};
+use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_common::Result;
 use kubernetes_rs_storage::StorageBackend;
 use kubernetes_rs_validation::namespace::{
@@ -28,10 +28,6 @@ use kubernetes_rs_common::fieldmanager::ResetFields;
 pub const FINALIZER_KUBERNETES: &str = "kubernetes";
 /// `v1.LabelMetadataName`.
 pub const LABEL_METADATA_NAME: &str = "kubernetes.io/metadata.name";
-/// `metav1.FinalizerOrphanDependents`.
-const FINALIZER_ORPHAN_DEPENDENTS: &str = "orphan";
-/// `metav1.FinalizerDeleteDependents`.
-const FINALIZER_DELETE_DEPENDENTS: &str = "foregroundDeletion";
 
 /// `SetDefaults_Namespace` and `SetDefaults_NamespaceStatus`
 /// (pkg/apis/core/v1/defaults.go:326-345): a named namespace carries its
@@ -244,28 +240,6 @@ fn should_delete_namespace_during_update(obj: &Namespace, _existing: &Namespace)
     spec_finalizers(obj).is_empty()
 }
 
-/// `shouldHaveOrphanFinalizer` (storage/storage.go:268-277).
-fn should_have_orphan_finalizer(options: &DeleteOptions, have: bool) -> bool {
-    if let Some(orphan) = options.orphan_dependents {
-        return orphan;
-    }
-    if let Some(policy) = &options.propagation_policy {
-        return *policy == DeletionPropagation::Orphan;
-    }
-    have
-}
-
-/// `shouldHaveDeleteDependentsFinalizer` (storage/storage.go:279-288).
-fn should_have_delete_dependents_finalizer(options: &DeleteOptions, have: bool) -> bool {
-    if let Some(orphan) = options.orphan_dependents {
-        return !orphan;
-    }
-    if let Some(policy) = &options.propagation_policy {
-        return *policy == DeletionPropagation::Foreground;
-    }
-    have
-}
-
 /// The first-delete mutation of `REST.Delete` (storage/storage.go:178-238):
 /// stamp the deletion, move to `Terminating`, and set the garbage-collector
 /// finalizers the options ask for.
@@ -278,33 +252,8 @@ pub fn start_termination(ns: &mut Namespace, options: &DeleteOptions) {
         status.phase = Some(Phase::Terminating);
     }
 
-    let current: Vec<String> = ns.metadata.finalizers.clone().unwrap_or_default();
-    let has = |f: &str| current.iter().any(|c| c == f);
-    let should_have = [
-        (
-            FINALIZER_ORPHAN_DEPENDENTS,
-            should_have_orphan_finalizer(options, has(FINALIZER_ORPHAN_DEPENDENTS)),
-        ),
-        (
-            FINALIZER_DELETE_DEPENDENTS,
-            should_have_delete_dependents_finalizer(options, has(FINALIZER_DELETE_DEPENDENTS)),
-        ),
-    ];
-    if should_have.iter().any(|(f, want)| has(f) != *want) {
-        let mut new: Vec<String> = current
-            .iter()
-            .filter(|f| {
-                !should_have
-                    .iter()
-                    .any(|(g, want)| f.as_str() == *g && !want)
-            })
-            .cloned()
-            .collect();
-        for (f, want) in should_have {
-            if want && !new.iter().any(|c| c == f) {
-                new.push(f.to_string());
-            }
-        }
+    let current = ns.metadata.finalizers.as_deref().unwrap_or_default();
+    if let Some(new) = namespace_deletion_finalizers(current, options) {
         ns.metadata.finalizers = Some(new);
     }
 }

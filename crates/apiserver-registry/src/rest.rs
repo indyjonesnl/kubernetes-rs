@@ -10,9 +10,11 @@
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use kubernetes_rs_common::auth::UserInfo;
-use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
+use kubernetes_rs_common::deletion::{
+    pending_graceful_deletion, start_graceful_deletion, DeleteOptions, Preconditions,
+};
 use kubernetes_rs_common::types::ObjectMeta;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_validation::objectmeta::{
@@ -263,15 +265,7 @@ pub trait RestUpdateStrategy<T>: NamespaceScopedStrategy + Send + Sync {
     }
 }
 
-/// `rest.GarbageCollectionPolicy` (rest/delete.go:40-47).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GarbageCollectionPolicy {
-    DeleteDependents,
-    OrphanDependents,
-    /// The resource does not support garbage collection: DELETE never adds a
-    /// GC finalizer.
-    Unsupported,
-}
+pub use kubernetes_rs_common::deletion::{DeleteDecision, GarbageCollectionPolicy};
 
 /// `RESTGracefulDeleteStrategy` (rest/delete.go:58-64).
 pub trait RestGracefulDeleteStrategy<T>: Send + Sync {
@@ -677,17 +671,6 @@ pub fn zero_delete_options() -> DeleteOptions {
     }
 }
 
-/// What [`before_delete`] decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeleteDecision {
-    /// The object must be updated with a deletion timestamp rather than
-    /// removed now.
-    pub graceful: bool,
-    /// A graceful deletion is already under way and this request changes
-    /// nothing.
-    pub graceful_pending: bool,
-}
-
 /// `BeforeDelete` (rest/delete.go:75-175).
 pub fn before_delete<T: Object>(
     strategy: &dyn RestDeleteStrategy<T>,
@@ -762,50 +745,7 @@ pub fn before_delete<T: Object>(
     };
 
     if let Some(deletion_timestamp) = meta.deletion_timestamp {
-        // Already being deleted: the grace period may only be shortened. A
-        // stored grace period of 0 means a previous delete updated the object
-        // but failed to remove it; delete now to recover.
-        let existing_period = match meta.deletion_grace_period_seconds {
-            None | Some(0) => return Ok(NOT_GRACEFUL),
-            Some(p) => p,
-        };
-        if let Some(mut period) = options.grace_period_seconds {
-            if period >= existing_period {
-                return Ok(DeleteDecision {
-                    graceful: false,
-                    graceful_pending: true,
-                });
-            }
-            // Move the deletion timestamp back by the old grace period and
-            // forward by the new one.
-            let mut new_deletion_timestamp =
-                deletion_timestamp - Duration::seconds(existing_period) + Duration::seconds(period);
-            // Prevent shortening the grace period moving the timestamp into
-            // the past.
-            let now = now_seconds();
-            if new_deletion_timestamp < now {
-                new_deletion_timestamp = now;
-                if period != 0 {
-                    // A graceful deletion was requested but the whole grace
-                    // period has already expired: shorten to the minimum while
-                    // still treating this as graceful, so another actor makes
-                    // the final delete with a zero grace period.
-                    period = 1;
-                }
-            }
-            meta.deletion_timestamp = Some(new_deletion_timestamp);
-            meta.deletion_grace_period_seconds = Some(period);
-            return Ok(DeleteDecision {
-                graceful: true,
-                graceful_pending: false,
-            });
-        }
-        // Graceful deletion is pending; do nothing.
-        options.grace_period_seconds = meta.deletion_grace_period_seconds;
-        return Ok(DeleteDecision {
-            graceful: false,
-            graceful_pending: true,
-        });
+        return Ok(pending_graceful_deletion(meta, deletion_timestamp, options));
     }
 
     if !graceful_strategy.check_graceful_delete(ctx, obj, options) {
@@ -817,15 +757,7 @@ pub fn before_delete<T: Object>(
         ));
     };
 
-    let meta = obj.metadata_mut();
-    meta.deletion_timestamp = Some(now_seconds() + Duration::seconds(period));
-    meta.deletion_grace_period_seconds = Some(period);
-    // The first graceful deletion sets the deletion timestamp, which changes
-    // how the object's controllers behave, so it bumps generation (if set).
-    // Non-graceful resources get this bump in the Store's `mark_as_deleting`.
-    if let Some(generation) = meta.generation.filter(|g| *g > 0) {
-        meta.generation = Some(generation + 1);
-    }
+    start_graceful_deletion(obj.metadata_mut(), period);
     Ok(DeleteDecision {
         graceful: true,
         graceful_pending: false,

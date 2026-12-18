@@ -654,13 +654,13 @@
     "err": {
      "causes": [
       {
-       "field": ".data.a",
-       "message": "conflict with \"m1\"",
+       "field": ".data.b",
+       "message": "conflict with \"m2\"",
        "type": "FieldManagerConflict"
       },
       {
-       "field": ".data.b",
-       "message": "conflict with \"m2\"",
+       "field": ".data.a",
+       "message": "conflict with \"m1\"",
        "type": "FieldManagerConflict"
       }
      ],
@@ -14836,6 +14836,146 @@
      }
     ],
     "ok": false
+   }
+  ]
+ },
+ {
+  "name": "crd_map_list_empty",
+  "steps": [
+   {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:name": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "items": [],
+      "name": "a"
+     }
+    },
+    "ok": true
+   }
+  ]
+ },
+ {
+  "name": "crd_map_list_empty_then_filled",
+  "steps": [
+   {
+    "managed": [],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "items": []
+     }
+    },
+    "ok": true
+   },
+   {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:items": {
+         "k:{\"id\":\"1\"}": {
+          ".": {},
+          "f:id": {},
+          "f:val": {}
+         }
+        }
+       }
+      },
+      "manager": "m2",
+      "operation": "Apply",
+      "time": "<time>"
+     },
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        ".": {},
+        "f:items": {}
+       }
+      },
+      "manager": "before-first-apply",
+      "operation": "Update",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "items": [
+       {
+        "id": "1",
+        "val": "a"
+       }
+      ]
+     }
+    },
+    "ok": true
+   }
+  ]
+ },
+ {
+  "name": "crd_set_list_empty",
+  "steps": [
+   {
+    "managed": [
+     {
+      "apiVersion": "example.com/v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:spec": {
+        "f:name": {}
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w",
+      "uid": "uid-1"
+     },
+     "spec": {
+      "name": "a",
+      "tags": []
+     }
+    },
+    "ok": true
    }
   ]
  },

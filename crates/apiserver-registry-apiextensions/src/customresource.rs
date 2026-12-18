@@ -324,11 +324,16 @@ impl Strategy {
     fn field_schema(&self) -> Option<Arc<FieldType>> {
         self.field_schema
             .get_or_init(|| {
-                self.structural_schema().map(|s| {
-                    Arc::new(FieldType::from_structural_preserving(
+                Some(match self.structural_schema() {
+                    Some(s) => Arc::new(FieldType::from_structural_preserving(
                         &s,
                         self.crd.spec.preserve_unknown_fields == Some(true),
-                    ))
+                    )),
+                    // The handler keeps `managedfields.NewDeducedTypeConverter()`
+                    // when there are no OpenAPI models for the CRD
+                    // (customresource_handler.go:693-699): a version without a
+                    // schema is merged as a deduced type.
+                    None => Arc::new(FieldType::Deduced),
                 })
             })
             .clone()

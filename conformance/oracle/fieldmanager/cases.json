@@ -9183,6 +9183,705 @@
    }
   },
   "kind": "Widget",
+  "name": "crd_map_list_empty",
+  "schema": "crd",
+  "steps": [
+   {
+    "manager": "m1",
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w"
+     },
+     "spec": {
+      "items": [],
+      "name": "a"
+     }
+    },
+    "op": "apply"
+   }
+  ],
+  "subresource": ""
+ },
+ {
+  "apiVersion": "example.com/v1",
+  "crd": {
+   "apiVersion": "apiextensions.k8s.io/v1",
+   "kind": "CustomResourceDefinition",
+   "metadata": {
+    "name": "widgets.example.com"
+   },
+   "spec": {
+    "group": "example.com",
+    "names": {
+     "kind": "Widget",
+     "listKind": "WidgetList",
+     "plural": "widgets",
+     "singular": "widget"
+    },
+    "scope": "Namespaced",
+    "versions": [
+     {
+      "name": "v1",
+      "schema": {
+       "openAPIV3Schema": {
+        "properties": {
+         "spec": {
+          "properties": {
+           "args": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array"
+           },
+           "atomicargs": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array",
+            "x-kubernetes-list-type": "atomic"
+           },
+           "atomicmap": {
+            "additionalProperties": {
+             "type": "string"
+            },
+            "type": "object",
+            "x-kubernetes-map-type": "atomic"
+           },
+           "atomicobj": {
+            "properties": {
+             "x": {
+              "type": "string"
+             },
+             "y": {
+              "type": "string"
+             }
+            },
+            "type": "object",
+            "x-kubernetes-map-type": "atomic"
+           },
+           "count": {
+            "type": "integer"
+           },
+           "flag": {
+            "type": "boolean"
+           },
+           "free": {
+            "type": "object",
+            "x-kubernetes-preserve-unknown-fields": true
+           },
+           "granular": {
+            "properties": {
+             "x": {
+              "type": "string"
+             },
+             "y": {
+              "type": "string"
+             }
+            },
+            "type": "object"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "id": {
+               "type": "string"
+              },
+              "val": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "id"
+             ],
+             "type": "object"
+            },
+            "type": "array",
+            "x-kubernetes-list-map-keys": [
+             "id"
+            ],
+            "x-kubernetes-list-type": "map"
+           },
+           "labels": {
+            "additionalProperties": {
+             "type": "string"
+            },
+            "type": "object"
+           },
+           "multikey": {
+            "items": {
+             "properties": {
+              "a": {
+               "type": "string"
+              },
+              "b": {
+               "type": "integer"
+              },
+              "v": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "a",
+              "b"
+             ],
+             "type": "object"
+            },
+            "type": "array",
+            "x-kubernetes-list-map-keys": [
+             "a",
+             "b"
+            ],
+            "x-kubernetes-list-type": "map"
+           },
+           "name": {
+            "type": "string"
+           },
+           "nested": {
+            "properties": {
+             "list": {
+              "items": {
+               "properties": {
+                "k": {
+                 "type": "string"
+                }
+               },
+               "type": "object"
+              },
+              "type": "array"
+             }
+            },
+            "type": "object"
+           },
+           "port": {
+            "x-kubernetes-int-or-string": true
+           },
+           "ratio": {
+            "type": "number"
+           },
+           "tags": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array",
+            "x-kubernetes-list-type": "set"
+           },
+           "untyped": {
+            "x-kubernetes-preserve-unknown-fields": true
+           }
+          },
+          "type": "object"
+         },
+         "status": {
+          "properties": {
+           "conditions": {
+            "items": {
+             "properties": {
+              "status": {
+               "type": "string"
+              },
+              "type": {
+               "type": "string"
+              }
+             },
+             "type": "object"
+            },
+            "type": "array",
+            "x-kubernetes-list-map-keys": [
+             "type"
+            ],
+            "x-kubernetes-list-type": "map"
+           },
+           "phase": {
+            "type": "string"
+           }
+          },
+          "type": "object"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "served": true,
+      "storage": true
+     }
+    ]
+   }
+  },
+  "kind": "Widget",
+  "name": "crd_map_list_empty_then_filled",
+  "schema": "crd",
+  "steps": [
+   {
+    "manager": "m1",
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w"
+     },
+     "spec": {
+      "items": []
+     }
+    },
+    "op": "apply"
+   },
+   {
+    "manager": "m2",
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w"
+     },
+     "spec": {
+      "items": [
+       {
+        "id": "1",
+        "val": "a"
+       }
+      ]
+     }
+    },
+    "op": "apply"
+   }
+  ],
+  "subresource": ""
+ },
+ {
+  "apiVersion": "example.com/v1",
+  "crd": {
+   "apiVersion": "apiextensions.k8s.io/v1",
+   "kind": "CustomResourceDefinition",
+   "metadata": {
+    "name": "widgets.example.com"
+   },
+   "spec": {
+    "group": "example.com",
+    "names": {
+     "kind": "Widget",
+     "listKind": "WidgetList",
+     "plural": "widgets",
+     "singular": "widget"
+    },
+    "scope": "Namespaced",
+    "versions": [
+     {
+      "name": "v1",
+      "schema": {
+       "openAPIV3Schema": {
+        "properties": {
+         "spec": {
+          "properties": {
+           "args": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array"
+           },
+           "atomicargs": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array",
+            "x-kubernetes-list-type": "atomic"
+           },
+           "atomicmap": {
+            "additionalProperties": {
+             "type": "string"
+            },
+            "type": "object",
+            "x-kubernetes-map-type": "atomic"
+           },
+           "atomicobj": {
+            "properties": {
+             "x": {
+              "type": "string"
+             },
+             "y": {
+              "type": "string"
+             }
+            },
+            "type": "object",
+            "x-kubernetes-map-type": "atomic"
+           },
+           "count": {
+            "type": "integer"
+           },
+           "flag": {
+            "type": "boolean"
+           },
+           "free": {
+            "type": "object",
+            "x-kubernetes-preserve-unknown-fields": true
+           },
+           "granular": {
+            "properties": {
+             "x": {
+              "type": "string"
+             },
+             "y": {
+              "type": "string"
+             }
+            },
+            "type": "object"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "id": {
+               "type": "string"
+              },
+              "val": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "id"
+             ],
+             "type": "object"
+            },
+            "type": "array",
+            "x-kubernetes-list-map-keys": [
+             "id"
+            ],
+            "x-kubernetes-list-type": "map"
+           },
+           "labels": {
+            "additionalProperties": {
+             "type": "string"
+            },
+            "type": "object"
+           },
+           "multikey": {
+            "items": {
+             "properties": {
+              "a": {
+               "type": "string"
+              },
+              "b": {
+               "type": "integer"
+              },
+              "v": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "a",
+              "b"
+             ],
+             "type": "object"
+            },
+            "type": "array",
+            "x-kubernetes-list-map-keys": [
+             "a",
+             "b"
+            ],
+            "x-kubernetes-list-type": "map"
+           },
+           "name": {
+            "type": "string"
+           },
+           "nested": {
+            "properties": {
+             "list": {
+              "items": {
+               "properties": {
+                "k": {
+                 "type": "string"
+                }
+               },
+               "type": "object"
+              },
+              "type": "array"
+             }
+            },
+            "type": "object"
+           },
+           "port": {
+            "x-kubernetes-int-or-string": true
+           },
+           "ratio": {
+            "type": "number"
+           },
+           "tags": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array",
+            "x-kubernetes-list-type": "set"
+           },
+           "untyped": {
+            "x-kubernetes-preserve-unknown-fields": true
+           }
+          },
+          "type": "object"
+         },
+         "status": {
+          "properties": {
+           "conditions": {
+            "items": {
+             "properties": {
+              "status": {
+               "type": "string"
+              },
+              "type": {
+               "type": "string"
+              }
+             },
+             "type": "object"
+            },
+            "type": "array",
+            "x-kubernetes-list-map-keys": [
+             "type"
+            ],
+            "x-kubernetes-list-type": "map"
+           },
+           "phase": {
+            "type": "string"
+           }
+          },
+          "type": "object"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "served": true,
+      "storage": true
+     }
+    ]
+   }
+  },
+  "kind": "Widget",
+  "name": "crd_set_list_empty",
+  "schema": "crd",
+  "steps": [
+   {
+    "manager": "m1",
+    "object": {
+     "apiVersion": "example.com/v1",
+     "kind": "Widget",
+     "metadata": {
+      "name": "w"
+     },
+     "spec": {
+      "name": "a",
+      "tags": []
+     }
+    },
+    "op": "apply"
+   }
+  ],
+  "subresource": ""
+ },
+ {
+  "apiVersion": "example.com/v1",
+  "crd": {
+   "apiVersion": "apiextensions.k8s.io/v1",
+   "kind": "CustomResourceDefinition",
+   "metadata": {
+    "name": "widgets.example.com"
+   },
+   "spec": {
+    "group": "example.com",
+    "names": {
+     "kind": "Widget",
+     "listKind": "WidgetList",
+     "plural": "widgets",
+     "singular": "widget"
+    },
+    "scope": "Namespaced",
+    "versions": [
+     {
+      "name": "v1",
+      "schema": {
+       "openAPIV3Schema": {
+        "properties": {
+         "spec": {
+          "properties": {
+           "args": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array"
+           },
+           "atomicargs": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array",
+            "x-kubernetes-list-type": "atomic"
+           },
+           "atomicmap": {
+            "additionalProperties": {
+             "type": "string"
+            },
+            "type": "object",
+            "x-kubernetes-map-type": "atomic"
+           },
+           "atomicobj": {
+            "properties": {
+             "x": {
+              "type": "string"
+             },
+             "y": {
+              "type": "string"
+             }
+            },
+            "type": "object",
+            "x-kubernetes-map-type": "atomic"
+           },
+           "count": {
+            "type": "integer"
+           },
+           "flag": {
+            "type": "boolean"
+           },
+           "free": {
+            "type": "object",
+            "x-kubernetes-preserve-unknown-fields": true
+           },
+           "granular": {
+            "properties": {
+             "x": {
+              "type": "string"
+             },
+             "y": {
+              "type": "string"
+             }
+            },
+            "type": "object"
+           },
+           "items": {
+            "items": {
+             "properties": {
+              "id": {
+               "type": "string"
+              },
+              "val": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "id"
+             ],
+             "type": "object"
+            },
+            "type": "array",
+            "x-kubernetes-list-map-keys": [
+             "id"
+            ],
+            "x-kubernetes-list-type": "map"
+           },
+           "labels": {
+            "additionalProperties": {
+             "type": "string"
+            },
+            "type": "object"
+           },
+           "multikey": {
+            "items": {
+             "properties": {
+              "a": {
+               "type": "string"
+              },
+              "b": {
+               "type": "integer"
+              },
+              "v": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "a",
+              "b"
+             ],
+             "type": "object"
+            },
+            "type": "array",
+            "x-kubernetes-list-map-keys": [
+             "a",
+             "b"
+            ],
+            "x-kubernetes-list-type": "map"
+           },
+           "name": {
+            "type": "string"
+           },
+           "nested": {
+            "properties": {
+             "list": {
+              "items": {
+               "properties": {
+                "k": {
+                 "type": "string"
+                }
+               },
+               "type": "object"
+              },
+              "type": "array"
+             }
+            },
+            "type": "object"
+           },
+           "port": {
+            "x-kubernetes-int-or-string": true
+           },
+           "ratio": {
+            "type": "number"
+           },
+           "tags": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array",
+            "x-kubernetes-list-type": "set"
+           },
+           "untyped": {
+            "x-kubernetes-preserve-unknown-fields": true
+           }
+          },
+          "type": "object"
+         },
+         "status": {
+          "properties": {
+           "conditions": {
+            "items": {
+             "properties": {
+              "status": {
+               "type": "string"
+              },
+              "type": {
+               "type": "string"
+              }
+             },
+             "type": "object"
+            },
+            "type": "array",
+            "x-kubernetes-list-map-keys": [
+             "type"
+            ],
+            "x-kubernetes-list-type": "map"
+           },
+           "phase": {
+            "type": "string"
+           }
+          },
+          "type": "object"
+         }
+        },
+        "type": "object"
+       }
+      },
+      "served": true,
+      "storage": true
+     }
+    ]
+   }
+  },
+  "kind": "Widget",
   "name": "crd_map_list_drop",
   "schema": "crd",
   "steps": [

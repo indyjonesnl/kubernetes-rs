@@ -753,6 +753,14 @@ crdcase("crd_map_list", [
     apply("m2", widget({"items": [{"id": "2", "val": "b"}]})),
     apply("m2", widget({"items": [{"id": "1", "val": "z"}]})),
 ])
+# An empty associative list has no items to visit (tofieldset.go:111-133), so
+# the list itself is not a member of the applier's set.
+crdcase("crd_map_list_empty", [apply("m1", widget({"name": "a", "items": []}))])
+crdcase("crd_map_list_empty_then_filled", [
+    apply("m1", widget({"items": []})),
+    apply("m2", widget({"items": [{"id": "1", "val": "a"}]})),
+])
+crdcase("crd_set_list_empty", [apply("m1", widget({"name": "a", "tags": []}))])
 crdcase("crd_map_list_drop", [
     apply("m1", widget({"items": [{"id": "1", "val": "a"}, {"id": "2", "val": "b"}]})),
     apply("m1", widget({"items": [{"id": "2", "val": "b"}]})),

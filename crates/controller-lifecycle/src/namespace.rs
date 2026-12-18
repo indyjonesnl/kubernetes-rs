@@ -9,56 +9,50 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, info, warn};
 
-/// Map an internal resource-type slug (the segment used in the `/registry/...`
-/// storage prefix) to its canonical Kubernetes `<resource>.<group>` label, as
-/// used in upstream's `NamespaceContentRemaining` condition message.
-///
-/// Mirrors how upstream's `deleteAllContent` formats remaining resources via
-/// `fmt.Sprintf("%s.%s has %d resource instances", gvr.Resource, gvr.Group, ...)`
-/// in `pkg/controller/namespace/deletion/status_condition_utils.go` —
-/// `pods` becomes `"pods."` (empty group), `deployments` becomes
-/// `"deployments.apps"`, etc.
-fn resource_type_to_gvr_label(resource_type: &str) -> String {
-    let group = match resource_type {
-        // Core (group "")
-        "pods"
-        | "replicationcontrollers"
-        | "configmaps"
-        | "secrets"
-        | "serviceaccounts"
-        | "services"
-        | "endpoints"
-        | "persistentvolumeclaims"
-        | "resourcequotas"
-        | "limitranges"
-        | "events"
-        | "podtemplates" => "",
-        // apps
-        "replicasets" | "deployments" | "statefulsets" | "daemonsets" | "controllerrevisions" => {
-            "apps"
+/// A namespaced resource the deleter removes, as discovery lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiscoveredResource {
+    group: String,
+    resource: String,
+    /// The first segment of its storage key, `/registry/{key}/{ns}/{name}`:
+    /// the resource name for a built-in, `{group}_{plural}` for a custom
+    /// resource (the layout `apiserver-registry`'s `storage_prefix` writes).
+    key: String,
+}
+
+impl DiscoveredResource {
+    /// `"<resource>.<group>"`, as upstream's `NamespaceContentRemaining`
+    /// message renders a GVR: `pods.` for core, `deployments.apps`.
+    fn label(&self) -> String {
+        format!("{}.{}", self.resource, self.group)
+    }
+}
+
+/// `discoverResourcesFn` + `discovery.FilteredBy(SupportsAllVerbs{delete})`
+/// (`namespaced_resources_deleter.go:512-519`): every namespaced resource this
+/// server serves that supports `delete`, with the custom resources defined by
+/// `crds`. A resource reachable through several groups that share one storage
+/// key (core and `events.k8s.io` events) is listed once, so it is neither
+/// deleted nor counted twice. Pods come first (`OrderedNamespaceDeletion`).
+fn discovered_resources(crds: &[serde_json::Value]) -> Vec<DiscoveredResource> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out: Vec<DiscoveredResource> = Vec::new();
+    for r in kubernetes_rs_discovery::restmapper::namespaced_deletable_resources(crds) {
+        let key = if kubernetes_rs_discovery::restmapper::is_builtin_group(&r.group) {
+            r.resource.clone()
+        } else {
+            format!("{}_{}", r.group.replace('.', "_"), r.resource)
+        };
+        if seen.insert(key.clone()) {
+            out.push(DiscoveredResource {
+                group: r.group,
+                resource: r.resource,
+                key,
+            });
         }
-        // batch
-        "jobs" | "cronjobs" => "batch",
-        // discovery.k8s.io
-        "endpointslices" => "discovery.k8s.io",
-        // networking.k8s.io
-        "ingresses" | "networkpolicies" => "networking.k8s.io",
-        // policy
-        "poddisruptionbudgets" => "policy",
-        // rbac.authorization.k8s.io
-        "roles" | "rolebindings" => "rbac.authorization.k8s.io",
-        // autoscaling
-        "horizontalpodautoscalers" => "autoscaling",
-        // coordination.k8s.io
-        "leases" => "coordination.k8s.io",
-        // resource.k8s.io (DRA)
-        "resourceclaims" | "resourceclaimtemplates" => "resource.k8s.io",
-        // storage.k8s.io
-        "csistoragecapacities" => "storage.k8s.io",
-        // Unknown: fall back to no group; mirrors upstream's empty Group
-        _ => "",
-    };
-    format!("{}.{}", resource_type, group)
+    }
+    out.sort_by_key(|r| r.key != "pods");
+    out
 }
 
 /// Per-resource-type cleanup outcome.
@@ -379,7 +373,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
         if finalizers_remaining {
             finalizers.insert("kubernetes.io/finalizer".to_string(), 1);
         }
-        Self::build_deletion_conditions_with_totals(&gvr_remaining, &finalizers, &[])
+        Self::build_deletion_conditions_with_totals(&gvr_remaining, &finalizers, &[], None)
     }
 
     /// Upstream-faithful variant of [`Self::build_deletion_conditions`]:
@@ -398,26 +392,41 @@ impl<S: Storage + 'static> NamespaceController<S> {
     /// finalizers"). When empty, `NamespaceDeletionContentFailure` stays at
     /// its "ok" message — this is the upstream invariant the integration
     /// test pins.
-    fn build_deletion_conditions_with_totals(
+    pub fn build_deletion_conditions_with_totals(
         gvr_remaining: &BTreeMap<String, usize>,
         finalizers_to_num_remaining: &BTreeMap<String, usize>,
         content_delete_errors: &[String],
+        discovery_error: Option<&str>,
     ) -> Vec<NamespaceCondition> {
         let now = Utc::now();
 
-        // NamespaceDeletionDiscoveryFailure — always "ok" since we do not
-        // perform discovery (no aggregated API). Mirrors upstream's
-        // `newSuccessfulCondition` branch.
-        let discovery_failure = NamespaceCondition {
-            condition_type: "NamespaceDeletionDiscoveryFailure".to_string(),
-            status: "False".to_string(),
-            last_transition_time: Some(now),
-            reason: Some("ResourcesDiscovered".to_string()),
-            message: Some("All resources successfully discovered".to_string()),
+        // NamespaceDeletionDiscoveryFailure: `ProcessDiscoverResourcesErr`
+        // (`status_condition_utils.go:82-99`) when discovery failed, else the
+        // "ok" condition. Discovery errors are not fatal: the resources that
+        // were discovered are still deleted.
+        let discovery_failure = match discovery_error {
+            Some(msg) => NamespaceCondition {
+                condition_type: "NamespaceDeletionDiscoveryFailure".to_string(),
+                status: "True".to_string(),
+                last_transition_time: Some(now),
+                reason: Some("DiscoveryFailed".to_string()),
+                message: Some(msg.to_string()),
+            },
+            None => NamespaceCondition {
+                condition_type: "NamespaceDeletionDiscoveryFailure".to_string(),
+                status: "False".to_string(),
+                last_transition_time: Some(now),
+                reason: Some("ResourcesDiscovered".to_string()),
+                message: Some("All resources successfully discovered".to_string()),
+            },
         };
 
-        // NamespaceDeletionGroupVersionParsingFailure — same: no upstream-style
-        // GroupVersion parsing happens, so always "ok".
+        // NamespaceDeletionGroupVersionParsingFailure: upstream sets it when
+        // `discovery.GroupVersionResources` cannot parse an
+        // `APIResourceList.GroupVersion` string (`ProcessGroupVersionErr`,
+        // `status_condition_utils.go:70-80`). Discovery here yields structured
+        // (group, version) pairs, never a string to parse, so it cannot fail
+        // and the condition is always "ok".
         let gv_parsing_failure = NamespaceCondition {
             condition_type: "NamespaceDeletionGroupVersionParsingFailure".to_string(),
             status: "False".to_string(),
@@ -535,50 +544,12 @@ impl<S: Storage + 'static> NamespaceController<S> {
 
         info!("Finalizing namespace {}", name);
 
-        // List of resource types to delete (in dependency order)
-        let resource_types = vec![
-            // Workload resources first
-            "pods",
-            "replicationcontrollers",
-            "replicasets",
-            "deployments",
-            "statefulsets",
-            "daemonsets",
-            "jobs",
-            "cronjobs",
-            // Configuration resources
-            "configmaps",
-            "secrets",
-            "serviceaccounts",
-            // Networking resources
-            "services",
-            "endpoints",
-            "endpointslices",
-            "ingresses",
-            "networkpolicies",
-            // Storage resources
-            "persistentvolumeclaims",
-            // Policy resources
-            "poddisruptionbudgets",
-            "resourcequotas",
-            "limitranges",
-            // RBAC resources
-            "roles",
-            "rolebindings",
-            // Events
-            "events",
-            // Autoscaling
-            "horizontalpodautoscalers",
-            // Leases
-            "leases",
-            // Resource claims (DRA)
-            "resourceclaims",
-            "resourceclaimtemplates",
-            // Other
-            "controllerrevisions",
-            "podtemplates",
-            "csistoragecapacities",
-        ];
+        // `discoverResourcesFn` (`namespaced_resources_deleter.go:512-519`):
+        // every namespaced resource that supports delete, custom resources
+        // included. A failure to read the CRDs is not fatal: the built-in
+        // resources are still deleted and the failure is reported in the
+        // `NamespaceDeletionDiscoveryFailure` condition.
+        let (resources, discovery_error) = self.discover_resources().await;
 
         // Delete pods first and wait briefly for graceful termination.
         // K8s deletes pods before other resources so pods can access configmaps/secrets
@@ -624,23 +595,33 @@ impl<S: Storage + 'static> NamespaceController<S> {
             .deletion_timestamp
             .unwrap_or_else(Utc::now);
         let mut estimate = 0i64;
-        match self
-            .delete_all_resources_with_metadata(name, "pods", deleted_at)
-            .await
-        {
-            Ok(meta) => {
+        // `if _, hasPods := groupVersionResources[podsGVR]; hasPods`
+        // (`namespaced_resources_deleter.go:530`).
+        let pods = resources.iter().find(|r| r.key == "pods");
+        let pods_result = match pods {
+            Some(_) => Some(
+                self.delete_all_resources_with_metadata(name, "pods", deleted_at)
+                    .await,
+            ),
+            None => None,
+        };
+        match pods_result {
+            None => {}
+            Some(Ok(meta)) => {
                 estimate = estimate.max(meta.finalizer_estimate_seconds);
                 pods_remaining = meta.num_remaining;
                 if meta.num_remaining > 0 {
-                    gvr_to_num_remaining
-                        .insert(resource_type_to_gvr_label("pods"), meta.num_remaining);
+                    gvr_to_num_remaining.insert(
+                        pods.map(DiscoveredResource::label).unwrap_or_default(),
+                        meta.num_remaining,
+                    );
                     for (f, c) in &meta.finalizers_to_num_remaining {
                         *finalizers_to_num_remaining.entry(f.clone()).or_insert(0) += *c;
                     }
                     any_finalizers_remaining = true;
                 }
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 warn!("Failed to delete pods in namespace {}: {}", name, e);
                 content_delete_errors.push(format!("pods: {e}"));
             }
@@ -672,6 +653,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
                 &gvr_to_num_remaining,
                 &finalizers_to_num_remaining,
                 &content_delete_errors,
+                discovery_error.as_deref(),
             );
             let key = build_key("namespaces", None, name);
             if let Ok(mut ns) = self.storage.get::<Namespace>(&key).await {
@@ -693,8 +675,9 @@ impl<S: Storage + 'static> NamespaceController<S> {
         // Phase 2: Delete every other resource type. For each, accumulate
         // per-GVR remaining count and per-finalizer breakdown into totals,
         // mirroring upstream's `numRemainingTotals` aggregation.
-        for resource_type in &resource_types {
-            if *resource_type == "pods" {
+        for resource in &resources {
+            let resource_type = resource.key.as_str();
+            if resource_type == "pods" {
                 continue; // Already processed
             }
             match self
@@ -704,10 +687,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
                 Ok(meta) => {
                     estimate = estimate.max(meta.finalizer_estimate_seconds);
                     if meta.num_remaining > 0 {
-                        gvr_to_num_remaining.insert(
-                            resource_type_to_gvr_label(resource_type),
-                            meta.num_remaining,
-                        );
+                        gvr_to_num_remaining.insert(resource.label(), meta.num_remaining);
                         any_finalizers_remaining = true;
                         for (f, c) in &meta.finalizers_to_num_remaining {
                             *finalizers_to_num_remaining.entry(f.clone()).or_insert(0) += *c;
@@ -729,7 +709,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
         self.cleanup_webhook_configs_for_namespace(name).await;
 
         // Check if all resources are deleted
-        let remaining_count = self.count_remaining_resources(name).await?;
+        let remaining_count = self.count_remaining_resources(name, &resources).await;
 
         // Update namespace status with conditions indicating the controller has processed it.
         // This is required for conformance — tests check that the namespace controller
@@ -742,6 +722,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
                 &gvr_to_num_remaining,
                 &finalizers_to_num_remaining,
                 &content_delete_errors,
+                discovery_error.as_deref(),
             );
 
             ns.status = Some(NamespaceStatus {
@@ -770,6 +751,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
                             &gvr_to_num_remaining,
                             &finalizers_to_num_remaining,
                             &content_delete_errors,
+                            discovery_error.as_deref(),
                         );
                         fresh_ns.status = Some(NamespaceStatus {
                             phase: Some(Phase::Terminating),
@@ -1083,47 +1065,40 @@ impl<S: Storage + 'static> NamespaceController<S> {
     // `GvrDeletionMetadata` so the controller can produce upstream-faithful
     // condition messages (per-GVR remaining count + finalizer breakdown).
 
-    /// Count remaining resources in a namespace.
-    /// Checks all resource types that are deleted during finalization.
-    async fn count_remaining_resources(&self, namespace: &str) -> Result<usize> {
-        let resource_types = vec![
-            "pods",
-            "replicationcontrollers",
-            "replicasets",
-            "deployments",
-            "statefulsets",
-            "daemonsets",
-            "jobs",
-            "cronjobs",
-            "configmaps",
-            "secrets",
-            "serviceaccounts",
-            "services",
-            "endpoints",
-            "endpointslices",
-            "ingresses",
-            "networkpolicies",
-            "persistentvolumeclaims",
-            "poddisruptionbudgets",
-            "resourcequotas",
-            "limitranges",
-            "roles",
-            "rolebindings",
-            "events",
-            "horizontalpodautoscalers",
-            "leases",
-            "controllerrevisions",
-            "podtemplates",
-        ];
-        let mut total = 0;
-
-        for resource_type in resource_types {
-            let prefix = build_prefix(resource_type, Some(namespace));
-            let resources: Vec<serde_json::Value> =
-                self.storage.list(&prefix).await.unwrap_or_default();
-            total += resources.len();
+    /// `discoverResourcesFn` (`namespaced_resources_deleter.go:512`): what a
+    /// namespace deletion removes, built-in and custom resources, plus the
+    /// message for `NamespaceDeletionDiscoveryFailure` when discovery was only
+    /// partial. The custom resources come from the CRDs in storage; when they
+    /// cannot be read the built-in resources are still returned, as upstream
+    /// proceeds with the groups it did discover.
+    async fn discover_resources(&self) -> (Vec<DiscoveredResource>, Option<String>) {
+        let prefix = build_prefix("customresourcedefinitions", None);
+        match self.storage.list::<serde_json::Value>(&prefix).await {
+            Ok(crds) => (discovered_resources(&crds), None),
+            Err(e) => {
+                warn!("Namespace discovery could not read the CRDs: {e}");
+                (
+                    discovered_resources(&[]),
+                    Some(format!("customresourcedefinitions: {e}")),
+                )
+            }
         }
+    }
 
-        Ok(total)
+    /// Count the instances still left in the namespace across every discovered
+    /// resource, the ones the deleter just tried to remove.
+    async fn count_remaining_resources(
+        &self,
+        namespace: &str,
+        resources: &[DiscoveredResource],
+    ) -> usize {
+        let mut total = 0;
+        for resource in resources {
+            let prefix = build_prefix(&resource.key, Some(namespace));
+            let items: Vec<serde_json::Value> =
+                self.storage.list(&prefix).await.unwrap_or_default();
+            total += items.len();
+        }
+        total
     }
 }

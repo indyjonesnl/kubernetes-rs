@@ -3626,6 +3626,7 @@ dependencies = [
  "kubernetes-rs-controller-core",
  "kubernetes-rs-controller-support",
  "kubernetes-rs-storage",
+ "kubernetes-rs-validation-base",
  "serde",
  "serde_json",
  "tokio",

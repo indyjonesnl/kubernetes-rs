@@ -20,7 +20,7 @@ use kubernetes_rs_common::resources::{
 };
 use kubernetes_rs_common::types::{ObjectMeta, Phase, TypeMeta};
 use kubernetes_rs_controller_manager::controllers::endpointslice::EndpointSliceController;
-use kubernetes_rs_storage::{build_key, MemoryStorage, Storage};
+use kubernetes_rs_storage::{build_key, build_prefix, MemoryStorage, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -74,6 +74,9 @@ fn ready_pod(name: &str, ns: &str, pod_ip: &str) -> Pod {
         status: Some(PodStatus {
             phase: Some(Phase::Running),
             pod_ip: Some(pod_ip.to_string()),
+            pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                ip: pod_ip.to_string(),
+            }]),
             conditions: Some(vec![PodCondition {
                 condition_type: "Ready".to_string(),
                 status: "True".to_string(),
@@ -86,6 +89,26 @@ fn ready_pod(name: &str, ns: &str, pod_ip: &str) -> Pod {
             ..Default::default()
         }),
     }
+}
+
+/// The key of the Service's IPv4 slice; its name comes from `generateName`.
+async fn key_of_slice<S: Storage>(storage: &S, ns: &str, service: &str) -> String {
+    let slices: Vec<EndpointSlice> = storage
+        .list(&build_prefix("endpointslices", Some(ns)))
+        .await
+        .unwrap();
+    let name = slices
+        .into_iter()
+        .find(|s| {
+            s.address_type == "IPv4"
+                && s.metadata
+                    .labels
+                    .as_ref()
+                    .and_then(|l| l.get("kubernetes.io/service-name"))
+                    == Some(&service.to_string())
+        })
+        .map_or_else(|| "<absent>".to_string(), |s| s.metadata.name);
+    build_key("endpointslices", Some(ns), &name)
 }
 
 /// Reconcile twice over a Service + Ready Pod + already-existing EndpointSlice
@@ -111,8 +134,10 @@ async fn test_endpointslice_reconcile_idempotent_on_stable_state() {
 
     // First reconcile populates the slice.
     controller.reconcile_all().await.unwrap();
-    let slice_key = build_key("endpointslices", Some("default"), "foo");
-    let first: EndpointSlice = storage.get(&slice_key).await.unwrap();
+    let first: EndpointSlice = storage
+        .get(&key_of_slice(&*storage, "default", "foo").await)
+        .await
+        .unwrap();
     // Compare via serde_json::Value so HashMap iteration order in labels
     // doesn't produce false positives — only semantic content differences
     // count as hot-loop signatures.
@@ -120,7 +145,10 @@ async fn test_endpointslice_reconcile_idempotent_on_stable_state() {
 
     // Second reconcile over identical state must not rewrite the slice.
     controller.reconcile_all().await.unwrap();
-    let second: EndpointSlice = storage.get(&slice_key).await.unwrap();
+    let second: EndpointSlice = storage
+        .get(&key_of_slice(&*storage, "default", "foo").await)
+        .await
+        .unwrap();
     let second_v: serde_json::Value = serde_json::to_value(&second).unwrap();
 
     assert_eq!(
@@ -162,7 +190,7 @@ async fn test_endpointslice_does_not_include_succeeded_pods() {
     controller.reconcile_all().await.unwrap();
 
     let slice: EndpointSlice = storage
-        .get(&build_key("endpointslices", Some("default"), "foo"))
+        .get(&key_of_slice(&*storage, "default", "foo").await)
         .await
         .unwrap();
     assert!(
@@ -204,8 +232,10 @@ async fn test_endpointslice_terminating_pod_stable_representation() {
 
     // First reconcile: should produce terminating=true, ready=false, serving=true.
     controller.reconcile_all().await.unwrap();
-    let slice_key = build_key("endpointslices", Some("default"), "foo");
-    let first: EndpointSlice = storage.get(&slice_key).await.unwrap();
+    let first: EndpointSlice = storage
+        .get(&key_of_slice(&*storage, "default", "foo").await)
+        .await
+        .unwrap();
     let first_rv = first.metadata.resource_version.clone();
 
     assert_eq!(
@@ -233,7 +263,10 @@ async fn test_endpointslice_terminating_pod_stable_representation() {
 
     // Second reconcile: must NOT write — semantic JSON equality + resource_version unchanged.
     controller.reconcile_all().await.unwrap();
-    let second: EndpointSlice = storage.get(&slice_key).await.unwrap();
+    let second: EndpointSlice = storage
+        .get(&key_of_slice(&*storage, "default", "foo").await)
+        .await
+        .unwrap();
     let second_v: serde_json::Value = serde_json::to_value(&second).unwrap();
 
     assert_eq!(
@@ -275,11 +308,12 @@ async fn test_endpoint_ordering_deterministic() {
             .unwrap();
     }
 
-    let slice_key = build_key("endpointslices", Some("default"), "foo");
-
     // First reconcile — capture the resulting order.
     controller.reconcile_all().await.unwrap();
-    let first: EndpointSlice = storage.get(&slice_key).await.unwrap();
+    let first: EndpointSlice = storage
+        .get(&key_of_slice(&*storage, "default", "foo").await)
+        .await
+        .unwrap();
     assert_eq!(
         first.endpoints.len(),
         3,
@@ -298,7 +332,10 @@ async fn test_endpoint_ordering_deterministic() {
 
     // Second reconcile — order must be byte-identical.
     controller.reconcile_all().await.unwrap();
-    let second: EndpointSlice = storage.get(&slice_key).await.unwrap();
+    let second: EndpointSlice = storage
+        .get(&key_of_slice(&*storage, "default", "foo").await)
+        .await
+        .unwrap();
     let order_second: Vec<String> = second
         .endpoints
         .iter()

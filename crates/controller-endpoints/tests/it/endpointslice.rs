@@ -28,6 +28,26 @@ mod tests {
     use kubernetes_rs_controller_endpoints::endpointslice::*;
     use kubernetes_rs_storage::MemoryStorage;
 
+    /// The key of the Service's IPv4 slice; its name comes from `generateName`.
+    async fn key_of_slice<S: Storage>(storage: &S, ns: &str, service: &str) -> String {
+        let slices: Vec<EndpointSlice> = storage
+            .list(&build_prefix("endpointslices", Some(ns)))
+            .await
+            .unwrap();
+        let name = slices
+            .into_iter()
+            .find(|s| {
+                s.address_type == "IPv4"
+                    && s.metadata
+                        .labels
+                        .as_ref()
+                        .and_then(|l| l.get("kubernetes.io/service-name"))
+                        == Some(&service.to_string())
+            })
+            .map_or_else(|| "<absent>".to_string(), |s| s.metadata.name);
+        build_key("endpointslices", Some(ns), &name)
+    }
+
     /// Port of `TestSyncServiceMissing`
     /// (endpointslice_controller_test.go:318-350): syncing a Service that no
     /// longer exists makes no writes and drops only that Service's
@@ -246,7 +266,7 @@ mod tests {
         // 2. Reconcile with no pods — should create empty EndpointSlice
         controller.reconcile_service(&service).await.unwrap();
 
-        let es_key = build_key("endpointslices", Some("test-ns"), "endpoint-test2");
+        let es_key = key_of_slice(&*storage, "test-ns", "endpoint-test2").await;
         let es = storage.get::<EndpointSlice>(&es_key).await.unwrap();
         assert!(
             es.endpoints.is_empty(),
@@ -283,6 +303,9 @@ mod tests {
             status: Some(kubernetes_rs_common::resources::PodStatus {
                 phase: Some(kubernetes_rs_common::types::Phase::Running),
                 pod_ip: Some("10.89.0.22".to_string()),
+                pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                    ip: "10.89.0.22".to_string(),
+                }]),
                 conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
                     condition_type: "Ready".to_string(),
                     status: "True".to_string(),
@@ -373,6 +396,9 @@ mod tests {
             status: Some(kubernetes_rs_common::resources::PodStatus {
                 phase: Some(Phase::Running),
                 pod_ip: Some("10.0.0.1".to_string()),
+                pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                    ip: "10.0.0.1".to_string(),
+                }]),
                 conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
                     condition_type: "Ready".to_string(),
                     status: "True".to_string(),
@@ -393,7 +419,7 @@ mod tests {
         controller.reconcile_service(&service).await.unwrap();
 
         let es: EndpointSlice = storage
-            .get(&build_key("endpointslices", Some("default"), "svc"))
+            .get(&key_of_slice(&*storage, "default", "svc").await)
             .await
             .unwrap();
 
@@ -470,6 +496,9 @@ mod tests {
             status: Some(kubernetes_rs_common::resources::PodStatus {
                 phase: Some(Phase::Running),
                 pod_ip: Some("10.0.0.2".to_string()),
+                pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                    ip: "10.0.0.2".to_string(),
+                }]),
                 conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
                     condition_type: "Ready".to_string(),
                     status: "False".to_string(),
@@ -490,7 +519,7 @@ mod tests {
         controller.reconcile_service(&service).await.unwrap();
 
         let es: EndpointSlice = storage
-            .get(&build_key("endpointslices", Some("default"), "svc"))
+            .get(&key_of_slice(&*storage, "default", "svc").await)
             .await
             .unwrap();
         assert_eq!(es.endpoints.len(), 1);
@@ -906,6 +935,9 @@ mod tests {
             status: Some(kubernetes_rs_common::resources::PodStatus {
                 phase: Some(kubernetes_rs_common::types::Phase::Running),
                 pod_ip: Some(ip.to_string()),
+                pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                    ip: ip.to_string(),
+                }]),
                 conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
                     condition_type: "Ready".to_string(),
                     status: "True".to_string(),
@@ -987,11 +1019,13 @@ mod tests {
             )
             .await
             .unwrap();
-        let es_key = build_key("endpointslices", Some("ns"), "svc");
         let mut seen = false;
         for _ in 0..20 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            if let Ok(es) = storage.get::<EndpointSlice>(&es_key).await {
+            if let Ok(es) = storage
+                .get::<EndpointSlice>(&key_of_slice(&*storage, "ns", "svc").await)
+                .await
+            {
                 if es.endpoints.iter().any(|e| e.addresses == vec!["10.0.0.7"]) {
                     seen = true;
                     break;
@@ -1024,21 +1058,31 @@ mod tests {
             .unwrap();
         let controller = Arc::new(EndpointSliceController::new(Arc::clone(&storage)));
         let handle = tokio::spawn(async move { controller.run().await });
-        let es_key = build_key("endpointslices", Some("ns"), "svc");
         let mut created = false;
         for _ in 0..30 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            if storage.get::<EndpointSlice>(&es_key).await.is_ok() {
+            if storage
+                .get::<EndpointSlice>(&key_of_slice(&*storage, "ns", "svc").await)
+                .await
+                .is_ok()
+            {
                 created = true;
                 break;
             }
         }
         assert!(created, "slice never created");
-        storage.delete(&es_key).await.unwrap();
+        storage
+            .delete(&key_of_slice(&*storage, "ns", "svc").await)
+            .await
+            .unwrap();
         let mut back = false;
         for _ in 0..50 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            if storage.get::<EndpointSlice>(&es_key).await.is_ok() {
+            if storage
+                .get::<EndpointSlice>(&key_of_slice(&*storage, "ns", "svc").await)
+                .await
+                .is_ok()
+            {
                 back = true;
                 break;
             }
@@ -1168,22 +1212,34 @@ mod tests {
             .unwrap();
         let controller = Arc::new(EndpointSliceController::new(Arc::clone(&storage)));
         let handle = tokio::spawn(async move { controller.run().await });
-        let es_key = build_key("endpointslices", Some("ns"), "svc");
         for _ in 0..30 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            if storage.get::<EndpointSlice>(&es_key).await.is_ok() {
+            if storage
+                .get::<EndpointSlice>(&key_of_slice(&*storage, "ns", "svc").await)
+                .await
+                .is_ok()
+            {
                 break;
             }
         }
-        let mut es: EndpointSlice = storage.get(&es_key).await.unwrap();
+        let mut es: EndpointSlice = storage
+            .get(&key_of_slice(&*storage, "ns", "svc").await)
+            .await
+            .unwrap();
         let ports_before = es.ports.clone();
         es.ports = vec![];
         es.metadata.generation = Some(es.metadata.generation.unwrap_or(0) + 1);
-        storage.update(&es_key, &es).await.unwrap();
+        storage
+            .update(&key_of_slice(&*storage, "ns", "svc").await, &es)
+            .await
+            .unwrap();
         let mut repaired = false;
         for _ in 0..50 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let now: EndpointSlice = storage.get(&es_key).await.unwrap();
+            let now: EndpointSlice = storage
+                .get(&key_of_slice(&*storage, "ns", "svc").await)
+                .await
+                .unwrap();
             if now.ports == ports_before {
                 repaired = true;
                 break;
@@ -1452,8 +1508,10 @@ mod tests {
 
         // No pod yet: the slice is created empty.
         controller.reconcile_service(&service).await.unwrap();
-        let slice_key = build_key("endpointslices", Some("default"), "svc");
-        let first: EndpointSlice = storage.get(&slice_key).await.unwrap();
+        let first: EndpointSlice = storage
+            .get(&key_of_slice(&*storage, "default", "svc").await)
+            .await
+            .unwrap();
         assert!(first.endpoints.is_empty());
 
         // A ready pod appears: the existing slice must be updated.
@@ -1475,6 +1533,9 @@ mod tests {
             status: Some(kubernetes_rs_common::resources::PodStatus {
                 phase: Some(Phase::Running),
                 pod_ip: Some("10.0.0.1".to_string()),
+                pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                    ip: "10.0.0.1".to_string(),
+                }]),
                 conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
                     condition_type: "Ready".to_string(),
                     status: "True".to_string(),
@@ -1493,7 +1554,10 @@ mod tests {
             .unwrap();
 
         controller.reconcile_service(&service).await.unwrap();
-        let second: EndpointSlice = storage.get(&slice_key).await.unwrap();
+        let second: EndpointSlice = storage
+            .get(&key_of_slice(&*storage, "default", "svc").await)
+            .await
+            .unwrap();
         assert_eq!(second.endpoints.len(), 1);
         assert_eq!(second.metadata.uid, first.metadata.uid);
     }

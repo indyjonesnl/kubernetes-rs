@@ -112,6 +112,25 @@ services:
       - "--kubelet-preferred-address-types"
       - "InternalIP,Hostname"
       - "--enable-aggregator-routing=true"
+      # ServiceAccountIssuerDiscovery: /.well-known/openid-configuration and
+      # /openid/v1/jwks are only served when an issuer and verification keys
+      # are configured (NewOpenIDMetadataProvider, pkg/serviceaccount/
+      # openidmetadata.go; the endpoints are skipped otherwise). kubeadm passes
+      # this exact trio (cmd/kubeadm/app/phases/controlplane/manifests.go:
+      # --service-account-key-file, --service-account-signing-key-file) plus the
+      # default issuer https://kubernetes.default.svc.cluster.local.
+      - "--service-account-issuer"
+      - "https://kubernetes.default.svc.cluster.local"
+      - "--service-account-key-file"
+      - "/etc/kubernetes/pki/sa.pub"
+      - "--service-account-signing-key-file"
+      - "/etc/kubernetes/pki/sa.key"
+      # Without it jwks_uri is built from the advertise address
+      # (https://<ip>:6443, server/config.go ExternalAddress), which is not in
+      # the serving cert's SANs, so the in-cluster validator's JWKS fetch fails
+      # x509. kind and k0s pass the same in-cluster URL.
+      - "--service-account-jwks-uri"
+      - "https://kubernetes.default.svc.cluster.local/openid/v1/jwks"
       - "--etcd-servers"
       - "http://rhino:2379"
       - "--tls"

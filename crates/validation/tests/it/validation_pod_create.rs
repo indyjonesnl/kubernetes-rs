@@ -2079,3 +2079,109 @@ fn test_validate_windows_host_process_pod_disallowed_by_policy() {
         vec!["spec: hostProcess containers are disallowed by cluster policy"]
     );
 }
+
+// ---------------------------------------------------------------------------
+// ValidateContainerResourceRequirements (validation.go:7823-7898), exact strings
+// from the oracle's recorded apiserver output.
+// ---------------------------------------------------------------------------
+
+fn res_errs(limits: &[(&str, &str)], requests: &[(&str, &str)]) -> Vec<String> {
+    let to_map = |v: &[(&str, &str)]| {
+        (!v.is_empty()).then(|| {
+            v.iter()
+                .map(|(k, q)| (k.to_string(), q.to_string()))
+                .collect::<HashMap<_, _>>()
+        })
+    };
+    let mut c = minimal_container("c", "busybox");
+    c.resources = Some(ResourceRequirements {
+        limits: to_map(limits),
+        requests: to_map(requests),
+        claims: None,
+    });
+    validate_pod_create(&pod_with_spec(minimal_spec(vec![c])), true)
+        .iter()
+        .filter(|e| e.field.contains("resources"))
+        .map(|e| e.to_string())
+        .collect()
+}
+
+#[test]
+fn test_container_resources_request_greater_than_limit() {
+    assert_eq!(
+        res_errs(&[("cpu", "1")], &[("cpu", "2")]),
+        vec![
+            r#"spec.containers[0].resources.requests: Invalid value: "2": must be less than or equal to cpu limit of 1"#
+        ]
+    );
+}
+
+#[test]
+fn test_container_resources_negative_request() {
+    assert_eq!(
+        res_errs(&[], &[("cpu", "-1")]),
+        vec![
+            r#"spec.containers[0].resources.requests[cpu]: Invalid value: "-1": must be greater than or equal to 0"#
+        ]
+    );
+}
+
+#[test]
+fn test_container_resources_hugepages_need_limit_and_cpu_or_memory() {
+    assert_eq!(
+        res_errs(&[], &[("hugepages-2Mi", "2Mi")]),
+        vec![
+            "spec.containers[0].resources.limits: Required value: Limit must be set for non overcommitable resources",
+            "spec.containers[0].resources: Forbidden: HugePages require cpu or memory",
+        ]
+    );
+}
+
+#[test]
+fn test_container_resources_fractional_extended_resource() {
+    assert_eq!(
+        res_errs(&[("example.com/foo", "1.5")], &[]),
+        vec![
+            r#"spec.containers[0].resources.limits[example.com/foo]: Invalid value: "1500m": must be an integer"#
+        ]
+    );
+}
+
+fn claim_errs(pod_claims: serde_json::Value) -> Vec<String> {
+    let spec: PodSpec = serde_json::from_value(serde_json::json!({
+        "containers": [{
+            "name": "c",
+            "image": "busybox",
+            "resources": {"claims": [{"name": "missing-claim"}]}
+        }],
+        "resourceClaims": pod_claims,
+    }))
+    .unwrap();
+    validate_pod_create(&pod_with_spec(spec), true)
+        .iter()
+        .filter(|e| e.field.ends_with("resources.claims[0]"))
+        .map(|e| e.to_string())
+        .collect()
+}
+
+// gatherPodResourceClaimNames only collects NON-empty names (validation.go:3212-3220),
+// so an empty pod claim name still yields "which is empty" (:7944-7946).
+#[test]
+fn test_container_claim_unknown_with_only_empty_pod_claim_name() {
+    assert_eq!(
+        claim_errs(serde_json::json!([{"name": ""}])),
+        vec![
+            r#"spec.containers[0].resources.claims[0]: Not found: "missing-claim": must be one of the names in pod.spec.resourceClaims which is empty"#
+        ]
+    );
+}
+
+#[test]
+fn test_container_claim_unknown_lists_pod_claim_names() {
+    assert_eq!(
+        claim_errs(serde_json::json!([{"name": "b"}, {"name": ""}, {"name": "a"}])),
+        vec![
+            r#"spec.containers[0].resources.claims[0]: Not found: "missing-claim": must be one of the names in pod.spec.resourceClaims: a, b"#
+        ]
+    );
+}

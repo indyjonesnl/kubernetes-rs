@@ -12,7 +12,8 @@
 //! The `BeginCreate`, `BeginUpdate`, `AfterDelete` and `Decorator` hooks are
 //! ported; `AfterCreate` and `AfterUpdate` are not, as no in-tree registry
 //! sets them. Not yet ported, and added with the first resource that needs
-//! them: `ResetFieldsStrategy` and managed-fields timestamp handling.
+//! it: `ResetFieldsStrategy`. The managed-fields timestamp transformer
+//! (store.go:757-761) is in [`super::managed_fields_timestamps`].
 
 use std::sync::Arc;
 
@@ -308,6 +309,10 @@ pub struct Store<T: Object, S: Storage> {
     /// customresource_handler.go:1280-1283), which a typed `ObjectMeta`
     /// cannot hold. `None` for every in-tree type.
     pub decode_value: Option<DecodeValueFn>,
+    /// The stored type is upstream's `*unstructured.Unstructured` (custom
+    /// resources), which the managedFields timestamp comparison treats
+    /// differently (fieldmanager/equality.go:62-69, :178-182).
+    pub unstructured: bool,
     /// `Decorator`.
     pub decorator: Option<DecoratorFn<T>>,
     /// `TTLFunc`.
@@ -364,6 +369,7 @@ impl<T: Object, S: Storage> Clone for Store<T, S> {
             should_delete_during_update: self.should_delete_during_update,
             decode_defaulter: self.decode_defaulter,
             decode_value: self.decode_value,
+            unstructured: self.unstructured,
             decorator: self.decorator.clone(),
             ttl_func: self.ttl_func.clone(),
             begin_create: self.begin_create.clone(),
@@ -431,6 +437,7 @@ impl<T: Object, S: Storage> Store<T, S> {
             should_delete_during_update: None,
             decode_defaulter: None,
             decode_value: None,
+            unstructured: false,
             decorator: None,
             ttl_func: None,
             begin_create: None,
@@ -1583,6 +1590,14 @@ impl<T: Object, S: Storage> UpdateAttempt<'_, T, S> {
         )
         .await
         .map_err(|e| with_group_kind(e, &self.store.qualified_resource.group, &obj))?;
+
+        // Ignore changes that only affect managed fields timestamps
+        // (store.go:757-761).
+        super::managed_fields_timestamps::ignore_managed_fields_timestamps(
+            &mut obj,
+            existing,
+            self.store.unstructured,
+        )?;
 
         if let Some(v) = self.update_validation {
             v.validate(self.ctx, &obj, existing).await?;

@@ -28,14 +28,15 @@ pub(crate) struct PatchMeta {
 
 /// The Go type of a field, as far as the lookups distinguish it.
 #[derive(Debug, Clone)]
-enum Ty {
+pub(crate) enum Ty {
     /// A struct (definition name).
     Struct(String),
     /// `[]T`.
     Slice(Box<Ty>),
-    /// `map[string]T` (the element type is never consulted: upstream's
-    /// struct lookup rejects anything but a struct).
-    Map,
+    /// `map[string]T`. The patch lookups never consult the element type
+    /// (upstream's struct lookup rejects anything but a struct);
+    /// [`crate::equality`] does.
+    Map(Box<Ty>),
     /// Anything else; carries the `reflect.Kind` string.
     Prim(String),
 }
@@ -45,7 +46,7 @@ impl Ty {
         match s.split_once(':') {
             Some(("S", d)) => Ty::Struct(d.to_string()),
             Some(("L", e)) => Ty::Slice(Box::new(Ty::parse(e))),
-            Some(("M", _)) => Ty::Map,
+            Some(("M", e)) => Ty::Map(Box::new(Ty::parse(e))),
             Some((_, k)) => Ty::Prim(k.to_string()),
             None => Ty::Prim(s.to_string()),
         }
@@ -56,16 +57,16 @@ impl Ty {
         match self {
             Ty::Struct(_) => "struct".to_string(),
             Ty::Slice(_) => "slice".to_string(),
-            Ty::Map => "map".to_string(),
+            Ty::Map(_) => "map".to_string(),
             Ty::Prim(k) => k.clone(),
         }
     }
 }
 
 #[derive(Debug)]
-struct Field {
-    name: String,
-    ty: Ty,
+pub(crate) struct Field {
+    pub(crate) name: String,
+    pub(crate) ty: Ty,
     meta: PatchMeta,
 }
 
@@ -108,7 +109,20 @@ impl Defs {
         out
     }
 
-    fn embedded() -> &'static Arc<Defs> {
+    /// The definition name of a served kind.
+    pub(crate) fn definition_of(&self, group: &str, version: &str, kind: &str) -> Option<&str> {
+        self.gvk
+            .get(&format!("{group}/{version}/{kind}"))
+            .map(String::as_str)
+    }
+
+    /// The fields of a definition; empty for one with no properties (a type
+    /// with its own JSON encoding).
+    pub(crate) fn fields(&self, def: &str) -> &[Field] {
+        self.defs.get(def).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub(crate) fn embedded() -> &'static Arc<Defs> {
         static DEFS: OnceLock<Arc<Defs>> = OnceLock::new();
         DEFS.get_or_init(|| Arc::new(Defs::from_json(include_str!("patch_meta.json"))))
     }

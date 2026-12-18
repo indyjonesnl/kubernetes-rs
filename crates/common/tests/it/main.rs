@@ -41,6 +41,7 @@ mod roundtrip_networking;
 mod roundtrip_rbac_storage;
 mod sa_external_tokens_test;
 mod secret_data_roundtrip_test;
+mod semantic_equality_test;
 mod servicecidr_test;
 mod storage_value_cbc;
 mod storage_value_transformer;

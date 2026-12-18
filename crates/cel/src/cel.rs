@@ -15,6 +15,16 @@ use serde_json;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// How many executable programs were built (`CELEvaluator::compile_program`):
+/// what a cached validator must not grow once its programs exist.
+static EXECUTABLE_COMPILATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// The number of executable programs built in this process so far.
+pub fn executable_compilations() -> usize {
+    EXECUTABLE_COMPILATIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// CELEvaluator evaluates CEL expressions with given context
 pub struct CELEvaluator {
     // Cache compiled programs for performance
@@ -34,15 +44,53 @@ impl CELEvaluator {
     /// collected; see [`cel_struct`].
     fn compiled(&mut self, expression: &str) -> Result<&CompiledExpression> {
         if !self.program_cache.contains_key(expression) {
-            // `ObserveCompilation` after `env.Compile` (admission/plugin/cel/compile.go).
-            let started = std::time::Instant::now();
-            let compiled = cel_struct::compile(expression);
-            crate::cel_metrics::observe_compilation(started.elapsed());
-            let prog = compiled
-                .map_err(|e| anyhow!("Failed to compile CEL expression '{}': {}", expression, e))?;
+            let prog = Self::compile_program(expression)?;
             self.program_cache.insert(expression.to_string(), prog);
         }
         Ok(&self.program_cache[expression])
+    }
+
+    /// Build the executable program of `expression` (`cel.Program`): the
+    /// compile step that [`Self::evaluate_program_with_cost`] then reuses. A
+    /// caller that evaluates the same expression for many requests builds it
+    /// once and shares it (`CompilationResult.Program`,
+    /// apiextensions-apiserver schema/cel/compilation.go:30-45).
+    pub fn compile_program(expression: &str) -> Result<CompiledExpression> {
+        EXECUTABLE_COMPILATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // `ObserveCompilation` after `env.Compile` (admission/plugin/cel/compile.go).
+        let started = std::time::Instant::now();
+        let compiled = cel_struct::compile(expression);
+        crate::cel_metrics::observe_compilation(started.elapsed());
+        compiled.map_err(|e| anyhow!("Failed to compile CEL expression '{}': {}", expression, e))
+    }
+
+    /// [`Self::evaluate_with_cost`] over an already built program: no
+    /// evaluator state, no compilation.
+    pub fn evaluate_program_with_cost(
+        program: &CompiledExpression,
+        context: &CELContext,
+        opts: crate::cel_cost::CostOptions,
+    ) -> (
+        std::result::Result<Value, crate::cel_cost::CostEvalError>,
+        u64,
+    ) {
+        let (r, cost) = Self::evaluate_program_with_cost_raw(program, context, opts);
+        (r.map(|v| cel_struct::strip_type_markers(&v)), cost)
+    }
+
+    fn evaluate_program_with_cost_raw(
+        program: &CompiledExpression,
+        context: &CELContext,
+        opts: crate::cel_cost::CostOptions,
+    ) -> (
+        std::result::Result<Value, crate::cel_cost::CostEvalError>,
+        u64,
+    ) {
+        let mut cel_context = cel_struct::new_context_for(program);
+        for (key, value) in &context.variables {
+            let _ = cel_context.add_variable(key.clone(), value.clone());
+        }
+        observed_eval(|| crate::cel_cost::eval_with_cost(program.expression(), &cel_context, opts))
     }
 
     /// Evaluate a CEL expression with the given context
@@ -174,11 +222,7 @@ impl CELEvaluator {
                 )
             }
         };
-        let mut cel_context = cel_struct::new_context_for(program);
-        for (key, value) in &context.variables {
-            let _ = cel_context.add_variable(key.clone(), value.clone());
-        }
-        observed_eval(|| crate::cel_cost::eval_with_cost(program.expression(), &cel_context, opts))
+        Self::evaluate_program_with_cost_raw(program, context, opts)
     }
 
     /// [`Self::evaluate_with_cost`] with `variables` resolved lazily through

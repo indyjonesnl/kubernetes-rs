@@ -134,14 +134,29 @@ fn run_checker(
     env_type: EnvType,
     scope: Option<&SelfScope>,
 ) -> Option<Checked> {
+    run_checker_result(expression, set, env_type, scope).ok()
+}
+
+/// [`run_checker`] keeping the parse error: `Err(Some(text))` is cel-go's
+/// `Errors.ToDisplayString` of the syntax errors (the `cel` parser renders
+/// the snippet lines as `\n| `, cel-go as `\n | `), `Err(None)` is a parser
+/// panic.
+fn run_checker_result(
+    expression: &str,
+    set: &EnvSet,
+    env_type: EnvType,
+    scope: Option<&SelfScope>,
+) -> std::result::Result<Checked, Option<String>> {
     let source = expression.to_string();
     // The antlr4rust parser panics on some invalid expressions.
     let version = set.compatibility_version();
     let (env_set, ct) = checker_env_set(set, env_type);
     let (parsed, source_info) =
-        std::panic::catch_unwind(|| env_set.parser(ct).parse_with_source_info(&source))
-            .ok()?
-            .ok()?;
+        match std::panic::catch_unwind(|| env_set.parser(ct).parse_with_source_info(&source)) {
+            Ok(Ok(p)) => p,
+            Ok(Err(e)) => return Err(Some(e.to_string().replace("\n| ", "\n | "))),
+            Err(_) => return Err(None),
+        };
     let stored = env_type == EnvType::StoredExpressions;
     let (provider, scoped): (Arc<dyn checker::Provider>, Option<DeclType>) = match scope {
         Some(scope) => {
@@ -184,7 +199,7 @@ fn run_checker(
     }
     let locator = checker::SourceLocator::new(&source_info, &source);
     let (ast, errors) = checker::check(&parsed, &mut env, &locator);
-    Some(Checked {
+    Ok(Checked {
         expr: parsed,
         ast,
         errors: errors.errors().iter().map(|e| e.message.clone()).collect(),
@@ -369,8 +384,18 @@ pub fn compile_rule(
     expected: crate::cel_env::ExpectedOutput,
 ) -> RuleCompilation {
     use crate::cel_env::ExpectedOutput;
-    let Some(c) = run_checker(expression, set, env_type, Some(scope)) else {
-        return RuleCompilation::Unparsable;
+    let c = match run_checker_result(expression, set, env_type, Some(scope)) {
+        Ok(c) => c,
+        // `compilation failed: <syntax errors>` (compilation.go:215): the
+        // parse issues are rendered like the checker's.
+        Err(Some(display)) => {
+            let prefix = match expected {
+                ExpectedOutput::Bool => "compilation failed: ",
+                _ => "messageExpression compilation failed: ",
+            };
+            return RuleCompilation::Failed(format!("{prefix}{display}"));
+        }
+        Err(None) => return RuleCompilation::Unparsable,
     };
     if !c.errors.is_empty() {
         let prefix = match expected {

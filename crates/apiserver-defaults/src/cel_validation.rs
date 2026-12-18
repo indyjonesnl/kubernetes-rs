@@ -27,6 +27,7 @@ use kubernetes_rs_cel::cel_cost::{
     RUNTIME_CEL_COST_BUDGET,
 };
 use kubernetes_rs_cel::cel_env::ExpectedOutput;
+use kubernetes_rs_cel::cel_struct::CompiledExpression;
 use kubernetes_rs_cel::cel_versions::{compile_failure, EnvSet, EnvType};
 use kubernetes_rs_cel::{cel_checker_shadow, cel_schema_types};
 use kubernetes_rs_cel::{CELContext, CELEvaluator};
@@ -86,6 +87,75 @@ fn evaluate_rule_with_budget(
     remaining_budget: &mut i64,
 ) -> std::result::Result<std::result::Result<bool, String>, String> {
     let (result, rt_cost) = evaluator.evaluate_with_cost(rule, ctx, CostOptions::default());
+    finish_rule_evaluation(result, rt_cost, rule, message, remaining_budget)
+}
+
+/// [`evaluate_rule_with_budget`] over the validator's prebuilt program.
+fn evaluate_rule_program(
+    program: &ProgramResult,
+    rule: &str,
+    message: &str,
+    ctx: &CELContext,
+    remaining_budget: &mut i64,
+) -> std::result::Result<std::result::Result<bool, String>, String> {
+    let (result, rt_cost) = run_program(program, ctx, CostOptions::default());
+    finish_rule_evaluation(result, rt_cost, rule, message, remaining_budget)
+}
+
+/// [`failure_detail`] over the validator's prebuilt messageExpression program
+/// (`None`: no messageExpression, or it did not compile).
+fn failure_detail_program(
+    message_program: Option<&ProgramResult>,
+    message_expression: &str,
+    message: &str,
+    ctx: &CELContext,
+    remaining_budget: &mut i64,
+) -> std::result::Result<String, String> {
+    let Some(program) = message_program else {
+        return Ok(message.to_string());
+    };
+    let (result, rt_cost) = run_program(program, ctx, CostOptions::default());
+    match finish_message_expression(result, rt_cost, message_expression, remaining_budget) {
+        Ok(detail) => Ok(detail),
+        Err(MessageExpressionError::Stop(e)) => Err(e),
+        Err(MessageExpressionError::Fallback(e)) => {
+            tracing::debug!("{e}");
+            Ok(message.to_string())
+        }
+    }
+}
+
+/// The outcome of evaluating a program under `opts` (an unbuilt program is
+/// the compile error of the evaluator: `compile`, cost 0).
+type ProgramResult = std::result::Result<std::sync::Arc<CompiledExpression>, String>;
+
+/// Run `program` without compiling it.
+fn run_program(
+    program: &ProgramResult,
+    ctx: &CELContext,
+    opts: CostOptions,
+) -> (std::result::Result<cel::Value, CostEvalError>, u64) {
+    match program {
+        Ok(p) => CELEvaluator::evaluate_program_with_cost(p, ctx, opts),
+        Err(e) => (
+            Err(CostEvalError::Exec(cel::ExecutionError::function_error(
+                "compile",
+                e.clone(),
+            ))),
+            0,
+        ),
+    }
+}
+
+/// The budget accounting of [`evaluate_rule_with_budget`] over an evaluation
+/// that already ran.
+fn finish_rule_evaluation(
+    result: std::result::Result<cel::Value, CostEvalError>,
+    rt_cost: u64,
+    rule: &str,
+    message: &str,
+    remaining_budget: &mut i64,
+) -> std::result::Result<std::result::Result<bool, String>, String> {
     // `*rtCost > math.MaxInt64 || int64(*rtCost) > remainingBudget`
     if rt_cost > i64::MAX as u64 || rt_cost as i64 > *remaining_budget {
         *remaining_budget = -1;
@@ -164,6 +234,16 @@ pub fn eval_message_expression(
     opts: CostOptions,
 ) -> std::result::Result<String, MessageExpressionError> {
     let (result, rt_cost) = evaluator.evaluate_with_cost(expression, ctx, opts);
+    finish_message_expression(result, rt_cost, expression, remaining_budget)
+}
+
+/// [`eval_message_expression`] over an evaluation that already ran.
+fn finish_message_expression(
+    result: std::result::Result<cel::Value, CostEvalError>,
+    rt_cost: u64,
+    expression: &str,
+    remaining_budget: &mut i64,
+) -> std::result::Result<String, MessageExpressionError> {
     // `*rtCost > math.MaxInt64 || int64(*rtCost) > remainingBudget`
     if rt_cost > i64::MAX as u64 || rt_cost as i64 > *remaining_budget {
         *remaining_budget = -1;
@@ -1084,24 +1164,13 @@ pub fn validate_cr_cel_upstream(
     cr: &CustomResource,
     old_cr: Option<&CustomResource>,
 ) -> Result<()> {
-    let Some(schema) = crd
-        .spec
-        .versions
-        .iter()
-        .find(|v| v.name == version)
-        .and_then(|v| v.schema.as_ref())
-        .and_then(|s| s.open_apiv3_schema.as_ref())
-    else {
+    let Some(validator) = custom_resource_validator(crd, version) else {
         return Ok(());
     };
-    if !schema_has_rules(schema) {
-        return Ok(());
-    }
     let to_value = |c: &CustomResource| serde_json::to_value(c).unwrap_or(serde_json::Value::Null);
     let obj = to_value(cr);
     let old = old_cr.map(to_value);
-    let out = validate_cel_expressions(
-        schema,
+    let out = validator.validate(
         "",
         &obj,
         old.as_ref(),
@@ -1505,8 +1574,10 @@ impl<'a> Ratchet<'a> {
     }
 }
 
-struct CelWalk {
-    evaluator: CELEvaluator,
+struct CelWalk<'v> {
+    /// The validator whose schema is being walked: owns the environment and
+    /// the compile results (`Validator.compiledRules`, validation.go:60-62).
+    validator: &'v CelValidator,
     errs: Vec<FieldError>,
     warnings: Vec<String>,
 }
@@ -1546,7 +1617,325 @@ fn rule_field_path(schema: &JSONSchemaProps, base: &FieldPath, field_path: &str)
     base.child(p.to_string())
 }
 
-impl CelWalk {
+/// What `compileRule` made of a rule and its `messageExpression`.
+struct Compiled {
+    /// `CompilationResult.Error`: the rule did not compile.
+    rule_error: Option<String>,
+    /// The `messageExpression` did not compile (`MessageExpressionError`).
+    message_expression_failed: bool,
+    /// `CompilationResult.Program`: the executable rule, built once and shared
+    /// by every request (`None` when the rule failed to compile).
+    rule_program: Option<ProgramResult>,
+    /// `CompilationResult.MessageExpression`: the executable messageExpression
+    /// (`None` when there is none or it failed to compile).
+    message_program: Option<ProgramResult>,
+}
+
+/// One rule's compile slot: initialised by the first request that needs it
+/// (single flight; later requests wait for that result, other rules do not).
+type RuleSlot = std::sync::Arc<std::sync::OnceLock<std::sync::Arc<Compiled>>>;
+
+/// `cel.Validator` (schema/cel/validation.go:55-80): the compile results of a
+/// schema's `x-kubernetes-validations`, kept so a request does not recompile
+/// them. `NewValidator` compiles every node when it is built
+/// (`validation.go:70-100`, `Compile`, `compilation.go:120-150`) and stores
+/// `compiledRules` / `compilationErr` in the validator tree; a compile
+/// failure is a validation error at `Validate` time, not a construction
+/// error.
+///
+/// Deliberate difference: results are memoised per rule on first use rather
+/// than built eagerly for the whole tree. The tree is the same (the memo key
+/// is the schema node, the node that supplies the rules, and the rule index),
+/// each rule compiles exactly once for the life of the validator, and failures
+/// are cached with the rest. The validator owns a copy of the schema, so the
+/// node addresses in the key never change.
+pub struct CelValidator {
+    schema: Box<JSONSchemaProps>,
+    /// `environment.MustBaseEnvSet(DefaultCompatibilityVersion())`
+    /// (`validation.go:108`): the environment every runtime rule is compiled in.
+    env_set: EnvSet,
+    compiled: std::sync::Mutex<std::collections::HashMap<(usize, usize, usize), RuleSlot>>,
+    /// How many executable programs this validator built (rules and
+    /// messageExpressions), the point where a program is compiled.
+    compilations: std::sync::atomic::AtomicUsize,
+}
+
+impl CelValidator {
+    /// `NewValidator`: `None` without rules (`hasXValidations`, validation.go:96-98).
+    pub fn new(schema: &JSONSchemaProps) -> Option<Self> {
+        schema_has_rules(schema).then(|| Self::from_schema(schema))
+    }
+
+    fn from_schema(schema: &JSONSchemaProps) -> Self {
+        Self {
+            schema: Box::new(schema.clone()),
+            env_set: EnvSet::must_base_env_set(
+                kubernetes_rs_cel::cel_versions::default_compatibility_version(),
+            ),
+            compiled: std::sync::Mutex::new(std::collections::HashMap::new()),
+            compilations: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Number of executable programs this validator has built.
+    pub fn compilation_count(&self) -> usize {
+        self.compilations.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The compile result of rule `index` of `rules_from`, applied to the
+    /// node `schema`: built by the first use (single flight per rule), then
+    /// served from the slot.
+    fn compiled(
+        &self,
+        schema: &JSONSchemaProps,
+        rules_from: &JSONSchemaProps,
+        index: usize,
+        rule: &str,
+        message_expression: &str,
+        optional_old_self: bool,
+    ) -> std::sync::Arc<Compiled> {
+        let key = (
+            schema as *const JSONSchemaProps as usize,
+            rules_from as *const JSONSchemaProps as usize,
+            index,
+        );
+        // Only the slot lookup holds the lock; compiling happens in the slot.
+        let slot = self
+            .compiled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key)
+            .or_default()
+            .clone();
+        slot.get_or_init(|| {
+            std::sync::Arc::new(self.compile_rule(
+                schema,
+                rule,
+                message_expression,
+                optional_old_self,
+            ))
+        })
+        .clone()
+    }
+
+    /// `compileRule` and the build of its executable programs.
+    fn compile_rule(
+        &self,
+        schema: &JSONSchemaProps,
+        rule: &str,
+        message_expression: &str,
+        optional_old_self: bool,
+    ) -> Compiled {
+        let mut c = self.compile_uncached(schema, rule, message_expression, optional_old_self);
+        let build = |expr: &str| -> ProgramResult {
+            self.compilations
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            CELEvaluator::compile_program(expr)
+                .map(std::sync::Arc::new)
+                .map_err(|e| e.to_string())
+        };
+        if c.rule_error.is_none() {
+            c.rule_program = Some(build(rule));
+            if !message_expression.is_empty() && !c.message_expression_failed {
+                c.message_program = Some(build(message_expression));
+            }
+        }
+        c
+    }
+
+    /// `compileRule` (compilation.go:203-300) for one rule of the node
+    /// `schema`, in the stored environment, with `self` typed by the node's
+    /// `DeclType` (`model.SchemaDeclType(s, isResourceRoot)`). The syntax and
+    /// library checks of `cel_versions` and the schema-typed checker give the
+    /// same `compilation failed: ...` texts as at CRD creation.
+    fn compile_uncached(
+        &self,
+        schema: &JSONSchemaProps,
+        rule: &str,
+        message_expression: &str,
+        optional_old_self: bool,
+    ) -> Compiled {
+        let none = Compiled {
+            rule_error: None,
+            message_expression_failed: false,
+            rule_program: None,
+            message_program: None,
+        };
+        let is_root = std::ptr::eq(schema, &*self.schema)
+            || schema.x_kubernetes_embedded_resource == Some(true);
+        let Some(decl) = cel_schema_types::schema_decl_type(schema, is_root) else {
+            return none;
+        };
+        let scope = cel_checker_shadow::SelfScope {
+            decl,
+            optional_old_self,
+        };
+        let env = EnvType::StoredExpressions;
+        let check = |expr: &str, expected: ExpectedOutput, prefix: &str| -> Option<String> {
+            compile_failure(expr, &self.env_set, env)
+                .map(|d| {
+                    if prefix.is_empty() {
+                        d
+                    } else {
+                        format!(
+                            "{prefix}{}",
+                            d.strip_prefix("compilation failed: ").unwrap_or(&d)
+                        )
+                    }
+                })
+                .or_else(|| {
+                    match cel_checker_shadow::compile_rule(
+                        expr,
+                        &self.env_set,
+                        env,
+                        &scope,
+                        expected,
+                    ) {
+                        cel_checker_shadow::RuleCompilation::Failed(d) => Some(d),
+                        _ => None,
+                    }
+                })
+                .or_else(|| {
+                    CELEvaluator::new()
+                        .type_check(expr)
+                        .err()
+                        .map(|e| format!("{prefix}{}", e))
+                        .map(|e| {
+                            if prefix.is_empty() {
+                                format!("compilation failed: {e}")
+                            } else {
+                                e
+                            }
+                        })
+                })
+        };
+        let rule_error = check(rule, ExpectedOutput::Bool, "");
+        let message_expression_failed = rule_error.is_none()
+            && !message_expression.is_empty()
+            && check(
+                message_expression,
+                ExpectedOutput::String,
+                "messageExpression compilation failed: ",
+            )
+            .is_some();
+        Compiled {
+            rule_error,
+            message_expression_failed,
+            rule_program: None,
+            message_program: None,
+        }
+    }
+
+    /// `Validator.Validate` with ratcheting when `old` is given: see
+    /// [`validate_cel_expressions`].
+    pub fn validate(
+        &self,
+        fld_path: &str,
+        obj: &serde_json::Value,
+        old: Option<&serde_json::Value>,
+        budget: i64,
+    ) -> CelValidation {
+        let schema: &JSONSchemaProps = &self.schema;
+        let mut walk = CelWalk {
+            validator: self,
+            errs: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let old = non_null(old);
+        let ro = match old {
+            Some(o) => Ratchet {
+                cur: Some(Corr {
+                    schema,
+                    new: obj,
+                    old: o,
+                }),
+                nearest: None,
+            },
+            None => Ratchet::default(),
+        };
+        let remaining = walk.validate(schema, &FieldPath::new(fld_path), obj, old, ro, budget);
+        let mut out = CelValidation {
+            errors: walk.errs.iter().map(|e| e.to_string()).collect(),
+            warnings: walk.warnings,
+            remaining_budget: remaining,
+        };
+        out.errors.sort();
+        out.warnings.sort();
+        out
+    }
+}
+
+/// The validators of the custom resources served by this process, one per
+/// CRD version (`customResourceStrategy.celValidator`, built in
+/// `NewStrategy`, registry/customresource/strategy.go:77-78 and reused by
+/// every Create/Update, :217-221, :305-309). Upstream rebuilds the strategy
+/// when the CRD changes (customresource_handler.go `crdInfo`); the handlers
+/// here load the CRD afresh per request, so the entry is keyed by CRD uid and
+/// version and holds the CRD's resourceVersion: a different resourceVersion
+/// (any update) or a different uid (delete and recreate) replaces it, so a
+/// validator is never used for a schema it was not built from. A CRD without
+/// a uid or resourceVersion (never stored) is not cached.
+/// (CRD uid, version) -> (resourceVersion, validator, insertion sequence).
+type CrValidators = std::sync::Mutex<
+    std::collections::HashMap<(String, String), (String, std::sync::Arc<CelValidator>, u64)>,
+>;
+
+fn cr_validator_cache() -> &'static CrValidators {
+    static CACHE: std::sync::OnceLock<CrValidators> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Entries kept; past it the oldest entry is evicted (a deleted CRD leaves its
+/// entry behind until then).
+const CR_VALIDATOR_CACHE_LIMIT: usize = 256;
+
+/// The validator of `version` of `crd`, built once per CRD revision. `None`
+/// when the version has no schema or no rules.
+pub fn custom_resource_validator(
+    crd: &CustomResourceDefinition,
+    version: &str,
+) -> Option<std::sync::Arc<CelValidator>> {
+    let schema = crd
+        .spec
+        .versions
+        .iter()
+        .find(|v| v.name == version)
+        .and_then(|v| v.schema.as_ref())
+        .and_then(|s| s.open_apiv3_schema.as_ref())?;
+    if !schema_has_rules(schema) {
+        return None;
+    }
+    let uid = crd.metadata.uid.clone();
+    let rv = crd.metadata.resource_version.clone().unwrap_or_default();
+    if uid.is_empty() || rv.is_empty() {
+        return Some(std::sync::Arc::new(CelValidator::from_schema(schema)));
+    }
+    let key = (uid, version.to_string());
+    let mut cache = cr_validator_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_rv, v, _)) = cache.get(&key) {
+        if *cached_rv == rv {
+            return Some(v.clone());
+        }
+    }
+    if cache.len() >= CR_VALIDATOR_CACHE_LIMIT && !cache.contains_key(&key) {
+        let oldest = cache
+            .iter()
+            .min_by_key(|(_, (_, _, seq))| *seq)
+            .map(|(k, _)| k.clone());
+        if let Some(k) = oldest {
+            cache.remove(&k);
+        }
+    }
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let v = std::sync::Arc::new(CelValidator::from_schema(schema));
+    cache.insert(key, (rv, v.clone(), seq));
+    Some(v)
+}
+
+impl<'v> CelWalk<'v> {
     /// `Validator.validate`.
     fn validate<'a>(
         &mut self,
@@ -1742,7 +2131,7 @@ impl CelWalk {
             ));
             return -1;
         }
-        for raw in rules {
+        for (rule_index, raw) in rules.iter().enumerate() {
             let Some(rule_obj) = raw.as_object() else {
                 continue;
             };
@@ -1756,6 +2145,32 @@ impl CelWalk {
                 .get("optionalOldSelf")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            // `compiled.Error` is reported before the transition-rule skip
+            // (validation.go:372-376) and does not stop later rules.
+            let mut message_expression = str_of("messageExpression");
+            let compiled = self.validator.compiled(
+                schema,
+                rules_from,
+                rule_index,
+                rule,
+                message_expression,
+                optional_old_self,
+            );
+            if let Some(detail) = &compiled.rule_error {
+                self.errs.push(FieldError::invalid(
+                    path,
+                    sts_type.as_str(),
+                    format!("rule compile error: {detail}"),
+                ));
+                continue;
+            }
+            // A messageExpression that does not compile leaves
+            // `compiled.MessageExpression` nil: the rule's `message` is used
+            // and nothing is evaluated or charged (compilation.go:253-287,
+            // validation.go:469).
+            if compiled.message_expression_failed {
+                message_expression = "";
+            }
             let uses_old_self = rule_references_old_self(rule);
             if uses_old_self && old.is_none() && !optional_old_self {
                 continue;
@@ -1782,7 +2197,10 @@ impl CelWalk {
                 continue;
             }
 
-            match evaluate_rule_with_budget(&mut self.evaluator, rule, message, &ctx, &mut budget) {
+            let Some(rule_program) = compiled.rule_program.as_ref() else {
+                continue;
+            };
+            match evaluate_rule_program(rule_program, rule, message, &ctx, &mut budget) {
                 Err(stop) => {
                     self.errs
                         .push(FieldError::invalid(path, sts_type.as_str(), stop));
@@ -1798,9 +2216,9 @@ impl CelWalk {
             }
 
             let current = rule_field_path(schema, path, str_of("fieldPath"));
-            let detail = match failure_detail(
-                &mut self.evaluator,
-                str_of("messageExpression"),
+            let detail = match failure_detail_program(
+                compiled.message_program.as_ref(),
+                message_expression,
                 &rule_message_or_default(message, rule),
                 &ctx,
                 &mut budget,
@@ -1860,30 +2278,5 @@ pub fn validate_cel_expressions(
     old: Option<&serde_json::Value>,
     budget: i64,
 ) -> CelValidation {
-    let mut walk = CelWalk {
-        evaluator: CELEvaluator::new(),
-        errs: Vec::new(),
-        warnings: Vec::new(),
-    };
-    let old = non_null(old);
-    let ro = match old {
-        Some(o) => Ratchet {
-            cur: Some(Corr {
-                schema,
-                new: obj,
-                old: o,
-            }),
-            nearest: None,
-        },
-        None => Ratchet::default(),
-    };
-    let remaining = walk.validate(schema, &FieldPath::new(fld_path), obj, old, ro, budget);
-    let mut out = CelValidation {
-        errors: walk.errs.iter().map(|e| e.to_string()).collect(),
-        warnings: walk.warnings,
-        remaining_budget: remaining,
-    };
-    out.errors.sort();
-    out.warnings.sort();
-    out
+    CelValidator::from_schema(schema).validate(fld_path, obj, old, budget)
 }

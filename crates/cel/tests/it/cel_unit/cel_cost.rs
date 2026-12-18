@@ -122,10 +122,16 @@ mod tests {
     }
 
     // `evalConditional` has no direct cost; an index is a qualifier (constant:
-    // `cost++`, attribute key: the key's attribute observation).
+    // `cost++`, attribute key: the key's attribute observation). A branch
+    // that is an attribute is resolved unobserved (planner.go:429-453), so its
+    // identifier costs nothing: `x == 1 ? y : 5` is 2 in cel-go v0.26.0
+    // (`CostTracking`, as are `o.a` 3 and `o.xs[0]` / `o.xs[x]` 4 as branches).
     #[test]
     fn conditional_and_index_costs() {
-        assert_eq!(cost("x == 1 ? y : 5"), 3);
+        assert_eq!(cost("x == 1 ? y : 5"), 2);
+        assert_eq!(cost("x == 1 ? object.name : 5"), 3);
+        assert_eq!(cost("x == 1 ? object.xs[0] : 5"), 4);
+        assert_eq!(cost("x == 1 ? object.xs[x] : 5"), 4);
         assert_eq!(cost("object.xs[0]"), 3);
         assert_eq!(cost("object.xs[x]"), 3);
     }
@@ -317,5 +323,30 @@ mod tests {
         assert_eq!(CHECK_FREQUENCY, 100);
         assert_eq!(MAX_REQUEST_SIZE_BYTES, 3 * 1024 * 1024);
         assert_eq!(MAX_EVALUATED_MESSAGE_EXPRESSION_SIZE_BYTES, 5 * 1024);
+    }
+
+    /// Costs recorded from real cel-go v0.26.0 (`CostTracking`, `self` a dyn
+    /// map `{l: ["a","a","b"]}`). A ternary branch that is an attribute is
+    /// resolved by `conditionalAttribute` without its own observation
+    /// (interpreter/planner.go:429-453), which the `exists_one` expansion
+    /// (`y == x ? @result + 1 : @result`) exercises.
+    #[test]
+    fn ternary_attribute_branch_is_not_observed() {
+        let mut c = CELContext::new();
+        c.add_json_variable("self", &json!({"l": ["a", "a", "b"]}))
+            .unwrap();
+        for (expr, want) in [
+            ("self.l.all(x, true)", 12),
+            ("self.l.all(x, false)", 8),
+            ("self.l.all(x, x == 'a')", 18),
+            ("self.l.exists_one(y, true)", 10),
+            ("self.l.exists_one(y, y == 'a')", 14),
+            ("self.l.exists_one(y, y == 'b')", 12),
+            ("self.l.all(x, self.l.exists_one(y, y == x))", 25),
+            ("self.l.exists_one(y, y == 'a') == false", 15),
+        ] {
+            let (_, got) = CELEvaluator::new().evaluate_with_cost(expr, &c, CostOptions::default());
+            assert_eq!(got, want, "{expr}");
+        }
     }
 }

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use super::Structural;
-use crate::field::{Error, Path};
+use kubernetes_rs_validation_base::field::{Error, Path};
 
 /// `ValidateListSetsAndMaps` (validation.go:28-47). `fld_path` is Go's
 /// `*field.Path`, nil for the object root (`Path::default()`).

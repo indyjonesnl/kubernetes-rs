@@ -4,8 +4,8 @@
 mod __parent {
     pub use chrono::{DateTime, Utc};
     pub use kubernetes_rs_common::types::{ObjectMeta, OwnerReference};
-    pub use kubernetes_rs_validation::field::{Error, ErrorList, Path};
-    pub use kubernetes_rs_validation::metav1::{
+    pub use kubernetes_rs_validation_meta::field::{Error, ErrorList, Path};
+    pub use kubernetes_rs_validation_meta::metav1::{
         is_dns1123_label, is_dns1123_subdomain, is_qualified_name, validate_labels,
         validate_managed_fields,
     };
@@ -15,7 +15,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_validation::objectmeta::*;
+    use kubernetes_rs_validation_meta::objectmeta::*;
 
     #[test]
     fn mask_trailing_dash_replaces_dash_with_a() {

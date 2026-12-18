@@ -15,9 +15,9 @@ use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use crate::field::{BadValue, Error, ErrorList, Path};
 use crate::metav1::{is_qualified_name, validate_labels, validate_managed_fields};
 use kubernetes_rs_types::types::{ObjectMeta, OwnerReference};
+use kubernetes_rs_validation_base::field::{BadValue, Error, ErrorList, Path};
 
 /// Upstream constant used by the immutability checks.
 pub const FIELD_IMMUTABLE_ERROR_MSG: &str = "field is immutable";

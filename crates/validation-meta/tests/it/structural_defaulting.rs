@@ -7,12 +7,12 @@ mod __parent {
         JSONSchemaPropsOrBool,
     };
     pub use kubernetes_rs_common::schema_validation::{PathSeg, SchemaValidator};
-    pub use kubernetes_rs_validation::field::{BadValue, Error, ErrorList, Path};
-    pub use kubernetes_rs_validation::structural::objectmeta::{
+    pub use kubernetes_rs_validation_meta::field::{BadValue, Error, ErrorList, Path};
+    pub use kubernetes_rs_validation_meta::structural::objectmeta::{
         coerce_without_paths, validate as object_meta_validate,
     };
-    pub use kubernetes_rs_validation::structural::prune::prune_with_options;
-    pub use kubernetes_rs_validation::structural::{
+    pub use kubernetes_rs_validation_meta::structural::prune::prune_with_options;
+    pub use kubernetes_rs_validation_meta::structural::{
         new_structural, validate_structural, Structural,
     };
     pub use serde_json::{Map, Value};
@@ -20,8 +20,8 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_validation::structural::defaulting::*;
-    use kubernetes_rs_validation::structural::{Generic, StructuralOrBool};
+    use kubernetes_rs_validation_meta::structural::defaulting::*;
+    use kubernetes_rs_validation_meta::structural::{Generic, StructuralOrBool};
     use serde_json::json;
     use std::collections::BTreeMap;
 

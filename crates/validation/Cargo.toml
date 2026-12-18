@@ -12,6 +12,7 @@ kubernetes-rs-common = { path = "../common" }
 kubernetes-rs-types = { path = "../types" }
 kubernetes-rs-resources = { path = "../resources" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
+kubernetes-rs-validation-meta = { path = "../validation-meta" }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

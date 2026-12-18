@@ -12,11 +12,11 @@
 
 use std::collections::HashMap;
 
-use crate::field::{Error, ErrorList, Path};
 use kubernetes_rs_types::deletion::DeleteOptions;
 use kubernetes_rs_types::types::{
     Condition, DeletionPropagation, LabelSelector, LabelSelectorRequirement, ManagedFieldsEntry,
 };
+use kubernetes_rs_validation_base::field::{Error, ErrorList, Path};
 use once_cell::sync::Lazy;
 use regex::Regex;
 

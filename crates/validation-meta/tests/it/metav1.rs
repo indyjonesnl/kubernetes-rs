@@ -4,8 +4,8 @@
 //!
 //! Each `#[test]` mirrors one `func Test*` from the upstream Go file and
 //! keeps the original name so the table of contents lines up 1:1. The
-//! validator entry points live in `kubernetes_rs_validation::metav1`
-//! and the field-path / error types in `kubernetes_rs_validation::field`.
+//! validator entry points live in `kubernetes_rs_validation_meta::metav1`
+//! and the field-path / error types in `kubernetes_rs_validation_meta::field`.
 //!
 //! Originally landed RED (see PR #168). Flipped GREEN once the validators
 //! arrived under `crates/validation/src/`.
@@ -24,13 +24,13 @@ use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
 use kubernetes_rs_common::types::{
     Condition, DeletionPropagation, LabelSelector, LabelSelectorRequirement, ManagedFieldsEntry,
 };
-use kubernetes_rs_validation::field::Path;
-use kubernetes_rs_validation::metav1::{
+use kubernetes_rs_validation_meta::field::Path;
+use kubernetes_rs_validation_meta::metav1::{
     validate_conditions, validate_delete_options, validate_dry_run, validate_field_manager,
     validate_label_selector, validate_labels, validate_managed_fields, validate_patch_options,
     LabelSelectorValidationOptions, PatchOptions, APPLY_CBOR_PATCH_TYPE, APPLY_YAML_PATCH_TYPE,
 };
-use kubernetes_rs_validation::metav1::{
+use kubernetes_rs_validation_meta::metav1::{
     validate_create_options, validate_update_options, CreateOptions, UpdateOptions,
 };
 

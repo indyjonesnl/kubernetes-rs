@@ -27,10 +27,10 @@ use chrono::NaiveDate;
 use serde_json::{Map, Value};
 
 use super::Structural;
-use crate::field::{BadValue, Error, ErrorList, Path};
 use crate::metav1::is_dns1035_label;
 use crate::objectmeta::{name_is_path_segment, validate_object_meta_generic};
 use kubernetes_rs_types::types::ObjectMeta;
+use kubernetes_rs_validation_base::field::{BadValue, Error, ErrorList, Path};
 
 /// `ObjectMetaOptions` (coerce.go:34-48).
 #[derive(Debug, Clone, Default)]

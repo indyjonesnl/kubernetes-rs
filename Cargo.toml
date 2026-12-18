@@ -50,6 +50,7 @@ members = [
     "crates/kubectl",
     "crates/common",
     "crates/validation-base",
+    "crates/validation-meta",
     "crates/types",
     "crates/resources",
     "crates/validation",

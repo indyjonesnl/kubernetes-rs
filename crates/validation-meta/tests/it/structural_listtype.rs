@@ -2,8 +2,8 @@
 #![allow(unused_imports, dead_code)]
 
 mod __parent {
-    pub use kubernetes_rs_validation::field::{Error, Path};
-    pub use kubernetes_rs_validation::structural::Structural;
+    pub use kubernetes_rs_validation_meta::field::{Error, Path};
+    pub use kubernetes_rs_validation_meta::structural::Structural;
     pub use serde_json::{Map, Value};
     pub use std::collections::HashMap;
 }
@@ -18,9 +18,9 @@ mod tests {
 
     use super::__parent::*;
     use kubernetes_rs_common::resources::crd::JSONSchemaProps;
-    use kubernetes_rs_validation::field::ErrorType;
-    use kubernetes_rs_validation::structural::listtype::*;
-    use kubernetes_rs_validation::structural::new_structural;
+    use kubernetes_rs_validation_meta::field::ErrorType;
+    use kubernetes_rs_validation_meta::structural::listtype::*;
+    use kubernetes_rs_validation_meta::structural::new_structural;
 
     fn structural(v: Value) -> Structural {
         let props: JSONSchemaProps = serde_json::from_value(v).unwrap();
@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(errs[0].field, "root.array[2]");
         assert_eq!(
             errs[0].bad_value,
-            kubernetes_rs_validation::field::BadValue::Json(json!({"k": "a"}))
+            kubernetes_rs_validation_meta::field::BadValue::Json(json!({"k": "a"}))
         );
     }
 

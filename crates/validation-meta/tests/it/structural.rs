@@ -5,7 +5,7 @@ mod __parent {
     pub use kubernetes_rs_common::resources::crd::{
         JSONSchemaProps, JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
     };
-    pub use kubernetes_rs_validation::field::{Error, Path};
+    pub use kubernetes_rs_validation_meta::field::{Error, Path};
     pub use serde_json::Value;
     pub use std::collections::BTreeMap;
 }
@@ -23,7 +23,7 @@ mod tests {
     use serde_json::json;
 
     use super::__parent::*;
-    use kubernetes_rs_validation::structural::*;
+    use kubernetes_rs_validation_meta::structural::*;
 
     type Mutation<T> = Vec<(&'static str, fn(&mut T))>;
 

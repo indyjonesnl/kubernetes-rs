@@ -2,14 +2,14 @@
 #![allow(unused_imports, dead_code)]
 
 mod __parent {
-    pub use kubernetes_rs_validation::structural::Structural;
+    pub use kubernetes_rs_validation_meta::structural::Structural;
     pub use serde_json::Value;
 }
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_validation::structural::prunenulls::*;
-    use kubernetes_rs_validation::structural::Generic;
+    use kubernetes_rs_validation_meta::structural::prunenulls::*;
+    use kubernetes_rs_validation_meta::structural::Generic;
     use serde_json::json;
     use std::collections::BTreeMap;
 

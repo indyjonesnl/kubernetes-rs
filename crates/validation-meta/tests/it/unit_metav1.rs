@@ -6,7 +6,7 @@ mod __parent {
     pub use kubernetes_rs_common::types::{
         Condition, DeletionPropagation, LabelSelector, LabelSelectorRequirement, ManagedFieldsEntry,
     };
-    pub use kubernetes_rs_validation::field::{Error, ErrorList, Path};
+    pub use kubernetes_rs_validation_meta::field::{Error, ErrorList, Path};
     pub use once_cell::sync::Lazy;
     pub use regex::Regex;
     pub use std::collections::HashMap;
@@ -19,26 +19,30 @@ mod tests {
     fn get_warnings_for_ip_matches_upstream() {
         let cluster = "spec.clusterIPs[0]";
         assert!(
-            kubernetes_rs_validation::metav1::get_warnings_for_ip(cluster, "192.12.2.2").is_empty()
+            kubernetes_rs_validation_meta::metav1::get_warnings_for_ip(cluster, "192.12.2.2")
+                .is_empty()
         );
         assert!(
-            kubernetes_rs_validation::metav1::get_warnings_for_ip(cluster, "2001:db8::2")
+            kubernetes_rs_validation_meta::metav1::get_warnings_for_ip(cluster, "2001:db8::2")
                 .is_empty()
         );
         assert_eq!(
-            kubernetes_rs_validation::metav1::get_warnings_for_ip(cluster, "192.012.2.2"),
+            kubernetes_rs_validation_meta::metav1::get_warnings_for_ip(cluster, "192.012.2.2"),
             vec![
                 r#"spec.clusterIPs[0]: non-standard IP address "192.012.2.2" will be considered invalid in a future Kubernetes release: use "192.12.2.2""#
             ]
         );
         assert_eq!(
-            kubernetes_rs_validation::metav1::get_warnings_for_ip(cluster, "::ffff:192.12.2.2"),
+            kubernetes_rs_validation_meta::metav1::get_warnings_for_ip(
+                cluster,
+                "::ffff:192.12.2.2"
+            ),
             vec![
                 r#"spec.clusterIPs[0]: non-standard IP address "::ffff:192.12.2.2" will be considered invalid in a future Kubernetes release: use "192.12.2.2""#
             ]
         );
         assert_eq!(
-            kubernetes_rs_validation::metav1::get_warnings_for_ip(
+            kubernetes_rs_validation_meta::metav1::get_warnings_for_ip(
                 "spec.loadBalancerIP",
                 "2001:db8:0:0::2"
             ),
@@ -48,7 +52,7 @@ mod tests {
         );
     }
     use super::__parent::*;
-    use kubernetes_rs_validation::metav1::*;
+    use kubernetes_rs_validation_meta::metav1::*;
 
     /// Ported from upstream `TestIsRelaxedEnvVarName`
     /// (`staging/src/k8s.io/apimachinery/pkg/util/validation/validation_test.go:588-613`).

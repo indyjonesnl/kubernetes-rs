@@ -2650,7 +2650,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-discovery",
  "kubernetes-rs-storage",
- "kubernetes-rs-validation",
+ "kubernetes-rs-validation-meta",
  "pem",
  "prometheus",
  "rand 0.9.4",
@@ -4247,6 +4247,7 @@ dependencies = [
  "kubernetes-rs-resources",
  "kubernetes-rs-types",
  "kubernetes-rs-validation-base",
+ "kubernetes-rs-validation-meta",
  "once_cell",
  "p224",
  "p256",
@@ -4271,6 +4272,21 @@ name = "kubernetes-rs-validation-base"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "once_cell",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kubernetes-rs-validation-meta"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "kubernetes-rs-common",
+ "kubernetes-rs-resources",
+ "kubernetes-rs-types",
+ "kubernetes-rs-validation-base",
  "once_cell",
  "regex",
  "serde",

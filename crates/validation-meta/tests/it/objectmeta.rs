@@ -26,8 +26,8 @@
 #![allow(clippy::never_loop)]
 
 use kubernetes_rs_common::types::{ObjectMeta, OwnerReference};
-use kubernetes_rs_validation::field::{Error as FieldError, ErrorList, Path};
-use kubernetes_rs_validation::objectmeta::{
+use kubernetes_rs_validation_meta::field::{Error as FieldError, ErrorList, Path};
+use kubernetes_rs_validation_meta::objectmeta::{
     name_is_dns_subdomain, validate_annotations, validate_object_meta,
     validate_object_meta_accessor_with_opts_common, validate_object_meta_update,
     validate_object_meta_with_opts,

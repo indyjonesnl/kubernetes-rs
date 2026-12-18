@@ -3619,6 +3619,8 @@ impl Kubelet {
         // here: `cleanupOrphanedPodDirs` itself refuses to remove a pod
         // directory with a mounted volume (`kubelet_volumes.go:169`).
         self.runtime.cleanup_orphaned_pod_dirs(&live_pod_uids);
+        // `probeManager.CleanupPods` (`kubelet_pods.go:1297`).
+        self.runtime.retain_probe_states(&live_pod_uids);
 
         // `kl.allocationManager.RemoveOrphanedPods(allPodsByUID)` in
         // `HandlePodCleanups` (pkg/kubelet/kubelet_pods.go:1291), right after
@@ -5895,9 +5897,25 @@ impl Kubelet {
                 }
 
                 // Check liveness probes
-                // check_liveness may error on transient probe failures — treat errors as "no restart needed"
-                // to ensure the status update branch always runs
-                let failures = self.runtime.check_liveness(pod).await.unwrap_or_default();
+                // check_liveness errors when the runtime cannot be queried: no
+                // restart this sync, and the status update branch still runs.
+                // The probers read the published status (`statusManager`); a
+                // static pod's own object carries none.
+                let mut probed = pod.clone();
+                probed.status = load_readiness_pod(&*self.storage, namespace, pod_name, pod)
+                    .await
+                    .status;
+                let failures = self
+                    .runtime
+                    .check_liveness(&probed)
+                    .await
+                    .unwrap_or_else(|e| {
+                        warn!(
+                            "Liveness check of pod {}/{} failed: {}",
+                            namespace, pod_name, e
+                        );
+                        Vec::new()
+                    });
                 if !failures.is_empty() {
                     self.restart_probe_failed_containers(namespace, pod_name, pod, &failures)
                         .await;

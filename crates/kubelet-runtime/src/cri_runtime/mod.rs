@@ -9,6 +9,7 @@
 pub mod host_policy;
 pub mod image_volume_metrics;
 pub mod probe;
+mod probe_http;
 pub mod runtime;
 pub mod status;
 pub mod translate;

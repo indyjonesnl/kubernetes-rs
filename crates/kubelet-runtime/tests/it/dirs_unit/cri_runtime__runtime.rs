@@ -364,12 +364,13 @@ mod tests {
 
     #[tokio::test]
     async fn apply_readiness_updates_restartable_init_sidecars_only() {
-        let runtime = CriContainerRuntime::connect(
-            "/tmp/kubernetes-rs-test-missing-cri.sock",
-            "/tmp/kubernetes-rs-test-logs",
-        )
-        .await
-        .expect("runtime handle is lazy and should not dial during construction");
+        let fake = kubernetes_rs_cri::fake::FakeCri::new();
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cri.sock");
+        fake.serve(&sock);
+        let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+            .await
+            .expect("connect to fake CRI");
         let plain_init = Container {
             name: "plain-init".to_string(),
             image: "busybox".to_string(),
@@ -388,7 +389,7 @@ mod tests {
             image: "busybox".to_string(),
             ..Default::default()
         };
-        let pod = Pod::new(
+        let mut pod = Pod::new(
             "sidecar-ready",
             PodSpec {
                 containers: vec![app],
@@ -415,6 +416,20 @@ mod tests {
             },
         ];
 
+        fake.add_container(
+            "sidecar-1",
+            &[
+                (translate::labels::POD_UID, &pod.metadata.uid),
+                (translate::labels::CONTAINER_NAME, "sidecar"),
+            ],
+            v1::ContainerState::ContainerRunning,
+        );
+
+        statuses[1].container_id = Some("containerd://sidecar-1".to_string());
+        pod.status = Some(kubernetes_rs_common::resources::PodStatus {
+            init_container_statuses: Some(statuses.clone()),
+            ..Default::default()
+        });
         runtime.apply_readiness(&pod, &mut statuses).await;
 
         assert!(
@@ -691,6 +706,32 @@ mod tests {
         );
     }
 
+    /// `httpprobe.New`: `InsecureSkipVerify`, so a self-signed server answers.
+    #[tokio::test]
+    async fn https_probe_accepts_a_self_signed_server() {
+        let (port, rx) = spawn_lifecycle_hook_https_server().await;
+        let runtime = CriContainerRuntime::connect(
+            "/tmp/kubernetes-rs-test-missing-cri.sock",
+            "/tmp/kubernetes-rs-test-logs",
+        )
+        .await
+        .unwrap();
+        let (pod, container) = lifecycle_test_pod_and_container();
+        let mut probe = http_probe("/healthz", port);
+        probe.http_get.as_mut().unwrap().scheme = Some("HTTPS".to_string());
+
+        runtime
+            .probe_container(&pod, &container, "", &probe)
+            .await
+            .unwrap();
+
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+            .await
+            .expect("TLS server should have received the probe")
+            .expect("request line channel");
+        assert!(got.contains("GET /healthz"), "{got:?}");
+    }
+
     #[tokio::test]
     async fn http_probe_follows_local_redirect_to_final_failure() {
         let port = spawn_http_probe_redirect_server().await;
@@ -710,7 +751,7 @@ mod tests {
         );
 
         let healthy = runtime
-            .probe_container(&pod, &container, &http_probe("/redirect-local", port))
+            .probe_container(&pod, &container, "", &http_probe("/redirect-local", port))
             .await
             .unwrap();
 
@@ -743,7 +784,12 @@ mod tests {
         pod.metadata.uid = "pod-uid".to_string();
 
         let healthy = runtime
-            .probe_container(&pod, &container, &http_probe("/redirect-nonlocal", port))
+            .probe_container(
+                &pod,
+                &container,
+                "",
+                &http_probe("/redirect-nonlocal", port),
+            )
             .await
             .unwrap();
 

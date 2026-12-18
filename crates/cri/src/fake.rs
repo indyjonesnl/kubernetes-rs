@@ -75,6 +75,8 @@ struct FakeState {
     /// Upstream `FakeRuntimeService.InjectError("StopContainer", ..)`: the gRPC
     /// status message every `StopContainer` fails with.
     stop_container_error: Option<String>,
+    /// `ListContainers` fails `UNAVAILABLE` with this message.
+    list_containers_error: Option<String>,
     /// `ContainerStatus` fails with this message for containers whose
     /// `io.kubernetes.container.name` label is the key.
     container_status_errors: HashMap<String, String>,
@@ -94,6 +96,14 @@ struct FakeState {
     pod_sandbox_stats: Vec<v1::PodSandboxStats>,
     /// Stats returned by `ListContainerStats`.
     container_stats: Vec<v1::ContainerStats>,
+    /// `ExecSync` exit codes: the first entry whose needle is contained in the
+    /// space-joined command wins; no match exits 0.
+    exec_exit_codes: Vec<(String, i32)>,
+    /// `ExecSync` gRPC errors, matched like `exec_exit_codes` and taking
+    /// precedence over them.
+    exec_errors: Vec<(String, tonic::Code)>,
+    /// `(container id, space-joined command)` of every `ExecSync`.
+    exec_calls: Vec<(String, String)>,
 }
 
 impl FakeState {
@@ -214,6 +224,38 @@ impl FakeCri {
         }
     }
 
+    /// `(container id, space-joined command)` of every `ExecSync`.
+    pub fn exec_calls(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().exec_calls.clone()
+    }
+
+    /// Make `ExecSync` exit with `code` for commands containing `needle`.
+    pub fn set_exec_exit_code(&self, needle: &str, code: i32) {
+        let mut st = self.state.lock().unwrap();
+        st.exec_exit_codes.retain(|(n, _)| n != needle);
+        st.exec_exit_codes.push((needle.to_string(), code));
+    }
+
+    /// Make `ExecSync` fail with `code` for commands containing `needle`.
+    pub fn fail_exec(&self, needle: &str, code: tonic::Code) {
+        self.state
+            .lock()
+            .unwrap()
+            .exec_errors
+            .push((needle.to_string(), code));
+    }
+
+    /// Set `ContainerStatus.StartedAt` (unix nanos) of a seeded container.
+    pub fn set_container_started_at(&self, id: &str, started_at: i64) {
+        self.state
+            .lock()
+            .unwrap()
+            .container_times
+            .entry(id.to_string())
+            .or_default()
+            .0 = started_at;
+    }
+
     /// Make every `ReopenContainerLog` fail with this status message
     /// (upstream `InjectError("ReopenContainerLog", err)`).
     pub fn fail_reopen_container_log(&self, message: &str) {
@@ -284,6 +326,11 @@ impl FakeCri {
     /// is left running, as when a runtime cannot kill it).
     pub fn fail_stop_container(&self, message: &str) {
         self.state.lock().unwrap().stop_container_error = Some(message.to_string());
+    }
+
+    /// Make every `ListContainers` fail with this status message.
+    pub fn fail_list_containers(&self, message: &str) {
+        self.state.lock().unwrap().list_containers_error = Some(message.to_string());
     }
 
     /// Make `ContainerStatus` fail with `message` for every container whose
@@ -470,6 +517,9 @@ fake_runtime_service! {
     ) -> Result<Response<v1::ListContainersResponse>, Status> {
         let filter = request.into_inner().filter.unwrap_or_default();
         let st = self.state.lock().unwrap();
+        if let Some(message) = st.list_containers_error.clone() {
+            return Err(Status::unavailable(message));
+        }
         let containers = st
             .containers
             .iter()
@@ -664,11 +714,35 @@ fake_runtime_service! {
     /// exit code 0 (the fake runs no process).
     async fn exec_sync(
         &self,
-        _request: Request<v1::ExecSyncRequest>,
+        request: Request<v1::ExecSyncRequest>,
     ) -> Result<Response<v1::ExecSyncResponse>, Status> {
-        self.state.lock().unwrap().record("ExecSync");
+        let request = request.into_inner();
+        let cmd = request.cmd.join(" ");
+        let (error, exit_code) = {
+            let mut st = self.state.lock().unwrap();
+            st.record("ExecSync");
+            st.exec_calls.push((request.container_id, cmd.clone()));
+            let error = st
+                .exec_errors
+                .iter()
+                .find(|(needle, _)| cmd.contains(needle.as_str()))
+                .map(|(_, code)| *code);
+            let exit_code = st
+                .exec_exit_codes
+                .iter()
+                .find(|(needle, _)| cmd.contains(needle.as_str()))
+                .map(|(_, code)| *code)
+                .unwrap_or(0);
+            (error, exit_code)
+        };
         self.pass_gate("ExecSync").await;
-        Ok(Response::new(v1::ExecSyncResponse::default()))
+        if let Some(code) = error {
+            return Err(Status::new(code, "injected ExecSync error"));
+        }
+        Ok(Response::new(v1::ExecSyncResponse {
+            exit_code,
+            ..Default::default()
+        }))
     }
 
     async fn stop_container(

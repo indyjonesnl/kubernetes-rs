@@ -84,8 +84,12 @@ fn volume_binding_mode_change_rejected() {
     let old = sc();
     let mut new = sc();
     new.volume_binding_mode = Some(VolumeBindingMode::WaitForFirstConsumer);
-    assert!(has(
-        &validate_storage_class_update(&new, &old),
-        "volumeBindingMode"
-    ));
+    // ValidateImmutableField: Invalid, not Forbidden (validation.go:84).
+    let errs = validate_storage_class_update(&new, &old);
+    assert!(
+        errs.iter().any(|e| e.field == "volumeBindingMode"
+            && e.error_type == ErrorType::Invalid
+            && e.detail == "field is immutable"),
+        "{errs:?}"
+    );
 }

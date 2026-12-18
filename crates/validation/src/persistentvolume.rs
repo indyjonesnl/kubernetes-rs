@@ -896,11 +896,22 @@ pub fn validate_persistent_volume_spec(
                     "must be a valid resource quantity",
                 )),
                 Ok(q) => {
-                    if q.is_negative() {
+                    // `validateBasicResource` (validation.go:7812): `Value() < 0`,
+                    // the bad value is the int64 `Value()`.
+                    if q.value() < 0 {
                         errs.push(Error::invalid(
                             &key_path,
-                            value.clone(),
-                            "must be greater than or equal to 0",
+                            q.value() as i64,
+                            "must be a valid resource quantity",
+                        ));
+                    }
+                    // `ValidatePositiveQuantityValue` (validation.go:397-403):
+                    // zero and negative values are both rejected.
+                    if q.cmp_value(&Quantity::parse("0").unwrap()) != std::cmp::Ordering::Greater {
+                        errs.push(Error::invalid(
+                            &key_path,
+                            q.canonical_string(),
+                            "must be greater than zero",
                         ));
                     }
                 }
@@ -1156,6 +1167,27 @@ pub fn validate_persistent_volume_spec(
         }
     }
 
+    // validation.go:2246-2257. `EnableVolumeAttributesClass` is the
+    // `VolumeAttributesClass` gate (GA, on in 1.35), also forced on when the
+    // old PV carries a class (:1950-1955).
+    if let Some(vac) = &spec.volume_attributes_class_name {
+        let vac_path = fld_path.child("volumeAttributesClassName");
+        if vac.is_empty() {
+            errs.push(Error::required(&vac_path, "an empty string is disallowed"));
+        } else {
+            // `ValidateClassName(name, false)` is `NameIsDNSSubdomain`.
+            for msg in is_dns1123_subdomain(vac) {
+                errs.push(Error::invalid(&vac_path, vac.clone(), msg));
+            }
+        }
+        if spec.csi.is_none() {
+            errs.push(Error::required(
+                &fld_path.child("csi"),
+                "has to be specified when using volumeAttributesClassName",
+            ));
+        }
+    }
+
     errs
 }
 
@@ -1294,8 +1326,11 @@ pub fn validate_persistent_volume_update(
 
     if new.spec.volume_mode != old.spec.volume_mode {
         errs.push(Error::invalid(
-            &Path::new("spec").child("volumeMode"),
-            format!("{:?}", new.spec.volume_mode),
+            // `ValidateImmutableField(newPv.Spec.VolumeMode, ..., field.NewPath("volumeMode"))`
+            // (validation.go:2284): the path is `volumeMode`, not `spec.volumeMode`,
+            // and the bad value is the dereferenced mode string.
+            &Path::new("volumeMode"),
+            serde_json::to_value(&new.spec.volume_mode).unwrap_or_default(),
             "field is immutable",
         ));
     }

@@ -254,3 +254,53 @@ fn storage_class_name_is_validated_before_volume_mode() {
         "{errs:?}"
     );
 }
+
+// validation.go:2246-2257 (#5601).
+#[test]
+fn volume_attributes_class_name_empty_is_required() {
+    let errs = validate_persistent_volume(&pv(json!({
+        "capacity": {"storage": "1Gi"}, "accessModes": ["ReadWriteOnce"],
+        "csi": {"driver": "d", "volumeHandle": "h"},
+        "volumeAttributesClassName": ""
+    })));
+    assert!(
+        has(&errs, "spec.volumeAttributesClassName", ErrorType::Required),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn volume_attributes_class_name_invalid() {
+    let errs = validate_persistent_volume(&pv(json!({
+        "capacity": {"storage": "1Gi"}, "accessModes": ["ReadWriteOnce"],
+        "csi": {"driver": "d", "volumeHandle": "h"},
+        "volumeAttributesClassName": "Bad_Name"
+    })));
+    assert!(
+        has(&errs, "spec.volumeAttributesClassName", ErrorType::Invalid),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn volume_attributes_class_name_requires_csi() {
+    let errs = validate_persistent_volume(&pv(json!({
+        "capacity": {"storage": "1Gi"}, "accessModes": ["ReadWriteOnce"],
+        "hostPath": {"path": "/data"},
+        "volumeAttributesClassName": "gold"
+    })));
+    assert!(has(&errs, "spec.csi", ErrorType::Required), "{errs:?}");
+}
+
+// validation.go:397-403: zero capacity is rejected.
+#[test]
+fn zero_capacity_is_not_positive() {
+    let errs = validate_persistent_volume(&pv(json!({
+        "capacity": {"storage": "0"}, "accessModes": ["ReadWriteOnce"],
+        "hostPath": {"path": "/data"}
+    })));
+    assert!(
+        has(&errs, "spec.capacity[storage]", ErrorType::Invalid),
+        "{errs:?}"
+    );
+}

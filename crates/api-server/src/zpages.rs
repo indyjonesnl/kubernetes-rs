@@ -60,6 +60,15 @@ pub fn listed_paths(flagz_installed: bool) -> Vec<String> {
     paths
 }
 
+/// Which of `/flagz` and `/statusz` are installed on this server, for the `/`
+/// index (both are `mux.Handle`, so both are listed once installed).
+pub fn installed() -> crate::root_index::ZpagesInstalled {
+    crate::root_index::ZpagesInstalled {
+        flagz: FLAGZ.get().is_some() && enabled(Feature::ComponentFlagz),
+        statusz: enabled(Feature::ComponentStatusz),
+    }
+}
+
 /// Register `/flagz` and `/statusz` on `router` when their gates are on.
 pub fn install<S>(router: axum::Router<S>) -> axum::Router<S>
 where

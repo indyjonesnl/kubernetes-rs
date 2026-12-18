@@ -43,14 +43,21 @@ RUNNER_LABELS=arc-runner-set,arc-runner-set-small \
 If no runner is online the jobs queue until one is. To go back to the ARC
 scale set, set `runs-on: arc-runner-set` again.
 
-## Light runner on the webserver VM
+## Light runner on the webserver VM (not in the pool)
 
 `ci/webserver-runner/` installs a memory-capped runner (400 MiB cgroup cap,
 dedicated unprivileged user, sandboxed systemd unit) on the shared webserver VM
-(2 vCPU, about 1 GiB RAM). It only serves `fmt`: the label list
-`[self-hosted, arc-runner-set-small]` matches it once it carries the
-`arc-runner-set-small` label, so no workflow change is needed. Never give it
-clippy or nextest. See `ci/webserver-runner/README.md`.
+(2 vCPU, about 1 GiB RAM, no swap). It was tried as an extra `fmt` runner and
+**removed from the pool**: the label list `[self-hosted, arc-runner-set-small]`
+matches any runner carrying `arc-runner-set-small`, and on this host the job
+took 511-1277 s against 18-75 s on the local Docker runners. The runner software (about 160 MiB) plus
+`rustfmt` over the whole workspace (about 145 MiB) leave no page cache under the
+cap, so the cgroup throttles and the disk thrashes (one run was still going after
+24 min and ignored a plain cancel). The runner stays registered under its private
+`webserver` label only, so never give it `arc-runner-set-small`. Never give it
+clippy or nextest either. Where light jobs run is tracked in #5646. The
+installer is also used for the ARM64 clippy runner below. See
+`ci/webserver-runner/README.md`.
 
 ## ARM64 clippy runner
 

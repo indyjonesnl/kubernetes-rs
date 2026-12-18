@@ -30,7 +30,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::{IntOrString, PodDisruptionBudgetSpec};
     use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    use kubernetes_rs_controller_manager::controllers::pod_disruption_budget::*;
+    use kubernetes_rs_controller_pdb::pod_disruption_budget::*;
     use kubernetes_rs_storage::MemoryStorage;
     /// A storage double that behaves like a real api-server: `update` (full-object
     /// PUT) DISCARDS `.status`; only the status subresource persists it. Upstream

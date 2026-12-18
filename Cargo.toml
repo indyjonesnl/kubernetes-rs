@@ -33,6 +33,7 @@ members = [
     "crates/controller-core",
     "crates/controller-support",
     "crates/controller-ephemeral",
+    "crates/controller-pdb",
     "crates/controller-hpa",
     "crates/controller-pv",
     "crates/controller-csi",

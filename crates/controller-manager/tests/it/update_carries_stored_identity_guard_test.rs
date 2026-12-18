@@ -12,7 +12,7 @@
 //! rest.
 //!
 //! The rule is syntactic and deliberately narrow: a function in
-//! `src/controllers/` that mentions a fresh-identity constructor
+//! controller crate (`src/controllers/` and every `controller-*` crate) that mentions a fresh-identity constructor
 //! (`ObjectMeta::new(`, `ObjectMeta {`, `EndpointSlice::new(`,
 //! `Endpoints::new(`) AND an update verb (`.update(`, `update_status_cas(`,
 //! `update_raw(`, `update_subresource(`) must call `adopt_existing_identity`.
@@ -98,12 +98,27 @@ fn fn_bodies(src: &str) -> Vec<(String, String)> {
 
 #[test]
 fn a_controller_that_builds_fresh_and_updates_adopts_the_stored_identity() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controllers");
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .expect("controllers dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-        .collect();
+    // The controllers live in `controller-manager/src/controllers/` and, since the
+    // crate split (#5473), in the sibling `controller-*` crates (`controller-apps`,
+    // `controller-csi`, ...). Scan all of them: a controller that moved out must not
+    // drop out of the guard with it. `REVIEWED` matches on the file name alone.
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controllers")];
+    for entry in std::fs::read_dir(&crates).expect("crates dir").flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("controller-") && name != "controller-manager" {
+            dirs.push(entry.path().join("src"));
+        }
+    }
+    let mut files: Vec<_> = Vec::new();
+    for dir in &dirs {
+        files.extend(
+            std::fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|e| e == "rs")),
+        );
+    }
     files.sort();
 
     let mut offenders = Vec::new();

@@ -6,7 +6,7 @@ mod __parent {
     pub use kubernetes_rs_common::resources::csi::VolumeAttributesClass;
     pub use kubernetes_rs_common::resources::volume::VAC_PROTECTION_FINALIZER;
     pub use kubernetes_rs_common::resources::{PersistentVolume, PersistentVolumeClaim};
-    pub use kubernetes_rs_controller_manager::controllers::pvc_protection::{
+    pub use kubernetes_rs_controller_csi::pvc_protection::{
         is_deletion_candidate, need_to_add_finalizer, update_or_reap,
     };
     pub use kubernetes_rs_storage::{build_key, build_prefix, Storage, WorkQueue};
@@ -18,7 +18,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::vac_protection::*;
+    use kubernetes_rs_controller_csi::vac_protection::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use serde_json::{json, Value};
 

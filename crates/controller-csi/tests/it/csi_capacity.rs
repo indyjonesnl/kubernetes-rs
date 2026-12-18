@@ -11,10 +11,8 @@ mod __parent {
     pub use kubernetes_rs_common::resources::Node;
     pub use kubernetes_rs_common::types::{ObjectMeta, OwnerReference, TypeMeta};
     pub use kubernetes_rs_common::{Error, Result};
-    pub use kubernetes_rs_controller_manager::controllers::csi_capacity_metrics::CapacityStats;
-    pub use kubernetes_rs_controller_manager::controllers::csi_capacity_refresh::{
-        ItemKey, QueueKey, State,
-    };
+    pub use kubernetes_rs_controller_csi::csi_capacity_metrics::CapacityStats;
+    pub use kubernetes_rs_controller_csi::csi_capacity_refresh::{ItemKey, QueueKey, State};
     pub use kubernetes_rs_csi::controller_client::CsiControllerClient;
     pub use kubernetes_rs_csi::proto::{GetCapacityRequest, GetCapacityResponse, Topology};
     pub use kubernetes_rs_storage::{build_key, build_prefix, Storage};
@@ -31,8 +29,8 @@ mod tests {
         NodeSelectorRequirement, StorageClass, VolumeBindingMode,
     };
     use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    use kubernetes_rs_controller_manager::controllers::csi_capacity::*;
-    use kubernetes_rs_controller_manager::controllers::csi_capacity_refresh::{
+    use kubernetes_rs_controller_csi::csi_capacity::*;
+    use kubernetes_rs_controller_csi::csi_capacity_refresh::{
         CapacityRefresher, ItemKey, QueueKey,
     };
     use kubernetes_rs_storage::build_key;
@@ -562,7 +560,7 @@ mod tests {
         let c = ctl(&st, &cl, false);
         c.register_metrics();
         settle(&c, &st, &[seg(&[("zone", "a")])]).await;
-        let out = kubernetes_rs_controller_manager::controllers::csi_capacity_metrics::gather();
+        let out = kubernetes_rs_controller_csi::csi_capacity_metrics::gather();
         for (n, v) in [
             ("csistoragecapacities_desired_goal", 1),
             ("csistoragecapacities_desired_current", 1),

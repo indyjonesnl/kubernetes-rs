@@ -45,7 +45,7 @@ use kubernetes_rs_csi::proto::{CapacityRange, ControllerExpandVolumeRequest, Vol
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::csi_provisioner::to_csi_access_mode;
+use crate::csi_provisioner::to_csi_access_mode;
 
 /// `util.VolumeResizerKey` (pkg/util/util.go:31).
 pub const VOLUME_RESIZER_KEY: &str = "volume.kubernetes.io/storage-resizer";

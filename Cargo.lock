@@ -3588,6 +3588,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "kubernetes-rs-controller-csi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "futures",
+ "kubernetes-rs-client",
+ "kubernetes-rs-common",
+ "kubernetes-rs-controller-core",
+ "kubernetes-rs-csi",
+ "kubernetes-rs-storage",
+ "kubernetes-rs-validation-base",
+ "prometheus",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tonic 0.12.3",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "kubernetes-rs-controller-endpoints"
 version = "0.1.0"
 dependencies = [
@@ -3649,6 +3673,7 @@ dependencies = [
  "kubernetes-rs-controller-batch",
  "kubernetes-rs-controller-certs",
  "kubernetes-rs-controller-core",
+ "kubernetes-rs-controller-csi",
  "kubernetes-rs-controller-endpoints",
  "kubernetes-rs-controller-lifecycle",
  "kubernetes-rs-controller-node",

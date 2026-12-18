@@ -15,7 +15,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::pvc_protection::*;
+    use kubernetes_rs_controller_csi::pvc_protection::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use serde_json::json;
 

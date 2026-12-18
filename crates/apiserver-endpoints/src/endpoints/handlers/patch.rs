@@ -568,15 +568,21 @@ pub fn decode_patch_document(
         FieldValidationMode::from_query(params),
         FieldValidationMode::Ignore
     );
-    let decoded: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| match patch_type {
-            PatchType::StrategicMergePatch => Error::BadRequest(e.to_string()),
+    // The decode error text is Go's `encoding/json` `SyntaxError`
+    // (`checkValid`, encoding/json/scanner.go), which `json.Unmarshal` and
+    // `sigs.k8s.io/json` report for a body that is not JSON; serde's wording
+    // is only the fallback for what Go's scanner accepts and serde refuses.
+    let decoded: serde_json::Value = serde_json::from_slice(body).map_err(|e| {
+        let e = kubernetes_rs_common::patch::gojson::syntax_error(body).unwrap_or(e.to_string());
+        match patch_type {
+            PatchType::StrategicMergePatch => Error::BadRequest(e),
             PatchType::JsonMergePatch if !strict => {
                 Error::BadRequest("Invalid JSON Patch".to_string())
             }
-            _ if !strict => Error::BadRequest(e.to_string()),
+            _ if !strict => Error::BadRequest(e),
             _ => Error::BadRequest(format!("error decoding patch: {e}")),
-        })?;
+        }
+    })?;
     if matches!(patch_type, PatchType::StrategicMergePatch) {
         // `kjson.Unmarshal...(patchBytes, &patchMap)` into a
         // `map[string]interface{}` (patch.go:559-570): a body that is not an

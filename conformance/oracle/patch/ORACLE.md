@@ -32,5 +32,5 @@ Fixed with this oracle (test-first, see the unit tests named below):
 - Strategic patch body that is not an object is a 400; `null` is empty.
   Test: `patch_decode_test`.
 
-Pinned: 3 message-only differences (Go `encoding/json` decode wording).
+Decode error text is Go's `encoding/json` `SyntaxError` wording (`common/src/patch/gojson.rs`, port of scanner.go); no known divergences.
 Related: [[oracle-validation]] [[oracle-defaulting]].

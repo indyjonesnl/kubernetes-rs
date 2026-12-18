@@ -1,7 +1,13 @@
 //! List+watch reflector with resourceVersion resume and an in-memory store.
 //!
-//! Upstream: `k8s.io/client-go/tools/cache` (Reflector + ThreadSafeStore),
-//! simplified: no DeltaFIFO — a keyed store plus a broadcast event channel.
+//! Upstream: `k8s.io/client-go/tools/cache`: Reflector -> DeltaFIFO
+//! ([`crate::delta_fifo`]) -> `processDeltas` (controller.go:581-613) into a
+//! keyed store (the DeltaFIFO's `KnownObjects`) plus a broadcast event channel
+//! (the informer's handler callbacks). The reflector only writes the queue
+//! (`Replace` after a list, `Add`/`Update`/`Delete` per watch event); a
+//! consumer (`processLoop`, [`Reflector::process_loop`]) pops each key's
+//! `Deltas` and updates the store and notifies subscribers from inside the
+//! synchronous `Pop` callback, as upstream does.
 //!
 //! The reflector is generic over a [`ListWatch`] trait so unit tests inject a
 //! scripted mock; the production impl ([`ApiListWatch`]) wraps
@@ -19,6 +25,9 @@ use serde::de::DeserializeOwned;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::api_status::{is_expired_error, is_too_large_resource_version, is_too_many_requests};
+use crate::delta_fifo::{
+    Delta, DeltaFifo, DeltaFifoOptions, DeltaObject, DeltaType, KeyListerGetter,
+};
 use crate::http::{ApiClient, GetError, KubernetesList};
 use crate::index::{IndexFunc, IndexedStore};
 use crate::pager::{ListOptions, ListPage, ListPager};
@@ -189,15 +198,61 @@ impl<T: Clone> Store<T> {
     }
 }
 
+/// How queued deltas reach `processDeltas`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Processing {
+    /// Upstream: [`Reflector::run`] runs a consumer ([`Reflector::process_loop`],
+    /// controller.go `processLoop`) next to the reflector. A caller that only
+    /// drives [`Reflector::sync_once`] has no consumer, so each queue write is
+    /// processed right after it (a consumer that is never behind).
+    #[default]
+    Consumer,
+    /// Always process right after each queue write. Oracle hook (the Go oracle
+    /// gates `Pop` the same way): a deterministic never-behind consumer.
+    Inline,
+    /// Never process until [`Reflector::process_pending`] is called. Oracle
+    /// hook: a deterministic consumer that lags behind the reflector.
+    Manual,
+}
+
+/// The DeltaFIFO's `KnownObjects`: what the consumer has already stored.
+struct StoreKnown<T>(Arc<IndexedStore<T>>);
+
+impl<T: Clone + Send + Sync> KeyListerGetter<T> for StoreKnown<T> {
+    fn list_keys(&self) -> Vec<String> {
+        self.0.keys()
+    }
+    fn get_by_key(&self, key: &str) -> Result<Option<T>> {
+        Ok(self.0.get(key))
+    }
+}
+
+/// Clears `consumer_running` when `process_loop` ends or is dropped.
+struct ConsumerGuard<'a>(&'a AtomicBool);
+
+impl Drop for ConsumerGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 pub struct Reflector<T, K: Fn(&T) -> String> {
     lw: Arc<dyn ListWatch<T>>,
-    key_fn: K,
+    key_fn: Arc<K>,
     store: Arc<IndexedStore<T>>,
+    /// The DeltaFIFO the reflector writes and `processDeltas` drains
+    /// (`EmitDeltaTypeReplaced`, `KnownObjects` = `store`, as an informer).
+    fifo: DeltaFifo<T>,
+    processing: Processing,
+    /// A `process_loop` is running.
+    consumer_running: AtomicBool,
+    /// The initial list has been fully processed (`fifo.has_synced()` seen by
+    /// the consumer). Read under the store lock by `subscribe_tracked`, which
+    /// must not take the queue lock there (the consumer holds the queue lock
+    /// while it writes the store).
+    initial_done: AtomicBool,
     tx: broadcast::Sender<StoreEvent<T>>,
     last_rv: RwLock<Option<String>>,
-    /// Set once the initial list has populated the store
-    /// (`sharedIndexInformer.HasSynced`).
-    synced: AtomicBool,
     /// `lastSyncResourceVersion`: the rv of the last list or watch event. Not
     /// cleared by a re-list, unlike `last_rv` (which gates whether to list).
     last_sync_rv: RwLock<String>,
@@ -205,9 +260,6 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     last_sync_rv_unavailable: AtomicBool,
     /// `paginatedResult`: the initial RV="0" list came back paginated.
     paginated_result: AtomicBool,
-    /// `SetTransform` (shared_informer.go:513): applied to every listed and
-    /// watched object before it reaches the store and subscribers.
-    transform: Option<Transform<T>>,
     /// `r.backoffManager` (reflector.go:282): ONE jittered manager shared by
     /// `run` (`BackoffUntil`, :368-372), the watch-establish / 429 paths of
     /// `watch` (:544, :571) and `watchList` (:725).
@@ -240,7 +292,7 @@ pub fn strip_managed_fields(mut obj: serde_json::Value) -> serde_json::Value {
 impl<T, K> Reflector<T, K>
 where
     T: Clone + Send + Sync + 'static,
-    K: Fn(&T) -> String,
+    K: Fn(&T) -> String + Send + Sync + 'static,
 {
     pub fn new(lw: Arc<dyn ListWatch<T>>, key_fn: K) -> Self {
         Self::with_indexers(lw, key_fn, HashMap::new())
@@ -253,17 +305,25 @@ where
         indexers: HashMap<String, IndexFunc<T>>,
     ) -> Self {
         let (tx, _) = broadcast::channel(256);
+        let key_fn = Arc::new(key_fn);
+        let store = Arc::new(IndexedStore::new(indexers));
+        let fifo_key = Arc::clone(&key_fn);
+        let mut opts = DeltaFifoOptions::new(Arc::new(move |o: &T| Ok(fifo_key(o))));
+        opts.known_objects = Some(Arc::new(StoreKnown(Arc::clone(&store))));
+        opts.emit_delta_type_replaced = true;
         Self {
             lw,
             key_fn,
-            store: Arc::new(IndexedStore::new(indexers)),
+            store,
+            fifo: DeltaFifo::new(opts),
+            processing: Processing::default(),
+            consumer_running: AtomicBool::new(false),
+            initial_done: AtomicBool::new(false),
             tx,
             last_rv: RwLock::new(None),
-            synced: AtomicBool::new(false),
             last_sync_rv: RwLock::new(String::new()),
             last_sync_rv_unavailable: AtomicBool::new(false),
             paginated_result: AtomicBool::new(false),
-            transform: None,
             backoff: std::sync::Mutex::new(
                 crate::backoff::ExponentialBackoffManager::for_reflector(),
             ),
@@ -290,18 +350,17 @@ where
     /// identity fields (name/namespace) in the transform is unsupported: the
     /// stored key and the key of later events would no longer agree.
     pub fn with_transform(mut self, f: impl Fn(T) -> Result<T> + Send + Sync + 'static) -> Self {
-        self.transform = Some(Arc::new(f));
+        let f: Transform<T> = Arc::new(f);
+        self.fifo
+            .set_transformer(Arc::new(move |o| f(o).context("reflector transform")));
         self
     }
 
-    /// Returns the key (computed from the untransformed object, as upstream)
-    /// and the transformed object.
-    fn apply_transform(&self, obj: T) -> Result<(String, T)> {
-        let key = (self.key_fn)(&obj);
-        match &self.transform {
-            Some(f) => Ok((key, f(obj).context("reflector transform")?)),
-            None => Ok((key, obj)),
-        }
+    /// Choose how queued deltas are processed (see [`Processing`]). Set it
+    /// before running the reflector.
+    pub fn with_processing(mut self, p: Processing) -> Self {
+        self.processing = p;
+        self
     }
 
     /// Also emit the initial list as `Added` events, as a client-go informer
@@ -354,7 +413,7 @@ where
     /// `HasSynced` (client-go `shared_informer.go:588`): true once the initial
     /// list is in the store. Stays true across later re-lists.
     pub fn has_synced(&self) -> bool {
-        self.synced.load(Ordering::SeqCst)
+        self.fifo.has_synced()
     }
 
     /// `WaitForCacheSync` (client-go `tools/cache/shared_informer.go`, polling
@@ -427,7 +486,7 @@ where
         // list's store write is visible in the snapshot, or the registration
         // precedes it and is fanned out to by `replace`.
         let (items, rx) = self.store.items_locked(|items| {
-            if !self.has_synced() {
+            if !self.initial_done.load(Ordering::SeqCst) {
                 self.initial_sinks.lock().unwrap().push(InitialListSink {
                     tracker: Arc::downgrade(&tracker),
                     tx,
@@ -483,9 +542,6 @@ where
             self.replace(items).context("reflector sync list")?;
             self.set_last_sync_resource_version(&rv);
             *self.last_rv.write().unwrap() = Some(rv);
-            self.synced.store(true, Ordering::SeqCst);
-            // Registrations from here on replay from the store.
-            self.initial_sinks.lock().unwrap().clear();
         }
 
         // reflector.go watch() (:500-590): re-watch from `LastSyncResourceVersion`
@@ -516,6 +572,7 @@ where
                     Err(e) => return Err(e.context("reflector watch event")),
                 };
                 self.apply_watch_event(event)?;
+                self.kick();
                 // `setLastSyncResourceVersion(meta.GetResourceVersion())` runs for
                 // every event, an empty rv included.
                 self.set_last_sync_resource_version(&obj_rv.unwrap_or_default());
@@ -544,93 +601,156 @@ where
         tokio::time::sleep(d).await;
     }
 
-    /// `DeltaFIFO.Replace` + `processDeltas` (delta_fifo.go:555-630,
-    /// controller.go:581-613): `OnAdd` for a new key, `OnUpdate` for a known
-    /// one, `OnDelete(DeletedFinalStateUnknown)` for a known key missing from
-    /// the list (sorted by key; client-go iterates a map, unordered).
+    /// `syncWith` (reflector.go): `store.Replace(items, rv)` on the DeltaFIFO
+    /// (delta_fifo.go:555-637): `Replaced` for every listed object and
+    /// `Deleted(DeletedFinalStateUnknown)` for what the queue and the store
+    /// hold that the list lacks. The handler notifications come from
+    /// [`Self::process_deltas`].
     ///
-    /// Every item is transformed first (`queueActionInternalLocked`), so a
-    /// transform failure leaves the store untouched and notifies nobody
-    /// (`Replace` returns the error).
+    /// Every item is transformed first (`queueActionInternalLocked`); a
+    /// transform failure is returned (`Replace` returns the error).
     fn replace(&self, items: Vec<T>) -> Result<()> {
-        let items = items
-            .into_iter()
-            .map(|item| self.apply_transform(item))
-            .collect::<Result<Vec<_>>>()?;
-        // One write lock for the whole replacement (thread_safe_store.go
-        // `Replace`): readers never observe a partially applied list.
-        let (changes, gone) = self.store.replace_with_diff(items);
-        let mut events = Vec::with_capacity(changes.len() + gone.len());
-        for (item, old) in changes {
-            events.push(match old {
-                Some(old) => StoreEvent::Modified {
-                    old: Some(old),
-                    new: item,
-                },
-                None => StoreEvent::Added(item),
-            });
-        }
-        for (key, obj) in gone {
-            events.push(StoreEvent::DeletedFinalStateUnknown {
-                key,
-                obj: Some(obj),
-            });
-        }
-        if !self.synced.load(Ordering::SeqCst) {
-            // The initial list: `isInInitialList` adds go to tracked
-            // registrations (`processorListener.add` starts the tracker).
-            let mut sinks = self.initial_sinks.lock().unwrap();
-            for sink in sinks.drain(..) {
-                let Some(tracker) = sink.tracker.upgrade() else {
-                    continue;
-                };
-                for e in &events {
-                    tracker.start();
-                    let _ = sink.tx.send(e.clone());
-                }
-            }
-            if !self.announce_initial_list.load(Ordering::SeqCst) {
-                return Ok(());
-            }
-        }
-        for e in events {
-            let _ = self.tx.send(e);
-        }
+        self.fifo.replace(items)?;
+        self.kick();
         Ok(())
     }
 
-    /// `handleWatch` -> `DeltaFIFO.Add/Update/Delete` -> `processDeltas`
-    /// (reflector.go:954-975, delta_fifo.go:340-420, controller.go:581-613):
-    /// the handler is told `OnAdd` or `OnUpdate` by whether the key is already
-    /// known, NOT by the event type, and a delete of an unknown key is dropped
-    /// (`DeltaFIFO.Delete`: neither in the queue nor in `knownObjects`).
+    /// `handleWatch` -> `DeltaFIFO.Add/Update/Delete` (reflector.go:954-975,
+    /// delta_fifo.go:326-377). `processDeltas` then tells the handler `OnAdd`
+    /// or `OnUpdate` by whether the key is already known, NOT by the event
+    /// type, and `DeltaFIFO.Delete` drops a delete of a key that is neither
+    /// queued nor in `knownObjects`.
     ///
-    /// The object is transformed first (Deleted included); a failure is
-    /// returned and nothing is stored or emitted.
+    /// The object is transformed by the queue (Deleted included); a failure is
+    /// returned and nothing is queued.
     fn apply_watch_event(&self, event: WatchEvent<T>) -> Result<()> {
         match event {
-            WatchEvent::Added(o) | WatchEvent::Modified(o) => {
-                let (key, obj) = self.apply_transform(o)?;
-                let old = self.store.insert(&key, obj.clone());
-                let _ = self.tx.send(match old {
-                    Some(old) => StoreEvent::Modified {
-                        old: Some(old),
-                        new: obj,
-                    },
-                    None => StoreEvent::Added(obj),
-                });
-            }
-            WatchEvent::Deleted(o) => {
-                let (key, obj) = self.apply_transform(o)?;
-                let known = self.store.remove(&key).is_some();
-                if known {
-                    let _ = self.tx.send(StoreEvent::Deleted(obj));
-                }
-            }
+            WatchEvent::Added(o) => self.fifo.add(o)?,
+            WatchEvent::Modified(o) => self.fifo.update(o)?,
+            WatchEvent::Deleted(o) => self.fifo.delete(DeltaObject::Object(o))?,
             // Bookmark: rv progress only, no store change, no emit.
             WatchEvent::Bookmark(_) | WatchEvent::BookmarkResourceVersion(_) => {}
         }
         Ok(())
+    }
+
+    /// `processDeltas` (controller.go:581-613) over the store and the
+    /// subscribers, called from inside the synchronous `Pop` callback so the
+    /// store (the queue's `KnownObjects`) changes atomically with the pop.
+    /// `initial` is `isInInitialList`.
+    fn process_deltas(&self, deltas: &[Delta<T>], initial: bool) -> Result<()> {
+        for d in deltas {
+            let event = match (&d.delta_type, &d.object) {
+                (
+                    DeltaType::Sync | DeltaType::Replaced | DeltaType::Added | DeltaType::Updated,
+                    DeltaObject::Object(o),
+                ) => {
+                    let key = (self.key_fn)(o);
+                    match self.store.insert(&key, o.clone()) {
+                        Some(old) => StoreEvent::Modified {
+                            old: Some(old),
+                            new: o.clone(),
+                        },
+                        None => StoreEvent::Added(o.clone()),
+                    }
+                }
+                (DeltaType::Deleted, DeltaObject::Object(o)) => {
+                    self.store.remove(&(self.key_fn)(o));
+                    StoreEvent::Deleted(o.clone())
+                }
+                (DeltaType::Deleted, DeltaObject::DeletedFinalStateUnknown(t)) => {
+                    self.store.remove(&t.key);
+                    StoreEvent::DeletedFinalStateUnknown {
+                        key: t.key.clone(),
+                        obj: t.obj.clone(),
+                    }
+                }
+                _ => continue,
+            };
+            if initial {
+                // `isInInitialList` adds go to tracked registrations
+                // (`processorListener.add` starts the tracker).
+                for sink in self.initial_sinks.lock().unwrap().iter() {
+                    if let Some(tracker) = sink.tracker.upgrade() {
+                        tracker.start();
+                        let _ = sink.tx.send(event.clone());
+                    }
+                }
+                if !self.announce_initial_list.load(Ordering::SeqCst) {
+                    continue;
+                }
+            }
+            let _ = self.tx.send(event);
+        }
+        Ok(())
+    }
+
+    /// After a pop: the initial list is done once the queue says so.
+    fn after_pop(&self) {
+        if !self.initial_done.load(Ordering::SeqCst) && self.fifo.has_synced() {
+            self.initial_done.store(true, Ordering::SeqCst);
+            // Registrations from here on replay from the store.
+            self.initial_sinks.lock().unwrap().clear();
+        }
+    }
+
+    /// Process everything queued, without blocking ([`Processing::Manual`]
+    /// hook, and the inline consumer). Returns the number of keys processed.
+    pub fn process_pending(&self) -> usize {
+        let mut n = 0;
+        while let Some(p) = self
+            .fifo
+            .try_pop(|d, initial| self.process_deltas(d, initial))
+        {
+            if let Err(e) = p.result {
+                tracing::warn!("reflector: processing deltas failed: {e:#}");
+            }
+            self.after_pop();
+            n += 1;
+        }
+        n
+    }
+
+    /// Process inline where no consumer task will ([`Processing`]).
+    fn kick(&self) {
+        let inline = match self.processing {
+            Processing::Inline => true,
+            Processing::Manual => false,
+            Processing::Consumer => !self.consumer_running.load(Ordering::SeqCst),
+        };
+        if inline {
+            self.process_pending();
+        }
+    }
+
+    /// `controller.processLoop` (controller.go:221-246): pop and process until
+    /// the queue is closed. [`Self::run`] runs it next to the reflector.
+    pub async fn process_loop(&self) {
+        self.consumer_running.store(true, Ordering::SeqCst);
+        let _guard = ConsumerGuard(&self.consumer_running);
+        // Anything queued before the consumer started.
+        self.process_pending();
+        while let Ok(p) = self
+            .fifo
+            .pop(|d, initial| self.process_deltas(d, initial))
+            .await
+        {
+            if let Err(e) = p.result {
+                tracing::warn!("reflector: processing deltas failed: {e:#}");
+            }
+            self.after_pop();
+        }
+    }
+
+    /// Stop the consumer: [`Self::process_loop`] returns once the queue is
+    /// drained (`DeltaFIFO.Close`).
+    pub fn close(&self) {
+        self.fifo.close();
+    }
+
+    /// Whether nothing is waiting to be processed.
+    pub fn is_idle(&self) -> bool {
+        self.fifo.is_empty()
     }
 
     /// Forget the held watch rv so the next [`Reflector::sync_once`] lists
@@ -656,6 +776,15 @@ where
     /// scheduler, which schedules off the reflector store — then never observed
     /// objects created after that point.
     pub async fn run(&self) {
+        if self.processing == Processing::Consumer {
+            // `Run`: the reflector and `processLoop` side by side.
+            tokio::join!(self.run_reflector(), self.process_loop());
+        } else {
+            self.run_reflector().await;
+        }
+    }
+
+    async fn run_reflector(&self) {
         loop {
             match self.sync_once().await {
                 Ok(()) => {}

@@ -11,7 +11,10 @@ def W(events, end="hang"): return {"events": events, "end": end}
 def We(kind): return {"error": kind}
 
 cases = []
-def add(id, lists, watches): cases.append({"id": id, "lists": lists, "watches": watches})
+def add(id, lists, watches, consumer=None):
+    c = {"id": id, "lists": lists, "watches": watches}
+    if consumer: c["consumer"] = consumer
+    cases.append(c)
 
 # -- initial list and plain watch
 add("list-only", [L([o("a", 10), o("b", 11)], 12)], [W([])])
@@ -108,6 +111,54 @@ for i in range(40):
             items = [o(k, (rv := rv + 1), rnd.randint(1, 9)) for k in keys if rnd.random() < 0.6]
             lists.append(L(items, rv))
     add(f"rand-{i}", lists, watches)
+
+# -- lagging consumer (see oracle.go gatedStore): nothing is popped until the
+# script is over, so a re-list's Replace and the watch events that follow it
+# meet keys that are still queued. DeltaFIFO coalesces them (dedupDeltas /
+# isDeletionDup, delta_fifo.go:380-418).
+lag = lambda id, lists, watches: add(id, lists, watches, "lagging")
+# a re-list drops b, then the watch reports the real delete of b: one real
+# OnDelete (what rand-8 / rand-26 used to show by accident of scheduling)
+lag("lag-relist-drops-then-real-delete", [L([o("a", 10), o("b", 11)], 11), L([o("a", 10)], 20)],
+    [W([ev("MODIFIED", "a", 12, 2), err("expired")], "close"), W([ev("DELETED", "b", 21)])])
+lag("lag-relist-drops-no-real-delete", [L([o("a", 10), o("b", 11)], 11), L([o("a", 10)], 20)],
+    [W([err("expired")], "close"), W([])])
+lag("lag-real-delete-then-relist-drops", [L([o("a", 10), o("b", 11)], 11), L([o("a", 10)], 30)],
+    [W([ev("DELETED", "b", 12), err("expired")], "close"), W([])])
+lag("lag-add-update-delete-coalesce", [L([o("a", 10)], 10)],
+    [W([ev("ADDED", "b", 11), ev("MODIFIED", "b", 12, 2), ev("DELETED", "b", 13)])])
+lag("lag-delete-unknown-key", [L([o("a", 10)], 10)], [W([ev("DELETED", "z", 11)])])
+lag("lag-delete-key-in-queue-only", [L([o("a", 10)], 10)],
+    [W([ev("ADDED", "b", 11), ev("DELETED", "b", 12), ev("ADDED", "b", 13, 4)])])
+lag("lag-relist-twice-same-keys", [L([o("a", 1)], 1), L([o("a", 1), o("b", 3)], 4), L([o("b", 3)], 7)],
+    [W([err("expired")], "close"), W([err("expired")], "close"), W([])])
+lag("lag-relist-readds-deleted", [L([o("a", 1), o("b", 2)], 2), L([o("a", 1), o("b", 9)], 10)],
+    [W([ev("DELETED", "b", 3), err("expired")], "close"), W([])])
+# the seeded random streams again, with a consumer that lags
+rnd2 = random.Random(20261218)
+for i in range(40):
+    rv = 1
+    items = [o(k, (rv := rv + 1), 1) for k in keys if rnd2.random() < 0.6]
+    lists = [L(items, rv)]
+    watches = []
+    nsess = rnd2.randint(1, 3)
+    for s in range(nsess):
+        evs = []
+        for _ in range(rnd2.randint(0, 6)):
+            rv += 1
+            t = rnd2.choice(["ADDED", "MODIFIED", "MODIFIED", "DELETED", "BOOKMARK"])
+            evs.append(ev(t, "" if t == "BOOKMARK" else rnd2.choice(keys), rv, rnd2.randint(1, 9)))
+        last = s == nsess - 1
+        kind = rnd2.choice(["close", "err-expired", "err-other", "hang"]) if not last else "hang"
+        if kind == "err-expired": evs.append(err("expired")); watches.append(W(evs, "close"))
+        elif kind == "err-other": evs.append(err("other")); watches.append(W(evs, "close"))
+        elif kind == "close": watches.append(W(evs, "close"))
+        else: watches.append(W(evs, "hang" if last else "close"))
+        if kind in ("err-expired", "err-other") or (kind == "close" and not evs):
+            rv += 1
+            items = [o(k, (rv := rv + 1), rnd2.randint(1, 9)) for k in keys if rnd2.random() < 0.6]
+            lists.append(L(items, rv))
+    lag(f"lag-rand-{i}", lists, watches)
 
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 print(len(cases), "cases")

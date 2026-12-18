@@ -4,14 +4,16 @@
 //! list responses and watch sessions; the reflector's `run` loop is driven
 //! (virtual time) until the script is exhausted. Compared per case: the
 //! informer event log, the final store, `LastSyncResourceVersion` and every
-//! List/Watch call the reflector made.
+//! List/Watch call the reflector made. The consumer is gated like the Go
+//! oracle's (`"consumer"`: fast or lagging; see ORACLE.md), so both sides are
+//! deterministic.
 //!
 //! `ORACLE_DUMP=<path>` writes every mismatch (with `known-divergences.json`
 //! blanked) instead of failing.
 
 use futures::stream::{self, BoxStream, StreamExt};
 use kubernetes_rs_client::api_status::from_status_object;
-use kubernetes_rs_client::reflector::{ListWatch, Reflector, StoreEvent, WatchItem};
+use kubernetes_rs_client::reflector::{ListWatch, Processing, Reflector, StoreEvent, WatchItem};
 use kubernetes_rs_client::watch::WatchEvent;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -216,8 +218,19 @@ async fn rust(c: &Value) -> Value {
         }),
         done: done.clone(),
     });
-    let r =
-        Arc::new(Reflector::new(mock.clone(), |o: &Obj| o.name.clone()).announcing_initial_list());
+    // The consumer is gated exactly as the Go oracle gates Pop
+    // (oracle.go gatedStore): "fast" (default) processes after every queue
+    // write, "lagging" only once the script is over.
+    let lagging = c["consumer"] == "lagging";
+    let r = Arc::new(
+        Reflector::new(mock.clone(), |o: &Obj| o.name.clone())
+            .announcing_initial_list()
+            .with_processing(if lagging {
+                Processing::Manual
+            } else {
+                Processing::Inline
+            }),
+    );
     let mut rx = r.subscribe();
     let r2 = r.clone();
     let h = tokio::spawn(async move { r2.run().await });
@@ -225,6 +238,8 @@ async fn rust(c: &Value) -> Value {
     // Let the reflector settle on its pending future.
     tokio::task::yield_now().await;
     h.abort();
+    // The script is over; a lagging consumer runs now.
+    r.process_pending();
     let mut events = Vec::new();
     while let Ok(e) = rx.try_recv() {
         events.push(convert(e));

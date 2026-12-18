@@ -1,5 +1,4 @@
-use crate::controllers::hpa_pod_grouping as grp_defaults;
-use crate::controllers::worker_pool::spawn_workers;
+use crate::hpa_pod_grouping as grp_defaults;
 use anyhow::Result;
 use chrono::Utc;
 use kubernetes_rs_common::resources::autoscaling::ResourceMetricStatus;
@@ -8,15 +7,16 @@ use kubernetes_rs_common::resources::{
     HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus, MetricValueStatus, ReplicaSet,
     StatefulSet,
 };
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WatchEvent, WorkQueue};
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 
-use crate::controllers::hpa_metrics_client::{
+use crate::hpa_metrics_client::{
     format_milli_quantity, FakeMetricsClient, HttpMetricsClient, HttpMetricsConfig, MetricsClient,
     PodMetricsInfo,
 };
-use crate::controllers::hpa_replica_calculator as calc;
+use crate::hpa_replica_calculator as calc;
 
 /// Workers draining this controller's queue: upstream `ConcurrentHorizontalPodAutoscalerSyncs` default,
 /// pkg/controller/podautoscaler/config/v1alpha1/defaults.go:37-38, launched at cmd/kube-controller-manager/app/autoscaling.go:103.
@@ -26,10 +26,10 @@ pub struct HorizontalPodAutoscalerController<S: Storage> {
     storage: Arc<S>,
     metrics_client: Arc<dyn MetricsClient>,
     /// Per-HPA scale-event history feeding `spec.behavior` rate policies.
-    scale_events: crate::controllers::hpa_behavior::ScaleEventStore,
+    scale_events: crate::hpa_behavior::ScaleEventStore,
     /// Per-HPA recommendation history feeding `spec.behavior`
     /// stabilizationWindowSeconds.
-    recommendations: crate::controllers::hpa_behavior::RecommendationStore,
+    recommendations: crate::hpa_behavior::RecommendationStore,
     /// `--horizontal-pod-autoscaler-tolerance` (options/hpacontroller.go:41;
     /// default 0.1): the controller-wide tolerance, overridden per direction
     /// by `spec.behavior.{scaleUp,scaleDown}.tolerance` (`tolerancesForHpa`).
@@ -481,7 +481,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         selector: &kubernetes_rs_common::types::LabelSelector,
         info: PodMetricsInfo,
     ) -> PodMetricsInfo {
-        use crate::controllers::hpa_pod_grouping as grp;
+        use crate::hpa_pod_grouping as grp;
         let pods = self.list_pods_for_selector(namespace, selector).await;
         if pods.is_empty() {
             return info;
@@ -603,7 +603,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         // periodSeconds history) before the final min/max clamp; mirrors
         // upstream normalizeDesiredReplicasWithBehaviors. Without behavior, the
         // plain clamp is unchanged.
-        use crate::controllers::hpa_behavior as bhv;
+        use crate::hpa_behavior as bhv;
         let rated = if let Some(behavior) = hpa.spec.behavior.as_ref() {
             let key = format!("{}/{}", namespace, hpa.metadata.name);
             let now = Utc::now();
@@ -1151,7 +1151,7 @@ pub fn go_label_selector_string(
 fn parse_target_avg(t: &kubernetes_rs_common::resources::MetricTarget) -> Result<i64> {
     t.average_value
         .as_ref()
-        .and_then(|s| crate::controllers::hpa_metrics_client::parse_milli(s))
+        .and_then(|s| crate::hpa_metrics_client::parse_milli(s))
         .ok_or_else(|| anyhow::anyhow!("metric target missing/invalid averageValue"))
 }
 
@@ -1159,6 +1159,6 @@ fn parse_target_value(t: &kubernetes_rs_common::resources::MetricTarget) -> Resu
     t.value
         .as_ref()
         .or(t.average_value.as_ref())
-        .and_then(|s| crate::controllers::hpa_metrics_client::parse_milli(s))
+        .and_then(|s| crate::hpa_metrics_client::parse_milli(s))
         .ok_or_else(|| anyhow::anyhow!("metric target missing/invalid value"))
 }

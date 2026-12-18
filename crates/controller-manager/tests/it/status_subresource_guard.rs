@@ -31,15 +31,33 @@ const ALLOWED: &[(&str, &str)] = &[
     ("hpa_pod_grouping.rs", "helper: groups pods, never writes"),
 ];
 
-fn controllers_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controllers")
+/// The controllers live in `controller-manager/src/controllers/` and, since the
+/// crate split (#5473), in the sibling `controller-*` crates (`controller-apps`,
+/// `controller-csi`, `controller-hpa`, ...). Scan all of them: a controller that
+/// moved out of `controller-manager` must not silently drop out of this guard.
+fn controller_dirs() -> Vec<PathBuf> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut dirs = vec![manifest.join("src/controllers")];
+    for entry in fs::read_dir(manifest.join("..")).expect("read crates dir") {
+        let entry = entry.expect("dir entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("controller-") && name != "controller-manager" {
+            dirs.push(entry.path().join("src"));
+        }
+    }
+    dirs
 }
 
 /// Files that construct a status and write it back through `Storage::update`.
 fn offenders() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for entry in fs::read_dir(controllers_dir()).expect("read controllers dir") {
-        let path = entry.expect("dir entry").path();
+    let entries = controller_dirs().into_iter().flat_map(|dir| {
+        fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+            .map(|entry| entry.expect("dir entry"))
+    });
+    for entry in entries {
+        let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("rs") {
             continue;
         }
@@ -48,7 +66,7 @@ fn offenders() -> BTreeSet<String> {
             .and_then(|n| n.to_str())
             .expect("file name")
             .to_string();
-        if name == "mod.rs" || name.ends_with("_tests.rs") {
+        if name == "mod.rs" || name == "lib.rs" || name.ends_with("_tests.rs") {
             continue;
         }
         let src = fs::read_to_string(&path).expect("read controller source");
@@ -83,7 +101,7 @@ fn controllers_that_compute_status_persist_it_via_the_status_subresource() {
 fn status_guard_allow_list_has_no_stale_entries() {
     for (file, reason) in ALLOWED {
         assert!(
-            controllers_dir().join(file).exists(),
+            controller_dirs().iter().any(|dir| dir.join(file).exists()),
             "allow-list entry `{file}` ({reason}) no longer exists — remove it"
         );
     }

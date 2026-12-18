@@ -32,6 +32,7 @@ members = [
     "crates/scheduler",
     "crates/controller-core",
     "crates/controller-support",
+    "crates/controller-hpa",
     "crates/controller-csi",
     "crates/controller-batch",
     "crates/controller-apps",

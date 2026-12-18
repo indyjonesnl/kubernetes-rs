@@ -3630,6 +3630,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "kubernetes-rs-controller-hpa"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum 0.7.9",
+ "chrono",
+ "futures",
+ "kubernetes-rs-common",
+ "kubernetes-rs-controller-core",
+ "kubernetes-rs-storage",
+ "reqwest",
+ "rustls",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "kubernetes-rs-controller-lifecycle"
 version = "0.1.0"
 dependencies = [
@@ -3675,6 +3694,7 @@ dependencies = [
  "kubernetes-rs-controller-core",
  "kubernetes-rs-controller-csi",
  "kubernetes-rs-controller-endpoints",
+ "kubernetes-rs-controller-hpa",
  "kubernetes-rs-controller-lifecycle",
  "kubernetes-rs-controller-node",
  "kubernetes-rs-controller-support",

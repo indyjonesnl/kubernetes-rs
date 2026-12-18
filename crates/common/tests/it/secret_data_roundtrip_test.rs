@@ -353,3 +353,124 @@ fn roundtrip_secret_string_data_empty_value() {
         Some(""),
     );
 }
+
+// Go decodes every `[]byte` value with `base64.StdEncoding.Decode`, so a value
+// that is not valid base64 fails the request instead of being stored as raw
+// text (which re-encoded as different base64: silent data corruption).
+// Upstream: `staging/src/k8s.io/api/core/v1/types.go` `Secret.Data`,
+// `ConfigMap.BinaryData`; Go's own error text and byte offsets.
+
+#[test]
+fn secret_data_rejects_invalid_base64_with_gos_message() {
+    for (value, offset) in [("not base64!", 3), ("dj===", 4), ("Zg=", 3), ("Zm9v=", 4)] {
+        let fixture = format!(
+            r#"{{"apiVersion":"v1","kind":"Secret","metadata":{{"name":"s"}},"data":{{"k":"{value}"}}}}"#
+        );
+        let err = serde_json::from_str::<Secret>(&fixture).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with(&format!("illegal base64 data at input byte {offset}")),
+            "{value:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn configmap_binary_data_rejects_invalid_base64() {
+    let fixture = r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"c"},"binaryData":{"k":"abcd="}}"#;
+    let err =
+        serde_json::from_str::<kubernetes_rs_common::resources::ConfigMap>(fixture).unwrap_err();
+    assert!(
+        err.to_string()
+            .starts_with("illegal base64 data at input byte 4"),
+        "{err}"
+    );
+}
+
+#[test]
+fn secret_data_accepts_what_go_accepts() {
+    // Newlines are skipped and unused trailing bits are ignored, as in Go.
+    let fixture = r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"s"},"data":{"a":"Zm9v\nYmFy","b":"Zh==","c":""}}"#;
+    let secret: Secret = serde_json::from_str(fixture).unwrap();
+    let data = secret.data.unwrap();
+    assert_eq!(data["a"], b"foobar");
+    assert_eq!(data["b"], b"f");
+    assert_eq!(data["c"], b"");
+}
+
+// Go's encoding/json visits object members in input order and keeps the first
+// error (`decode.go` `saveError`), so the reported offset is the first invalid
+// value's, never another entry's. A HashMap-first decode picked at random.
+#[test]
+fn invalid_base64_error_comes_from_the_first_bad_member() {
+    use kubernetes_rs_common::resources::ConfigMap;
+    let mut members = String::from(r#""ok0":"Zm9v","first":"abcd=""#);
+    for i in 0..40 {
+        members.push_str(&format!(r#","bad{i}":"!{i}""#));
+    }
+    let secret = format!(r#"{{"metadata":{{"name":"s"}},"data":{{{members}}}}}"#);
+    let cm = format!(r#"{{"metadata":{{"name":"c"}},"binaryData":{{{members}}}}}"#);
+    for _ in 0..20 {
+        let e = serde_json::from_str::<Secret>(&secret).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("illegal base64 data at input byte 4"),
+            "{e}"
+        );
+        let e = serde_json::from_str::<ConfigMap>(&cm).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("illegal base64 data at input byte 4"),
+            "{e}"
+        );
+    }
+}
+
+// Go decodes a JSON null into a nil []byte instead of failing.
+#[test]
+fn null_byte_map_values_decode_like_go() {
+    use kubernetes_rs_common::resources::ConfigMap;
+    let s: Secret =
+        serde_json::from_str(r#"{"metadata":{"name":"s"},"data":{"k":null,"j":"Zm9v"}}"#).unwrap();
+    let d = s.data.unwrap();
+    assert_eq!(d["k"], b"");
+    assert_eq!(d["j"], b"foo");
+    let c: ConfigMap =
+        serde_json::from_str(r#"{"metadata":{"name":"c"},"binaryData":{"k":null}}"#).unwrap();
+    assert_eq!(c.binary_data.unwrap()["k"], b"");
+}
+
+// Go checkValid()s the whole document before decoding (sigs.k8s.io/json
+// decode.go:106): a later syntax error beats an earlier bad base64 value.
+#[test]
+fn decode_request_body_reports_a_later_syntax_error_before_bad_base64() {
+    use kubernetes_rs_common::dump::decode_request_body;
+    let bad = br#"{"metadata":{"name":"s"},"data":{"k":"abcd="},"x":}"#;
+    let err = decode_request_body::<Secret>(bad).unwrap_err().to_string();
+    assert!(!err.contains("illegal base64"), "{err}");
+    let err = decode_request_body::<Secret>(br#"{"metadata":{"name":"s"},"data":{"k":"abcd="}}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("illegal base64"), "{err}");
+}
+
+// Go's checkValid accepts raw invalid UTF-8 inside a string (it is replaced by
+// U+FFFD while decoding), so an earlier bad base64 value still wins.
+#[test]
+fn invalid_utf8_in_a_later_string_is_not_a_syntax_error() {
+    use kubernetes_rs_common::dump::decode_request_body;
+    let mut body = br#"{"metadata":{"name":"s","annotations":{"a":""#.to_vec();
+    body.push(0xff);
+    body.extend_from_slice(br#""}},"data":{"k":"abcd="}}"#);
+    let err = decode_request_body::<Secret>(&body)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("illegal base64"), "{err}");
+    let mut after = br#"{"metadata":{"name":"s"},"data":{"k":"abcd="},"x":""#.to_vec();
+    after.push(0xff);
+    after.extend_from_slice(br#""}"#);
+    let err = decode_request_body::<Secret>(&after)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("illegal base64"), "{err}");
+}

@@ -203,7 +203,7 @@ fn run(c: &Value) -> Value {
             let mut lr: LimitRange = serde_json::from_value(c["limitRange"].clone()).unwrap();
             apply_limit_range_defaults(&mut lr);
             let mut pod: Pod = serde_json::from_value(c["object"].clone()).unwrap();
-            let accepted = apply_limit_range_with(&mut pod, &vec![lr]).unwrap();
+            let accepted = apply_limit_range_with(&mut pod, &[lr]).unwrap();
             let spec = pod.spec.unwrap();
             json!({
                 "accepted": accepted,
@@ -230,7 +230,7 @@ fn bp_pvc_limit(lr: &LimitRange, pvc: &PersistentVolumeClaim) -> Vec<String> {
 /// What the Go oracle emits, restricted to what the Rust side can express:
 /// `limitranger.pod` compares acceptance and the container resources (Go also
 /// sets the `kubernetes.io/limit-ranger` annotation and reports every
-/// violation; Rust's merged mutate+validate does neither), and Go's
+/// violation; those are not compared here), and Go's
 /// `mutate_error`/`validate_errors`/`podResources` are not compared.
 fn upstream_view(id: &str, e: &Value) -> Value {
     match id.split('/').next().unwrap() {

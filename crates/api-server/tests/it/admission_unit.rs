@@ -7,6 +7,7 @@ mod admission__certificates;
 mod admission__config;
 mod admission__event_rate_limit;
 mod admission__image_policy;
+mod admission__limitranger;
 mod admission__namespace_plugins;
 mod admission__owner_references_permission_enforcement;
 mod admission__plugin_metrics;

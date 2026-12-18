@@ -1789,7 +1789,7 @@ async fn pod_admission_applies_limitrange_defaults() {
         status: None,
     };
 
-    let admitted = kubernetes_rs_api_server::admission::apply_limit_range_with(&mut pod, &vec![lr])
+    let admitted = kubernetes_rs_api_server::admission::apply_limit_range_with(&mut pod, &[lr])
         .expect("admission helper must succeed");
     assert!(
         admitted,
@@ -1928,7 +1928,7 @@ async fn pod_admission_rejects_pod_violating_limit_range_max() {
         }),
         status: None,
     };
-    let admitted = kubernetes_rs_api_server::admission::apply_limit_range_with(&mut pod, &vec![lr])
+    let admitted = kubernetes_rs_api_server::admission::apply_limit_range_with(&mut pod, &[lr])
         .expect("helper returns Ok with bool, not Err");
     assert!(
         !admitted,
@@ -1989,7 +1989,7 @@ async fn pod_admission_rejects_pod_below_limit_range_min() {
         }),
         status: None,
     };
-    let admitted = kubernetes_rs_api_server::admission::apply_limit_range_with(&mut pod, &vec![lr])
+    let admitted = kubernetes_rs_api_server::admission::apply_limit_range_with(&mut pod, &[lr])
         .expect("helper returns Ok with bool, not Err");
     assert!(
         !admitted,
@@ -2024,7 +2024,7 @@ async fn pod_admission_passes_when_no_limit_range_present() {
         }),
         status: None,
     };
-    let admitted = kubernetes_rs_api_server::admission::apply_limit_range_with(&mut pod, &vec![])
+    let admitted = kubernetes_rs_api_server::admission::apply_limit_range_with(&mut pod, &[])
         .expect("no LR present must not surface an error");
     assert!(admitted, "no LRs configured must admit any pod");
     assert!(

@@ -487,7 +487,7 @@ async fn limitrange_container_defaults_apply_to_unspecified_pods() {
     )]);
     let mut pod = pod_one_container("noresources", &[], &[]);
 
-    let allowed = apply_limit_range_with(&mut pod, &vec![lr]).expect("apply");
+    let allowed = apply_limit_range_with(&mut pod, &[lr]).expect("apply");
     assert!(allowed, "defaulting must not reject");
 
     let c = &pod.spec.unwrap().containers[0];
@@ -513,13 +513,13 @@ async fn limitrange_min_max_rejects_out_of_range_pods() {
 
     let mut in_range = pod_one_container("in-range", &[("cpu", "500m")], &[("cpu", "1")]);
     assert!(
-        apply_limit_range_with(&mut in_range, &vec![lr.clone()]).expect("apply"),
+        apply_limit_range_with(&mut in_range, std::slice::from_ref(&lr)).expect("apply"),
         "in-range pod must be admitted",
     );
 
     let mut too_big = pod_one_container("too-big", &[("cpu", "1")], &[("cpu", "4")]);
     assert!(
-        !apply_limit_range_with(&mut too_big, &vec![lr]).expect("apply"),
+        !apply_limit_range_with(&mut too_big, &[lr]).expect("apply"),
         "cpu limit 4 above max 2 must be rejected",
     );
 }
@@ -531,13 +531,13 @@ async fn limitrange_ratio_rejects_high_ratio_pods() {
 
     let mut low = pod_one_container("low-ratio", &[("cpu", "100m")], &[("cpu", "200m")]);
     assert!(
-        apply_limit_range_with(&mut low, &vec![lr.clone()]).expect("apply"),
+        apply_limit_range_with(&mut low, std::slice::from_ref(&lr)).expect("apply"),
         "ratio 2 must survive cap 3",
     );
 
     let mut high = pod_one_container("high-ratio", &[("cpu", "100m")], &[("cpu", "500m")]);
     assert!(
-        !apply_limit_range_with(&mut high, &vec![lr]).expect("apply"),
+        !apply_limit_range_with(&mut high, &[lr]).expect("apply"),
         "ratio 5 must be rejected by cap 3",
     );
 }
@@ -646,7 +646,7 @@ async fn limitrange_pod_level_aggregates_across_containers() {
     };
 
     assert!(
-        !apply_limit_range_with(&mut pod, &vec![lr]).expect("apply"),
+        !apply_limit_range_with(&mut pod, &[lr]).expect("apply"),
         "two containers at 1500m (sum 3) must exceed type:Pod max.cpu=2",
     );
 }

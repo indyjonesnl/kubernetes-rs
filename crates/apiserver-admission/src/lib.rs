@@ -5,6 +5,7 @@ pub mod certificates;
 pub mod config;
 pub mod event_rate_limit;
 pub mod image_policy;
+pub mod limitranger;
 pub mod namespace_plugins;
 pub mod owner_references_permission_enforcement;
 pub mod plugin_metrics;
@@ -86,165 +87,12 @@ pub async fn apply_limit_range<S: Storage>(
 }
 
 /// Apply LimitRange defaults and validate constraints using pre-fetched LimitRanges.
-/// Use this when the caller already has the LimitRange list to avoid a redundant storage read.
-pub fn apply_limit_range_with(
-    pod: &mut Pod,
-    limit_ranges: &Vec<LimitRange>,
-) -> anyhow::Result<bool> {
-    if limit_ranges.is_empty() {
-        // No limits to apply
-        return Ok(true);
-    }
-
-    // Apply defaults and validate for each container
-    if let Some(spec) = &mut pod.spec {
-        for container in &mut spec.containers {
-            for limit_range in limit_ranges {
-                for limit_item in &limit_range.spec.limits {
-                    // Only apply Container limits to containers
-                    if limit_item.item_type == "Container" {
-                        // Apply defaults if not specified
-                        if container.resources.is_none() {
-                            container.resources = Some(ResourceRequirements {
-                                limits: None,
-                                requests: None,
-                                claims: None,
-                            });
-                        }
-
-                        let resources = container.resources.as_mut().unwrap();
-
-                        // Apply default limits
-                        if let Some(default_limits) = &limit_item.default {
-                            if let Some(limits) = resources.limits.as_mut() {
-                                // Merge with existing limits
-                                for (key, value) in default_limits {
-                                    limits.entry(key.clone()).or_insert_with(|| value.clone());
-                                }
-                            } else {
-                                resources.limits = Some(default_limits.clone());
-                            }
-                        }
-
-                        // Apply defaultRequest for missing request resources.
-                        // If defaultRequest is not defined, fall back to default (limits).
-                        let effective_defaults = limit_item
-                            .default_request
-                            .as_ref()
-                            .or(limit_item.default.as_ref());
-                        if let Some(defaults) = effective_defaults {
-                            let requests = resources.requests.get_or_insert_with(HashMap::new);
-                            for (key, value) in defaults {
-                                requests.entry(key.clone()).or_insert_with(|| value.clone());
-                            }
-                        }
-
-                        // Validate min constraints
-                        if let Some(min) = &limit_item.min {
-                            if !validate_min_resources(resources, min, &container.name)? {
-                                return Ok(false);
-                            }
-                        }
-
-                        // Validate max constraints
-                        if let Some(max) = &limit_item.max {
-                            if !validate_max_resources(resources, max, &container.name)? {
-                                return Ok(false);
-                            }
-                        }
-
-                        // Validate max limit/request ratio
-                        if let Some(ratio) = &limit_item.max_limit_request_ratio {
-                            if !validate_ratio(resources, ratio, &container.name)? {
-                                return Ok(false);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Pod-level aggregation: `type: Pod` items bound the SUM of a resource
-    // across ALL containers in the pod, not each container individually.
-    // Upstream: `PodValidateLimitFunc` in
-    // `plugin/pkg/admission/limitranger/admission.go` sums per-resource over
-    // containers and checks the total against min/max.
-    if let Some(spec) = &pod.spec {
-        // Sum a resource (in canonical units — cpu millicores, else bytes)
-        // across every container's `requests` (or `limits` when `use_limits`).
-        let sum_across = |use_limits: bool, resource: &str| -> anyhow::Result<i64> {
-            let mut total = 0i64;
-            for container in &spec.containers {
-                if let Some(rr) = &container.resources {
-                    let map = if use_limits { &rr.limits } else { &rr.requests };
-                    if let Some(m) = map {
-                        if let Some(v) = m.get(resource) {
-                            total += if resource == "cpu" {
-                                parse_cpu_to_millicores(v)?
-                            } else {
-                                parse_memory_to_bytes(v)?
-                            };
-                        }
-                    }
-                }
-            }
-            Ok(total)
-        };
-
-        for limit_range in limit_ranges {
-            for limit_item in &limit_range.spec.limits {
-                if limit_item.item_type != "Pod" {
-                    continue;
-                }
-
-                // max: summed requests AND summed limits must each be ≤ max.
-                if let Some(max) = &limit_item.max {
-                    for (resource, max_value) in max {
-                        for use_limits in [false, true] {
-                            let sum = sum_across(use_limits, resource)?;
-                            let exceeds = if resource == "cpu" {
-                                sum > parse_cpu_to_millicores(max_value)?
-                            } else {
-                                sum > parse_memory_to_bytes(max_value)?
-                            };
-                            if exceeds {
-                                warn!(
-                                    "Pod {} aggregate {} {} exceeds type:Pod maximum {}",
-                                    pod.metadata.name,
-                                    if use_limits { "limits" } else { "requests" },
-                                    resource,
-                                    max_value
-                                );
-                                return Ok(false);
-                            }
-                        }
-                    }
-                }
-
-                // min: summed requests must be ≥ min.
-                if let Some(min) = &limit_item.min {
-                    for (resource, min_value) in min {
-                        let sum = sum_across(false, resource)?;
-                        let below = if resource == "cpu" {
-                            sum < parse_cpu_to_millicores(min_value)?
-                        } else {
-                            sum < parse_memory_to_bytes(min_value)?
-                        };
-                        if below {
-                            warn!(
-                                "Pod {} aggregate requests {} below type:Pod minimum {}",
-                                pod.metadata.name, resource, min_value
-                            );
-                            return Ok(false);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(true)
+/// `LimitRanger.Admit` then `LimitRanger.Validate` for a pod
+/// (limitranger/admission.go:95-156); see [`limitranger`]. Returns whether the
+/// pod is admitted.
+pub fn apply_limit_range_with(pod: &mut Pod, limit_ranges: &[LimitRange]) -> anyhow::Result<bool> {
+    limitranger::limit_ranger_admit(pod, limit_ranges);
+    Ok(limitranger::limit_ranger_validate(pod, limit_ranges).is_none())
 }
 
 /// `requestLimitEnforcedValues` (limitranger/admission.go:295-306): compare in
@@ -314,6 +162,26 @@ pub fn persistent_volume_claim_validate_limit(
     errs
 }
 
+/// `LimitRanger.GetLimitRanges` (limitranger/admission.go:160-176): the
+/// namespace's LimitRanges. A failed list is never an empty list: it is the
+/// `NewForbidden` cause "unable to <op> <gvr> at this time because there was
+/// an error enforcing limit ranges" (:162-164), returned here as the text the
+/// caller wraps. `gvr` is Go's `GroupVersionResource.String()`.
+pub async fn get_limit_ranges<S: Storage>(
+    storage: &S,
+    namespace: &str,
+    operation: &str,
+    gvr: &str,
+) -> Result<Vec<LimitRange>, String> {
+    let prefix = kubernetes_rs_storage::build_prefix("limitranges", Some(namespace));
+    storage.list::<LimitRange>(&prefix).await.map_err(|e| {
+        warn!("listing LimitRanges in {namespace}: {e}");
+        format!(
+            "unable to {operation} {gvr} at this time because there was an error enforcing limit ranges"
+        )
+    })
+}
+
 /// `utilerrors.NewAggregate(errs).Error()`
 /// (apimachinery/pkg/util/errors/errors.go): one error alone, several in
 /// brackets.
@@ -341,53 +209,6 @@ pub async fn limit_ranger_validate_pvc<S: Storage>(
         }
     }
     Ok(None)
-}
-
-fn validate_min_resources(
-    resources: &ResourceRequirements,
-    min: &HashMap<String, String>,
-    container_name: &str,
-) -> anyhow::Result<bool> {
-    // Check requests against min
-    if let Some(requests) = &resources.requests {
-        for (resource, min_value) in min {
-            if let Some(request_value) = requests.get(resource) {
-                let below = if resource == "cpu" {
-                    parse_cpu_to_millicores(request_value)? < parse_cpu_to_millicores(min_value)?
-                } else {
-                    parse_memory_to_bytes(request_value)? < parse_memory_to_bytes(min_value)?
-                };
-                if below {
-                    warn!(
-                        "Container {} has {} request {} below minimum {}",
-                        container_name, resource, request_value, min_value
-                    );
-                    return Ok(false);
-                }
-            }
-        }
-    }
-    // Check limits against min — K8s enforces min on both
-    if let Some(limits) = &resources.limits {
-        for (resource, min_value) in min {
-            if let Some(limit_value) = limits.get(resource) {
-                let below = if resource == "cpu" {
-                    parse_cpu_to_millicores(limit_value)? < parse_cpu_to_millicores(min_value)?
-                } else {
-                    parse_memory_to_bytes(limit_value)? < parse_memory_to_bytes(min_value)?
-                };
-                if below {
-                    warn!(
-                        "Container {} has {} limit {} below minimum {}",
-                        container_name, resource, limit_value, min_value
-                    );
-                    return Ok(false);
-                }
-            }
-        }
-    }
-
-    Ok(true)
 }
 
 pub fn validate_max_resources(
@@ -438,52 +259,6 @@ fn compare_resource_values(resource: &str, value: &str, limit: &str) -> anyhow::
         // memory, ephemeral-storage, and other byte-based resources
         Ok(parse_memory_to_bytes(value)? > parse_memory_to_bytes(limit)?)
     }
-}
-
-fn validate_ratio(
-    resources: &ResourceRequirements,
-    max_ratio: &HashMap<String, String>,
-    container_name: &str,
-) -> anyhow::Result<bool> {
-    if let (Some(limits), Some(requests)) = (&resources.limits, &resources.requests) {
-        for (resource, max_ratio_str) in max_ratio {
-            if let (Some(limit_value), Some(request_value)) =
-                (limits.get(resource), requests.get(resource))
-            {
-                let ratio_limit = max_ratio_str.parse::<f64>()?;
-
-                if resource == "cpu" {
-                    let limit = parse_cpu_to_millicores(limit_value)? as f64;
-                    let request = parse_cpu_to_millicores(request_value)? as f64;
-                    if request > 0.0 {
-                        let actual_ratio = limit / request;
-                        if actual_ratio > ratio_limit {
-                            warn!(
-                                "Container {} has CPU limit/request ratio {:.2} exceeding maximum {:.2}",
-                                container_name, actual_ratio, ratio_limit
-                            );
-                            return Ok(false);
-                        }
-                    }
-                } else if resource == "memory" {
-                    let limit = parse_memory_to_bytes(limit_value)? as f64;
-                    let request = parse_memory_to_bytes(request_value)? as f64;
-                    if request > 0.0 {
-                        let actual_ratio = limit / request;
-                        if actual_ratio > ratio_limit {
-                            warn!(
-                                "Container {} has memory limit/request ratio {:.2} exceeding maximum {:.2}",
-                                container_name, actual_ratio, ratio_limit
-                            );
-                            return Ok(false);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(true)
 }
 
 /// Parse a CPU quantity into millicores.

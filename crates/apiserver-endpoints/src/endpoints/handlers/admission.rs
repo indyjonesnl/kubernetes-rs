@@ -222,6 +222,28 @@ impl Admission<'_> {
         }
     }
 
+    /// `LimitRanger.GetLimitRanges` for this request; a storage error is a
+    /// `NewForbidden` (limitranger/admission.go:160-176), never an empty list.
+    async fn limit_ranges(
+        &self,
+        op: &Operation,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Vec<kubernetes_rs_common::resources::LimitRange>> {
+        let gvr = format!(
+            "{}/{}, Resource={}",
+            self.resource.group, self.resource.version, self.resource.resource
+        );
+        kubernetes_rs_apiserver_admission::get_limit_ranges(
+            &self.state.storage,
+            namespace,
+            &format!("{op:?}").to_uppercase(),
+            &gvr,
+        )
+        .await
+        .map_err(|m| self.forbidden(name, m))
+    }
+
     /// Whether the request is for the `resize` subresource of a Pod.
     fn is_pod_resize(&self) -> bool {
         self.resource.group.is_empty()
@@ -425,27 +447,40 @@ impl Admission<'_> {
         })
         .await?;
 
-        // LimitRanger.Admit (plugin/pkg/admission/limitranger/admission.go).
+        // LimitRanger.Admit (plugin/pkg/admission/limitranger/admission.go):
+        // `runLimitFunc` -> `SupportsAttributes` -> `PodMutateLimitFunc`. The
+        // kind is read without regard to the subresource, which
+        // `supports_attributes` then judges (the pod `resize` UPDATE is
+        // supported; `pod` above is the main resource only).
         self.plugin("LimitRanger", op, ADMIT, async {
-            if let (Some(pod), Some(namespace), true) = (pod.as_mut(), namespace, create) {
-                let name = pod.metadata.name.clone();
-                let limit_ranges: Vec<kubernetes_rs_common::resources::LimitRange> = storage
-                    .list(&kubernetes_rs_storage::build_prefix(
-                        "limitranges",
-                        Some(namespace),
-                    ))
-                    .await
-                    .unwrap_or_default();
-                match kubernetes_rs_apiserver_admission::apply_limit_range_with(pod, &limit_ranges)
-                {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        return Err(self.forbidden(&name, "Pod violates LimitRange constraints"));
-                    }
-                    Err(e) => {
-                        tracing::warn!("Error checking LimitRange for pod {namespace}/{name}: {e}");
-                    }
-                }
+            let Some(namespace) = namespace else {
+                return Ok(());
+            };
+            let is_pod = self.resource.group.is_empty() && self.resource.resource == "pods";
+            let supported = kubernetes_rs_apiserver_admission::limitranger::supports_attributes(
+                is_pod,
+                false,
+                self.subresource,
+                *op == Operation::Update,
+            ) && !old.is_some_and(|o| o.meta().deletion_timestamp.is_some());
+            if !supported {
+                return Ok(());
+            }
+            let limit_ranges = self.limit_ranges(op, namespace, &obj.meta().name).await?;
+            // Admit only defaults (:95-98 `MutateLimit`); the constraints are
+            // enforced by Validate below.
+            if let Some(pod) = pod.as_mut() {
+                kubernetes_rs_apiserver_admission::limitranger::limit_ranger_admit(
+                    pod,
+                    &limit_ranges,
+                );
+            } else {
+                let mut resized: Pod = recast_obj(&*obj)?;
+                kubernetes_rs_apiserver_admission::limitranger::limit_ranger_admit(
+                    &mut resized,
+                    &limit_ranges,
+                );
+                assign(&mut *obj, &resized)?;
             }
             Ok(())
         })
@@ -824,10 +859,36 @@ impl Admission<'_> {
             let (Some(obj), Some(namespace)) = (obj, self.namespace) else {
                 return Ok(());
             };
-            if !self.is_core("persistentvolumeclaims")
-                || old.is_some_and(|o| o.meta().deletion_timestamp.is_some())
-            {
+            if old.is_some_and(|o| o.meta().deletion_timestamp.is_some()) {
                 return Ok(());
+            }
+            // `DefaultLimitRangerActions.SupportsAttributes` (admission.go:418-440)
+            // for both kinds.
+            // The kinds are read without regard to the subresource, which
+            // `supports_attributes` judges (pod `resize` is supported).
+            let is_pod = self.resource.group.is_empty() && self.resource.resource == "pods";
+            let is_pvc =
+                self.resource.group.is_empty() && self.resource.resource == "persistentvolumeclaims";
+            if !kubernetes_rs_apiserver_admission::limitranger::supports_attributes(
+                is_pod,
+                is_pvc,
+                self.subresource,
+                *op == Operation::Update,
+            ) {
+                return Ok(());
+            }
+            if is_pod {
+                let pod: Pod = recast_obj(obj)?;
+                let limit_ranges = self
+                    .limit_ranges(op, namespace, &pod.metadata.name)
+                    .await?;
+                return match kubernetes_rs_apiserver_admission::limitranger::limit_ranger_validate(
+                    &pod,
+                    &limit_ranges,
+                ) {
+                    None => Ok(()),
+                    Some(err) => Err(self.forbidden(&pod.metadata.name, err)),
+                };
             }
             let pvc: PersistentVolumeClaim = recast_obj(obj)?;
             match kubernetes_rs_apiserver_admission::limit_ranger_validate_pvc(
@@ -839,7 +900,20 @@ impl Admission<'_> {
             {
                 Ok(None) => Ok(()),
                 Ok(Some(err)) => Err(self.forbidden(&pvc.metadata.name, err)),
-                Err(e) => Err(self.forbidden(&pvc.metadata.name, e)),
+                Err(_) => {
+                    // GetLimitRanges' failure (admission.go:160-176).
+                    let gvr = format!(
+                        "{}/{}, Resource={}",
+                        self.resource.group, self.resource.version, self.resource.resource
+                    );
+                    Err(self.forbidden(
+                        &pvc.metadata.name,
+                        format!(
+                            "unable to {} {gvr} at this time because there was an error enforcing limit ranges",
+                            format!("{op:?}").to_uppercase()
+                        ),
+                    ))
+                }
             }
         })
         .await?;

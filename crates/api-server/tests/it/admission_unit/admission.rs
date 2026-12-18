@@ -212,7 +212,10 @@ mod tests {
         // When defaultRequest is NOT set but default (limits) IS set,
         // requests should default to the limit value
         let storage = Arc::new(kubernetes_rs_storage::MemoryStorage::new());
-        let lr = make_limit_range(Some("500m"), None, None, None);
+        // SetDefaults_LimitRangeItem copies default into defaultRequest when the
+        // LimitRange is written; the plugin no longer does it (admission.go:230-248).
+        let mut lr = make_limit_range(Some("500m"), None, None, None);
+        kubernetes_rs_api_server::handlers::defaults::apply_limit_range_defaults(&mut lr);
         let lr_key = "/registry/limitranges/default/test-limit-range";
         storage.create(lr_key, &lr).await.unwrap();
 
@@ -269,7 +272,9 @@ mod tests {
         // requests should default to the limits value
         let storage = Arc::new(kubernetes_rs_storage::MemoryStorage::new());
         // Only default limits, no defaultRequest
-        let lr = make_limit_range(Some("400m"), None, None, None);
+        // See above: the defaulter, not the plugin, copies default to defaultRequest.
+        let mut lr = make_limit_range(Some("400m"), None, None, None);
+        kubernetes_rs_api_server::handlers::defaults::apply_limit_range_defaults(&mut lr);
         let lr_key = "/registry/limitranges/default/test-limit-range";
         storage.create(lr_key, &lr).await.unwrap();
 

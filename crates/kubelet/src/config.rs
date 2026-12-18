@@ -525,6 +525,40 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_burst: Option<i32>,
 
+    /// `eventRecordQPS` (v1beta1/types.go:258): QPS limit of event creations.
+    /// nil defaults to 50 (v1beta1/defaults.go:116-118); an explicit 0 means
+    /// client-go's `DefaultQPS` (5), a negative value is rejected.
+    #[serde(
+        default,
+        rename = "eventRecordQPS",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub event_record_qps: Option<i32>,
+
+    /// `eventBurst` (v1beta1/types.go:265): maximum size of a bursty event
+    /// burst. 0 or unset defaults to 100 (v1beta1/defaults.go:119-121).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_burst: Option<i32>,
+
+    /// `kubeAPIQPS` (v1beta1/types.go:531): QPS to use while talking to the
+    /// api-server. nil defaults to 50 (v1beta1/defaults.go:220-222); an
+    /// explicit 0 means client-go's `DefaultQPS` (5).
+    #[serde(
+        default,
+        rename = "kubeAPIQPS",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kube_api_qps: Option<i32>,
+
+    /// `kubeAPIBurst` (v1beta1/types.go:536): burst to use while talking to
+    /// the api-server. 0 or unset defaults to 100 (v1beta1/defaults.go:223-225).
+    #[serde(
+        default,
+        rename = "kubeAPIBurst",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kube_api_burst: Option<i32>,
+
     /// `imagePullCredentialsVerificationPolicy` (kubelet/apis/config/types.go:170,
     /// KubeletEnsureSecretPulledImages gate): one of `NeverVerify`,
     /// `NeverVerifyPreloadedImages`, `NeverVerifyAllowlistedImages`,
@@ -844,6 +878,59 @@ impl KubeletConfiguration {
 }
 
 /// A zero `metav1.Duration` means "unset" and takes the upstream default.
+/// `EventRecordQPS` default (v1beta1/defaults.go:116-118).
+pub const DEFAULT_EVENT_RECORD_QPS: i32 = 50;
+/// `EventBurst` default (v1beta1/defaults.go:119-121).
+pub const DEFAULT_EVENT_BURST: i32 = 100;
+/// `KubeAPIQPS` default (v1beta1/defaults.go:220-222).
+pub const DEFAULT_KUBE_API_QPS: i32 = 50;
+/// `KubeAPIBurst` default (v1beta1/defaults.go:223-225).
+pub const DEFAULT_KUBE_API_BURST: i32 = 100;
+
+/// The four client connection limits after flags, file and defaults are
+/// resolved (`cmd/kubelet/app/server.go:685-735, 1092-1098`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientConnectionLimits {
+    pub kube_api_qps: i32,
+    pub kube_api_burst: i32,
+    pub event_record_qps: i32,
+    pub event_burst: i32,
+}
+
+/// The negative-number checks of `ValidateKubeletConfiguration` for the four
+/// client connection limits (`pkg/kubelet/apis/config/validation/validation.go`
+/// :72-77 and :111-116), shared by the config-file validation and the flag
+/// values (`--event-burst`, `--event-qps`, `--kube-api-burst`, `--kube-api-qps`).
+pub fn validate_client_connection(
+    event_burst: Option<i32>,
+    event_record_qps: Option<i32>,
+    kube_api_burst: Option<i32>,
+    kube_api_qps: Option<i32>,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    if let Some(n) = event_burst.filter(|n| *n < 0) {
+        errs.push(format!(
+            "invalid configuration: eventBurst (--event-burst) {n} must not be a negative number"
+        ));
+    }
+    if let Some(n) = event_record_qps.filter(|n| *n < 0) {
+        errs.push(format!(
+            "invalid configuration: eventRecordQPS (--event-qps) {n} must not be a negative number"
+        ));
+    }
+    if let Some(n) = kube_api_burst.filter(|n| *n < 0) {
+        errs.push(format!(
+            "invalid configuration: kubeAPIBurst (--kube-api-burst) {n} must not be a negative number"
+        ));
+    }
+    if let Some(n) = kube_api_qps.filter(|n| *n < 0) {
+        errs.push(format!(
+            "invalid configuration: kubeAPIQPS (--kube-api-qps) {n} must not be a negative number"
+        ));
+    }
+    errs
+}
+
 fn nonzero_or(v: Option<std::time::Duration>, default_secs: u64) -> std::time::Duration {
     v.filter(|d| !d.is_zero())
         .unwrap_or(std::time::Duration::from_secs(default_secs))
@@ -1030,6 +1117,10 @@ impl Default for KubeletConfiguration {
             max_parallel_image_pulls: None,
             registry_pull_qps: None,
             registry_burst: None,
+            event_record_qps: None,
+            event_burst: None,
+            kube_api_qps: None,
+            kube_api_burst: None,
             image_pull_credentials_verification_policy: None,
             preloaded_images_verification_allowlist: None,
             run_once: false,
@@ -1079,6 +1170,36 @@ impl KubeletConfiguration {
     pub fn effective_registry_burst(&self) -> i32 {
         match self.registry_burst {
             None | Some(0) => 10,
+            Some(n) => n,
+        }
+    }
+
+    /// `eventRecordQPS` with the upstream default applied: 50
+    /// (v1beta1/defaults.go:116-118).
+    pub fn effective_event_record_qps(&self) -> i32 {
+        self.event_record_qps.unwrap_or(DEFAULT_EVENT_RECORD_QPS)
+    }
+
+    /// `eventBurst` with the upstream default applied: 100 when unset or 0
+    /// (v1beta1/defaults.go:119-121).
+    pub fn effective_event_burst(&self) -> i32 {
+        match self.event_burst {
+            None | Some(0) => DEFAULT_EVENT_BURST,
+            Some(n) => n,
+        }
+    }
+
+    /// `kubeAPIQPS` with the upstream default applied: 50
+    /// (v1beta1/defaults.go:220-222).
+    pub fn effective_kube_api_qps(&self) -> i32 {
+        self.kube_api_qps.unwrap_or(DEFAULT_KUBE_API_QPS)
+    }
+
+    /// `kubeAPIBurst` with the upstream default applied: 100 when unset or 0
+    /// (v1beta1/defaults.go:223-225).
+    pub fn effective_kube_api_burst(&self) -> i32 {
+        match self.kube_api_burst {
+            None | Some(0) => DEFAULT_KUBE_API_BURST,
             Some(n) => n,
         }
     }
@@ -1704,6 +1825,15 @@ impl KubeletConfiguration {
                 "invalid configuration: podsPerCore (--pods-per-core) {v} must not be a negative number"
             ));
         }
+
+        // validation.go:72-77 (eventBurst, eventRecordQPS) and :111-116
+        // (kubeAPIBurst, kubeAPIQPS).
+        errs.extend(validate_client_connection(
+            self.event_burst,
+            self.event_record_qps,
+            self.kube_api_burst,
+            self.kube_api_qps,
+        ));
 
         // validation.go:138-143.
         if let Some(n) = self.registry_burst.filter(|n| *n < 0) {

@@ -83,8 +83,24 @@ struct Args {
     /// API server URL for API mode (e.g. https://localhost:6443). kube-proxy
     /// runs host-network, so this is the host-published api-server port, not the
     /// `api-server` compose DNS name.
-    #[arg(long, default_value = "https://localhost:6443")]
-    api_server_url: String,
+    /// Also accepted as `--master` (upstream options.go:111: "The address of
+    /// the Kubernetes API server (overrides any value in kubeconfig)"). Unset
+    /// by default so a kubeconfig's own server is used (`createClient`,
+    /// server.go:404-426).
+    #[arg(long, alias = "master")]
+    api_server_url: Option<String>,
+
+    /// QPS to use while talking with kubernetes apiserver (upstream
+    /// `--kube-api-qps`, options.go:114; default 5 from `defaults.go:129-131`).
+    /// Replaced by `clientConnection.qps` when `--config` is set.
+    #[arg(long, default_value_t = 5.0)]
+    kube_api_qps: f32,
+
+    /// Burst to use while talking with kubernetes apiserver (upstream
+    /// `--kube-api-burst`, options.go:113; default 10 from `defaults.go:132-134`).
+    /// Replaced by `clientConnection.burst` when `--config` is set.
+    #[arg(long, default_value_t = 10)]
+    kube_api_burst: i32,
 
     /// Path to a kubeconfig for API mode (CA + server). When set, kube-proxy
     /// reads Services/Endpoints/EndpointSlices from the api-server via
@@ -289,6 +305,14 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
             .collect();
         anyhow::bail!("invalid configuration: {}", msgs.join("; "));
     }
+    // options.go Complete(): `o.config = c` also replaces the client-connection
+    // flags (--kube-api-qps/-burst); the file is defaulted, so
+    // an absent value is 5 / 10 (defaults.go:126-134).
+    // `--kubeconfig` writes the same field (options.go:110) and `createClient`
+    // reads `config.Kubeconfig` (server.go:404-426), so the file's value wins.
+    args.kubeconfig = Some(cfg.client_connection.kubeconfig.clone()).filter(|k| !k.is_empty());
+    args.kube_api_qps = cfg.client_connection.qps;
+    args.kube_api_burst = cfg.client_connection.burst;
     args.healthz_bind_address = cfg.healthz_bind_address.clone();
     args.metrics_bind_address = cfg.metrics_bind_address.clone();
     args.nodeport_addresses = cfg.node_port_addresses.clone();
@@ -324,6 +348,96 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
         args.feature_gates = gates.join(",");
     }
     Ok(())
+}
+
+/// The connection `createClient` resolves (server.go:404-426).
+struct ClientConnection {
+    config: kubernetes_rs_client::config::ClientConfig,
+}
+
+/// `createClient`'s config resolution (server.go:404-426):
+/// - no kubeconfig and no master: `rest.InClusterConfig()` (here only when the
+///   in-cluster environment is present, else `None` = kubernetes-rs-only
+///   storage mode);
+/// - otherwise the kubeconfig (if any) is loaded and a non-empty master
+///   overrides its server (`ConfigOverrides{ClusterInfo.Server: master}`).
+fn resolve_client_connection(
+    kubeconfig: Option<&str>,
+    master: Option<&str>,
+    insecure_flag: bool,
+    in_cluster_env: bool,
+) -> Result<Option<ClientConnection>> {
+    use kubernetes_rs_client::config::ClientConfig;
+    use kubernetes_rs_client::kubeconfig::{resolve_local_paths, KubeConfig};
+
+    let master = master.filter(|m| !m.is_empty());
+    let kubeconfig = kubeconfig.filter(|k| !k.is_empty());
+    let config = match (kubeconfig, master) {
+        (None, None) if in_cluster_env => ClientConfig::in_cluster()?,
+        (None, None) => return Ok(None),
+        (Some(path), master) => {
+            let mut cfg = KubeConfig::load_from_file(&std::path::PathBuf::from(path))?;
+            // clientcmd `ResolveLocalPaths` (loader.go:497): relative file
+            // references are relative to the kubeconfig's directory.
+            resolve_local_paths(&mut cfg, path).map_err(|e| anyhow::anyhow!(e))?;
+            let base_url = match master {
+                Some(m) => m.to_string(),
+                None => cfg.get_server()?,
+            };
+            // The kubeconfig user's credentials (clientcmd `AuthInfo`): a bearer
+            // token, or a token file that is re-read per request; both survive a
+            // master override, which only replaces the server address.
+            let token_file = cfg
+                .get_user(cfg.get_current_context()?)?
+                .token_file
+                .as_deref()
+                .filter(|f| !f.is_empty())
+                .map(std::path::PathBuf::from);
+            ClientConfig {
+                base_url,
+                token: cfg.get_token()?.filter(|t| !t.is_empty()),
+                bearer_token_file: token_file,
+                ca_pem: cfg
+                    .get_ca_cert_pem()
+                    .ok()
+                    .flatten()
+                    .map(|b| String::from_utf8_lossy(&b).into_owned()),
+                client_cert_pem: cfg.get_client_cert_pem().ok().flatten(),
+                client_key_pem: cfg.get_client_key_pem().ok().flatten(),
+                insecure_skip_tls_verify: insecure_flag
+                    || cfg.should_skip_tls_verify().unwrap_or(false),
+            }
+        }
+        (None, Some(m)) => ClientConfig {
+            base_url: m.to_string(),
+            token: None,
+            bearer_token_file: None,
+            ca_pem: None,
+            client_cert_pem: None,
+            client_key_pem: None,
+            insecure_skip_tls_verify: insecure_flag,
+        },
+    };
+    Ok(Some(ClientConnection { config }))
+}
+
+/// `clientset.NewForConfig` for the resolved connection with
+/// `kubeConfig.QPS/Burst = config.QPS/Burst` (server.go:423-426).
+fn build_api_client(
+    conn: &ClientConnection,
+    qps: f64,
+    burst: f64,
+) -> Result<Arc<kubernetes_rs_client::http::ApiClient>> {
+    Ok(Arc::new(
+        kubernetes_rs_client::http::ApiClient::from_config(&conn.config)?
+            // `rest.SetKubernetesDefaults`: the component's default User-Agent.
+            .with_default_user_agent(
+                kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
+            )
+            // `kubeConfig.QPS/Burst`: QPS 0 and burst 0 take client-go's defaults
+            // (rest/config.go:370-381); a negative QPS disables throttling.
+            .with_client_go_rate_limit(qps, burst),
+    ))
 }
 
 /// Apply `--feature-gates` process-wide. Port of `featureGate.Set`
@@ -470,41 +584,31 @@ async fn main() -> Result<()> {
         bind_address_hard_fail: args.bind_address_hard_fail,
     };
 
-    // In-cluster path: read cluster state from the api-server (no storage handle).
-    if let Some(kubeconfig) = args.kubeconfig.as_deref() {
-        use kubernetes_rs_client::http::ApiClient;
-        use kubernetes_rs_client::kubeconfig::KubeConfig;
-
-        let cfg = KubeConfig::load_from_file(&std::path::PathBuf::from(kubeconfig))?;
-        let ca_pem = cfg.get_ca_cert_pem().ok().flatten();
-        let insecure =
-            args.insecure_skip_tls_verify || cfg.should_skip_tls_verify().unwrap_or(false);
-        // Client cert/key for mTLS auth (#1578).
-        let client_cert = cfg.get_client_cert_pem().ok().flatten();
-        let client_key = cfg.get_client_key_pem().ok().flatten();
+    // `createClient` (cmd/kube-proxy/app/server.go:404-426): neither a
+    // kubeconfig nor a master URL means in-cluster config; otherwise the
+    // kubeconfig is loaded and `--master` overrides its server. (The storage
+    // path below is the kubernetes-rs-only all-in-one mode with no API client;
+    // it is kept for when no API endpoint is configured at all.)
+    let client_conn = resolve_client_connection(
+        args.kubeconfig.as_deref(),
+        args.api_server_url.as_deref(),
+        args.insecure_skip_tls_verify,
+        std::env::var_os("KUBERNETES_SERVICE_HOST").is_some()
+            || std::env::var_os("KUBERNETES_SERVICE_HOST_OVERRIDE").is_some(),
+    )?;
+    if let Some(conn) = client_conn {
         info!(
             "Kube-proxy API mode: api-server={}, ca={}, insecure={}, client-cert={}",
-            args.api_server_url,
-            ca_pem.is_some(),
-            insecure,
-            client_cert.is_some()
+            conn.config.base_url,
+            conn.config.ca_pem.is_some(),
+            conn.config.insecure_skip_tls_verify,
+            conn.config.client_cert_pem.is_some()
         );
-        // The CA validates the server's TLS cert; client cert/key (when the
-        // kubeconfig provides them) authenticate this component via mTLS (#1578).
-        let client = Arc::new(
-            ApiClient::with_tls(
-                &args.api_server_url,
-                insecure,
-                ca_pem,
-                client_cert.map(|p| p.into_bytes()),
-                client_key.map(|p| p.into_bytes()),
-                None,
-            )?
-            // `rest.SetKubernetesDefaults`: the component's default User-Agent.
-            .with_default_user_agent(
-                kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-            ),
-        );
+        let client = build_api_client(
+            &conn,
+            f64::from(args.kube_api_qps),
+            f64::from(args.kube_api_burst),
+        )?;
         return kubernetes_rs_kube_proxy::run_with_api_and_diagnostics(client, config, diagnostics)
             .await;
     }
@@ -651,5 +755,324 @@ mod init_only_flag_tests {
         assert!(!off.init_only);
         let on = Args::try_parse_from(["kube-proxy", "--node-name", "n", "--init-only"]).unwrap();
         assert!(on.init_only);
+    }
+}
+
+#[cfg(test)]
+mod client_connection_tests {
+    use super::*;
+
+    fn parse(extra: &[&str]) -> Args {
+        let mut v: Vec<&str> = vec!["kube-proxy", "--node-name", "n"];
+        v.extend_from_slice(extra);
+        Args::try_parse_from(v).unwrap()
+    }
+
+    /// `defaults.go:126-134`: ClientConnection QPS 5, burst 10, protobuf.
+    #[test]
+    fn client_connection_defaults() {
+        let a = parse(&[]);
+        assert_eq!(a.kube_api_qps, 5.0);
+        assert_eq!(a.kube_api_burst, 10);
+    }
+
+    /// options.go:111-114.
+    #[test]
+    fn kube_api_flags_and_master_are_accepted() {
+        let a = parse(&[
+            "--kube-api-qps=20",
+            "--kube-api-burst=40",
+            "--master=https://10.0.0.1:6443",
+        ]);
+        assert_eq!(a.kube_api_qps, 20.0);
+        assert_eq!(a.kube_api_burst, 40);
+        assert_eq!(a.api_server_url.as_deref(), Some("https://10.0.0.1:6443"));
+    }
+
+    /// options.go Complete(): the config file replaces the flag-parsed config
+    /// wholesale, client-connection settings included.
+    #[test]
+    fn config_file_replaces_client_connection_flags() {
+        let dir = std::env::temp_dir().join(format!("kp-cc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cfg.yaml");
+        std::fs::write(
+            &file,
+            "apiVersion: kubeproxy.config.k8s.io/v1alpha1\nkind: KubeProxyConfiguration\nclientConnection:\n  qps: 3\n  burst: 4\n",
+        )
+        .unwrap();
+        let mut a = parse(&[
+            "--config",
+            file.to_str().unwrap(),
+            "--kube-api-qps=99",
+            "--kube-api-burst=199",
+        ]);
+        apply_config_file(&mut a).unwrap();
+        assert_eq!((a.kube_api_qps, a.kube_api_burst), (3.0, 4));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file that omits clientConnection gets the defaulted 5 / 10.
+    #[test]
+    fn config_file_without_client_connection_gets_defaults() {
+        let dir = std::env::temp_dir().join(format!("kp-cc2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cfg.yaml");
+        std::fs::write(
+            &file,
+            "apiVersion: kubeproxy.config.k8s.io/v1alpha1\nkind: KubeProxyConfiguration\n",
+        )
+        .unwrap();
+        let mut a = parse(&["--config", file.to_str().unwrap(), "--kube-api-qps=99"]);
+        apply_config_file(&mut a).unwrap();
+        assert_eq!((a.kube_api_qps, a.kube_api_burst), (5.0, 10));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn write_kubeconfig(server: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("kc"),
+            format!(
+                "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: {server}\n    insecure-skip-tls-verify: true\nusers:\n- name: u\n  user:\n    token: t\ncontexts:\n- name: x\n  context:\n    cluster: c\n    user: u\ncurrent-context: x\n"
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// `options.go` Complete(): the config file's `clientConnection.kubeconfig`
+    /// replaces `--kubeconfig` and is what `createClient` loads (server.go:404-426).
+    #[test]
+    fn config_file_kubeconfig_is_applied() {
+        let dir = write_kubeconfig("https://kc.example:6443");
+        let kc = dir.path().join("kc");
+        let file = dir.path().join("cfg.yaml");
+        std::fs::write(
+            &file,
+            format!(
+                "apiVersion: kubeproxy.config.k8s.io/v1alpha1\nkind: KubeProxyConfiguration\nclientConnection:\n  kubeconfig: {}\n",
+                kc.display()
+            ),
+        )
+        .unwrap();
+        let mut a = parse(&["--config", file.to_str().unwrap()]);
+        assert!(a.kubeconfig.is_none() && a.api_server_url.is_none());
+        apply_config_file(&mut a).unwrap();
+        assert_eq!(a.kubeconfig.as_deref(), kc.to_str());
+        let c = resolve_client_connection(a.kubeconfig.as_deref(), None, false, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.config.base_url, "https://kc.example:6443");
+    }
+
+    /// An HTTP server that records each request head, lowercased.
+    async fn header_server() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let s2 = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let s2 = s2.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = s.read(&mut buf).await {
+                        if n == 0 {
+                            return;
+                        }
+                        s2.lock()
+                            .unwrap()
+                            .push(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                        let r = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}";
+                        if s.write_all(r.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    /// `ResolveLocalPaths` (loader.go:497): a relative `tokenFile` is read from
+    /// the kubeconfig's directory, not the working directory.
+    #[tokio::test]
+    async fn relative_token_file_is_resolved_against_the_kubeconfig() {
+        let (url, seen) = header_server().await;
+        let dir = write_kubeconfig(&url);
+        let kc = dir.path().join("kc");
+        let text = std::fs::read_to_string(&kc).unwrap();
+        std::fs::write(
+            &kc,
+            text.replace("token: t\n", "tokenFile: credentials/token\n"),
+        )
+        .unwrap();
+        std::fs::create_dir(dir.path().join("credentials")).unwrap();
+        std::fs::write(dir.path().join("credentials/token"), "filetok").unwrap();
+        let conn = resolve_client_connection(kc.to_str(), None, true, false)
+            .unwrap()
+            .unwrap();
+        let client = build_api_client(&conn, 100.0, 100.0).unwrap();
+        let _: serde_json::Value = client.get("/x").await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen[0].contains("authorization: bearer filetok\r\n"),
+            "{}",
+            seen[0]
+        );
+    }
+
+    /// The kubeconfig user's bearer token reaches the wire as `Authorization`,
+    /// and survives a `--master` override (which only replaces the server).
+    #[tokio::test]
+    async fn kubeconfig_bearer_token_is_sent() {
+        let (url, seen) = header_server().await;
+        let dir = write_kubeconfig(&url);
+        let kc = dir.path().join("kc");
+        let kc = kc.to_str().unwrap();
+        for master in [None, Some(url.as_str())] {
+            let conn = resolve_client_connection(Some(kc), master, true, false)
+                .unwrap()
+                .unwrap();
+            let c = build_api_client(&conn, 100.0, 100.0).unwrap();
+            let _: serde_json::Value = c.get("/x").await.unwrap();
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        for req in seen.iter() {
+            assert!(req.contains("authorization: bearer t\r\n"), "{req}");
+        }
+    }
+
+    /// `createClient` (server.go:404-426): the kubeconfig's server is used
+    /// unless `--master` overrides it; with neither, in-cluster config (or the
+    /// kubernetes-rs-only storage mode when there is no in-cluster env).
+    #[test]
+    fn master_follows_upstream_kubeconfig_precedence() {
+        let dir = write_kubeconfig("https://kc.example:6443");
+        let kc = dir.path().join("kc");
+        let kc = kc.to_str().unwrap();
+
+        // kubeconfig only: its server.
+        let c = resolve_client_connection(Some(kc), None, false, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.config.base_url, "https://kc.example:6443");
+        assert!(c.config.insecure_skip_tls_verify);
+
+        // kubeconfig + master: master overrides the server.
+        let c = resolve_client_connection(Some(kc), Some("https://master:1"), false, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.config.base_url, "https://master:1");
+
+        // master only: no kubeconfig loaded.
+        let c = resolve_client_connection(None, Some("https://master:1"), false, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.config.base_url, "https://master:1");
+        assert!(c.config.ca_pem.is_none());
+
+        // an empty master is "not set" (`len(masterOverride) == 0`).
+        let c = resolve_client_connection(Some(kc), Some(""), false, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.config.base_url, "https://kc.example:6443");
+
+        // neither, no in-cluster environment: no API client.
+        assert!(resolve_client_connection(None, None, false, false)
+            .unwrap()
+            .is_none());
+        // neither, in-cluster environment: `rest.InClusterConfig()`. It errors
+        // without a projected token and succeeds inside a pod (CI runners);
+        // either way it is taken, never the storage mode.
+        match resolve_client_connection(None, None, false, true) {
+            Ok(Some(c)) => assert!(c.config.bearer_token_file.is_some()),
+            Ok(None) => panic!("in-cluster config was not attempted"),
+            Err(_) => {}
+        }
+    }
+
+    #[test]
+    fn master_flag_has_no_default() {
+        assert!(parse(&[]).api_server_url.is_none());
+    }
+
+    /// The configured QPS/burst reach the request path of the client kube-proxy
+    /// builds: the burst is available at once, then requests wait at QPS;
+    /// watches are exempt (rest/request.go:763-764); a negative QPS disables
+    /// throttling (rest/config.go:370-381).
+    #[tokio::test]
+    async fn client_connection_limits_reach_the_request_path() {
+        use std::time::{Duration, Instant};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = s.read(&mut buf).await {
+                        if n == 0 {
+                            return;
+                        }
+                        let r = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}";
+                        if s.write_all(r.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let conn = resolve_client_connection(None, Some(&url), true, false)
+            .unwrap()
+            .unwrap();
+
+        // qps 5, burst 2: two requests at once, the third waits ~200ms.
+        let c = build_api_client(&conn, 5.0, 2.0).unwrap();
+        let t = Instant::now();
+        for _ in 0..2 {
+            let _: serde_json::Value = c.get("/x").await.unwrap();
+        }
+        assert!(
+            t.elapsed() < Duration::from_millis(150),
+            "{:?}",
+            t.elapsed()
+        );
+        // watches take no token
+        let t = Instant::now();
+        for _ in 0..3 {
+            c.get_stream("/x").await.unwrap();
+        }
+        assert!(
+            t.elapsed() < Duration::from_millis(150),
+            "{:?}",
+            t.elapsed()
+        );
+        let t = Instant::now();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        assert!(
+            t.elapsed() >= Duration::from_millis(150),
+            "{:?}",
+            t.elapsed()
+        );
+
+        // qps 0 / burst 0 -> client-go defaults 5/10.
+        let d = build_api_client(&conn, 0.0, 0.0).unwrap();
+        assert_eq!((d.qps(), d.burst()), (5.0, 10.0));
+
+        // negative QPS: unthrottled.
+        let n = build_api_client(&conn, -1.0, 1.0).unwrap();
+        let t = Instant::now();
+        for _ in 0..20 {
+            let _: serde_json::Value = n.get("/x").await.unwrap();
+        }
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
     }
 }

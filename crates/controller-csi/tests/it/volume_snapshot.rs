@@ -12,7 +12,7 @@ mod __parent {
         VolumeSnapshotContentStatus, VolumeSnapshotStatus,
     };
     pub use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
     pub use kubernetes_rs_storage::{
         build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
     };
@@ -26,7 +26,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::volume::{VolumeSnapshotSource, VolumeSnapshotSpec};
     use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    use kubernetes_rs_controller_manager::controllers::volume_snapshot::*;
+    use kubernetes_rs_controller_csi::volume_snapshot::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
 
     #[test]

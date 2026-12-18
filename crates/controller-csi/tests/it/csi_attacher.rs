@@ -12,8 +12,8 @@ mod __parent {
         CSIVolumeSource, PersistentVolumeMode, PersistentVolumeSpec,
     };
     pub use kubernetes_rs_common::resources::{PersistentVolume, Secret};
-    pub use kubernetes_rs_controller_manager::controllers::csi_provisioner::to_csi_access_mode;
-    pub use kubernetes_rs_controller_manager::controllers::pvc_protection::update_or_reap;
+    pub use kubernetes_rs_controller_csi::csi_provisioner::to_csi_access_mode;
+    pub use kubernetes_rs_controller_csi::pvc_protection::update_or_reap;
     pub use kubernetes_rs_csi::controller_client::{
         ControllerError, CsiControllerClient, DriverCapabilities,
     };
@@ -34,7 +34,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::csi_attacher::*;
+    use kubernetes_rs_controller_csi::csi_attacher::*;
 
     /// `TestSanitizeDriverName` (`util_test.go`).
     #[test]

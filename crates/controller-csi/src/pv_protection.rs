@@ -6,7 +6,7 @@
 //! `Bound`, and adds it to a live volume that lacks it (volumes created before
 //! the `StorageObjectInUseProtection` admission plugin).
 
-use super::pvc_protection::{is_deletion_candidate, need_to_add_finalizer, update_or_reap};
+use crate::pvc_protection::{is_deletion_candidate, need_to_add_finalizer, update_or_reap};
 use anyhow::Result;
 use kubernetes_rs_common::resources::volume::{PersistentVolumePhase, PV_PROTECTION_FINALIZER};
 use kubernetes_rs_common::resources::PersistentVolume;

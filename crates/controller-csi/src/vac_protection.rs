@@ -16,7 +16,7 @@
 //! PVCs from storage; any VAC/PV/PVC event re-queues every class that needs
 //! work (a superset of upstream's per-name `queue.Add`).
 
-use super::pvc_protection::{is_deletion_candidate, need_to_add_finalizer, update_or_reap};
+use crate::pvc_protection::{is_deletion_candidate, need_to_add_finalizer, update_or_reap};
 use anyhow::Result;
 use kubernetes_rs_common::resources::csi::VolumeAttributesClass;
 use kubernetes_rs_common::resources::volume::VAC_PROTECTION_FINALIZER;

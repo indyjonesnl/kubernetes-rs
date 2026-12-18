@@ -21,7 +21,7 @@ mod tests {
     use kubernetes_rs_common::resources::csi::{CSINodeDriver, CSINodeSpec};
     use kubernetes_rs_common::resources::volume::TopologySelectorLabelRequirement;
     use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    use kubernetes_rs_controller_manager::controllers::csi_topology::*;
+    use kubernetes_rs_controller_csi::csi_topology::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
 
     const DRIVER: &str = "com.example.csi/driver";

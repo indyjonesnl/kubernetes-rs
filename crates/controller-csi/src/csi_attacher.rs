@@ -28,8 +28,8 @@
 //! AttachDetachController half, upstream `pkg/volume/csi/csi_attacher.go`
 //! `Attach`).
 
-use super::csi_provisioner::to_csi_access_mode;
-use super::pvc_protection::update_or_reap;
+use crate::csi_provisioner::to_csi_access_mode;
+use crate::pvc_protection::update_or_reap;
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
 use kubernetes_rs_common::csi_translation::CsiTranslator;

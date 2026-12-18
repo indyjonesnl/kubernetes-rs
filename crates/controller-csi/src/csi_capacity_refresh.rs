@@ -6,8 +6,8 @@
 //! `pkg/capacity/provision.go` (`provisionWrapper`). The event handlers
 //! themselves are `CapacityController::on_*` in `csi_capacity.rs`.
 
-use super::csi_capacity::Segment;
-use super::csi_capacity_metrics::CapacityStats;
+use crate::csi_capacity::Segment;
+use crate::csi_capacity_metrics::CapacityStats;
 use kubernetes_rs_common::resources::csi::CSIStorageCapacity;
 use kubernetes_rs_common::resources::volume::{StorageClass, VolumeNodeAffinity};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -158,7 +158,7 @@ impl CapacityRefresher {
         };
         let mut st = self.lock();
         for term in &selector.node_selector_terms {
-            let segment = match super::csi_capacity::term_to_segment(term) {
+            let segment = match crate::csi_capacity::term_to_segment(term) {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::error!(

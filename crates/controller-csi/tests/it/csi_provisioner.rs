@@ -17,7 +17,7 @@ mod __parent {
         PersistentVolumeStatus, Secret,
     };
     pub use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    pub use kubernetes_rs_controller_manager::controllers::csi_topology::{
+    pub use kubernetes_rs_controller_csi::csi_topology::{
         generate_volume_node_affinity, volume_is_accessible, TopologyError, TopologyInputs,
         TopologyStore,
     };
@@ -48,7 +48,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::csi_provisioner::*;
+    use kubernetes_rs_controller_csi::csi_provisioner::*;
     use PersistentVolumeAccessMode::*;
 
     /// `access_modes_test.go`'s table, both mappings.

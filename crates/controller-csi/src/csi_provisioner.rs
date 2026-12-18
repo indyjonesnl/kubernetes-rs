@@ -39,7 +39,7 @@
 //! `markAsMigrated` gRPC additional-info (:2092) and `TranslateCSIPVToInTree`
 //! (:1024).
 
-use super::csi_topology::{
+use crate::csi_topology::{
     generate_volume_node_affinity, volume_is_accessible, TopologyError, TopologyInputs,
     TopologyStore,
 };
@@ -823,7 +823,7 @@ pub struct CsiProvisioner<S: Storage> {
     owner_limiter: Option<OwnerRateLimiter>,
     /// `capacity.NewProvisionWrapper`'s `Controller`: refreshed after every
     /// Provision/Delete (`--enable-capacity`).
-    capacity_refresher: Option<Arc<super::csi_capacity_refresh::CapacityRefresher>>,
+    capacity_refresher: Option<Arc<crate::csi_capacity_refresh::CapacityRefresher>>,
     /// The `ctx` that `Run(ctx)` hands to `checkNode`/`becomeOwner`
     /// (controller.go:1606, :1676, :1749); `true` once cancelled.
     shutdown: tokio::sync::watch::Sender<bool>,
@@ -940,7 +940,7 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
     /// `capacity.NewProvisionWrapper` (provision.go:30-37).
     pub fn with_capacity_refresher(
         mut self,
-        refresher: Arc<super::csi_capacity_refresh::CapacityRefresher>,
+        refresher: Arc<crate::csi_capacity_refresh::CapacityRefresher>,
     ) -> Self {
         self.capacity_refresher = Some(refresher);
         self

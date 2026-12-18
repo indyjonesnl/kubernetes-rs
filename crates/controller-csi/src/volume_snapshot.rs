@@ -1,5 +1,4 @@
-use crate::controllers::csi_provisioner::resolve_template;
-use crate::controllers::worker_pool::spawn_workers;
+use crate::csi_provisioner::resolve_template;
 use anyhow::{Context, Result};
 use kubernetes_rs_common::resources::service_account::ObjectReference;
 use kubernetes_rs_common::resources::volume::PersistentVolumeClaimPhase;
@@ -11,6 +10,7 @@ use kubernetes_rs_common::resources::{
     VolumeSnapshotContentStatus, VolumeSnapshotStatus,
 };
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_csi::controller_client::{ControllerError, CsiControllerClient};
 use kubernetes_rs_csi::proto::{CreateSnapshotRequest, DeleteSnapshotRequest};
 use kubernetes_rs_storage::{

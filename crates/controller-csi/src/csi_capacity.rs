@@ -12,8 +12,8 @@
 //! CSIStorageCapacity informer sees every object of the namespace and relies
 //! on the `isManaged` safeguard that upstream keeps for exactly this.
 
-use super::csi_capacity_metrics::CapacityStats;
-use super::csi_capacity_refresh::{ItemKey, QueueKey, State};
+use crate::csi_capacity_metrics::CapacityStats;
+use crate::csi_capacity_refresh::{ItemKey, QueueKey, State};
 use kubernetes_rs_common::quantity::{Format, Quantity};
 use kubernetes_rs_common::resources::csi::{CSINode, CSIStorageCapacity};
 use kubernetes_rs_common::resources::volume::LabelSelector;
@@ -406,7 +406,7 @@ pub struct CapacityController<'a, S: Storage, C: CapacityClient> {
     pub owner_namespace: String,
     pub immediate_binding: bool,
     /// `capacities` + `queue`, shared with the provisioner's refresh hooks.
-    pub refresher: std::sync::Arc<super::csi_capacity_refresh::CapacityRefresher>,
+    pub refresher: std::sync::Arc<crate::csi_capacity_refresh::CapacityRefresher>,
     /// The token bucket of the dedicated capacity clientset
     /// (`--kube-api-capacity-qps/-burst`, csi-provisioner.go:456-458): every
     /// non-watch request of that clientset (CSIStorageCapacity create, update,
@@ -746,7 +746,7 @@ impl<S: Storage, C: CapacityClient> CapacityController<'_, S, C> {
     pub fn register_metrics(&self) {
         let weak = std::sync::Arc::downgrade(&self.refresher);
         let (driver, managed_by) = (self.driver_name.clone(), self.managed_by_id.clone());
-        super::csi_capacity_metrics::register(&self.driver_name, move || {
+        crate::csi_capacity_metrics::register(&self.driver_name, move || {
             let refresher = weak.upgrade()?;
             Some(refresher.stats(&|c| is_managed_by(c, &driver, &managed_by)))
         });

@@ -16,16 +16,27 @@ REPO="${REPO:-indyjonesnl/kubernetes-rs}"
 RUNNER_USER="${RUNNER_USER:-gh-runner}"
 RUNNER_LABELS="${RUNNER_LABELS:-webserver}"
 RUNNER_NAME="${RUNNER_NAME:-$(hostname)-fmt}"
-# Pinned and verified: bump both together (release notes list the SHA-256).
+# Pinned and verified: bump the version and both checksums together (the
+# release notes list the SHA-256 per architecture).
 RUNNER_VERSION="${RUNNER_VERSION:-2.339.1}"
-RUNNER_SHA256="${RUNNER_SHA256:-54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f}"
+case "$(uname -m)" in
+  x86_64)  RUNNER_ARCH=x64;   DEFAULT_SHA256=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f ;;
+  aarch64) RUNNER_ARCH=arm64; DEFAULT_SHA256=e281e58381a03c67a5f4387b0323ac57c879e24872a46e14570b1ef0690f49d0 ;;
+  *) echo "error: unsupported architecture $(uname -m) (x86_64 and aarch64 only)" >&2; exit 1 ;;
+esac
+RUNNER_SHA256="${RUNNER_SHA256:-${DEFAULT_SHA256}}"
+# Extra apt packages the jobs need (clippy: protobuf-compiler pkg-config libssl-dev).
+EXTRA_PACKAGES="${EXTRA_PACKAGES:-}"
 # Must match rust-toolchain.toml in the repo.
 RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-1.100.1}"
 # Hard cap for the whole unit (runner + jobs). The host also runs production
 # services; the kernel OOM-kills inside this cgroup, not outside it.
+# MEMORY_HIGH / CPU_QUOTA set to the empty string are left out of the unit.
 MEMORY_MAX="${MEMORY_MAX:-400M}"
-MEMORY_HIGH="${MEMORY_HIGH:-320M}"
-CPU_QUOTA="${CPU_QUOTA:-100%}"
+MEMORY_HIGH="${MEMORY_HIGH-320M}"
+CPU_QUOTA="${CPU_QUOTA-100%}"
+NICE="${NICE:-15}"
+TASKS_MAX="${TASKS_MAX:-512}"
 # NO_SERVICE=1: skip systemd (used to test the script in a plain container).
 NO_SERVICE="${NO_SERVICE:-0}"
 
@@ -37,13 +48,13 @@ die() { echo "error: $*" >&2; exit 1; }
 as_runner() { runuser -u "${RUNNER_USER}" -- env HOME="${HOME_DIR}" "$@"; }
 
 [ "$(id -u)" = 0 ] || die "run as root (sudo)"
-[ "$(uname -m)" = x86_64 ] || die "x86_64 only (runner tarball and checksum are linux-x64)"
 
 install_deps() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y --no-install-recommends ca-certificates curl git jq tar gcc libc6-dev libicu74 libssl3t64 >/dev/null 2>&1 \
-    || apt-get install -y --no-install-recommends ca-certificates curl git jq tar gcc libc6-dev >/dev/null
+  # shellcheck disable=SC2086  # EXTRA_PACKAGES is deliberately word-split
+  apt-get install -y --no-install-recommends ca-certificates curl git jq tar gcc libc6-dev libicu74 libssl3t64 ${EXTRA_PACKAGES} >/dev/null 2>&1 \
+    || apt-get install -y --no-install-recommends ca-certificates curl git jq tar gcc libc6-dev ${EXTRA_PACKAGES} >/dev/null
 }
 
 create_user() {
@@ -61,7 +72,7 @@ install_runner() {
   fi
   local tmp; tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' RETURN
   chmod 0755 "$tmp" # the runner user extracts the tarball
-  local tgz="actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz"
+  local tgz="actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz"
   curl -fsSL -o "$tmp/$tgz" "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/$tgz"
   echo "${RUNNER_SHA256}  $tmp/$tgz" | sha256sum -c - >/dev/null || die "runner tarball checksum mismatch"
   install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${RUNNER_DIR}"
@@ -120,13 +131,13 @@ KillSignal=SIGTERM
 TimeoutStopSec=5min
 
 # Shared host: stay small and lose every contention.
-MemoryHigh=${MEMORY_HIGH}
+${MEMORY_HIGH:+MemoryHigh=${MEMORY_HIGH}}
 MemoryMax=${MEMORY_MAX}
 MemorySwapMax=0
-CPUQuota=${CPU_QUOTA}
-Nice=15
+${CPU_QUOTA:+CPUQuota=${CPU_QUOTA}}
+Nice=${NICE}
 IOSchedulingClass=idle
-TasksMax=512
+TasksMax=${TASKS_MAX}
 OOMScoreAdjust=800
 
 # Sandbox: read-only system, no other users' homes, no privilege gain.
@@ -159,8 +170,15 @@ cmd_install() {
   # restart (not just --now): a running unit must pick up a changed definition.
   # This interrupts a job that is running right now; install is an admin action.
   systemctl restart "${UNIT}"
-  sleep 3
-  systemctl is-active "${UNIT}"
+  # The unit can still be "activating" right after the restart: poll, and show
+  # the journal if it never becomes active, so the exit status is meaningful.
+  local _
+  for _ in $(seq 1 30); do
+    systemctl is-active --quiet "${UNIT}" && { echo active; return 0; }
+    sleep 1
+  done
+  journalctl -u "${UNIT}" -n 20 --no-pager >&2 || true
+  die "${UNIT} did not become active"
 }
 
 cmd_status() {

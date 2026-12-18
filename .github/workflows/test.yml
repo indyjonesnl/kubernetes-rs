@@ -75,11 +75,15 @@ env:
 jobs:
   clippy:
     name: cargo clippy
-    # ARC scale set `arc-runner-set` (see docs/CI.md).
+    # ARC scale set `arc-runner-set` (see docs/CI.md) unless the repository
+    # variable CLIPPY_RUNNER holds a JSON label list, e.g.
+    # `["self-hosted","clippy-arm64"]` for the ARM64 box (ci/webserver-runner,
+    # docs/CI.md "Light runners"). Unset, empty or set back to the default, it
+    # is ARC again: flipping the variable needs no PR.
     # Label list, not the bare scale-set name: a list is matched by ordinary
     # self-hosted runners (docs/CI.md, "Local Docker runners"); a bare name is
     # routed only to the ARC scale set.
-    runs-on: [self-hosted, arc-runner-set]
+    runs-on: ${{ fromJSON(vars.CLIPPY_RUNNER || '["self-hosted","arc-runner-set"]') }}
     steps:
       - name: Checkout repository
         # fetch-depth: 0 gives the change-detection diff the PR base commit.

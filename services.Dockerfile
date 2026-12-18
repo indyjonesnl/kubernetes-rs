@@ -162,7 +162,6 @@ COPY crates/api-server/Cargo.toml         crates/api-server/Cargo.toml
 COPY crates/client/Cargo.toml             crates/client/Cargo.toml
 COPY crates/common/Cargo.toml             crates/common/Cargo.toml
 COPY crates/validation-base/Cargo.toml             crates/validation-base/Cargo.toml
-COPY crates/cel-base/Cargo.toml             crates/cel-base/Cargo.toml
 COPY crates/types/Cargo.toml             crates/types/Cargo.toml
 COPY crates/resources/Cargo.toml             crates/resources/Cargo.toml
 COPY crates/validation/Cargo.toml             crates/validation/Cargo.toml
@@ -362,7 +361,6 @@ COPY crates/protobuf/src             crates/protobuf/src
 COPY crates/client/src               crates/client/src
 COPY crates/common/src               crates/common/src
 COPY crates/validation-base/src               crates/validation-base/src
-COPY crates/cel-base/src               crates/cel-base/src
 COPY crates/types/src               crates/types/src
 COPY crates/resources/src               crates/resources/src
 COPY crates/validation/src               crates/validation/src

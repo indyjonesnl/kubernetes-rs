@@ -152,7 +152,13 @@ pub fn validate_pod_create_with_options(pod: &Pod, opts: &PodValidationOptions) 
         return errs;
     };
 
-    errs.extend(validate_pod_spec_with_options(spec, &spec_path, opts));
+    errs.extend(validate_pod_spec_for(
+        spec,
+        &spec_path,
+        opts,
+        true,
+        Some(&pod.metadata),
+    ));
     // `validatePodMetadataAndSpec` runs the pod-only rules for both
     // `ValidatePodCreate` (validation.go:5602) and `ValidatePodResize`
     // (:6221). ServiceAccount admission has already defaulted
@@ -241,7 +247,13 @@ pub fn validate_pod_update(
     if let Some(spec) = new.spec.as_ref() {
         let mut opts = get_validation_options_from_pod_spec_and_meta(Some(spec), old.spec.as_ref());
         opts.allow_relaxed_dns_search_validation |= allow_relaxed_dns_search;
-        errs.extend(validate_pod_spec_for(spec, &spec_path, &opts, false));
+        errs.extend(validate_pod_spec_for(
+            spec,
+            &spec_path,
+            &opts,
+            false,
+            Some(&new.metadata),
+        ));
         errs.extend(validate_pod_only_rules(spec, &spec_path));
     }
     if let (Some(o), Some(n)) = (old.spec.as_ref(), new.spec.as_ref()) {
@@ -274,7 +286,7 @@ pub fn validate_pod_spec_with_options(
     fld_path: &Path,
     opts: &PodValidationOptions,
 ) -> ErrorList {
-    validate_pod_spec_for(spec, fld_path, opts, true)
+    validate_pod_spec_for(spec, fld_path, opts, true, None)
 }
 
 /// `validate_pod_spec` with the create-only rule made optional:
@@ -430,12 +442,22 @@ pub(crate) fn validate_pod_spec_for(
     fld_path: &Path,
     opts: &PodValidationOptions,
     forbid_ephemeral_containers: bool,
+    pod_meta: Option<&kubernetes_rs_types::types::ObjectMeta>,
 ) -> ErrorList {
     let allow_relaxed_dns_search = opts.allow_relaxed_dns_search_validation;
     let allow_taint_toleration_comparison_operators =
         opts.allow_taint_toleration_comparison_operators;
     let mut errs: ErrorList = Vec::new();
     let containers_path = fld_path.child("containers");
+
+    // `ValidatePodSpec` (validation.go:4627-4629): the field is required once
+    // defaulting has run (`SetDefaults_PodSpec` sets 30).
+    if spec.termination_grace_period_seconds.is_none() {
+        errs.push(Error::required(
+            &fld_path.child("terminationGracePeriodSeconds"),
+            "",
+        ));
+    }
 
     // Declared volume names, for the volumeMount existence check
     // (upstream `IsMatchedVolume`).
@@ -473,6 +495,7 @@ pub(crate) fn validate_pod_spec_for(
     // `pkg/apis/core/validation/validation.go:4640`).
     if let Some(ref claims) = spec.resource_claims {
         errs.extend(validate_pod_resource_claims(
+            pod_meta,
             claims,
             &fld_path.child("resourceClaims"),
         ));
@@ -629,6 +652,10 @@ pub(crate) fn validate_pod_spec_for(
     ));
     // nodeSelector labels (:4651).
     errs.extend(crate::pod_spec_extra::extra_node_selector(spec, fld_path));
+    // `validateImagePullSecrets` (validation.go:4247-4257) rejects a
+    // reference with anything besides `name` set ("only name may be set").
+    // `core.LocalObjectReference` (types.go:6175) has only `Name`, as does
+    // ours, so the DeepEqual can never differ and no error is reachable.
 
     // securityContext.sysctls name format / uniqueness, plus the pod-level
     // seccomp/AppArmor profiles (upstream `validatePodSecurityContext`,
@@ -1252,11 +1279,30 @@ impl<'a> From<&'a PodResourceClaim> for GoPodResourceClaim<'a> {
     }
 }
 
-fn validate_pod_resource_claims(claims: &[PodResourceClaim], fld_path: &Path) -> ErrorList {
+/// `validatePodResourceClaims` / `validatePodResourceClaim`
+/// (validation.go:3200-3257). `pod_meta` is nil for pod templates
+/// (`ValidatePodTemplateSpec`, :7073).
+fn validate_pod_resource_claims(
+    pod_meta: Option<&kubernetes_rs_types::types::ObjectMeta>,
+    claims: &[PodResourceClaim],
+    fld_path: &Path,
+) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
 
     for (i, claim) in claims.iter().enumerate() {
+        // Static pods don't support resource claims (validation.go:3224-3228):
+        // the whole claim is answered with one Forbidden on the empty path.
+        if pod_meta
+            .and_then(|m| m.annotations.as_ref())
+            .is_some_and(|a| a.contains_key(crate::pod_status::MIRROR_POD_ANNOTATION_KEY))
+        {
+            errs.push(Error::forbidden(
+                &Path::new(""),
+                "static pods do not support resource claims",
+            ));
+            continue;
+        }
         let idx = fld_path.index(i);
         let name_path = idx.child("name");
 

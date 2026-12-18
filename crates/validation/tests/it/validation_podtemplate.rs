@@ -20,6 +20,7 @@ fn pt(containers: Vec<Container>) -> PodTemplate {
         template: PodTemplateSpec {
             metadata: None,
             spec: PodSpec {
+                termination_grace_period_seconds: Some(30),
                 containers,
                 ..Default::default()
             },

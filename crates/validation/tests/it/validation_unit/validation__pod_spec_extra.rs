@@ -8,7 +8,7 @@ mod tests {
     use serde_json::json;
 
     fn spec(extra: serde_json::Value) -> PodSpec {
-        let mut v = json!({"containers": [{"name": "c", "image": "i"}]});
+        let mut v = json!({"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i"}]});
         for (k, val) in extra.as_object().unwrap() {
             v[k] = val.clone();
         }

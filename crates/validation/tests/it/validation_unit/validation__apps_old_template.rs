@@ -13,6 +13,7 @@ const RELAXED: &str = "my_search.example.com";
 
 fn template(search: &str) -> Value {
     json!({"metadata": {"labels": {"app": "x"}}, "spec": {
+        "terminationGracePeriodSeconds": 30,
         "restartPolicy": "Always", "dnsPolicy": "ClusterFirst",
         "containers": [{"name": "c", "image": "x", "imagePullPolicy": "IfNotPresent",
             "terminationMessagePolicy": "File"}],

@@ -28,7 +28,7 @@ mod tests {
         let mut body = serde_json::json!({
             "apiVersion": "v1", "kind": "Pod",
             "metadata": {"name": "p", "namespace": "default"},
-            "spec": {"containers": [{"name": "c", "image": "busybox"}]},
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "busybox"}]},
             "status": status
         });
         for (k, v) in extra_spec.as_object().unwrap() {
@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn allocated_resources_status_must_name_a_request() {
         let spec: PodSpec = serde_json::from_value(serde_json::json!({
-            "containers": [{"name": "c", "image": "i", "resources": {"requests": {"cpu": "1"}}}]
+            "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i", "resources": {"requests": {"cpu": "1"}}}]
         }))
         .unwrap();
         let statuses: Vec<ContainerStatus> = serde_json::from_value(serde_json::json!([
@@ -402,7 +402,9 @@ mod tests {
             1
         );
         // A status naming no spec container is not allowed to restart.
-        let stranger = spec_of(serde_json::json!({"containers": [{"name": "z", "image": "i"}]}));
+        let stranger = spec_of(
+            serde_json::json!({"terminationGracePeriodSeconds": 30, "containers": [{"name": "z", "image": "i"}]}),
+        );
         assert_eq!(check(&stranger, &opts(true, false)), 1);
     }
 }

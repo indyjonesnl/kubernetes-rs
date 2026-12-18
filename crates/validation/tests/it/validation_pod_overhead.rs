@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 fn spec_with_overhead(pairs: &[(&str, &str)]) -> PodSpec {
     PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![Container {
             name: "c".into(),
             image: "busybox".into(),

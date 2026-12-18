@@ -8,6 +8,7 @@ fn job_template() -> JobTemplateSpec {
     let mut t = PodTemplateSpec::default();
     t.spec.restart_policy = Some("OnFailure".to_string());
     // The jobTemplate's pod template is validated like a standalone pod now.
+    t.spec.termination_grace_period_seconds = Some(30);
     t.spec.containers = vec![kubernetes_rs_common::resources::Container {
         name: "c".to_string(),
         image: "nginx".to_string(),

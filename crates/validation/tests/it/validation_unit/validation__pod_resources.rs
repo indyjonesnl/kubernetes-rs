@@ -43,7 +43,7 @@ mod tests {
     }
     fn base(os: Option<&str>, resources: serde_json::Value) -> PodSpec {
         let mut v = json!({
-            "containers": [{"name": "c", "image": "i"}],
+            "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i"}],
             "resourceClaims": [{"name": "resource-claim"}],
             "resources": resources,
         });
@@ -80,7 +80,9 @@ mod tests {
     /// No `spec.resources` means no pod-level validation at all.
     #[test]
     fn no_pod_resources_is_a_no_op() {
-        let s = spec(json!({"containers": [{"name": "c", "image": "i"}]}));
+        let s = spec(
+            json!({"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i"}]}),
+        );
         assert!(run(&s).is_empty());
     }
 
@@ -140,7 +142,7 @@ mod tests {
     }
 
     fn with_containers(pod: serde_json::Value, ctrs: serde_json::Value) -> PodSpec {
-        spec(json!({"containers": ctrs, "resources": pod}))
+        spec(json!({"terminationGracePeriodSeconds": 30, "containers": ctrs, "resources": pod}))
     }
     fn consistency(s: &PodSpec) -> Vec<String> {
         validate_pod_resource_consistency(s, &Path::new("resources"))
@@ -217,7 +219,7 @@ mod tests {
     #[test]
     fn windows_hides_consistency_errors() {
         let s = spec(json!({
-            "containers": [{"name": "c", "image": "i",
+            "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i",
                 "resources": {"limits": {"cpu": "200m"}}}],
             "resources": {"limits": {"cpu": "100m"}},
             "os": {"name": "windows"},

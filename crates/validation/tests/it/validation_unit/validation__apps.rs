@@ -143,7 +143,7 @@ mod workload_parity_tests {
     /// explicit restartPolicy / activeDeadlineSeconds.
     fn template(restart_policy: Option<&str>, ads: Option<i64>) -> serde_json::Value {
         let mut spec = serde_json::json!({
-            "containers": [{"name": "c", "image": "nginx"}]
+            "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "nginx"}]
         });
         if let Some(rp) = restart_policy {
             spec["restartPolicy"] = serde_json::json!(rp);
@@ -657,6 +657,7 @@ mod daemonset_update_tests {
                 "template": {
                     "metadata": {"labels": {"a": app}},
                     "spec": {
+                        "terminationGracePeriodSeconds": 30,
                         "restartPolicy": "Always",
                         "dnsPolicy": "ClusterFirst",
                         "containers": [{

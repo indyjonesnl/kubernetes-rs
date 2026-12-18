@@ -190,7 +190,7 @@ fn security_context_values_wired_into_validate_pod_spec() {
     use kubernetes_rs_validation::pod::validate_pod_spec;
 
     let spec: PodSpec = serde_json::from_value(serde_json::json!({
-        "containers": [{"name": "c", "image": "i", "imagePullPolicy": "Always",
+        "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i", "imagePullPolicy": "Always",
                          "terminationMessagePolicy": "File"}],
         "restartPolicy": "Always",
         "dnsPolicy": "ClusterFirst",

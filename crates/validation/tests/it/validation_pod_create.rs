@@ -306,8 +306,10 @@ fn test_validate_pod_error_active_deadline_seconds_negative() {
 }
 
 #[test]
-fn test_validate_pod_error_termination_grace_period_negative() {
-    // Mirrors upstream: terminationGracePeriodSeconds must be >= 0.
+fn test_validate_pod_spec_termination_grace_period_negative_not_validated() {
+    // Upstream ValidatePodSpec (validation.go:4624-4731) has no negative check:
+    // Convert_v1_Pod_To_core_Pod forces a negative value to 1 at decode
+    // (pkg/apis/core/v1/conversion.go:382-386), see the oracle case `tgps-neg`.
     let pod = pod_with_spec(PodSpec {
         containers: vec![minimal_container("c", "nginx")],
         termination_grace_period_seconds: Some(-1),
@@ -315,12 +317,8 @@ fn test_validate_pod_error_termination_grace_period_negative() {
     });
     let errs = validate_pod_create(&pod, true);
     assert!(
-        !errs.is_empty(),
-        "terminationGracePeriodSeconds=-1 should fail"
-    );
-    assert!(
-        contains_field(&errs, "terminationGracePeriodSeconds"),
-        "error on terminationGracePeriodSeconds: {:?}",
+        !contains_field(&errs, "terminationGracePeriodSeconds"),
+        "unexpected error: {:?}",
         errs
     );
 }
@@ -835,7 +833,10 @@ fn test_validate_init_containers_error_readiness_probe_forbidden() {
         errs
     );
     assert!(
-        contains_detail(&errs, "must not be set for init containers"),
+        contains_detail(
+            &errs,
+            "may not be set for init containers without restartPolicy=Always"
+        ),
         "error detail: {:?}",
         errs
     );
@@ -872,7 +873,10 @@ fn test_validate_restartable_init_container_allows_readiness_probe() {
     });
     let errs = validate_pod_create(&pod, true);
     assert!(
-        !contains_detail(&errs, "must not be set for init containers"),
+        !contains_detail(
+            &errs,
+            "may not be set for init containers without restartPolicy=Always"
+        ),
         "restartable init container readinessProbe must be allowed: {:?}",
         errs
     );
@@ -914,7 +918,10 @@ fn test_validate_init_containers_error_lifecycle_forbidden() {
         errs
     );
     assert!(
-        contains_detail(&errs, "must not be set for init containers"),
+        contains_detail(
+            &errs,
+            "may not be set for init containers without restartPolicy=Always"
+        ),
         "error detail: {:?}",
         errs
     );
@@ -922,11 +929,13 @@ fn test_validate_init_containers_error_lifecycle_forbidden() {
 
 #[test]
 fn test_validate_init_containers_success_liveness_probe_allowed() {
-    // Init containers may have livenessProbe.
+    // Only restartable init containers (restartPolicy=Always) may have a
+    // livenessProbe (validation.go:3840-3868 validateInitContainers).
     let pod = pod_with_spec(PodSpec {
         init_containers: Some(vec![Container {
             name: "init".to_string(),
             image: "busybox".to_string(),
+            restart_policy: Some("Always".to_string()),
             liveness_probe: Some(Probe {
                 exec: Some(ExecAction {
                     command: vec!["true".to_string()],
@@ -1940,5 +1949,133 @@ fn omitted_spec_reports_a_bare_required_containers_error() {
     assert!(
         msgs.contains(&"spec.containers: Required value".to_string()),
         "{msgs:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// TestValidateWindowsHostProcessPod (validation_test.go:26357-26730)
+// ---------------------------------------------------------------------------
+
+fn win_sc(host_process: Option<bool>) -> kubernetes_rs_common::resources::pod::SecurityContext {
+    kubernetes_rs_common::resources::pod::SecurityContext {
+        windows_options: Some(
+            kubernetes_rs_common::resources::pod::WindowsSecurityContextOptions {
+                host_process,
+                gmsa_credential_spec_name: None,
+                gmsa_credential_spec: None,
+                run_as_user_name: None,
+            },
+        ),
+        ..Default::default()
+    }
+}
+
+fn win_container(name: &str, hp: Option<bool>) -> Container {
+    Container {
+        security_context: hp.map(|v| win_sc(Some(v))),
+        ..minimal_container(name, "nginx")
+    }
+}
+
+fn win_pod_sc(
+    hp: Option<bool>,
+) -> Option<kubernetes_rs_common::resources::pod::PodSecurityContext> {
+    hp.map(
+        |v| kubernetes_rs_common::resources::pod::PodSecurityContext {
+            windows_options: Some(
+                kubernetes_rs_common::resources::pod::WindowsSecurityContextOptions {
+                    host_process: Some(v),
+                    gmsa_credential_spec_name: None,
+                    gmsa_credential_spec: None,
+                    run_as_user_name: None,
+                },
+            ),
+            ..Default::default()
+        },
+    )
+}
+
+fn win_errs(spec: PodSpec, allow_privileged: bool) -> Vec<String> {
+    let _g = kubernetes_rs_common::capabilities::with_allow_privileged(allow_privileged);
+    validate_pod_create(&pod_with_spec(spec), true)
+        .iter()
+        .filter(|e| {
+            e.field.contains("hostProcess") || e.field == "spec" || e.field == "spec.hostNetwork"
+        })
+        .map(|e| format!("{}: {}", e.field, e.detail))
+        .collect()
+}
+
+#[test]
+#[serial_test::serial]
+fn test_validate_windows_host_process_pod_valid_all_host_process() {
+    let spec = PodSpec {
+        security_context: win_pod_sc(Some(true)),
+        host_network: Some(true),
+        init_containers: Some(vec![win_container("i", Some(true))]),
+        containers: vec![win_container("c", Some(true))],
+        ..PodSpec::default()
+    };
+    assert!(win_errs(spec, true).is_empty());
+}
+
+#[test]
+#[serial_test::serial]
+fn test_validate_windows_host_process_pod_missing_host_network() {
+    let spec = PodSpec {
+        security_context: win_pod_sc(Some(true)),
+        containers: vec![minimal_container("c", "nginx")],
+        ..PodSpec::default()
+    };
+    assert_eq!(
+        win_errs(spec, true),
+        vec![
+            "spec.hostNetwork: hostNetwork must be true if pod contains any hostProcess containers"
+        ]
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn test_validate_windows_host_process_pod_mixed_containers() {
+    let spec = PodSpec {
+        host_network: Some(true),
+        init_containers: Some(vec![win_container("i", Some(true))]),
+        containers: vec![minimal_container("c", "nginx")],
+        ..PodSpec::default()
+    };
+    assert_eq!(
+        win_errs(spec, true),
+        vec!["spec: If pod contains any hostProcess containers then all containers must be HostProcess containers"]
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn test_validate_windows_host_process_pod_value_mismatch() {
+    let spec = PodSpec {
+        security_context: win_pod_sc(Some(true)),
+        host_network: Some(true),
+        containers: vec![win_container("c", Some(false))],
+        ..PodSpec::default()
+    };
+    assert_eq!(
+        win_errs(spec, true),
+        // Container explicit false: no hostProcess container, so only the mismatch.
+        vec!["spec.containers[0].securityContext.windowsOptions.hostProcess: pod hostProcess value must be identical if both are specified, was true"]
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn test_validate_windows_host_process_pod_disallowed_by_policy() {
+    let spec = PodSpec {
+        host_network: Some(true),
+        containers: vec![win_container("c", Some(true))],
+        ..PodSpec::default()
+    };
+    assert_eq!(
+        win_errs(spec, false),
+        vec!["spec: hostProcess containers are disallowed by cluster policy"]
     );
 }

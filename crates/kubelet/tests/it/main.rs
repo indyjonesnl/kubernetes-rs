@@ -13,6 +13,7 @@ mod cas_retry_create_container_error_test;
 mod cas_retry_heartbeat_test;
 mod cas_retry_init_container_test;
 mod cas_retry_pod_status_test;
+mod cli_flags;
 mod client_split;
 mod cni_only_networking;
 mod conformance_node_container_restart_policy;

@@ -25,7 +25,9 @@ so actionlint's `runner-label` check accepts them.
 The `publish-*` image workflows keep their GitHub-hosted matrix runners
 (`ubuntu-24.04-arm`), and the remaining `ubuntu-latest` jobs stay hosted.
 A new scale set must be added to `.github/actionlint.yaml` before a workflow
-can use it.
+can use it. The runner pods run the image built from `ci/arc-runner/`
+(`.github/workflows/build-runner-image.yml`, see `ci/arc-runner/README.md`):
+pin a scale set to one of its `sha-<short>` or dated tags, not `:latest`.
 
 ## Local Docker runners for the Rust tests
 

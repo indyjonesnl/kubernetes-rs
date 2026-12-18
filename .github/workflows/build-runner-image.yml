@@ -1,0 +1,100 @@
+name: Build ARC runner image
+
+# Builds ci/arc-runner/Dockerfile and publishes it to GHCR for the ARC runner
+# scale sets (docs/CI.md). A pull request only BUILDS the image (the proof that
+# the Dockerfile still works); a push to main, or a manual dispatch from main,
+# also pushes it.
+#
+# There is no schedule: the repository disables scheduled workflows (#4477).
+# The image is `FROM ghcr.io/actions/actions-runner:latest` and GitHub
+# deprecates old runner versions: a runner too old to register exits 7 and ARC
+# parks every scale set in phase Outdated (#2002). Dispatch this workflow when
+# that happens, then point the scale sets at the new `sha-<short>` tag (a new
+# tag is what clears an Outdated scale set; `:latest` cannot).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ci/arc-runner/**
+      - rust-toolchain.toml
+      - .github/workflows/build-runner-image.yml
+  pull_request:
+    paths:
+      - ci/arc-runner/**
+      - .github/workflows/build-runner-image.yml
+  workflow_dispatch: {}
+
+env:
+  # One line per build step instead of an in-place redraw; the redraw becomes
+  # thousands of lines in a non-TTY job log.
+  BUILDKIT_PROGRESS: plain
+  IMAGE: ghcr.io/indyjonesnl/kubernetes-rs/arc-runner
+
+concurrency:
+  group: build-runner-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and push ARC runner image
+    # GitHub-hosted on purpose: the runner pods have no docker daemon, image
+    # builds are rare, and it still runs when the scale sets are down, which is
+    # exactly when a fresh image is needed.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Set up Docker buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        # Pull requests (including forks) only build; only main pushes.
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Read the pinned Rust toolchain
+        id: rust
+        run: |
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          test -n "${channel}"
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+
+      - name: Compute tags
+        id: tags
+        run: |
+          short_sha=$(echo "${GITHUB_SHA}" | cut -c1-7)
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:sha-${short_sha}"
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              echo "${IMAGE}:latest"
+              # A rebuild of an unchanged commit gets a new base, so it needs a
+              # tag of its own: pin the helm values to this one.
+              echo "${IMAGE}:$(date -u +%Y%m%d)-${short_sha}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build (and push on main)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ci/arc-runner
+          file: ci/arc-runner/Dockerfile
+          build-args: |
+            RUST_TOOLCHAIN=${{ steps.rust.outputs.channel }}
+          # Re-resolve `actions-runner:latest` rather than reuse a cached base.
+          pull: true
+          # Publish only from main (a push or a manual dispatch from main).
+          push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          tags: ${{ steps.tags.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

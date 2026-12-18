@@ -665,10 +665,7 @@ pub trait Storage: Send + Sync {
     /// timeout and rate limit of the `etcd` / `etcd-readiness` checks are
     /// applied by [`readiness::ReadinessCheck`].
     async fn readiness_check(&self) -> Result<()> {
-        match self.get::<serde_json::Value>("/registry/health").await {
-            Ok(_) | Err(Error::NotFound(_)) => Ok(()),
-            Err(e) => Err(Error::Storage(format!("error getting data from etcd: {e}"))),
-        }
+        probe_health_key(self).await
     }
 
     /// `storage.Interface.Stats` (storage/interfaces.go): the object count and
@@ -1339,6 +1336,17 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
 
     async fn stats(&self, prefix: &str) -> Result<ResourceStats> {
         (**self).stats(prefix).await
+    }
+}
+
+/// The default [`Storage::readiness_check`]: one `get` of `/registry/health`,
+/// where a missing key is a pass (`etcd3ProberMonitor.Probe`). Shared by the
+/// trait default and by [`StorageBackend`], which uses it for every backend that
+/// reads a store directly.
+async fn probe_health_key<S: Storage + ?Sized>(storage: &S) -> Result<()> {
+    match storage.get::<serde_json::Value>("/registry/health").await {
+        Ok(_) | Err(Error::NotFound(_)) => Ok(()),
+        Err(e) => Err(Error::Storage(format!("error getting data from etcd: {e}"))),
     }
 }
 
@@ -2326,6 +2334,18 @@ impl Storage for StorageBackend {
             }
         })
         .await
+    }
+
+    /// A backend that reaches storage through the api-server probes the
+    /// api-server connection (`ApiStorage::readiness_check`), not a
+    /// `/registry/health` key it could not resolve; every other backend reads the
+    /// key, as the trait default does.
+    async fn readiness_check(&self) -> Result<()> {
+        #[cfg(feature = "api-client")]
+        if let StorageBackend::Api(s) = self {
+            return Storage::readiness_check(s).await;
+        }
+        probe_health_key(self).await
     }
 
     async fn current_revision(&self) -> Result<i64> {

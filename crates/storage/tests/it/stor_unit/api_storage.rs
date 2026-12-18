@@ -958,6 +958,37 @@ mod tests {
         );
     }
 
+    /// `StorageBackend::Api` must keep `ApiStorage`'s probe: without an override it
+    /// inherits the trait default, which reads `/registry/health`, treats the
+    /// resulting `NotFound` as a pass and never reaches the api-server.
+    #[tokio::test]
+    async fn backend_api_readiness_check_asks_the_api_server() {
+        let (base, seen) = spawn_fixed_server(
+            "200 OK",
+            r#"{"apiVersion":"v1","kind":"NamespaceList","metadata":{"resourceVersion":"7"},"items":[]}"#,
+        )
+        .await;
+        let backend = kubernetes_rs_storage::StorageBackend::new_api(Arc::new(
+            ApiClient::new(&base, true, None).unwrap(),
+        ));
+        backend.readiness_check().await.unwrap();
+        let seen = seen.lock().await.clone();
+        assert!(
+            seen[0].starts_with("GET /api/v1/namespaces?limit=1 "),
+            "{seen:?}"
+        );
+
+        let (base, _) = spawn_fixed_server("500 Internal Server Error", "{}").await;
+        let backend = kubernetes_rs_storage::StorageBackend::new_api(Arc::new(
+            ApiClient::new(&base, true, None).unwrap(),
+        ));
+        let err = backend.readiness_check().await.unwrap_err().to_string();
+        assert!(
+            err.contains("error getting data from the api-server"),
+            "{err}"
+        );
+    }
+
     /// `is_revision_compacted` was a constant false. An `Expired` 410 for the
     /// exact revision means compacted (`isExpiredError`, `reflector.go:1051`).
     #[tokio::test]

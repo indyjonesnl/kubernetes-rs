@@ -122,8 +122,8 @@ jobs:
               --platform "linux/${{ matrix.arch }}" \
               --build-arg USE_SCCACHE=0 \
               --build-arg "KUBERNETES_RS_GIT_SHA=${GITHUB_SHA}" \
-              --cache-from "type=gha,scope=binaries-${{ matrix.arch }}" \
-              --cache-to "type=gha,mode=max,scope=binaries-${{ matrix.arch }}" \
+              --cache-from "type=registry,ref=${IMAGE_PREFIX}/binaries-buildcache:${{ matrix.arch }}" \
+              --cache-to "type=registry,ref=${IMAGE_PREFIX}/binaries-buildcache:${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true" \
               --tag "$ref" --push \
               --metadata-file /tmp/binaries-meta.json .
             digest=$(jq -er '."containerimage.digest"' /tmp/binaries-meta.json)

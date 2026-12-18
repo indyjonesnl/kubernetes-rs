@@ -241,4 +241,30 @@ mod tests {
         m.remove_api_service("v1.bar");
         assert_eq!(names(&apis_handler_groups(&m.api_services())), ["foo"]);
     }
+
+    /// `AddAPIService` / `RemoveAPIService` (apiserver.go:564-640): the
+    /// `Handle`d paths are the `proxyPath` and, once per group, the group
+    /// path, which stays until the group's last version is removed. `v1.` is
+    /// `/api` alone.
+    #[test]
+    fn manager_listed_paths_follow_add_and_remove() {
+        use kubernetes_rs_apiserver_aggregator::apiservice_registration::APIHandlerManager;
+        let m = AggregatorHandlerManager::new(None);
+        let paths = || m.listed_paths().into_iter().collect::<Vec<_>>();
+        m.add_api_service(&svc("v1.foo", 1, 0, true)).unwrap();
+        m.add_api_service(&svc("v2.foo", 1, 0, true)).unwrap();
+        let mut legacy = svc("v1.x", 18000, 1, true);
+        legacy.metadata.name = "v1.".into();
+        legacy.spec.group = String::new();
+        m.add_api_service(&legacy).unwrap();
+        assert_eq!(
+            paths(),
+            ["/api", "/apis/foo", "/apis/foo/v1", "/apis/foo/v2"]
+        );
+        m.remove_api_service("v1.foo");
+        assert_eq!(paths(), ["/api", "/apis/foo", "/apis/foo/v2"]);
+        m.remove_api_service("v2.foo");
+        m.remove_api_service("v1.");
+        assert!(paths().is_empty());
+    }
 }

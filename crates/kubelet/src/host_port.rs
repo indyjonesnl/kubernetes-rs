@@ -59,11 +59,14 @@ pub fn host_ports(pod: &Pod) -> Vec<HostPortEntry> {
         .chain(spec.init_containers.iter().flatten())
         .flat_map(|c| c.ports.iter().flatten())
         .filter_map(|p| {
-            p.host_port.filter(|&hp| hp != 0).map(|hp| HostPortEntry {
-                port: hp,
-                protocol: p.protocol.clone(),
-                host_ip: p.host_ip.clone().unwrap_or_default(),
-            })
+            p.host_port
+                .and_then(|hp| u16::try_from(hp).ok())
+                .filter(|&hp| hp != 0)
+                .map(|hp| HostPortEntry {
+                    port: hp,
+                    protocol: p.protocol.clone(),
+                    host_ip: p.host_ip.clone().unwrap_or_default(),
+                })
         })
         .collect()
 }

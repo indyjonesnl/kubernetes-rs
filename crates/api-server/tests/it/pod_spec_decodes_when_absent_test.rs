@@ -89,7 +89,7 @@ fn cases() -> Vec<(&'static str, Value, &'static str)> {
         (
             "topologySpreadConstraint with no maxSkew",
             json!({ "containers": containers(), "topologySpreadConstraints": [{ "topologyKey": "z", "whenUnsatisfiable": "DoNotSchedule", "labelSelector": { "matchLabels": { "a": "b" } } }] }),
-            "spec.topologySpreadConstraints[0].maxSkew: Invalid value: 0: must be greater than 0",
+            "spec.topologySpreadConstraints[0].maxSkew: Invalid value: 0: must be greater than zero",
         ),
         (
             "topologySpreadConstraint with no topologyKey",

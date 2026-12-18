@@ -227,7 +227,11 @@ pub fn collect_host_ports(pod: &Pod) -> Vec<(u16, String, String)> {
         .filter(|c| c.restart_policy.as_deref() == Some("Always"));
     for container in init.chain(&spec.containers) {
         for port in container.ports.iter().flatten() {
-            if let Some(host_port) = port.host_port.filter(|&p| p != 0) {
+            if let Some(host_port) = port
+                .host_port
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|&p| p != 0)
+            {
                 let host_ip = port.host_ip.clone().unwrap_or_default();
                 result.push((host_port, port.protocol.clone(), host_ip));
             }

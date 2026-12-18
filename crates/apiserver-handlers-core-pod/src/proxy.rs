@@ -593,8 +593,8 @@ pub async fn proxy_pod(
     //   3. Otherwise, use the first containerPort on any container.
     //   4. Fall back to 80.
     // K8s ref: pkg/registry/core/pod/strategy.go ResourceLocation
-    let port: u16 = if let Some(p) = explicit_port {
-        p
+    let port: i32 = if let Some(p) = explicit_port {
+        i32::from(p)
     } else if !port_str.is_empty() {
         // Named port resolution.
         pod.spec

@@ -515,7 +515,7 @@ mod tests {
                 container_port: 80,
                 name: None,
                 protocol: protocol.to_string(),
-                host_port: Some(host_port),
+                host_port: Some(i32::from(host_port)),
                 host_ip: if host_ip.is_empty() {
                     None
                 } else {

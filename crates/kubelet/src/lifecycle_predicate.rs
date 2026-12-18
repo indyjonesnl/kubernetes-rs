@@ -355,7 +355,7 @@ fn host_ports(pod: &Pod) -> Vec<(String, String, i32)> {
                 out.push((
                     p.host_ip.clone().unwrap_or_default(),
                     p.protocol.clone(),
-                    i32::from(hp),
+                    hp,
                 ));
             }
         }

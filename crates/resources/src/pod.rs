@@ -812,7 +812,7 @@ fn default_protocol() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct ContainerPort {
     #[serde(default)]
-    pub container_port: u16,
+    pub container_port: i32,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -821,7 +821,7 @@ pub struct ContainerPort {
     pub protocol: String, // TCP, UDP, SCTP
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub host_port: Option<u16>,
+    pub host_port: Option<i32>,
 
     /// What host IP to bind the external port to.
     #[serde(skip_serializing_if = "Option::is_none", rename = "hostIP")]
@@ -1967,7 +1967,7 @@ pub fn resolve_probe_port(port: &IntOrString, container: &Container) -> Option<u
                 ports
                     .iter()
                     .find(|p| p.name.as_deref() == Some(name.as_str()))
-                    .map(|p| p.container_port)
+                    .and_then(|p| u16::try_from(p.container_port).ok())
             })
             .or_else(|| name.parse::<u16>().ok()),
     }

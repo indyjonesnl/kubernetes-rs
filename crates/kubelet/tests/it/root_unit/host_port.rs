@@ -16,7 +16,7 @@ mod tests {
             container_port: 80,
             name: None,
             protocol: protocol.to_string(),
-            host_port,
+            host_port: host_port.map(i32::from),
             host_ip: host_ip.map(str::to_string),
         }
     }

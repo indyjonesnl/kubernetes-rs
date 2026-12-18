@@ -99,10 +99,10 @@ fn container_with_host_port(
 ) -> Container {
     let mut c = make_container(name, "100m", "16Mi");
     c.ports = Some(vec![ContainerPort {
-        container_port: port,
+        container_port: i32::from(port),
         name: None,
         protocol: protocol.to_string(),
-        host_port: Some(port),
+        host_port: Some(i32::from(port)),
         host_ip: host_ip.map(|s| s.to_string()),
     }]);
     c

@@ -10,6 +10,7 @@
 mod cert_rotation_test;
 mod compression_test;
 mod config_test;
+mod content_negotiation_test;
 mod delta_fifo_test;
 mod dynamic_test;
 mod events_test;

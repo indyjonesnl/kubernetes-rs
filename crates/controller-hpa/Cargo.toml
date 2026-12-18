@@ -1,0 +1,24 @@
+[package]
+name = "kubernetes-rs-controller-hpa"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "HPA controllers: horizontal pod autoscaler, metrics client, behaviors and replica calculator"
+
+[dependencies]
+kubernetes-rs-controller-core = { path = "../controller-core" }
+anyhow.workspace = true
+async-trait = { workspace = true }
+chrono.workspace = true
+futures.workspace = true
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+axum.workspace = true

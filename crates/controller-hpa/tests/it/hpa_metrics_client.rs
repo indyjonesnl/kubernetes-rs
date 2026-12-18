@@ -14,7 +14,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_controller_manager::controllers::hpa_metrics_client::*;
+    use kubernetes_rs_controller_hpa::hpa_metrics_client::*;
 
     #[tokio::test]
     async fn fake_returns_seeded_pods_metric() {

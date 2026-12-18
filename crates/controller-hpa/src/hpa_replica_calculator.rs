@@ -5,7 +5,7 @@
 //! `desired = ceil(current * usageRatio)` with the k8s tolerance band: if
 //! `|ratio - 1| <= TOLERANCE`, keep current replicas (avoid thrashing).
 
-use crate::controllers::hpa_metrics_client::PodMetricsInfo;
+use crate::hpa_metrics_client::PodMetricsInfo;
 
 /// k8s default scale tolerance (10%): `--horizontal-pod-autoscaler-tolerance`
 /// default (`defaultTestingTolerance` in replica_calculator.go).

@@ -10,12 +10,12 @@ mod __parent {
         HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus, MetricValueStatus, ReplicaSet,
         StatefulSet,
     };
-    pub use kubernetes_rs_controller_manager::controllers::hpa_metrics_client::{
+    pub use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_hpa::hpa_metrics_client::{
         format_milli_quantity, FakeMetricsClient, HttpMetricsClient, HttpMetricsConfig,
         MetricsClient, PodMetricsInfo,
     };
-    pub use kubernetes_rs_controller_manager::controllers::hpa_replica_calculator as calc;
-    pub use kubernetes_rs_controller_manager::controllers::worker_pool::spawn_workers;
+    pub use kubernetes_rs_controller_hpa::hpa_replica_calculator as calc;
     pub use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
     pub use std::sync::Arc;
     pub use tracing::{debug, error, info, warn};
@@ -28,8 +28,8 @@ mod tests {
         MetricTarget, ResourceMetricSource,
     };
     use kubernetes_rs_common::types::{LabelSelector, ObjectMeta};
-    use kubernetes_rs_controller_manager::controllers::hpa::*;
-    use kubernetes_rs_controller_manager::controllers::hpa_metrics_client::FakeMetricsClient;
+    use kubernetes_rs_controller_hpa::hpa::*;
+    use kubernetes_rs_controller_hpa::hpa_metrics_client::FakeMetricsClient;
     use kubernetes_rs_storage::MemoryStorage;
     use std::collections::HashMap;
 
@@ -709,7 +709,7 @@ mod tests {
 mod stabilization_default {
     //! `stabilizeRecommendation` (horizontal.go:977): max over the window.
     use chrono::{Duration, Utc};
-    use kubernetes_rs_controller_manager::controllers::hpa_behavior::stabilize_recommendation_default;
+    use kubernetes_rs_controller_hpa::hpa_behavior::stabilize_recommendation_default;
 
     #[test]
     fn holds_recent_high_and_ignores_expired() {

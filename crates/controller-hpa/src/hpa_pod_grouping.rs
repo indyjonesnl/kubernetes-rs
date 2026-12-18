@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration, Utc};
 use kubernetes_rs_common::resources::pod::Pod;
 use kubernetes_rs_common::types::Phase;
 
-use super::hpa_metrics_client::PodMetricsInfo;
+use crate::hpa_metrics_client::PodMetricsInfo;
 
 /// Upstream `--horizontal-pod-autoscaler-cpu-initialization-period` default.
 pub fn cpu_initialization_period() -> Duration {

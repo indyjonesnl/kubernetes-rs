@@ -43,6 +43,15 @@ RUNNER_LABELS=arc-runner-set,arc-runner-set-small \
 If no runner is online the jobs queue until one is. To go back to the ARC
 scale set, set `runs-on: arc-runner-set` again.
 
+## Light runner on the webserver VM
+
+`ci/webserver-runner/` installs a memory-capped runner (400 MiB cgroup cap,
+dedicated unprivileged user, sandboxed systemd unit) on the shared webserver VM
+(2 vCPU, about 1 GiB RAM). It only serves `fmt`: the label list
+`[self-hosted, arc-runner-set-small]` matches it once it carries the
+`arc-runner-set-small` label, so no workflow change is needed. Never give it
+clippy or nextest. See `ci/webserver-runner/README.md`.
+
 ## Production build and artifact reuse
 
 **One workflow owns production compilation: `publish-images.yml`.** On every push to

@@ -14742,19 +14742,28 @@ fn encode_partial_object_metadata_value(pom: &serde_json::Value) -> Vec<u8> {
     buf
 }
 
-/// Encode a metav1.PartialObjectMetadataList: field 1 = metadata (ListMeta),
-/// field 2 = repeated items (PartialObjectMetadata).
+/// Encode a PartialObjectMetadataList: metav1 has field 1 = metadata (ListMeta),
+/// field 2 = repeated items (PartialObjectMetadata); metav1beta1 has them the
+/// other way round (items = 1, metadata = 2, meta/v1beta1/generated.proto).
 fn encode_partial_object_metadata_list_value(list: &serde_json::Value) -> Vec<u8> {
+    let (metadata_field, items_field) = match list.get("apiVersion").and_then(|v| v.as_str()) {
+        Some("meta.k8s.io/v1beta1") => (2, 1),
+        _ => (1, 2),
+    };
     let mut buf = Vec::with_capacity(256);
     if let Some(meta) = list.get("metadata") {
         let lm = encode_list_meta_value(meta);
         if !lm.is_empty() {
-            push_length_delimited_field(&mut buf, 1, &lm);
+            push_length_delimited_field(&mut buf, metadata_field, &lm);
         }
     }
     if let Some(items) = list.get("items").and_then(|v| v.as_array()) {
         for it in items {
-            push_length_delimited_field(&mut buf, 2, &encode_partial_object_metadata_value(it));
+            push_length_delimited_field(
+                &mut buf,
+                items_field,
+                &encode_partial_object_metadata_value(it),
+            );
         }
     }
     buf
@@ -14772,7 +14781,11 @@ pub fn encode_partial_object_metadata_k8s(value: &serde_json::Value, kind: &str)
 
     // runtime.Unknown envelope: typeMeta(1){apiVersion,kind}, raw(2), contentType(4).
     let mut type_meta = Vec::with_capacity(48);
-    push_string_field(&mut type_meta, 1, b"meta.k8s.io/v1");
+    let api_version = value
+        .get("apiVersion")
+        .and_then(|v| v.as_str())
+        .unwrap_or("meta.k8s.io/v1");
+    push_string_field(&mut type_meta, 1, api_version.as_bytes());
     push_string_field(&mut type_meta, 2, kind.as_bytes());
 
     let mut unknown = Vec::with_capacity(raw.len() + 64);

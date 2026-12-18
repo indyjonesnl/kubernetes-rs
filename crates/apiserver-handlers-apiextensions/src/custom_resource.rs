@@ -522,6 +522,11 @@ pub async fn watch_custom_resources(
 
     let resource_type = format!("{}_{}", group.replace('.', "_"), plural);
 
+    // `scope.TableConvertor` of the served version, for `as=Table` watches
+    // (`watchEmbeddedEncoder`); the columns are the CRD's, which the
+    // middleware cannot know.
+    let table_convertor = watch_table_convertor(&crd, version);
+
     // Stamp watch bookmarks with the CRD's real Kind + apiVersion (captured
     // before `crd` moves into the converter). The generic resource_type
     // heuristic would mangle a CR's resource_type (e.g.
@@ -568,7 +573,7 @@ pub async fn watch_custom_resources(
         },
     );
 
-    match namespace {
+    let mut response = match namespace {
         Some(ns) => {
             kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_custom::<CustomResource>(
                 state,
@@ -596,7 +601,38 @@ pub async fn watch_custom_resources(
             )
             .await
         }
+    }?;
+    if let Some(convertor) = table_convertor {
+        response.extensions_mut().insert(convertor);
     }
+    Ok(response)
+}
+
+/// `tableconvertor.New(getColumnsForVersion(crd, version))` as the watch
+/// encoder calls it.
+fn watch_table_convertor(
+    crd: &CustomResourceDefinition,
+    version: &str,
+) -> Option<kubernetes_rs_middleware::table_include_object::WatchTableConvertor> {
+    use kubernetes_rs_apiserver_registry_apiextensions::tableconvertor::{
+        columns_for_version, TableConvertor,
+    };
+    let columns = columns_for_version(crd, version)?;
+    let (convertor, err) = TableConvertor::new(&columns);
+    if let Some(err) = err {
+        debug!(
+            "The CRD for {} has an invalid printer specification, falling back to default printing: {err}",
+            crd.spec.names.kind
+        );
+    }
+    Some(
+        kubernetes_rs_middleware::table_include_object::WatchTableConvertor(Arc::new(
+            move |object: &serde_json::Value, no_headers: bool| {
+                serde_json::to_value(convertor.convert_to_table(object, no_headers))
+                    .unwrap_or_else(|_| object.clone())
+            },
+        )),
+    )
 }
 
 /// Update a custom resource instance

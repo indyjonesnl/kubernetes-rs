@@ -485,8 +485,9 @@ mod tests {
     /// object is converted, and a `Status` (ERROR event) passes through.
     #[test]
     fn watch_event_transform_reframes_converts_and_spares_status() {
-        let mut body =
-            WatchEventTransformBody::new(Body::empty(), convert_to_partial_object_metadata);
+        let mut body = WatchEventTransformBody::new(Body::empty(), |v| {
+            convert_to_partial_object_metadata(v, "meta.k8s.io/v1")
+        });
         let added = r#"{"type":"ADDED","object":{"kind":"Secret","apiVersion":"v1","metadata":{"name":"a"},"data":{"k":"v"}}}"#;
         let err = r#"{"type":"ERROR","object":{"kind":"Status","apiVersion":"v1","code":410}}"#;
         // One event split across two chunks, then a second event.

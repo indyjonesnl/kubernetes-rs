@@ -201,6 +201,39 @@ pub struct ProbeState {
     /// Starts `false` — a container is not ready until its readiness probe
     /// first passes.
     pub ready: bool,
+    /// The CRI container id this state belongs to (upstream `worker.containerID`,
+    /// pkg/kubelet/prober/worker.go `doProbe`): a different id means a new
+    /// container incarnation, so every counter and latch restarts from scratch.
+    pub container_id: String,
+    /// Startup probe latch (startup probes only): set once the probe has
+    /// succeeded for this container incarnation, after which startup probing
+    /// stops and liveness/readiness are enabled (`c.Started` in `doProbe`).
+    pub started: bool,
+}
+
+/// `ProbeState` for `key`, reset when `container_id` is not the incarnation the
+/// state was recorded for (`doProbe`: "if w.containerID != c.ContainerID").
+fn probe_state_for<'a>(
+    states: &'a mut std::collections::HashMap<String, ProbeState>,
+    key: String,
+    container_id: &str,
+) -> &'a mut ProbeState {
+    let st = states.entry(key).or_default();
+    if st.container_id != container_id {
+        *st = ProbeState {
+            container_id: container_id.to_string(),
+            ..Default::default()
+        };
+    }
+    st
+}
+
+/// The runtime's current incarnation of a container, as a probe worker sees it.
+struct ProbeTarget {
+    id: String,
+    running: bool,
+    /// Seconds since CRI `started_at`; `None` when unknown.
+    age_secs: Option<i64>,
 }
 
 /// Advance a readiness probe's threshold state machine by one observation and
@@ -3333,9 +3366,10 @@ impl CriContainerRuntime {
         Ok(())
     }
 
-    /// Seconds since the named container started, from CRI `started_at`. `None`
-    /// if it is not found or has no start time yet.
-    async fn container_age_secs(&self, pod: &Pod, container_name: &str) -> Option<i64> {
+    /// The latest incarnation of the named container (highest attempt, then
+    /// newest), the one upstream's `doProbe` reads from the pod status. `None`
+    /// if the runtime has no such container.
+    async fn probe_target(&self, pod: &Pod, container_name: &str) -> Option<ProbeTarget> {
         let filter = v1::ContainerFilter {
             label_selector: std::collections::HashMap::from([
                 (
@@ -3355,18 +3389,33 @@ impl CriContainerRuntime {
             .await
             .ok()?
             .into_iter()
-            .next()?;
-        let started = cri
-            .container_status(&c.id, false)
-            .await
-            .ok()?
-            .status?
-            .started_at;
-        if started <= 0 {
-            return None;
-        }
-        let now = Utc::now().timestamp_nanos_opt().unwrap_or(0);
-        Some((now - started).max(0) / 1_000_000_000)
+            .max_by_key(|c| {
+                (
+                    c.metadata.as_ref().map(|m| m.attempt).unwrap_or(0),
+                    c.created_at,
+                )
+            })?;
+        let running = c.state == v1::ContainerState::ContainerRunning as i32;
+        let age_secs = if running {
+            let started = cri
+                .container_status(&c.id, false)
+                .await
+                .ok()
+                .and_then(|r| r.status)
+                .map(|s| s.started_at)
+                .unwrap_or(0);
+            (started > 0).then(|| {
+                let now = Utc::now().timestamp_nanos_opt().unwrap_or(0);
+                (now - started).max(0) / 1_000_000_000
+            })
+        } else {
+            None
+        };
+        Some(ProbeTarget {
+            id: c.id,
+            running,
+            age_secs,
+        })
     }
 
     /// Clear all probe threshold state for a pod (on pod deletion/restart) so a
@@ -3405,13 +3454,9 @@ impl CriContainerRuntime {
             .iter()
             .filter(|ic| ic.restart_policy.as_deref() == Some("Always"));
         for container in restartable {
-            if self
-                .evaluate_container_liveness(pod, container)
-                .await
-                .is_some()
-            {
+            if let Some(grace) = self.evaluate_container_liveness(pod, container).await {
                 warn!(
-                    "restarting sidecar {} after failed liveness probe",
+                    "restarting sidecar {} after failed startup/liveness probe",
                     container.name
                 );
                 let filter = v1::ContainerFilter {
@@ -3429,8 +3474,14 @@ impl CriContainerRuntime {
                 };
                 let mut cri = self.cri.clone();
                 if let Ok(cs) = cri.list_containers(Some(filter)).await {
-                    for c in cs {
-                        let _ = cri.stop_container(&c.id, 0).await;
+                    for c in cs
+                        .into_iter()
+                        .filter(|c| c.state == v1::ContainerState::ContainerRunning as i32)
+                    {
+                        // The failed probe's terminationGracePeriodSeconds (else
+                        // the pod's): kuberuntime_container.go `killContainer`
+                        // gracePeriodOverride for a probe-triggered kill.
+                        let _ = cri.stop_container(&c.id, grace).await;
                     }
                 }
             }
@@ -3438,7 +3489,11 @@ impl CriContainerRuntime {
         Ok(None)
     }
 
-    /// Evaluate one container's startup+liveness probes with threshold tracking.
+    /// Evaluate one container's startup+liveness probes with threshold tracking,
+    /// following upstream `worker.doProbe` (pkg/kubelet/prober/worker.go):
+    /// only a running container is probed; every probe waits out
+    /// `initialDelaySeconds` from the container's start; liveness is disabled
+    /// until the startup probe has succeeded; startup probing stops once it has.
     /// `Some(grace)` means restart is warranted (grace = the probe's
     /// terminationGracePeriodSeconds, else the pod's, else 30).
     async fn evaluate_container_liveness(&self, pod: &Pod, container: &Container) -> Option<i64> {
@@ -3454,96 +3509,96 @@ impl CriContainerRuntime {
                 .unwrap_or(30)
         };
 
-        // Startup probe gates the liveness probe until it passes.
+        // `c.State.Running == nil`: a non-running container is not probed.
+        let target = self.probe_target(pod, &container.name).await?;
+        if !target.running {
+            return None;
+        }
+        let id = target.id.clone();
+        let delay_elapsed = |probe: &Probe| {
+            // `time.Since(StartedAt) < InitialDelaySeconds` -> skip.
+            let delay = probe.initial_delay_seconds.unwrap_or(0) as i64;
+            delay <= 0 || target.age_secs.is_none_or(|age| age >= delay)
+        };
+        let due = |states: &mut std::collections::HashMap<String, ProbeState>,
+                   key: String,
+                   probe: &Probe| {
+            let period = probe.period_seconds.unwrap_or(10).max(1) as i64;
+            let st = probe_state_for(states, key, &id);
+            let now = Utc::now();
+            let due = st
+                .last_eval
+                .map(|t| (now - t).num_seconds() >= period)
+                .unwrap_or(true);
+            if due {
+                st.last_eval = Some(now);
+            }
+            due
+        };
+
+        // Startup probe gates liveness until it has passed once.
         if let Some(startup) = &container.startup_probe {
             let key = format!("{pod_name}/{}/startup", container.name);
-            let period = startup.period_seconds.unwrap_or(10).max(1) as i64;
-            let due = {
+            let already_started = {
                 let mut states = self.probe_states.lock().unwrap();
-                let st = states.entry(key.clone()).or_default();
-                let now = Utc::now();
-                let due = st
-                    .last_eval
-                    .map(|t| (now - t).num_seconds() >= period)
-                    .unwrap_or(true);
-                if due {
-                    st.last_eval = Some(now);
-                }
-                due
+                probe_state_for(&mut states, key.clone(), &id).started
             };
-            if !due {
-                return None;
-            }
-            let ok = self
-                .probe_observed(ProbeType::Startup, pod, container, startup)
-                .await
-                .unwrap_or(false);
-            let failure_threshold = startup.failure_threshold.unwrap_or(3);
-            let success_threshold = startup.success_threshold.unwrap_or(1);
-            enum Outcome {
-                Passed,
-                Pending,
-                Failed,
-            }
-            let outcome = {
+            if !already_started {
+                if !delay_elapsed(startup) {
+                    return None;
+                }
+                if !due(&mut self.probe_states.lock().unwrap(), key.clone(), startup) {
+                    return None;
+                }
+                // A prober error throws the result away (`doProbe`).
+                let ok = self
+                    .probe_observed(ProbeType::Startup, pod, container, startup)
+                    .await
+                    .ok()?;
+                let failure_threshold = startup.failure_threshold.unwrap_or(3);
+                let success_threshold = startup.success_threshold.unwrap_or(1);
                 let mut states = self.probe_states.lock().unwrap();
-                let st = states.entry(key).or_default();
+                let st = probe_state_for(&mut states, key, &id);
                 if ok {
                     st.consecutive_successes += 1;
                     st.consecutive_failures = 0;
                     if st.consecutive_successes >= success_threshold {
-                        Outcome::Passed
-                    } else {
-                        Outcome::Pending
+                        st.started = true;
                     }
-                } else {
-                    st.consecutive_failures += 1;
-                    st.consecutive_successes = 0;
-                    if st.consecutive_failures >= failure_threshold {
-                        st.consecutive_failures = 0;
-                        Outcome::Failed
-                    } else {
-                        Outcome::Pending
-                    }
+                    // Liveness starts on a later period, once `Started` is seen.
+                    return None;
                 }
-            };
-            match outcome {
-                Outcome::Passed => {}
-                Outcome::Pending => return None,
-                Outcome::Failed => {
+                st.consecutive_failures += 1;
+                st.consecutive_successes = 0;
+                if st.consecutive_failures >= failure_threshold {
+                    st.consecutive_failures = 0;
                     warn!(
                         "startup probe exceeded failure threshold for {} — restarting",
                         container.name
                     );
                     return Some(grace_of(startup));
                 }
+                return None;
             }
         }
 
         let probe = container.liveness_probe.as_ref()?;
-
-        // Honor initialDelaySeconds from the container's start time.
-        let initial_delay = probe.initial_delay_seconds.unwrap_or(0);
-        if initial_delay > 0 {
-            if let Some(age) = self.container_age_secs(pod, &container.name).await {
-                if age < initial_delay as i64 {
-                    return None;
-                }
-            }
+        if !delay_elapsed(probe) {
+            return None;
+        }
+        let key = format!("{pod_name}/{}/liveness", container.name);
+        if !due(&mut self.probe_states.lock().unwrap(), key.clone(), probe) {
+            return None;
         }
 
         // A probe error (vs a clean failure) is transient — skip without counting.
-        let healthy = match self
+        let healthy = self
             .probe_observed(ProbeType::Liveness, pod, container, probe)
             .await
-        {
-            Ok(h) => h,
-            Err(_) => return None,
-        };
+            .ok()?;
         let failure_threshold = probe.failure_threshold.unwrap_or(3);
-        let key = format!("{pod_name}/{}/liveness", container.name);
         let mut states = self.probe_states.lock().unwrap();
-        let st = states.entry(key).or_default();
+        let st = probe_state_for(&mut states, key, &id);
         if healthy {
             st.consecutive_successes += 1;
             st.consecutive_failures = 0;
@@ -3568,11 +3623,13 @@ impl CriContainerRuntime {
         }
     }
 
-    /// Set `ready` on each container status from its readiness probe, with
-    /// initialDelay + success/failure threshold tracking. Containers without a
-    /// readiness probe keep their running-based readiness; only a running
-    /// container can be ready. Readiness never restarts — it only gates the
-    /// `ready` flag the api-server rolls up into ContainersReady/Ready.
+    /// Set `started`/`ready` on each container status from its startup and
+    /// readiness probes (upstream `prober.manager.UpdatePodStatus`,
+    /// pkg/kubelet/prober/prober_manager.go): a container with a startup probe
+    /// is not started — and so not ready — until the probe has succeeded; the
+    /// readiness probe only runs after that. Containers without probes keep
+    /// their running-based readiness. Readiness never restarts — it only gates
+    /// the `ready` flag the api-server rolls up into ContainersReady/Ready.
     pub async fn apply_readiness(&self, pod: &Pod, statuses: &mut [ContainerStatus]) {
         let Some(spec) = pod.spec.as_ref() else {
             return;
@@ -3588,19 +3645,43 @@ impl CriContainerRuntime {
                     })
                 });
             let Some(container) = container else { continue };
-            let Some(probe) = container.readiness_probe.as_ref() else {
+            let has_startup = container.startup_probe.is_some();
+            let readiness = container.readiness_probe.as_ref();
+            if !has_startup && readiness.is_none() {
                 continue;
+            }
+            // Prefer the runtime's view; fall back to the status the caller built
+            // from it (upstream reads only the pod status in `UpdatePodStatus`).
+            let target = match self.probe_target(pod, &container.name).await {
+                Some(t) => t,
+                None => ProbeTarget {
+                    id: st.container_id.clone().unwrap_or_default(),
+                    running: matches!(
+                        st.state,
+                        Some(ContainerState {
+                            running: Some(ContainerStateRunning { .. }),
+                            ..
+                        })
+                    ),
+                    age_secs: None,
+                },
             };
-            let running = matches!(
-                st.state,
-                Some(ContainerState {
-                    running: Some(ContainerStateRunning { .. }),
-                    ..
-                })
-            );
-            st.ready = running
+            if has_startup {
+                let started = target.running && {
+                    let key = format!("{}/{}/startup", pod.metadata.name, container.name);
+                    let mut states = self.probe_states.lock().unwrap();
+                    probe_state_for(&mut states, key, &target.id).started
+                };
+                st.started = Some(started);
+                if !started {
+                    st.ready = false;
+                    continue;
+                }
+            }
+            let Some(probe) = readiness else { continue };
+            st.ready = target.running
                 && self
-                    .evaluate_container_readiness(pod, container, probe)
+                    .evaluate_container_readiness(pod, container, probe, &target)
                     .await;
         }
     }
@@ -3614,15 +3695,16 @@ impl CriContainerRuntime {
         pod: &Pod,
         container: &Container,
         probe: &Probe,
+        target: &ProbeTarget,
     ) -> bool {
         let key = format!("{}/{}/readiness", pod.metadata.name, container.name);
 
         let initial_delay = probe.initial_delay_seconds.unwrap_or(0);
         if initial_delay > 0 {
-            if let Some(age) = self.container_age_secs(pod, &container.name).await {
+            if let Some(age) = target.age_secs {
                 if age < initial_delay as i64 {
                     let mut states = self.probe_states.lock().unwrap();
-                    states.entry(key).or_default().ready = false;
+                    probe_state_for(&mut states, key, &target.id).ready = false;
                     return false;
                 }
             }
@@ -3631,7 +3713,7 @@ impl CriContainerRuntime {
         let period = probe.period_seconds.unwrap_or(10).max(1) as i64;
         let due = {
             let mut states = self.probe_states.lock().unwrap();
-            let st = states.entry(key.clone()).or_default();
+            let st = probe_state_for(&mut states, key.clone(), &target.id);
             let now = Utc::now();
             let due = st
                 .last_eval
@@ -3643,13 +3725,8 @@ impl CriContainerRuntime {
             due
         };
         if !due {
-            return self
-                .probe_states
-                .lock()
-                .unwrap()
-                .entry(key)
-                .or_default()
-                .ready;
+            let mut states = self.probe_states.lock().unwrap();
+            return probe_state_for(&mut states, key, &target.id).ready;
         }
 
         let healthy = self
@@ -3659,7 +3736,7 @@ impl CriContainerRuntime {
         let success_threshold = probe.success_threshold.unwrap_or(1);
         let failure_threshold = probe.failure_threshold.unwrap_or(3);
         let mut states = self.probe_states.lock().unwrap();
-        let st = states.entry(key).or_default();
+        let st = probe_state_for(&mut states, key, &target.id);
         readiness_after_observation(st, healthy, success_threshold, failure_threshold)
     }
 

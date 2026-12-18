@@ -237,8 +237,19 @@ pub async fn run_with_api(
             )),
         ));
     }
+    // Wrap each per-controller `ApiStorage` in `StorageBackend::Api` so API mode
+    // and direct mode share ONE instantiation of `run_controllers` /
+    // `try_spawn_controllers` (S = `StorageBackend`). Instantiating every
+    // generic controller for `ApiStorage` as well compiled the whole controller
+    // graph twice (llvm-lines: ~1.85M lines per storage type), and that
+    // codegen is the serial tail of a cold build. Rust build-time concern;
+    // upstream (Go) has no monomorphization equivalent.
     run_controllers(
-        move |name| Arc::new(base.with_client(controller_client(&client, name))),
+        move |name| {
+            Arc::new(StorageBackend::Api(
+                base.with_client(controller_client(&client, name)),
+            ))
+        },
         config,
     )
     .await

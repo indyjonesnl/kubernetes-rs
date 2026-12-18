@@ -1085,6 +1085,11 @@ impl CriContainerRuntime {
         self
     }
 
+    /// Replace the event recorder in place (see `Kubelet::with_event_storage`).
+    pub fn set_event_recorder(&mut self, storage: Arc<kubernetes_rs_storage::StorageBackend>) {
+        self.event_recorder = Some(kubernetes_rs_storage::EventRecorder::new(storage));
+    }
+
     /// Emit a pod/container lifecycle event. No-op without an event recorder.
     pub async fn emit_event(
         &self,

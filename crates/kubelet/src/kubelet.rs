@@ -489,6 +489,14 @@ pub struct Kubelet {
     /// --hostname-override)`, distinct from `nodeName`.
     pub hostname: String,
     pub storage: Arc<StorageBackend>,
+    /// `kubeDeps.EventClient`: its own client with its own rate limiter
+    /// (`eventRecordQPS`/`eventBurst`, server.go:685-700). Equal to `storage`
+    /// unless [`Kubelet::with_event_storage`] was called.
+    pub event_storage: Arc<StorageBackend>,
+    /// `kubeDeps.HeartbeatClient`: never throttled (QPS -1) and with a request
+    /// timeout (server.go:703-735), used for node status and lease updates.
+    /// Equal to `storage` unless [`Kubelet::with_heartbeat_storage`] was called.
+    pub heartbeat_storage: Arc<StorageBackend>,
     /// `kubelet.podCertificateManager` (`kubelet.go:1242-1245`): fed by
     /// `pod_cache.reconcile` as pods are added to / dropped from the node, and
     /// handed to the volume host. A `NoOpManager` unless the
@@ -1336,6 +1344,8 @@ impl Kubelet {
         let kubelet = Self {
             hostname: node_name.clone(),
             node_name,
+            event_storage: storage.clone(),
+            heartbeat_storage: storage.clone(),
             storage,
             pod_certificate_manager,
             pod_certificate_issuing,
@@ -1433,6 +1443,35 @@ impl Kubelet {
 
     /// Apply `KubeletConfiguration.nodeStatusUpdateFrequency` (with the
     /// upstream default of 10s when unset/zero, `defaults.go`).
+    /// Route the kubelet's events through `storage` (`kubeDeps.EventClient`),
+    /// a client with its own limiter (`eventRecordQPS`/`eventBurst`) so event
+    /// traffic cannot starve, or be starved by, the API client.
+    ///
+    /// Must be called before the runtime is shared: it replaces the runtime's
+    /// recorder in place.
+    #[must_use]
+    pub fn with_event_storage(mut self, storage: Option<Arc<StorageBackend>>) -> Self {
+        let Some(storage) = storage else {
+            return self;
+        };
+        self.node_event_recorder = kubernetes_rs_storage::EventRecorder::new(storage.clone());
+        Arc::get_mut(&mut self.runtime)
+            .expect("with_event_storage runs before the runtime is shared")
+            .set_event_recorder(storage.clone());
+        self.event_storage = storage;
+        self
+    }
+
+    /// Send node status and lease updates through `storage`
+    /// (`kubeDeps.HeartbeatClient`): never throttled, with a request timeout.
+    #[must_use]
+    pub fn with_heartbeat_storage(mut self, storage: Option<Arc<StorageBackend>>) -> Self {
+        if let Some(storage) = storage {
+            self.heartbeat_storage = storage;
+        }
+        self
+    }
+
     pub fn with_node_status_update_frequency(mut self, d: Option<Duration>) -> Self {
         self.node_status_update_frequency = d
             .filter(|d| !d.is_zero())
@@ -1460,7 +1499,7 @@ impl Kubelet {
             }),
             self.volume_stats_agg_period,
             Arc::new(crate::server_stats::StoragePodEvents {
-                recorder: kubernetes_rs_storage::EventRecorder::new(self.storage.clone()),
+                recorder: kubernetes_rs_storage::EventRecorder::new(self.event_storage.clone()),
                 node_name: self.node_name.clone(),
             }),
         )
@@ -2157,7 +2196,7 @@ impl Kubelet {
                     })
                     .collect(),
                 Arc::new(crate::image_gc_cri::NodeEvents::new(
-                    kubernetes_rs_storage::EventRecorder::new(self.storage.clone()),
+                    kubernetes_rs_storage::EventRecorder::new(self.event_storage.clone()),
                     &self.node_name,
                 )),
                 policy,
@@ -2334,7 +2373,7 @@ impl Kubelet {
         //
         // K8s ref: pkg/kubelet/util/nodelease.go, pkg/kubelet/kubelet.go:235
         {
-            let lease_storage = self.storage.clone();
+            let lease_storage = self.heartbeat_storage.clone();
             let lease_node_name = self.node_name.clone();
             tokio::spawn(async move {
                 let lease_key = format!("/registry/leases/kube-node-lease/{}", lease_node_name);
@@ -3096,7 +3135,9 @@ impl Kubelet {
         debug!("Updating node status");
 
         let key = build_key("nodes", None, &self.node_name);
-        let mut node: Node = self.storage.get(&key).await?;
+        // `tryUpdateNodeStatus` reads and patches the node through the
+        // heartbeat client (kubelet_node_status.go: `kl.heartbeatClient`).
+        let mut node: Node = self.heartbeat_storage.get(&key).await?;
 
         // `updateNode` (kubelet_node_status.go:544-558): Pod CIDR could have
         // been updated before, so `spec.podCIDR` alone is not enough.
@@ -3303,7 +3344,7 @@ impl Kubelet {
                 api_version: "v1".to_string(),
             };
             let _: Node = self
-                .storage
+                .heartbeat_storage
                 .patch_status_strategic_merge(&key, &patch, &node)
                 .await?;
             self.status_report_state.lock().unwrap().last_report = Some(std::time::Instant::now());

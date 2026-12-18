@@ -6,6 +6,7 @@ mod allocation_resize;
 mod allocation_state;
 mod allocation_wiring;
 mod atomic_writer;
+mod client_connection_limits;
 mod clustertrustbundle;
 mod config;
 mod config_k3;

@@ -204,6 +204,26 @@ struct Args {
     #[arg(long, value_parser = parse_go_duration_flag)]
     authentication_token_webhook_cache_ttl: Option<std::time::Duration>,
 
+    /// `--kube-api-qps` (options.go:484): QPS to use while talking with the
+    /// api-server; overrides `kubeAPIQPS` (default 50, 0 means client-go's 5).
+    #[arg(long, allow_negative_numbers = true)]
+    kube_api_qps: Option<i32>,
+
+    /// `--kube-api-burst` (options.go:485): burst to use while talking with
+    /// the api-server; overrides `kubeAPIBurst` (default 100).
+    #[arg(long, allow_negative_numbers = true)]
+    kube_api_burst: Option<i32>,
+
+    /// `--event-qps` (options.go:424): QPS to limit event creations; overrides
+    /// `eventRecordQPS` (default 50, 0 means client-go's 5).
+    #[arg(long, allow_negative_numbers = true)]
+    event_qps: Option<i32>,
+
+    /// `--event-burst` (options.go:425): maximum size of a bursty event burst;
+    /// overrides `eventBurst` (default 100).
+    #[arg(long, allow_negative_numbers = true)]
+    event_burst: Option<i32>,
+
     /// `--tls-cert-file`: serving certificate for the kubelet API port, with
     /// `--tls-private-key-file`. When both are unset a self-signed pair is
     /// generated (cmd/kubelet/app/server.go).
@@ -486,6 +506,44 @@ async fn main() -> Result<()> {
         .as_ref()
         .and_then(|c| c.node_status_update_frequency);
 
+    // Client connection limits: an explicitly set flag wins over the config file
+    // (server.go kubeletConfigFlagPrecedence), then the v1beta1 defaults
+    // apply. The flags are validated like the file fields
+    // (ValidateKubeletConfiguration validation.go:72-77, 111-116).
+    let kube_api_qps = args
+        .kube_api_qps
+        .or(config_file.as_ref().and_then(|c| c.kube_api_qps));
+    let kube_api_burst = args
+        .kube_api_burst
+        .or(config_file.as_ref().and_then(|c| c.kube_api_burst));
+    let event_record_qps = args
+        .event_qps
+        .or(config_file.as_ref().and_then(|c| c.event_record_qps));
+    let event_burst = args
+        .event_burst
+        .or(config_file.as_ref().and_then(|c| c.event_burst));
+    let client_connection_errors = config::validate_client_connection(
+        event_burst,
+        event_record_qps,
+        kube_api_burst,
+        kube_api_qps,
+    );
+    if !client_connection_errors.is_empty() {
+        anyhow::bail!(client_connection_errors.join("; "));
+    }
+    let limits = config::ClientConnectionLimits {
+        kube_api_qps: kube_api_qps.unwrap_or(config::DEFAULT_KUBE_API_QPS),
+        kube_api_burst: match kube_api_burst {
+            None | Some(0) => config::DEFAULT_KUBE_API_BURST,
+            Some(n) => n,
+        },
+        event_record_qps: event_record_qps.unwrap_or(config::DEFAULT_EVENT_RECORD_QPS),
+        event_burst: match event_burst {
+            None | Some(0) => config::DEFAULT_EVENT_BURST,
+            Some(n) => n,
+        },
+    };
+
     // fileCheckFrequency from the config file (None => upstream default 20s).
     let file_check_frequency = config_file.as_ref().and_then(|c| c.file_check_frequency);
     // httpCheckFrequency / staticPodURL / staticPodURLHeader (kubelet.go:366-391).
@@ -670,6 +728,11 @@ async fn main() -> Result<()> {
     // The API client, kept for `BuildAuth` (`kubeDeps.KubeClient`); `None` in
     // standalone (storage) mode.
     let mut api_client: Option<Arc<kubernetes_rs_client::http::ApiClient>> = None;
+    // The event and heartbeat clients (`kubeDeps.EventClient`,
+    // `kubeDeps.HeartbeatClient`); `None` in standalone (storage) mode, where
+    // the one storage handle serves everything.
+    let mut event_storage: Option<Arc<StorageBackend>> = None;
+    let mut heartbeat_storage: Option<Arc<StorageBackend>> = None;
     let storage = if let Some(kubeconfig) = args.kubeconfig.as_deref() {
         use kubernetes_rs_client::http::ApiClient;
         use kubernetes_rs_client::kubeconfig::KubeConfig;
@@ -705,20 +768,49 @@ async fn main() -> Result<()> {
         );
         // The CA validates the server's TLS cert; client cert/key (when the
         // kubeconfig provides them) authenticate the kubelet via mTLS (#1578).
-        let client = Arc::new(
-            ApiClient::with_tls(
+        // `buildClients` (cmd/kubelet/app/server.go:685-735, 1092-1098) builds
+        // THREE clients from the one kubeconfig, each with its own limiter
+        // (RESTClientFor, client-go rest/config.go:370-381):
+        //   * the API client: `kubeAPIQPS`/`kubeAPIBurst`;
+        //   * the event client: `eventRecordQPS`/`eventBurst`;
+        //   * the heartbeat client: QPS -1 (never throttled) and a request
+        //     timeout of min(nodeStatusUpdateFrequency, nodeLeaseDuration), so
+        //     a slow api-server cannot make a node status or lease update
+        //     queue behind other traffic.
+        let make_client = || -> Result<ApiClient> {
+            Ok(ApiClient::with_tls(
                 &server,
                 insecure,
-                ca_pem,
-                client_cert.map(|p| p.into_bytes()),
-                client_key.map(|p| p.into_bytes()),
-                token,
+                ca_pem.clone(),
+                client_cert.clone().map(|p| p.into_bytes()),
+                client_key.clone().map(|p| p.into_bytes()),
+                token.clone(),
             )?
             // `rest.SetKubernetesDefaults`: the component's default User-Agent.
             .with_default_user_agent(
                 kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-            ),
+            ))
+        };
+        let client = Arc::new(make_client()?.with_client_go_rate_limit(
+            f64::from(limits.kube_api_qps),
+            f64::from(limits.kube_api_burst),
+        ));
+        let event_client = Arc::new(make_client()?.with_client_go_rate_limit(
+            f64::from(limits.event_record_qps),
+            f64::from(limits.event_burst),
+        ));
+        // nodeLeaseDurationSeconds is fixed at 40 by the v1beta1 defaults.
+        let heartbeat_timeout = node_status_update_frequency
+            .filter(|d| !d.is_zero())
+            .unwrap_or(std::time::Duration::from_secs(10))
+            .min(std::time::Duration::from_secs(40));
+        let heartbeat_client = Arc::new(
+            make_client()?
+                .with_rate_limit(-1.0, 0.0)
+                .with_request_timeout(heartbeat_timeout)?,
         );
+        event_storage = Some(Arc::new(StorageBackend::new_api(event_client)));
+        heartbeat_storage = Some(Arc::new(StorageBackend::new_api(heartbeat_client)));
         api_client = Some(client.clone());
         Arc::new(StorageBackend::new_api(client))
     } else {
@@ -850,6 +942,8 @@ async fn main() -> Result<()> {
         .with_hostname(&hostname)
         .with_resolv_conf(&args.resolv_conf)
         .with_pod_manifest_path(args.pod_manifest_path.clone())
+        .with_event_storage(event_storage.clone())
+        .with_heartbeat_storage(heartbeat_storage.clone())
         .with_node_status_update_frequency(node_status_update_frequency)
         .with_file_check_frequency(file_check_frequency)
         .with_http_check_frequency(http_check_frequency)

@@ -1083,6 +1083,17 @@ impl ApiClient {
         self
     }
 
+    /// `rest.RESTClientFor`'s reading of a config's `QPS`/`Burst`
+    /// (`rest/config.go:370-381`): `QPS == 0` means `DefaultQPS` (5), `Burst == 0`
+    /// means `DefaultBurst` (10), and a negative `QPS` disables throttling.
+    /// Components pass `--kube-api-qps`/`--kube-api-burst` (or their
+    /// `clientConnection` file fields) straight through this.
+    pub fn with_client_go_rate_limit(self, qps: f64, burst: f64) -> Self {
+        let qps = if qps == 0.0 { 5.0 } else { qps };
+        let burst = if burst == 0.0 { 10.0 } else { burst };
+        self.with_rate_limit(qps, burst)
+    }
+
     /// This client with its rate limit multiplied: QPS by `qps_factor`, burst
     /// by `burst_factor`, on a fresh limiter. An unthrottled client stays
     /// unthrottled. Upstream scales a config the same way
@@ -2718,6 +2729,25 @@ pYMXass1aOZuRtmE5ibX9iPpBQ==
             d.limiter.acquire().await;
         }
         assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+    }
+
+    /// `rest.RESTClientFor` (rest/config.go:370-381): `QPS == 0` is
+    /// `DefaultQPS` (5), `Burst == 0` is `DefaultBurst` (10), and only a
+    /// negative QPS disables throttling.
+    #[test]
+    fn client_go_rate_limit_applies_the_rest_config_defaults() {
+        let limits = |qps: f64, burst: f64| {
+            let c = ApiClient::new("http://localhost:1", true, None)
+                .unwrap()
+                .with_client_go_rate_limit(qps, burst);
+            (c.limiter.qps(), c.limiter.burst())
+        };
+        assert_eq!(limits(0.0, 0.0), (5.0, 10.0));
+        assert_eq!(limits(50.0, 100.0), (50.0, 100.0));
+        assert_eq!(limits(7.0, 0.0), (7.0, 10.0));
+        assert_eq!(limits(0.0, 3.0), (5.0, 3.0));
+        // QPS -1 is "no limiter" (the kubelet heartbeat client).
+        assert!(limits(-1.0, 0.0).0 <= 0.0);
     }
 
     /// End to end over real HTTP: the limiter is wired into the request path,

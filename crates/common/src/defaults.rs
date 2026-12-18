@@ -89,6 +89,26 @@ pub fn default_token_request_spec(obj: &mut crate::resources::authentication::To
 pub fn default_host_path_volume_source(obj: &mut crate::resources::pod::HostPathVolumeSource) {
     obj.type_.get_or_insert_with(String::new);
 }
+/// `spec.serviceAccount` (`DeprecatedServiceAccount`) is an alias of
+/// `spec.serviceAccountName`.
+///
+/// Decoding (`Convert_v1_PodSpec_To_core_PodSpec`,
+/// `pkg/apis/core/v1/conversion.go:349-372`): "If both are specified,
+/// ServiceAccountName (the new field) wins", and an empty name takes the alias.
+/// Encoding (`Convert_core_PodSpec_To_v1_PodSpec`, `:303-304`): the alias is
+/// always the name. After this the two are equal, and both absent when the
+/// name is empty. Idempotent, and run again wherever the name is defaulted
+/// (the ServiceAccount admission plugin), as upstream encodes on every write.
+pub fn sync_deprecated_service_account(spec: &mut PodSpec) {
+    let non_empty = |v: &Option<String>| v.as_deref().filter(|s| !s.is_empty()).map(String::from);
+    match non_empty(&spec.service_account_name).or_else(|| non_empty(&spec.service_account)) {
+        Some(name) => {
+            spec.service_account_name = Some(name.clone());
+            spec.service_account = Some(name);
+        }
+        None => spec.service_account = None,
+    }
+}
 
 /// Default every missing container request from the matching limit, across
 /// `spec.containers` and `spec.initContainers`.

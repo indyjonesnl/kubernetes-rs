@@ -76,7 +76,10 @@
 # a Wednesday `docker compose build` after a Tuesday Rust release
 # pays the full ~25 min uncached cost. Bump this pin in a deliberate
 # PR when the toolchain genuinely needs to move; do not chase nightly.
-FROM rust:1.100 AS cargo-builder
+# Pin the full patch version (keep equal to `rust-toolchain.toml`): the
+# `rust:1.100` tag floats to every 1.100.x patch release, which changes rustc
+# and silently invalidates the dependency cache the same way `latest` does.
+FROM rust:1.100.1 AS cargo-builder
 
 # sccache wraps rustc so identical (crate, source, flags) compilations
 # hit the BuildKit cache mount below instead of re-running rustc.

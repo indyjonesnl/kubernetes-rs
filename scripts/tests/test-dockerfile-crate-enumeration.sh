@@ -62,6 +62,26 @@ for df in "${DOCKERFILES[@]}"; do
 done
 
 
+# ---- Every `COPY crates/<c>/...` source must exist in the tree ----
+# A crate that was renamed or split out (cel-base -> cel) leaves stale COPY lines
+# behind; BuildKit then fails with '"/crates/<c>/src": not found' and every image
+# publish breaks while the member-enumeration check above still passes.
+# The all-in-one Dockerfile prefixes sources with kubernetes-rs/ (a second build
+# context), so strip that before testing the path.
+for df in "${DOCKERFILES[@]}"; do
+    [ -f "$df" ] || continue
+    stale="$(grep -E '^COPY ' "$df" \
+        | awk '{ for (i = 2; i <= NF; i++) if ($i !~ /^--/) { print $i; break } }' \
+        | sed -E 's#^kubernetes-rs/##; s#/$##' \
+        | grep -E '^crates/' | sort -u \
+        | while read -r p; do [ -e "$p" ] || echo "$p"; done)"
+    if [ -n "$stale" ]; then
+        echo "FAIL: $df COPYs paths that do not exist in the tree:" >&2
+        echo "$stale" | sed 's/^/    /' >&2
+        fail=1
+    fi
+done
+
 # ---- Every crate built with `-p` needs a dummy source in the same Dockerfile ----
 # Pass 1 compiles the dependency graph against dummy sources. A workspace crate named
 # in a `-p kubernetes-rs-<c>` line but absent from every `for c in ...; do` dummy loop

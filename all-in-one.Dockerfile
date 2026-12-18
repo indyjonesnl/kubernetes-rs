@@ -87,7 +87,6 @@ COPY kubernetes-rs/crates/api-server/Cargo.toml         ./kubernetes-rs/crates/a
 COPY kubernetes-rs/crates/client/Cargo.toml             ./kubernetes-rs/crates/client/Cargo.toml
 COPY kubernetes-rs/crates/common/Cargo.toml             ./kubernetes-rs/crates/common/Cargo.toml
 COPY kubernetes-rs/crates/validation-base/Cargo.toml             ./kubernetes-rs/crates/validation-base/Cargo.toml
-COPY kubernetes-rs/crates/cel-base/Cargo.toml             ./kubernetes-rs/crates/cel-base/Cargo.toml
 COPY kubernetes-rs/crates/types/Cargo.toml             ./kubernetes-rs/crates/types/Cargo.toml
 COPY kubernetes-rs/crates/resources/Cargo.toml             ./kubernetes-rs/crates/resources/Cargo.toml
 COPY kubernetes-rs/crates/validation/Cargo.toml             ./kubernetes-rs/crates/validation/Cargo.toml
@@ -267,7 +266,6 @@ COPY kubernetes-rs/crates/api-server/tests         ./crates/api-server/tests
 COPY kubernetes-rs/crates/client/src               ./crates/client/src
 COPY kubernetes-rs/crates/common/src               ./crates/common/src
 COPY kubernetes-rs/crates/validation-base/src               ./crates/validation-base/src
-COPY kubernetes-rs/crates/cel-base/src               ./crates/cel-base/src
 COPY kubernetes-rs/crates/types/src               ./crates/types/src
 COPY kubernetes-rs/crates/resources/src               ./crates/resources/src
 COPY kubernetes-rs/crates/validation/src               ./crates/validation/src

@@ -567,6 +567,10 @@ impl ApiBackend {
 /// built per profile via [`ApiBackend::new_recorder`].
 pub struct ApiBackend {
     pub(crate) client: Arc<ApiClient>,
+    /// The client event recorders post through. Upstream builds a second
+    /// clientset for events (`createClients`, options.go:397-412), so events
+    /// have their own rate limiter and cannot starve the scheduling client.
+    pub(crate) event_client: Arc<ApiClient>,
     pub(crate) pods: PodReflector,
     pub(crate) nodes: NodeReflector,
     /// Listers for the NodeVolumeLimits plugin (#3794).
@@ -592,6 +596,7 @@ impl ApiBackend {
         ));
         let volumes = VolumeReflectors::new(&client);
         Self {
+            event_client: Arc::clone(&client),
             client,
             pods,
             nodes,
@@ -599,11 +604,23 @@ impl ApiBackend {
         }
     }
 
+    /// Post events through `event_client` instead of the scheduling client
+    /// (upstream's separate event clientset, with its own rate limiter).
+    pub fn with_event_client(mut self, event_client: Arc<ApiClient>) -> Self {
+        self.event_client = event_client;
+        self
+    }
+
+    /// The client event recorders post through (see [`Self::with_event_client`]).
+    pub fn event_client(&self) -> &Arc<ApiClient> {
+        &self.event_client
+    }
+
     /// `RecorderFactory` (profile.go:35, `NewRecorderFactory` :85-90): an
     /// event recorder whose reporting controller is the profile's scheduler
     /// name.
-    pub(crate) fn new_recorder(&self, scheduler_name: &str) -> ClientEventRecorder {
-        ClientEventRecorder::new(Arc::clone(&self.client), scheduler_name.to_string())
+    pub fn new_recorder(&self, scheduler_name: &str) -> ClientEventRecorder {
+        ClientEventRecorder::new(Arc::clone(&self.event_client), scheduler_name.to_string())
     }
 
     fn pod_path(ns: &str, name: &str) -> String {

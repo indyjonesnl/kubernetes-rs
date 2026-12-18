@@ -16,6 +16,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub mod gojson;
 pub mod jsonpatch;
 pub mod mergepatch;
 pub mod meta;

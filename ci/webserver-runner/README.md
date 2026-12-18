@@ -2,15 +2,21 @@
 
 A small GitHub Actions runner for a shared Ubuntu 24.04 x86_64 VM (the
 "webserver": 2 vCPU, about 1 GiB RAM, no swap, production services on the same
-host). It serves only the cheap job: `Verify formatting with cargo fmt`
-(`fmt.yml`, peaks well under 100 MiB). It must NOT serve clippy, nextest or
-anything that compiles the workspace: those need several GiB.
+host). It was tried for the cheap job `Verify formatting with cargo fmt`
+(`fmt.yml`) and is **not in the pool**: do not give it the
+`arc-runner-set-small` label. fmt on this host took 511-1277 s against 18-75 s
+on the local Docker runners, because the 400 MiB cap leaves no page cache once the runner software
+(about 160 MiB) and `rustfmt` over the whole workspace (about 145 MiB) are
+resident: the cgroup is throttled (`memory.events` high in the hundreds of
+thousands) and the host thrashes on disk. It must also NOT serve clippy, nextest
+or anything that compiles the workspace: those need several GiB. See #5646 for
+where light jobs run instead.
 
-`fmt.yml` already uses `runs-on: [self-hosted, arc-runner-set-small]`, a label
-list that any ordinary self-hosted runner carrying every label matches
-(docs/CI.md). So no workflow change is needed: registering this runner with the
-extra label `arc-runner-set-small` makes it join the pool next to the ARC
-scale set.
+`fmt.yml` uses `runs-on: [self-hosted, arc-runner-set-small]`, a label list that
+any ordinary self-hosted runner carrying every label matches (docs/CI.md). That
+is why the label must stay off this runner: carrying it is all it takes to
+receive real jobs. The installer itself is architecture-aware and is what sets up
+the ARM64 clippy runner below.
 
 ## What `setup.sh install` does
 
@@ -32,15 +38,18 @@ gh api -X POST repos/indyjonesnl/kubernetes-rs/actions/runners/registration-toke
   | ssh webserver 'read -r T; sudo RUNNER_TOKEN="$T" RUNNER_LABELS=webserver bash /tmp/gh-runner-setup.sh install'
 ```
 
-Register with a private label first (`webserver`), prove a job on it, then add
-the pool label so real PRs can land on it:
+Register with a private label (`webserver`) and prove jobs on it with a throwaway
+workflow that targets that label. Do not add `arc-runner-set-small`: see the top
+of this file. If the label was added, take the runner out of the pool with:
 
 ```bash
 id=$(gh api repos/indyjonesnl/kubernetes-rs/actions/runners --jq '.runners[]|select(.name|endswith("-fmt")).id')
-gh api -X POST repos/indyjonesnl/kubernetes-rs/actions/runners/$id/labels -f 'labels[]=arc-runner-set-small'
+gh api -X DELETE repos/indyjonesnl/kubernetes-rs/actions/runners/$id/labels/arc-runner-set-small
 ```
 
-Take it out of the pool again with `DELETE .../runners/$id/labels/arc-runner-set-small`.
+If a job on a starved runner ignores `gh run cancel`, use
+`gh api -X POST repos/indyjonesnl/kubernetes-rs/actions/runs/<run-id>/force-cancel`,
+then check for orphaned `rustfmt` / `cargo-fmt` processes of the runner user.
 
 ## ARM64 clippy runner (`cluster`)
 

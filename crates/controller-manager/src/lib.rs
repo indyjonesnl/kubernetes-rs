@@ -1,4 +1,6 @@
 // Library interface for controller-manager
+#[doc(hidden)]
+pub mod cli;
 pub mod cloud_provider;
 pub mod controller_selector;
 pub mod controllers;
@@ -451,7 +453,7 @@ where
     // `vacprotection.NewVACProtectionController` (cmd/kube-controller-manager/
     // app/core.go `newVolumeAttributesClassProtectionControllerDescriptor`): without it
     // a VolumeAttributesClass keeps `kubernetes.io/vac-protection` forever and
-    // its DELETE never completes (#4367). main.rs already starts it.
+    // its DELETE never completes (#4367). cli.rs already starts it.
     let s = storage_for("VacProtection");
     handles.push(tokio::spawn(async move {
         let c = Arc::new(VacProtectionController::new(s));

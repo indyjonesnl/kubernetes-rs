@@ -1,0 +1,667 @@
+//! Flag-parsing tests for the controller-manager command line
+//! (`kubernetes_rs_controller_manager::cli`). They used to live at the bottom of
+//! `main.rs`; the binary is now a thin wrapper and the library test target is
+//! disabled (`[lib] test = false`), so they run here like every other lib test.
+
+#![allow(unused_imports)]
+use anyhow::Result;
+use clap::Parser;
+use kubernetes_rs_controller_manager::cli::*;
+use kubernetes_rs_controller_manager::controllers;
+use kubernetes_rs_controller_manager::recycler_config;
+use kubernetes_rs_storage::{StorageBackend, StorageConfig};
+use std::sync::Arc;
+use tracing::{error, info, warn};
+
+mod hpa_tolerance_flag_tests {
+    use super::*;
+
+    #[test]
+    fn hpa_tolerance_flag_defaults_to_upstream_and_parses() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(args.horizontal_pod_autoscaler_tolerance, 0.1);
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--horizontal-pod-autoscaler-tolerance=0.25",
+        ])
+        .unwrap();
+        assert_eq!(args.horizontal_pod_autoscaler_tolerance, 0.25);
+    }
+}
+
+mod hpa_timing_flag_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn hpa_timing_flags_default_to_upstream_and_parse() {
+        let a = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(
+            a.horizontal_pod_autoscaler_sync_period,
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_downscale_stabilization,
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_cpu_initialization_period,
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_initial_readiness_delay,
+            Duration::from_secs(30)
+        );
+        let a = Args::try_parse_from([
+            "controller-manager",
+            "--horizontal-pod-autoscaler-sync-period=1m",
+            "--horizontal-pod-autoscaler-downscale-stabilization=10m",
+        ])
+        .unwrap();
+        assert_eq!(
+            a.horizontal_pod_autoscaler_sync_period,
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            a.horizontal_pod_autoscaler_downscale_stabilization,
+            Duration::from_secs(600)
+        );
+    }
+}
+
+mod leader_migration_flag_tests {
+    use super::*;
+
+    /// options_test.go (leadermigration): the flags parse; they are reported
+    /// as ignored rather than rejected or silently dropped.
+    #[test]
+    fn leader_migration_flags_are_accepted_and_reported() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--enable-leader-migration",
+            "--leader-migration-config=/etc/leader-migration.yaml",
+        ])
+        .unwrap();
+        assert_eq!(args.enable_leader_migration, Some(true));
+        assert_eq!(
+            args.ignored_upstream_flags(),
+            vec!["--enable-leader-migration", "--leader-migration-config"]
+        );
+        let args = Args::try_parse_from(["controller-manager", "--enable-leader-migration=false"])
+            .unwrap();
+        assert!(args.ignored_upstream_flags().is_empty());
+    }
+}
+
+mod cluster_signing_flag_tests {
+    use super::*;
+
+    fn signing_authority(
+        args: &Args,
+    ) -> Result<Option<Arc<controllers::cert_authority::CertificateAuthority>>> {
+        csr_signing_config(args, &controller_selector_for(args)).signing_authority()
+    }
+
+    #[test]
+    fn cluster_signing_flags_default_and_parse() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(
+            args.cluster_signing_duration,
+            std::time::Duration::from_secs(365 * 24 * 3600)
+        );
+        assert!(signing_authority(&args).unwrap().is_none());
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-duration=48h",
+            "--cluster-signing-cert-file=/nonexistent/ca.crt",
+            "--cluster-signing-key-file=/nonexistent/ca.key",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.cluster_signing_duration,
+            std::time::Duration::from_secs(48 * 3600)
+        );
+        // Unreadable CA material fails startup (certificates.go:75-78).
+        assert!(signing_authority(&args).is_err());
+        // Empty values are unset: the signer is skipped, not an error (certificates.go:54-60).
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-cert-file=",
+            "--cluster-signing-key-file=",
+        ])
+        .unwrap();
+        assert!(signing_authority(&args).unwrap().is_none());
+        // A load failure names the signer (certificates.go:74-77).
+        let err = signing_authority(
+            &Args::try_parse_from([
+                "controller-manager",
+                "--cluster-signing-cert-file=/nonexistent/ca.crt",
+                "--cluster-signing-key-file=/nonexistent/ca.key",
+            ])
+            .unwrap(),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            format!("{err:#}").starts_with(
+                "failed to init kubernetes.io/kubelet-serving certificate controller:"
+            ),
+            "{err:#}"
+        );
+        // Exactly one file: signer skipped, never another CA (certificates.go:57-60).
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-cert-file=/nonexistent/ca.crt",
+        ])
+        .unwrap();
+        assert!(csr_signing_config(&args, &controller_selector_for(&args))
+            .signing_authority()
+            .unwrap()
+            .is_none());
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--cluster-signing-duration=48h",
+            "--cluster-signing-cert-file=/nonexistent/ca.crt",
+            "--cluster-signing-key-file=/nonexistent/ca.key",
+        ])
+        .unwrap();
+        // Not reported as ignored any more.
+        assert!(args.ignored_upstream_flags().is_empty());
+    }
+}
+
+mod csi_node_deployment_flag_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// external-provisioner v6.4.0 csi-provisioner.go:106-109: off by default,
+    /// immediate binding on, base delay 20s, max delay 60s.
+    #[test]
+    fn node_deployment_flag_defaults_match_upstream() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert!(!args.csi_node_deployment);
+        assert!(args.csi_node_deployment_immediate_binding);
+        assert_eq!(args.csi_node_deployment_base_delay, Duration::from_secs(20));
+        assert_eq!(args.csi_node_deployment_max_delay, Duration::from_secs(60));
+        assert!(node_deployment_settings(&args, None).unwrap().is_none());
+    }
+
+    /// csi-provisioner.go:147-149: `--node-deployment` without NODE_NAME is fatal.
+    #[test]
+    fn node_deployment_requires_node_name() {
+        let args = Args::try_parse_from(["controller-manager", "--csi-node-deployment"]).unwrap();
+        let err = node_deployment_settings(&args, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("NODE_NAME"), "{err}");
+        let err = node_deployment_settings(&args, Some(String::new()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("NODE_NAME"), "{err}");
+    }
+
+    /// csi-provisioner.go:321-328: NodeName/ImmediateBinding/BaseDelay/MaxDelay
+    /// come straight from the flags.
+    #[test]
+    fn node_deployment_settings_carry_the_flags() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--csi-node-deployment",
+            "--csi-node-deployment-immediate-binding=false",
+            "--csi-node-deployment-base-delay=5s",
+            "--csi-node-deployment-max-delay=2m",
+        ])
+        .unwrap();
+        let nd = node_deployment_settings(&args, Some("node-1".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(nd.node_name, "node-1");
+        assert!(!nd.immediate_binding);
+        assert_eq!(nd.base_delay, Duration::from_secs(5));
+        assert_eq!(nd.max_delay, Duration::from_secs(120));
+        assert!(nd.accessible_topology.is_none());
+    }
+}
+
+mod default_rate_limit_tests {
+    use super::*;
+    use kubernetes_rs_client::http::ApiClient;
+
+    /// Upstream defaults (`defaults.go:59,62`): 20 QPS / 30 burst, per controller.
+    #[test]
+    fn default_args_build_limited_per_controller_clients() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(args.kube_api_qps, 20.0);
+        assert_eq!(args.kube_api_burst, 30.0);
+
+        let skeleton = ApiClient::new("http://127.0.0.1:1", true, None)
+            .unwrap()
+            .with_rate_limit(args.kube_api_qps, args.kube_api_burst);
+        let c = skeleton.for_controller("x");
+        assert_eq!(c.qps(), 20.0, "per-controller client must be limited");
+    }
+}
+
+mod feature_gates_flag_tests {
+    use super::*;
+    use kubernetes_rs_common::feature_gates::{enabled, reset_to_defaults, Feature};
+    use serial_test::serial;
+
+    fn parse(gates: &str) -> Args {
+        let mut v: Vec<&str> = vec!["controller-manager"];
+        v.push(gates);
+        Args::try_parse_from(v).unwrap()
+    }
+
+    /// Upstream `--feature-gates` (component-base featuregate `Set`,
+    /// feature_gate.go:340-359) is applied process-wide from the flag.
+    #[test]
+    #[serial]
+    fn feature_gates_flag_applies() {
+        reset_to_defaults();
+        apply_feature_gates(&parse("--feature-gates=StorageCapacityScoring=true")).unwrap();
+        assert!(enabled(Feature::StorageCapacityScoring));
+        reset_to_defaults();
+    }
+
+    /// feature_gate.go:385-389.
+    #[test]
+    #[serial]
+    fn feature_gates_flag_rejects_unknown_gate() {
+        reset_to_defaults();
+        let err = apply_feature_gates(&parse("--feature-gates=fooBarBaz=true")).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("unrecognized feature gate: fooBarBaz"),
+            "{err}"
+        );
+    }
+
+    /// #3190: the legacy CSI flag is an alias for the gate; the provisioner
+    /// reads the gate.
+    #[test]
+    #[serial]
+    fn csi_cross_namespace_flag_aliases_gate() {
+        reset_to_defaults();
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--csi-cross-namespace-volume-data-source",
+        ])
+        .unwrap();
+        apply_feature_gates(&args).unwrap();
+        assert!(enabled(Feature::CrossNamespaceVolumeDataSource));
+        reset_to_defaults();
+        apply_feature_gates(&parse(
+            "--feature-gates=CrossNamespaceVolumeDataSource=true",
+        ))
+        .unwrap();
+        assert!(enabled(Feature::CrossNamespaceVolumeDataSource));
+        reset_to_defaults();
+    }
+}
+
+mod csi_capacity_flag_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// external-provisioner v6.4.0 csi-provisioner.go:88,101-104 defaults.
+    #[test]
+    fn capacity_flag_defaults_match_upstream() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert!(!args.csi_enable_capacity);
+        assert!(!args.csi_capacity_for_immediate_binding);
+        assert_eq!(args.csi_capacity_poll_interval, Duration::from_secs(60));
+        assert_eq!(args.csi_capacity_ownerref_level, 1);
+        assert_eq!(args.csi_capacity_threads, 1);
+        // csi-provisioner.go:98-99
+        assert_eq!(args.csi_kube_api_capacity_qps, 1.0);
+        assert_eq!(args.csi_kube_api_capacity_burst, 5);
+    }
+
+    #[test]
+    fn capacity_flags_parse() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--csi-enable-capacity",
+            "--csi-capacity-for-immediate-binding",
+            "--csi-capacity-poll-interval=5s",
+            "--csi-capacity-ownerref-level=-1",
+            "--csi-capacity-threads=3",
+            "--csi-kube-api-capacity-qps=-1",
+            "--csi-kube-api-capacity-burst=7",
+        ])
+        .unwrap();
+        assert_eq!(args.csi_kube_api_capacity_qps, -1.0);
+        assert_eq!(args.csi_kube_api_capacity_burst, 7);
+        assert!(args.csi_enable_capacity);
+        assert!(args.csi_capacity_for_immediate_binding);
+        assert_eq!(args.csi_capacity_poll_interval, Duration::from_secs(5));
+        assert_eq!(args.csi_capacity_ownerref_level, -1);
+        assert_eq!(args.csi_capacity_threads, 3);
+    }
+}
+
+mod pv_recycler_flag_tests {
+    use super::*;
+
+    /// `persistentvolumebindercontroller.go:37-42` flag names; defaults from
+    /// `config/v1alpha1/defaults.go:81-92`. Note the hostPath increment flag is
+    /// `--pv-recycler-timeout-increment-hostpath` upstream.
+    #[test]
+    fn recycler_flag_defaults_and_names_match_upstream() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(args.pv_recycler_minimum_timeout_nfs, 300);
+        assert_eq!(args.pv_recycler_increment_timeout_nfs, 30);
+        assert_eq!(args.pv_recycler_minimum_timeout_hostpath, 60);
+        assert_eq!(args.pv_recycler_timeout_increment_hostpath, 30);
+        assert_eq!(args.pv_recycler_pod_template_filepath_nfs, "");
+        assert_eq!(args.pv_recycler_pod_template_filepath_hostpath, "");
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--pv-recycler-minimum-timeout-nfs=1",
+            "--pv-recycler-increment-timeout-nfs=2",
+            "--pv-recycler-minimum-timeout-hostpath=3",
+            "--pv-recycler-timeout-increment-hostpath=4",
+            "--pv-recycler-pod-template-filepath-nfs=/a",
+            "--pv-recycler-pod-template-filepath-hostpath=/b",
+        ])
+        .unwrap();
+        assert_eq!(args.pv_recycler_minimum_timeout_nfs, 1);
+        assert_eq!(args.pv_recycler_increment_timeout_nfs, 2);
+        assert_eq!(args.pv_recycler_minimum_timeout_hostpath, 3);
+        assert_eq!(args.pv_recycler_timeout_increment_hostpath, 4);
+        assert_eq!(args.pv_recycler_pod_template_filepath_nfs, "/a");
+        assert_eq!(args.pv_recycler_pod_template_filepath_hostpath, "/b");
+    }
+
+    /// `--retry-interval-start` (csi-provisioner.go:83): default 1s, and the
+    /// flag reaches the args the provisioner and capacity queues are built from.
+    #[test]
+    fn retry_interval_start_flag_defaults_to_one_second() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        assert_eq!(
+            args.csi_retry_interval_start,
+            std::time::Duration::from_secs(1)
+        );
+        let args = Args::try_parse_from(["controller-manager", "--csi-retry-interval-start=250ms"])
+            .unwrap();
+        assert_eq!(
+            args.csi_retry_interval_start,
+            std::time::Duration::from_millis(250)
+        );
+    }
+
+    /// A bad template file aborts startup with core.go:324's wrapper.
+    #[test]
+    fn bad_template_file_aborts_controller_start() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--pv-recycler-pod-template-filepath-nfs=/nonexistent/pod.yaml",
+        ])
+        .unwrap();
+        let err = recycler_config!(&args, controllers::pv_recycler).unwrap_err();
+        assert!(err.to_string().starts_with(
+            "failed to probe volume plugins when starting persistentvolume controller: failed to read file path /nonexistent/pod.yaml: "
+        ));
+    }
+}
+
+/// Upstream-argv fixtures (#3908 / #1882): feed the real kubeadm argv to our
+/// clap definition and assert it parses with the expected effective values.
+mod upstream_argv_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn fixture_argv(text: &str) -> Vec<String> {
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn kubeadm_kube_controller_manager_argv_parses() {
+        let argv = fixture_argv(include_str!(
+            "../fixtures/kubeadm-kube-controller-manager.args"
+        ));
+        let args = Args::try_parse_from(&argv).expect("kubeadm argv must parse");
+        assert!(args.allocate_node_cidrs);
+        assert_eq!(args.cluster_cidr.as_deref(), Some("10.244.0.0/16"));
+        assert_eq!(
+            args.service_cluster_ip_range.as_deref(),
+            Some("10.96.0.0/12")
+        );
+        assert_eq!(args.cluster_name, "kubernetes");
+        assert_eq!(
+            args.kubeconfig.as_deref(),
+            Some("/etc/kubernetes/controller-manager.conf")
+        );
+        let le = args.leader_election_settings().unwrap();
+        assert!(le.enabled);
+        assert_eq!(le.lease_duration, Duration::from_secs(15));
+        // The accepted-but-ignored flags are reported, never silent.
+        assert_eq!(
+            args.ignored_upstream_flags(),
+            vec!["--use-service-account-credentials", "--root-ca-file",]
+        );
+    }
+
+    // component-base leaderelectionconfig.go:26-57 names; Go durations.
+    #[test]
+    fn upstream_leader_elect_flags_resolve() {
+        let a = Args::try_parse_from([
+            "kube-controller-manager",
+            "--leader-elect",
+            "--leader-elect-lease-duration=30s",
+            "--leader-elect-renew-deadline=20s",
+            "--leader-elect-retry-period=5s",
+            "--leader-elect-resource-lock=leases",
+            "--leader-elect-resource-name=cm",
+            "--leader-elect-resource-namespace=ns",
+        ])
+        .unwrap();
+        let s = a.leader_election_settings().unwrap();
+        assert_eq!(
+            s,
+            LeaderElectionSettings {
+                enabled: true,
+                lease_duration: Duration::from_secs(30),
+                renew_deadline: Duration::from_secs(20),
+                retry_period: Duration::from_secs(5),
+            }
+        );
+        assert_eq!(a.leader_election_resource_name, "cm");
+        assert_eq!(a.leader_election_resource_namespace, "ns");
+    }
+
+    #[test]
+    fn native_leader_election_flags_unchanged() {
+        let a = Args::try_parse_from(["cm", "--enable-leader-election"]).unwrap();
+        let s = a.leader_election_settings().unwrap();
+        assert!(s.enabled);
+        assert_eq!(s.retry_period, Duration::from_secs(2));
+        let a = Args::try_parse_from(["cm", "--enable-leader-election", "--leader-elect=false"])
+            .unwrap();
+        assert!(!a.leader_election_settings().unwrap().enabled);
+    }
+
+    #[test]
+    fn invalid_lock_and_duration_rejected() {
+        let a = Args::try_parse_from(["cm", "--leader-elect-resource-lock=configmaps"]).unwrap();
+        assert!(a.leader_election_settings().is_err());
+        let a = Args::try_parse_from(["cm", "--leader-elect-lease-duration=abc"]).unwrap();
+        assert!(a.leader_election_settings().is_err());
+    }
+
+    #[test]
+    fn allocate_node_cidrs_pflag_bool_forms() {
+        assert!(!Args::try_parse_from(["cm"]).unwrap().allocate_node_cidrs);
+        assert!(
+            Args::try_parse_from(["cm", "--allocate-node-cidrs"])
+                .unwrap()
+                .allocate_node_cidrs
+        );
+        assert!(
+            !Args::try_parse_from(["cm", "--allocate-node-cidrs=false"])
+                .unwrap()
+                .allocate_node_cidrs
+        );
+    }
+}
+
+mod secure_serving_flag_tests {
+    use super::*;
+
+    // cmd/kube-controller-manager/app/options/options.go:233-238
+    #[test]
+    fn default_secure_port_is_10257() {
+        let args = Args::try_parse_from(["controller-manager"]).unwrap();
+        let c = component_secure_serving(&args);
+        assert_eq!(c.secure_serving.bind_port, 10257);
+    }
+
+    // `--secure-port` / `--bind-address` (apiserver SecureServingOptions.AddFlags)
+    #[test]
+    fn secure_port_and_bind_address_flags_apply() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--secure-port=1234",
+            "--bind-address=127.0.0.1",
+        ])
+        .unwrap();
+        let c = component_secure_serving(&args);
+        assert_eq!(c.secure_serving.bind_port, 1234);
+        assert_eq!(c.secure_serving.bind_address.to_string(), "127.0.0.1");
+    }
+
+    // upstream has no plain-HTTP metrics port, so the flag is gone
+    #[test]
+    fn insecure_metrics_port_flag_is_gone() {
+        assert!(Args::try_parse_from(["controller-manager", "--metrics-port=8080"]).is_err());
+    }
+}
+
+mod api_mode_service_account_key_tests {
+    use super::*;
+    use kubernetes_rs_common::resources::{Secret, ServiceAccount};
+    use kubernetes_rs_storage::{MemoryStorage, Storage};
+
+    /// API mode (`--kubeconfig`) runs the library's ServiceAccount controller,
+    /// so `--service-account-private-key-file` must reach it: a legacy
+    /// `kubernetes.io/service-account-token` Secret is signed with the flag's
+    /// key (`newServiceAccountTokenController` -> `JWTTokenGenerator`,
+    /// cmd/kube-controller-manager/app/service_accounts.go:47-77), not left
+    /// unsigned because the API-mode config dropped the path.
+    #[tokio::test]
+    async fn api_mode_signs_legacy_tokens_with_the_flag_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join("sa.key");
+        let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        std::fs::write(&key_path, kp.serialize_pem()).unwrap();
+        let kid =
+            kubernetes_rs_common::sa_keys::signing_key_from_pem(kp.serialize_pem().as_bytes())
+                .unwrap()
+                .key_id;
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--kubeconfig",
+            "/dev/null",
+            "--service-account-private-key-file",
+            key_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        let config = api_mode_config(&args, None, None, false).unwrap();
+        assert_eq!(
+            config.service_account_private_key_file.as_deref(),
+            Some(key_path.as_path())
+        );
+
+        let storage = Arc::new(MemoryStorage::new());
+        let sa: ServiceAccount = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "ServiceAccount",
+            "metadata": {"name": "legacy", "namespace": "default", "uid": "sa-uid"}
+        }))
+        .unwrap();
+        storage
+            .create("/registry/serviceaccounts/default/legacy", &sa)
+            .await
+            .unwrap();
+        let secret: Secret = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": "legacy-token", "namespace": "default", "uid": "s-uid",
+                "annotations": {"kubernetes.io/service-account.name": "legacy"}},
+            "type": "kubernetes.io/service-account-token"
+        }))
+        .unwrap();
+        storage
+            .create("/registry/secrets/default/legacy-token", &secret)
+            .await
+            .unwrap();
+
+        let handles =
+            kubernetes_rs_controller_manager::spawn_controllers(|_| storage.clone(), config);
+        let mut token = None;
+        for _ in 0..100 {
+            let s: Secret = storage
+                .get("/registry/secrets/default/legacy-token")
+                .await
+                .unwrap();
+            if let Some(t) = s.data.as_ref().and_then(|d| d.get("token")) {
+                token = Some(String::from_utf8(t.clone()).unwrap());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        for h in &handles {
+            h.abort();
+        }
+        let token = token.expect("the ServiceAccount controller populated the token");
+        let header = jsonwebtoken::decode_header(&token).unwrap();
+        assert_eq!(header.alg, jsonwebtoken::Algorithm::ES256);
+        assert_eq!(header.kid.as_deref(), Some(kid.as_str()));
+    }
+}
+
+mod api_mode_csr_signing_tests {
+    use super::*;
+
+    /// API mode (`--kubeconfig`) carries the CSR signing flags and the
+    /// `--controllers` role switches into `ControllerManagerConfig`
+    /// (certificates.go:40-125,188-192); #5511.
+    #[test]
+    fn api_mode_config_carries_signing_flags_and_roles() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--kubeconfig",
+            "/dev/null",
+            "--cluster-signing-cert-file=/ca.crt",
+            "--cluster-signing-key-file=/ca.key",
+            "--cluster-signing-duration=1h",
+            "--controllers=*,-certificatesigningrequest-approving-controller",
+        ])
+        .unwrap();
+        let c = api_mode_config(&args, None, None, false)
+            .unwrap()
+            .csr_signing;
+        assert_eq!(c.cluster_cert_file.as_deref(), Some("/ca.crt"));
+        assert_eq!(c.cluster_key_file.as_deref(), Some("/ca.key"));
+        assert_eq!(c.duration, std::time::Duration::from_secs(3600));
+        assert!(c.signing_enabled && !c.approving_enabled);
+
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--kubeconfig",
+            "/dev/null",
+            "--cluster-signing-kubelet-serving-cert-file=/s.crt",
+            "--cluster-signing-kubelet-serving-key-file=/s.key",
+            "--controllers=*,-certificatesigningrequest-signing-controller",
+        ])
+        .unwrap();
+        let c = api_mode_config(&args, None, None, false)
+            .unwrap()
+            .csr_signing;
+        assert_eq!(c.flags.kubelet_serving_cert_file.as_deref(), Some("/s.crt"));
+        assert!(!c.signing_enabled && c.approving_enabled);
+    }
+}

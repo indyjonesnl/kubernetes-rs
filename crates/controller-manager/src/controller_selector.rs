@@ -129,7 +129,7 @@ pub const UPSTREAM_NAMES: &[(&str, &str)] = &[
 /// table (kubernetes-rs additions, or controllers upstream runs in another
 /// binary such as the cloud-controller-manager or kube-aggregator). They are
 /// not subject to `--controllers`. The completeness test requires every spawn
-/// site in `main.rs` to be in `UPSTREAM_NAMES` or here.
+/// site in `cli.rs` to be in `UPSTREAM_NAMES` or here.
 pub const INDEPENDENT_OF_CONTROLLERS_FLAG: &[&str] = &[
     "Dynamic Provisioner controller",
     "CSI capacity publisher",

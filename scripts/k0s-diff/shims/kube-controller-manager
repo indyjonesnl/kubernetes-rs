@@ -4,7 +4,7 @@
 # Task 5, v4 — the kubernetes-rs-controller-manager flag-adapter. k0s launches
 # this file (staged via shims/stage-swap.sh) believing it is the upstream Go
 # kube-controller-manager. It translates the k0s controller-manager argv into
-# the flags kubernetes-rs-controller-manager (crates/controller-manager/src/main.rs)
+# the flags kubernetes-rs-controller-manager (crates/controller-manager/src/cli.rs)
 # understands, logs every dropped k0s flag, and execs it in **API mode**
 # (--kubeconfig present => run_api_mode against k0s's own, still-Go,
 # api-server).
@@ -29,7 +29,7 @@
 #     --root-ca-file=/var/lib/k0s/pki/ca.crt
 #
 # kubernetes-rs-controller-manager uses clap KEBAB-case flags (verified via
-# crates/controller-manager/src/main.rs `Args`):
+# crates/controller-manager/src/cli.rs `Args`):
 #   --kubeconfig=X       -> --kubeconfig=X                 (selects API mode)
 #   (derived)            -> --api-server-url=<server from the kubeconfig>
 #   --cluster-name=X     -> --cluster-name=X                (cloud-provider tag)

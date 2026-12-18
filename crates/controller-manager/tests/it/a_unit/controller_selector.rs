@@ -84,11 +84,11 @@ fn csr_signing_and_approving_are_independent() {
     assert!(!only_approving.csr_signing_enabled() && only_approving.csr_approving_enabled());
 }
 
-/// Every `spawn_controller!` site in main.rs is either mapped to an upstream
+/// Every `spawn_controller!` site in cli.rs is either mapped to an upstream
 /// controller or explicitly listed as independent of `--controllers`.
 #[test]
 fn every_spawn_is_classified() {
-    let src = include_str!("../../../src/main.rs");
+    let src = include_str!("../../../src/cli.rs");
     let mut names = Vec::new();
     let mut rest = src;
     while let Some(i) = rest.find("spawn_controller!(") {

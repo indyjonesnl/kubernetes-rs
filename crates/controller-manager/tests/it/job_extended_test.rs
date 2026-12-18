@@ -76,6 +76,7 @@ fn make_job(name: &str, namespace: &str, completions: i32, parallelism: i32) -> 
     labels.insert("job-name".to_string(), name.to_string());
 
     Job {
+        template_labels_alias: false,
         type_meta: TypeMeta {
             kind: "Job".to_string(),
             api_version: "batch/v1".to_string(),

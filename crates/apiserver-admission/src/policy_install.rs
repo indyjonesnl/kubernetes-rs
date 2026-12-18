@@ -446,12 +446,15 @@ where
     }
 }
 
-/// Copy into `target` every value `source` has and `target` lacks.
+/// Copy into `target` every value `source` has and `target` lacks. An explicit
+/// JSON `null` is lacking too: typed decoding turns it into a nil field, which
+/// the defaulting funcs then set (a JSON patch can replace a field with null).
 fn fill_missing(target: &mut Value, source: &Value) {
     match (target, source) {
         (Value::Object(t), Value::Object(s)) => {
             for (k, sv) in s {
                 match t.get_mut(k) {
+                    Some(tv) if tv.is_null() && !sv.is_null() => *tv = sv.clone(),
                     Some(tv) => fill_missing(tv, sv),
                     None => {
                         t.insert(k.clone(), sv.clone());
@@ -508,6 +511,18 @@ impl<S: Storage> ObjectDefaulter for StorageObjectDefaulter<S> {
     }
 }
 
+impl kubernetes_rs_admission_webhook::post_patch_defaulting::PostPatchDefaulter
+    for SchemeObjectDefaulter
+{
+    fn default_object<'a>(
+        &'a self,
+        resource: &'a GroupVersionResource,
+        object: &'a mut Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(ObjectDefaulter::default_object(self, resource, object))
+    }
+}
+
 #[async_trait]
 impl ObjectDefaulter for SchemeObjectDefaulter {
     async fn default_object(&self, _resource: &GroupVersionResource, object: &mut Value) {
@@ -537,7 +552,16 @@ impl ObjectDefaulter for SchemeObjectDefaulter {
             ("apps", "DaemonSet") => default_typed(object, d::apply_daemonset_defaults),
             ("apps", "StatefulSet") => default_typed(object, d::apply_statefulset_defaults),
             ("apps", "ReplicaSet") => default_typed(object, d::apply_replicaset_defaults),
-            ("batch", "Job") => default_typed(object, d::apply_job_defaults),
+            // `SetDefaults_Job` aliases the labels (defaults.go:51-54), an
+            // in-process effect the JSON merge below cannot carry: the decision
+            // is recorded for the handler that owns the typed object
+            // (`post_patch_defaulting`).
+            ("batch", "Job") => default_typed::<r::Job>(object, |j| {
+                d::apply_job_defaults(j);
+                kubernetes_rs_admission_webhook::post_patch_defaulting::record(
+                    j.template_labels_alias,
+                );
+            }),
             ("batch", "CronJob") => default_typed(object, d::apply_cronjob_defaults),
             // No registered defaulting func: Scheme.Default is a no-op.
             _ => {}

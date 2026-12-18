@@ -83,6 +83,110 @@ mod tests {
         assert!(job.spec.template.metadata.is_none());
     }
 
+    /// `SetDefaults_Job` (pkg/apis/batch/v1/defaults.go:51-54) makes the Job's
+    /// labels and the template's labels ONE map when the Job has none and the
+    /// template's are non-nil; `generateSelector` (strategy.go:230-262) then
+    /// writes into both. Decode, default, `PrepareForCreate`, return the Job.
+    fn created(
+        job_labels: Option<serde_json::Value>,
+        template_labels: Option<serde_json::Value>,
+        manual_selector: bool,
+    ) -> Job {
+        let mut meta = serde_json::json!({"name": "j", "namespace": "default", "uid": "u1"});
+        if let Some(l) = job_labels {
+            meta["labels"] = l;
+        }
+        let mut tmpl = serde_json::json!({"spec": {
+            "containers": [{"name": "c", "image": "i"}], "restartPolicy": "Never"}});
+        if let Some(l) = template_labels {
+            tmpl["metadata"] = serde_json::json!({"labels": l});
+        }
+        let mut spec = serde_json::json!({"template": tmpl});
+        if manual_selector {
+            spec["manualSelector"] = serde_json::json!(true);
+        }
+        let mut job: Job = serde_json::from_value(serde_json::json!({
+            "apiVersion": "batch/v1", "kind": "Job", "metadata": meta, "spec": spec
+        }))
+        .unwrap();
+        convert_to_internal(&mut job);
+        Strategy.prepare_for_create(&ctx(), &mut job);
+        job
+    }
+
+    fn generated(extra: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+        let mut m: std::collections::HashMap<String, String> = [
+            ("job-name", "j"),
+            ("batch.kubernetes.io/job-name", "j"),
+            ("controller-uid", "u1"),
+            ("batch.kubernetes.io/controller-uid", "u1"),
+        ]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        m.shrink_to_fit();
+        m
+    }
+
+    #[test]
+    fn job_labels_alias_empty_template_labels() {
+        // A non-nil but empty template map is aliased too.
+        let job = created(None, Some(serde_json::json!({})), false);
+        assert_eq!(job.metadata.labels, Some(generated(&[])));
+    }
+
+    #[test]
+    fn job_labels_alias_nonempty_template_labels() {
+        let job = created(None, Some(serde_json::json!({"a": "b"})), false);
+        assert_eq!(job.metadata.labels, Some(generated(&[("a", "b")])));
+    }
+
+    #[test]
+    fn nil_template_labels_are_not_aliased() {
+        // generateSelector creates a fresh template map; the Job gets none.
+        let job = created(None, None, false);
+        assert_eq!(job.metadata.labels, None);
+        assert_eq!(
+            job.spec.template.metadata.unwrap().labels,
+            Some(generated(&[]))
+        );
+    }
+
+    #[test]
+    fn identical_user_labels_on_both_are_not_aliased() {
+        let l = serde_json::json!({"a": "b"});
+        let job = created(Some(l.clone()), Some(l), false);
+        assert_eq!(
+            job.metadata.labels,
+            Some([("a".to_string(), "b".to_string())].into())
+        );
+        assert_eq!(
+            job.spec.template.metadata.unwrap().labels,
+            Some(generated(&[("a", "b")]))
+        );
+    }
+
+    #[test]
+    fn manual_selector_skips_generation_but_labels_still_match() {
+        let job = created(None, Some(serde_json::json!({"a": "b"})), true);
+        assert_eq!(
+            job.metadata.labels,
+            Some([("a".to_string(), "b".to_string())].into())
+        );
+        assert!(job.spec.selector.is_none());
+    }
+
+    #[test]
+    fn marker_is_not_serialized() {
+        let job = created(None, Some(serde_json::json!({})), false);
+        let mut again = job.clone();
+        again.template_labels_alias = true;
+        assert!(!serde_json::to_string(&again)
+            .unwrap()
+            .contains("templateLabelsAlias"));
+    }
+
     #[test]
     fn prepare_for_create_resets_status_and_generation() {
         let mut job = job();

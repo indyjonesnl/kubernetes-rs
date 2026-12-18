@@ -114,6 +114,7 @@ mod parity_tests {
         let mut meta = ObjectMeta::new(&name).with_namespace("default");
         meta.uid = uid.clone();
         Job {
+            template_labels_alias: false,
             type_meta: TypeMeta {
                 kind: "Job".to_string(),
                 api_version: "batch/v1".to_string(),

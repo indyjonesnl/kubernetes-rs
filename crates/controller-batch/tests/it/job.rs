@@ -75,6 +75,7 @@ mod tests {
 
     fn make_job(name: &str, namespace: &str, completions: i32, parallelism: i32) -> Job {
         Job {
+            template_labels_alias: false,
             type_meta: TypeMeta {
                 kind: "Job".to_string(),
                 api_version: "batch/v1".to_string(),

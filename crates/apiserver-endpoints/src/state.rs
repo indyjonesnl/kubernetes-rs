@@ -116,7 +116,13 @@ impl ApiServerState {
         metrics: Arc<MetricsRegistry>,
         skip_auth: bool,
     ) -> Self {
-        let webhook_manager = Arc::new(AdmissionWebhookManager::new(storage.clone()));
+        // `GetObjectDefaulter()` for the webhook dispatcher's defaulting of a patched
+        // object (webhook/mutating/dispatcher.go:390).
+        let webhook_manager = Arc::new(
+            AdmissionWebhookManager::new(storage.clone()).with_post_patch_defaulter(Arc::new(
+                kubernetes_rs_apiserver_admission::policy_install::SchemeObjectDefaulter,
+            )),
+        );
         let watch_cache = Arc::new(WatchCache::new(storage.clone()));
         // Reclaim per-prefix replay-ring memory once a prefix's watchers drop to
         // zero (#1089).

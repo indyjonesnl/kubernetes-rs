@@ -141,6 +141,17 @@ impl RestCreateStrategy<Job> for Strategy {
     /// status is cleared and the generation starts at 1.
     fn prepare_for_create(&self, _ctx: &RequestContext, obj: &mut Job) {
         generate_selector_if_needed(obj);
+        // `SetDefaults_Job` made metadata.labels and template labels one map
+        // (defaults.go:51-54), so what `generateSelector` wrote into the
+        // template labels is in the Job's labels too.
+        if std::mem::take(&mut obj.template_labels_alias) {
+            obj.metadata.labels = obj
+                .spec
+                .template
+                .metadata
+                .as_ref()
+                .and_then(|m| m.labels.clone());
+        }
         obj.status = Some(JobStatus::default());
         obj.metadata.generation = Some(1);
         kubernetes_rs_common::pod_drop_disabled::drop_disabled_template_fields(

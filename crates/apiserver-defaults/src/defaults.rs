@@ -585,21 +585,29 @@ pub fn apply_replicaset_defaults(rs: &mut kubernetes_rs_common::resources::Repli
 pub fn apply_job_defaults(job: &mut kubernetes_rs_common::resources::Job) {
     apply_job_defaults_to_spec(&mut job.spec);
 
-    // K8s: copy template labels to job labels if job has no labels
-    if job.metadata.labels.is_none()
-        || job
+    // `SetDefaults_Job` (pkg/apis/batch/v1/defaults.go:51-54):
+    //   labels := obj.Spec.Template.Labels
+    //   if labels != nil && len(obj.Labels) == 0 { obj.Labels = labels }
+    // Upstream assigns the SAME map (the conversion to the internal type keeps
+    // it, zz_generated.conversion.go `out.ObjectMeta = in.ObjectMeta`), so
+    // `generateSelector` later writes into both. A non-nil but empty template
+    // map counts. We copy and record the alias. Defaulting only ever sets the
+    // marker; what clears it is a JSON round trip (a mutating webhook or
+    // MutatingAdmissionPolicy patch), where upstream also rebuilds the objects
+    // into fresh maps (webhook/mutating/dispatcher.go:381-390,
+    // policy/mutating/dispatcher.go:260-274) and `Default` then finds the labels
+    // already set and does not re-alias. The marker is the "alias is intact"
+    // state: typed and in-process since `SetDefaults_Job`.
+    if job.metadata.labels.as_ref().is_none_or(|l| l.is_empty()) {
+        if let Some(labels) = job
+            .spec
+            .template
             .metadata
-            .labels
             .as_ref()
-            .map(|l| l.is_empty())
-            .unwrap_or(true)
-    {
-        if let Some(ref tmeta) = job.spec.template.metadata {
-            if let Some(ref labels) = tmeta.labels {
-                if !labels.is_empty() {
-                    job.metadata.labels = Some(labels.clone());
-                }
-            }
+            .and_then(|m| m.labels.as_ref())
+        {
+            job.metadata.labels = Some(labels.clone());
+            job.template_labels_alias = true;
         }
     }
 }

@@ -126,22 +126,24 @@ fn container_status_resources(
 
     if let Some(limits) = resources.limits.as_mut() {
         match cpu_limit {
-            // "If both the allocated & actual resources are at or below the
-            // minimum effective limit, preserve the allocated value in the API
-            // to avoid confusion and simplify comparisons." (:2369-2371)
-            Some(milli)
+            Some(milli) => {
+                // "If both the allocated & actual resources are at or below the
+                // minimum effective limit, preserve the allocated value in the API
+                // to avoid confusion and simplify comparisons." (:2386-2390).
+                // Not-reported is the only case that falls back to the old value.
                 if milli > MIN_MILLI_CPU_LIMIT
                     || limits
                         .get("cpu")
                         .and_then(|c| milli_cpu_of(c))
-                        .is_some_and(|a| a > MIN_MILLI_CPU_LIMIT) =>
-            {
-                limits.insert(
-                    "cpu".to_string(),
-                    Quantity::from_milli_value(milli, Format::DecimalSI).canonical_string(),
-                );
+                        .is_some_and(|a| a > MIN_MILLI_CPU_LIMIT)
+                {
+                    limits.insert(
+                        "cpu".to_string(),
+                        Quantity::from_milli_value(milli, Format::DecimalSI).canonical_string(),
+                    );
+                }
             }
-            _ => preserve_old(limits, "cpu", old_resources.and_then(|r| r.limits.as_ref())),
+            None => preserve_old(limits, "cpu", old_resources.and_then(|r| r.limits.as_ref())),
         }
         match memory_limit {
             Some(bytes) => {
@@ -160,20 +162,21 @@ fn container_status_resources(
 
     if let Some(requests) = resources.requests.as_mut() {
         match cpu_request {
-            // Same MinShares reasoning as the limit above (:2387-2389).
-            Some(milli)
+            // Same MinShares reasoning as the limit above (:2401-2406).
+            Some(milli) => {
                 if milli > MIN_SHARES
                     || requests
                         .get("cpu")
                         .and_then(|c| milli_cpu_of(c))
-                        .is_some_and(|a| a > MIN_SHARES) =>
-            {
-                requests.insert(
-                    "cpu".to_string(),
-                    Quantity::from_milli_value(milli, Format::DecimalSI).canonical_string(),
-                );
+                        .is_some_and(|a| a > MIN_SHARES)
+                {
+                    requests.insert(
+                        "cpu".to_string(),
+                        Quantity::from_milli_value(milli, Format::DecimalSI).canonical_string(),
+                    );
+                }
             }
-            _ => preserve_old(
+            None => preserve_old(
                 requests,
                 "cpu",
                 old_resources.and_then(|r| r.requests.as_ref()),
@@ -408,5 +411,57 @@ pub fn map_container_status(
         user: None,
         volume_mounts: None,
         stop_signal: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rr(cpu_req: &str, cpu_lim: &str) -> ResourceRequirements {
+        serde_json::from_value(serde_json::json!({
+            "requests": {"cpu": cpu_req},
+            "limits": {"cpu": cpu_lim},
+        }))
+        .unwrap()
+    }
+
+    /// Spec "resize with equivalents": 2m/10m -> 1m/5m both clamp to the same
+    /// cgroup values (shares 2, quota 1000us). Upstream (kubelet_pods.go:2386-2406)
+    /// keeps the *allocated* value then, not the previously reported one.
+    #[test]
+    fn at_or_below_minimum_keeps_allocated_value_not_old() {
+        let allocated = Container {
+            resources: Some(rr("1m", "5m")),
+            ..Default::default()
+        };
+        let old: ContainerStatus = serde_json::from_value(serde_json::json!({
+            "name": "c1",
+            "ready": true,
+            "restartCount": 0,
+            "image": "i",
+            "imageID": "i",
+            "containerID": kube_container_id("containerd", "abc"),
+            "state": {"running": {}},
+            "resources": {"requests": {"cpu": "2m"}, "limits": {"cpu": "10m"}},
+        }))
+        .unwrap();
+        let cri = v1::ContainerStatus {
+            id: "abc".into(),
+            state: v1::ContainerState::ContainerRunning as i32,
+            resources: Some(v1::ContainerResources {
+                linux: Some(v1::LinuxContainerResources {
+                    cpu_shares: 2,
+                    cpu_quota: 1000,
+                    cpu_period: 100000,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let got = container_status_resources(&allocated, &cri, "containerd", Some(&old)).unwrap();
+        assert_eq!(got.limits.unwrap()["cpu"], "5m");
+        assert_eq!(got.requests.unwrap()["cpu"], "1m");
     }
 }

@@ -89,6 +89,9 @@ struct FakeState {
     pod_sandbox_stats: Vec<v1::PodSandboxStats>,
     /// Stats returned by `ListContainerStats`.
     container_stats: Vec<v1::ContainerStats>,
+    /// `ExecSync` exit codes: the first entry whose needle is contained in the
+    /// space-joined command wins; no match exits 0.
+    exec_exit_codes: Vec<(String, i32)>,
 }
 
 impl FakeState {
@@ -190,6 +193,24 @@ impl FakeCri {
             .unwrap()
             .log_paths
             .insert(id.to_string(), log_path.to_string());
+    }
+
+    /// Make `ExecSync` exit with `code` for commands containing `needle`.
+    pub fn set_exec_exit_code(&self, needle: &str, code: i32) {
+        let mut st = self.state.lock().unwrap();
+        st.exec_exit_codes.retain(|(n, _)| n != needle);
+        st.exec_exit_codes.push((needle.to_string(), code));
+    }
+
+    /// Set `ContainerStatus.StartedAt` (unix nanos) of a seeded container.
+    pub fn set_container_started_at(&self, id: &str, started_at: i64) {
+        self.state
+            .lock()
+            .unwrap()
+            .container_times
+            .entry(id.to_string())
+            .or_default()
+            .0 = started_at;
     }
 
     /// Make every `ReopenContainerLog` fail with this status message
@@ -623,11 +644,23 @@ fake_runtime_service! {
     /// exit code 0 (the fake runs no process).
     async fn exec_sync(
         &self,
-        _request: Request<v1::ExecSyncRequest>,
+        request: Request<v1::ExecSyncRequest>,
     ) -> Result<Response<v1::ExecSyncResponse>, Status> {
-        self.state.lock().unwrap().record("ExecSync");
+        let cmd = request.into_inner().cmd.join(" ");
+        let exit_code = {
+            let mut st = self.state.lock().unwrap();
+            st.record("ExecSync");
+            st.exec_exit_codes
+                .iter()
+                .find(|(needle, _)| cmd.contains(needle.as_str()))
+                .map(|(_, code)| *code)
+                .unwrap_or(0)
+        };
         self.pass_gate("ExecSync").await;
-        Ok(Response::new(v1::ExecSyncResponse::default()))
+        Ok(Response::new(v1::ExecSyncResponse {
+            exit_code,
+            ..Default::default()
+        }))
     }
 
     async fn stop_container(

@@ -26,6 +26,7 @@ mod conformance_node_pod_lifecycle;
 mod conformance_node_pod_resize;
 mod conformance_node_privileged;
 mod conformance_node_probes_init_containers;
+mod conformance_node_probes_sidecar;
 mod conformance_node_runtime_lifecycle;
 mod conformance_node_runtimeclass;
 mod conformance_node_runtimeclass_extended;

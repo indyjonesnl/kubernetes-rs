@@ -43,6 +43,9 @@ fn default_image_pull_policy(image: &str) -> String {
 /// Apply K8s defaults to a PodSpec.
 /// Matches SetDefaults_PodSpec from pkg/apis/core/v1/defaults.go
 pub fn apply_pod_spec_defaults(spec: &mut PodSpec) {
+    // `Convert_v1_PodSpec_To_core_PodSpec`: `serviceAccount` aliases
+    // `serviceAccountName` (pkg/apis/core/v1/conversion.go:349-372).
+    kubernetes_rs_common::defaults::sync_deprecated_service_account(spec);
     // K8s: SetDefaults_PodSpec
     if is_unset_or_empty(&spec.dns_policy) {
         spec.dns_policy = Some("ClusterFirst".to_string());

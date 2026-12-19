@@ -358,6 +358,8 @@ pub async fn inject_service_account_token<S: Storage>(
     {
         spec.service_account_name = Some(service_account::DEFAULT_SERVICE_ACCOUNT_NAME.to_string());
     }
+    // The deprecated `serviceAccount` alias follows the defaulted name.
+    kubernetes_rs_common::defaults::sync_deprecated_service_account(spec);
     let sa_name = spec.service_account_name.clone().unwrap_or_default();
 
     let service_account = service_account::get_service_account(storage, namespace, &sa_name)

@@ -21,13 +21,15 @@ pub const SA_TOKEN_MOUNT_PATH: &str = "/var/run/secrets/kubernetes.io/serviceacc
 /// Ensure `spec.service_account_name` is set, defaulting to `"default"`.
 /// Returns the effective service account name.
 pub fn ensure_service_account_name(spec: &mut PodSpec) -> String {
-    match &spec.service_account_name {
+    let name = match &spec.service_account_name {
         Some(name) => name.clone(),
         None => {
             spec.service_account_name = Some("default".to_string());
             "default".to_string()
         }
-    }
+    };
+    crate::defaults::sync_deprecated_service_account(spec);
+    name
 }
 
 /// Build the projected `kube-api-access` SA-token volume (token + ca.crt +

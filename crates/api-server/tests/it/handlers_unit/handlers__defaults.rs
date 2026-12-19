@@ -41,6 +41,61 @@ mod tests {
         assert_eq!(field_ref.api_version.as_deref(), Some("v1"));
     }
 
+    /// `Convert_v1_PodSpec_To_core_PodSpec` / `Convert_core_PodSpec_To_v1_PodSpec`
+    /// (`pkg/apis/core/v1/conversion.go:303-304`, `:349-372`): the deprecated
+    /// `serviceAccount` is an alias of `serviceAccountName`.
+    #[test]
+    fn deprecated_service_account_is_an_alias_of_the_name() {
+        use kubernetes_rs_common::defaults::sync_deprecated_service_account as sync;
+        let spec = |name: Option<&str>, alias: Option<&str>| PodSpec {
+            service_account_name: name.map(String::from),
+            service_account: alias.map(String::from),
+            ..Default::default()
+        };
+        let pair = |s: &PodSpec| (s.service_account_name.clone(), s.service_account.clone());
+
+        // the alias fills an empty or missing name
+        for name in [None, Some("")] {
+            let mut s = spec(name, Some("foo"));
+            sync(&mut s);
+            assert_eq!(pair(&s), (Some("foo".into()), Some("foo".into())));
+        }
+        // the name wins, and the alias follows it
+        let mut s = spec(Some("foo"), Some("bar"));
+        sync(&mut s);
+        assert_eq!(pair(&s), (Some("foo".into()), Some("foo".into())));
+        // the name alone is mirrored
+        let mut s = spec(Some("foo"), None);
+        sync(&mut s);
+        assert_eq!(pair(&s), (Some("foo".into()), Some("foo".into())));
+        // neither: nothing is invented, and a stray empty alias is dropped
+        let mut s = spec(None, Some(""));
+        sync(&mut s);
+        assert_eq!(pair(&s), (None, None));
+        // idempotent
+        let mut s = spec(None, Some("foo"));
+        sync(&mut s);
+        let once = pair(&s);
+        sync(&mut s);
+        assert_eq!(pair(&s), once);
+    }
+
+    #[test]
+    fn pod_spec_defaults_apply_the_service_account_alias() {
+        let mut spec = PodSpec {
+            service_account: Some("foo".into()),
+            containers: vec![Container {
+                name: "c".to_string(),
+                image: "nginx:1.19".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        apply_pod_spec_defaults(&mut spec);
+        assert_eq!(spec.service_account_name.as_deref(), Some("foo"));
+        assert_eq!(spec.service_account.as_deref(), Some("foo"));
+    }
+
     #[test]
     fn test_apply_pod_spec_defaults() {
         let mut spec = PodSpec {

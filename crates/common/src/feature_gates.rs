@@ -348,6 +348,13 @@ pub enum Feature {
     /// `coordination.k8s.io/v1beta1` LeaseCandidate API and Lease
     /// `spec.strategy` / `spec.preferredHolder`.
     CoordinatedLeaderElection,
+
+    /// Upstream gate `TokenRequestServiceAccountUIDValidation` (1.34 Beta, on;
+    /// `staging/src/k8s.io/apiserver/pkg/features/kube_features.go:481-483`).
+    /// Read by the `serviceaccounts/token` registry
+    /// (`pkg/registry/core/serviceaccount/storage/token.go:108`): a TokenRequest
+    /// whose `metadata.uid` is not the ServiceAccount's is a 409 when on.
+    TokenRequestServiceAccountUIDValidation,
 }
 
 impl Feature {
@@ -434,6 +441,7 @@ impl Feature {
             Feature::EnvFiles => 77,
             Feature::KubeletEnsureSecretPulledImages => 78,
             Feature::CoordinatedLeaderElection => 79,
+            Feature::TokenRequestServiceAccountUIDValidation => 80,
         }
     }
 
@@ -499,7 +507,8 @@ impl Feature {
             | Feature::ImageVolume
             | Feature::EnvFiles
             | Feature::KubeletEnsureSecretPulledImages
-            | Feature::CoordinatedLeaderElection => PreRelease::Beta,
+            | Feature::CoordinatedLeaderElection
+            | Feature::TokenRequestServiceAccountUIDValidation => PreRelease::Beta,
             Feature::NodeDeclaredFeatures
             | Feature::DRADeviceTaints
             | Feature::DRAPartitionableDevices
@@ -715,6 +724,8 @@ impl Feature {
             Feature::KubeletEnsureSecretPulledImages => true,
             // 1.33 Beta, off (apiserver kube_features.go:379-382)
             Feature::CoordinatedLeaderElection => false,
+            // staging/src/k8s.io/apiserver/pkg/features/kube_features.go:481-483 (1.34 Beta, on)
+            Feature::TokenRequestServiceAccountUIDValidation => true,
         }
     }
 }
@@ -811,6 +822,7 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::EnvFiles,
     Feature::KubeletEnsureSecretPulledImages,
     Feature::CoordinatedLeaderElection,
+    Feature::TokenRequestServiceAccountUIDValidation,
 ];
 
 /// Total number of feature gates. Derived from [`ALL_FEATURES`].
@@ -905,6 +917,7 @@ static STATES: [AtomicBool; NUM_FEATURES] = [
     AtomicBool::new(Feature::EnvFiles.default_enabled()),
     AtomicBool::new(Feature::KubeletEnsureSecretPulledImages.default_enabled()),
     AtomicBool::new(Feature::CoordinatedLeaderElection.default_enabled()),
+    AtomicBool::new(Feature::TokenRequestServiceAccountUIDValidation.default_enabled()),
 ];
 
 /// Returns whether `feature` is currently enabled in this process.

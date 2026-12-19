@@ -135,6 +135,44 @@ pub async fn create_token_request(
     );
     let sa: kubernetes_rs_common::resources::ServiceAccount = state.storage.get(&sa_key).await?;
 
+    // A request UID that is not the ServiceAccount's
+    // (`pkg/registry/core/serviceaccount/storage/token.go:108-114`): a Conflict
+    // while `TokenRequestServiceAccountUIDValidation` is on (Beta, default on),
+    // otherwise only the audit annotation, plus the response warning at
+    // `:127-131`. An unset UID is not a mismatch, and is defaulted below.
+    let request_uid = token_request.metadata.uid.clone();
+    if !request_uid.is_empty() && request_uid != sa.metadata.uid {
+        let mismatch = format!(
+            "the UID in the token request ({request_uid}) does not match the UID of the service account ({})",
+            sa.metadata.uid
+        );
+        if kubernetes_rs_common::feature_gates::enabled(
+            kubernetes_rs_common::feature_gates::Feature::TokenRequestServiceAccountUIDValidation,
+        ) {
+            // `NewConflict(GroupResource{Group: gvk.Group, Resource: gvk.Kind}, name, err)`.
+            return Err(kubernetes_rs_common::api_errors::new_conflict(
+                "authentication.k8s.io",
+                "TokenRequest",
+                &service_account_name,
+                &mismatch,
+            ));
+        }
+        kubernetes_rs_apiserver_core::audit::add_audit_annotation(
+            "authentication.k8s.io/token-request-uid-mismatch",
+            &mismatch,
+        );
+        kubernetes_rs_middleware::warning::add_warning_to_current_request(
+            "",
+            &format!(
+                "{mismatch} but TokenRequestServiceAccountUIDValidation is not enabled. In the future, this will return a conflict error"
+            ),
+        );
+    }
+    // `if len(req.UID) == 0 { req.UID = svcacct.UID }` (token.go:127-128).
+    if request_uid.is_empty() {
+        token_request.metadata.uid = sa.metadata.uid.clone();
+    }
+
     // Calculate expiration time
     let expiration_seconds = token_request.spec.expiration_seconds.unwrap_or(3600);
 

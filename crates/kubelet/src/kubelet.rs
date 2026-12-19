@@ -539,6 +539,9 @@ pub struct Kubelet {
     update_pod_cidr_mux: tokio::sync::Mutex<()>,
     /// `Kubelet.recorder` for `recordNodeStatusEvent` (kubelet_node_status.go:632).
     pub node_event_recorder: kubernetes_rs_storage::EventRecorder<StorageBackend>,
+    /// `kubeDeps.Recorder` shared with the volume manager, the pod certificate
+    /// manager and the resize lifecycle (see `with_event_storage`).
+    pub event_recorder: Arc<crate::events::SharedEventRecorder<StorageBackend>>,
     pub sync_interval: Duration,
     /// Filesystem path used for `statvfs` when computing nodefs eviction stats.
     /// Also the `--root-dir` the allocation checkpoint lives under.
@@ -1214,10 +1217,17 @@ impl Kubelet {
         // Pod certificate manager (`kubelet.go:955-972`), built before the
         // volume host so the projected `podCertificate` source can reach it.
         let pod_cache = crate::podcertificate::wiring::PodCache::new();
+        // `kubeDeps.Recorder` (`makeEventRecorder`, `server.go:565-581`): one
+        // recorder every component below records through. It starts over the
+        // API backend and `with_event_storage` points it at the event client.
+        let event_recorder = crate::events::SharedEventRecorder::new(
+            kubernetes_rs_storage::EventRecorder::new(storage.clone()),
+        );
         let (pod_certificate_manager, pod_certificate_issuing) =
             crate::podcertificate::wiring::new_pod_certificate_manager(
                 storage.clone(),
                 pod_cache.clone(),
+                event_recorder.clone(),
                 &node_name,
             );
         let volumes =
@@ -1228,7 +1238,8 @@ impl Kubelet {
                 Some(pod_certificate_manager.clone()),
                 node_allocatable.clone(),
             )
-            .with_node_name(&node_name);
+            .with_node_name(&node_name)
+            .with_event_recorder(event_recorder.clone());
         let pod_states: Arc<Mutex<HashMap<String, PodWorkerState>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let pods_synced = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1336,6 +1347,7 @@ impl Kubelet {
                 node_allocatable: node_allocatable.read().unwrap().clone(),
                 pod_cache: pod_cache.clone(),
                 storage: storage.clone(),
+                event_recorder: Some(event_recorder.clone()),
                 pod_workers: pod_workers.clone(),
                 pods_synced: pods_synced.clone(),
             },
@@ -1361,6 +1373,7 @@ impl Kubelet {
             update_pod_cidr_mux: tokio::sync::Mutex::new(()),
             runtime_state,
             node_event_recorder,
+            event_recorder,
             sync_interval: Duration::from_secs(sync_interval_secs),
             eviction_root_dir,
             eviction_manager: Mutex::new(eviction_manager),
@@ -1455,6 +1468,8 @@ impl Kubelet {
             return self;
         };
         self.node_event_recorder = kubernetes_rs_storage::EventRecorder::new(storage.clone());
+        self.event_recorder
+            .set(kubernetes_rs_storage::EventRecorder::new(storage.clone()));
         Arc::get_mut(&mut self.runtime)
             .expect("with_event_storage runs before the runtime is shared")
             .set_event_recorder(storage.clone());

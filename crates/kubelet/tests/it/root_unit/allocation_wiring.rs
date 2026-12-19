@@ -39,6 +39,7 @@ fn fixture(synced: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let cache = PodCache::new();
     let lifecycle = build_resize_lifecycle(ResizeWiring {
+        event_recorder: None,
         root_dir: dir.path().to_path_buf(),
         node_allocatable: HashMap::from([
             ("cpu".to_string(), "8".to_string()),

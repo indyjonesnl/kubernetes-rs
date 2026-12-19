@@ -302,6 +302,55 @@ pub trait EventSink: Send + Sync {
     ) -> kubernetes_rs_common::Result<()>;
 }
 
+/// The one event recorder every kubelet component records through.
+///
+/// Upstream builds a single recorder, `makeEventRecorder`
+/// (`cmd/kubelet/app/server.go:565-581`), from `kubeDeps.EventClient` and hands
+/// that same `kubeDeps.Recorder` to every component: `NewIssuingManager`
+/// (`pkg/kubelet/kubelet.go:956-960`), `NewVolumeManager` (`:996-1006`), the
+/// allocation manager and the rest. All their event traffic therefore goes
+/// through the event client and its limiter (`eventRecordQPS`/`eventBurst`).
+///
+/// kubernetes-rs builds those components in `Kubelet::new_with_eviction`,
+/// before `Kubelet::with_event_storage` supplies the event backend, so they
+/// hold this cell and resolve the recorder when an event is recorded. A clone of
+/// an [`EventRecorder`] shares its correlator (spam filter and aggregation), so
+/// `get` hands out clones of the one stored recorder rather than building a
+/// recorder per event.
+pub struct SharedEventRecorder<S: Storage + ?Sized>(std::sync::RwLock<EventRecorder<S>>);
+
+impl<S: Storage + ?Sized> SharedEventRecorder<S> {
+    pub fn new(recorder: EventRecorder<S>) -> Arc<Self> {
+        Arc::new(Self(std::sync::RwLock::new(recorder)))
+    }
+
+    /// Point every holder at `recorder` (the event client's recorder).
+    pub fn set(&self, recorder: EventRecorder<S>) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = recorder;
+    }
+
+    /// The current recorder; clones share its correlator.
+    pub fn get(&self) -> EventRecorder<S> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl<S: Storage + ?Sized + 'static> EventSink for SharedEventRecorder<S> {
+    async fn event(
+        &self,
+        involved: &ObjectReference,
+        source: &EventSource,
+        event_type: EventType,
+        reason: &str,
+        message: &str,
+    ) -> kubernetes_rs_common::Result<()> {
+        self.get()
+            .event(involved, source, event_type, reason, message)
+            .await
+    }
+}
+
 /// [`EventSink`] adapter over the shared [`EventRecorder`].
 pub struct RecorderEventSink<S: Storage + ?Sized>(pub Arc<EventRecorder<S>>);
 

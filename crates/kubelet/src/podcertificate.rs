@@ -39,6 +39,7 @@
 //!   like `Foo%!(EXTRA string=...)`. We emit the evident intent: reason =
 //!   condition type, message = `eventMessage`.
 
+use crate::events::SharedEventRecorder;
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -369,7 +370,8 @@ impl ProjectionQueue {
 pub struct IssuingManager<S: Storage + ?Sized + 'static> {
     pub storage: Arc<S>,
     pub pod_manager: Arc<dyn PodManager>,
-    pub recorder: Option<EventRecorder<S>>,
+    /// `kubeDeps.Recorder` (`pkg/kubelet/kubelet.go:956-960`).
+    pub recorder: Option<Arc<SharedEventRecorder<S>>>,
     pub projection_queue: Arc<ProjectionQueue>,
     pub node_name: String,
     pub clock: Arc<dyn Clock>,
@@ -384,6 +386,24 @@ impl<S: Storage + ?Sized + 'static> IssuingManager<S> {
         storage: Arc<S>,
         pod_manager: Arc<dyn PodManager>,
         recorder: Option<EventRecorder<S>>,
+        node_name: &str,
+        clock: Arc<dyn Clock>,
+    ) -> Arc<Self> {
+        Self::new_with_shared_recorder(
+            storage,
+            pod_manager,
+            recorder.map(SharedEventRecorder::new),
+            node_name,
+            clock,
+        )
+    }
+
+    /// [`IssuingManager::new`] over the kubelet's shared recorder, which the
+    /// event backend is pointed at after the manager is built.
+    pub fn new_with_shared_recorder(
+        storage: Arc<S>,
+        pod_manager: Arc<dyn PodManager>,
+        recorder: Option<Arc<SharedEventRecorder<S>>>,
         node_name: &str,
         clock: Arc<dyn Clock>,
     ) -> Arc<Self> {
@@ -715,7 +735,8 @@ impl<S: Storage + ?Sized + 'static> IssuingManager<S> {
     async fn event(&self, pod: &Pod, ty: EventType, reason: &str, message: &str) {
         if let Some(rec) = &self.recorder {
             if let Err(e) =
-                crate::events::emit_lifecycle_event(rec, pod, None, reason, ty, message).await
+                crate::events::emit_lifecycle_event(&rec.get(), pod, None, reason, ty, message)
+                    .await
             {
                 debug!("recording {reason} event: {e}");
             }

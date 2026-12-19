@@ -155,3 +155,69 @@ async fn node_status_is_read_and_patched_through_the_heartbeat_client() {
         "the API backend was not written by the status update"
     );
 }
+
+fn node_ref() -> ObjectReference {
+    ObjectReference {
+        kind: Some("Node".into()),
+        name: Some("node-test".into()),
+        ..Default::default()
+    }
+}
+
+async fn record(k: &Kubelet) {
+    k.event_recorder
+        .get()
+        .event(
+            &node_ref(),
+            &EventSource {
+                component: "kubelet".into(),
+                host: Some("node-test".into()),
+            },
+            EventType::Normal,
+            "Starting",
+            "Starting kubelet.",
+        )
+        .await
+        .unwrap();
+}
+
+/// `kubeDeps.Recorder` is built from the event client (`makeEventRecorder`,
+/// `cmd/kubelet/app/server.go:565-581`), so the recorder the components share
+/// writes through the event client once `with_event_storage` has run.
+#[serial_test::serial]
+#[tokio::test]
+async fn the_shared_recorder_goes_through_the_event_client() {
+    let t = new_test_kubelet(true).await;
+    record(&t.kubelet).await;
+    assert_eq!(event_count(&t.events), 1, "the event client carried it");
+    assert_eq!(event_count(&t.api), 0, "not the API client");
+}
+
+/// Without a separate event client the shared recorder writes to the API
+/// backend, as before.
+#[serial_test::serial]
+#[tokio::test]
+async fn without_a_split_the_shared_recorder_uses_the_api_backend() {
+    let t = new_test_kubelet(false).await;
+    record(&t.kubelet).await;
+    assert_eq!(event_count(&t.api), 1);
+    assert_eq!(event_count(&t.events), 0);
+}
+
+/// The volume manager and the pod certificate manager hold the kubelet's one
+/// recorder (`NewVolumeManager` `kubelet.go:996-1006`, `NewIssuingManager`
+/// `:956-960`), so their events follow it to the event client.
+#[serial_test::serial]
+#[tokio::test]
+async fn volume_and_certificate_managers_share_the_kubelet_recorder() {
+    let t = new_test_kubelet(true).await;
+    let volumes = t.kubelet.runtime.volumes.as_ref().expect("volume manager");
+    let held = volumes
+        .shared_event_recorder()
+        .expect("the volume manager holds the shared recorder");
+    assert!(Arc::ptr_eq(held, &t.kubelet.event_recorder));
+    if let Some(issuing) = &t.kubelet.pod_certificate_issuing {
+        let held = issuing.recorder.as_ref().expect("issuing recorder");
+        assert!(Arc::ptr_eq(held, &t.kubelet.event_recorder));
+    }
+}

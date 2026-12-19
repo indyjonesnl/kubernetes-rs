@@ -28,10 +28,11 @@ mod tests {
     use kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest;
     use kubernetes_rs_common::resources::{Node, PodSpec, ServiceAccount, Volume};
     use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
+    use kubernetes_rs_kubelet::events::SharedEventRecorder;
     use kubernetes_rs_kubelet::podcertificate::tokio_util_cancel::Token;
     use kubernetes_rs_kubelet::podcertificate::wiring::*;
     use kubernetes_rs_kubelet::podcertificate::{MetricReport, SignerAndState};
-    use kubernetes_rs_storage::{build_key, build_prefix, Storage, StorageBackend};
+    use kubernetes_rs_storage::{build_key, build_prefix, EventRecorder, Storage, StorageBackend};
     use prometheus::core::Collector;
     use std::sync::Mutex;
 
@@ -277,7 +278,8 @@ mod tests {
     async fn gate_off_builds_noop_manager() {
         let _g = with_feature(Feature::PodCertificateRequest, false);
         let storage = Arc::new(StorageBackend::new_memory());
-        let (m, issuing) = new_pod_certificate_manager(storage, PodCache::new(), "node1");
+        let recorder = SharedEventRecorder::new(EventRecorder::new(storage.clone()));
+        let (m, issuing) = new_pod_certificate_manager(storage, PodCache::new(), recorder, "node1");
         assert!(issuing.is_none());
         let err = m
             .get_pod_certificate_credential_bundle("ns1", "a", "uid-a", "certificate", 0)
@@ -330,8 +332,9 @@ mod tests {
             .unwrap();
 
         let cache = PodCache::new();
+        let recorder = SharedEventRecorder::new(EventRecorder::new(storage.clone()));
         let (manager, issuing) =
-            new_pod_certificate_manager(storage.clone(), cache.clone(), "node1");
+            new_pod_certificate_manager(storage.clone(), cache.clone(), recorder, "node1");
         let issuing = issuing.expect("gate on builds an IssuingManager");
         let token = Token::new();
         let run = tokio::spawn(issuing.run(token.clone()));

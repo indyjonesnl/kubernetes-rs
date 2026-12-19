@@ -19,6 +19,7 @@ pub mod request_timeout;
 pub mod response;
 pub mod secure_serving;
 pub mod table;
+pub mod table_include_object;
 pub mod tokenfile;
 pub mod warning;
 
@@ -1723,6 +1724,8 @@ pub async fn normalize_content_type_middleware(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    // `TableOptions.includeObject`, validated where `asTable` applies it (below).
+    let include_object = table_include_object::parse_include_object(request.uri().query());
     let is_watch_request = accept_header.contains("stream=watch")
         || request.uri().path().contains("/watch/")
         || request
@@ -2083,14 +2086,27 @@ pub async fn normalize_content_type_middleware(
                                 // `TrackTransformResponseObjectLatency`
                                 // (handlers/response.go:335) times
                                 // `doTransformObject`.
+                                let mut include_object_error: Option<String> = None;
                                 let converted = kubernetes_rs_common::latency_trackers::track_transform_response_object_latency_sync(|| match neg.target {
                                     // A handler that already produced a Table
                                     // (its list path branches on `wants_table`)
                                     // is passed through verbatim — re-running
                                     // `convert_to_table` would wrap the whole
                                     // Table as a single row of a generic table.
-                                    AsTarget::Table if body_is_table => v,
-                                    AsTarget::Table => convert_to_table(v),
+                                    AsTarget::Table => {
+                                        let mut table =
+                                            if body_is_table { v } else { convert_to_table(v) };
+                                        // `asTable` row loop (response.go:372-410).
+                                        if let Err(msg) =
+                                            table_include_object::apply_include_object(
+                                                &mut table,
+                                                &include_object,
+                                            )
+                                        {
+                                            include_object_error = Some(msg);
+                                        }
+                                        table
+                                    }
                                     AsTarget::PartialObjectMetadata => {
                                         convert_to_partial_object_metadata(v)
                                     }
@@ -2098,6 +2114,11 @@ pub async fn normalize_content_type_middleware(
                                         convert_to_partial_object_metadata_list(v)
                                     }
                                 });
+                                // `errors.NewBadRequest(unrecognized includeObject value)`.
+                                if let Some(msg) = include_object_error {
+                                    return Ok(kubernetes_rs_common::error::Error::BadRequest(msg)
+                                        .into_response());
+                                }
                                 // `TrackSerializeResponseObjectLatency`
                                 // (responsewriters/writers.go:354).
                                 let mut yaml_error: Option<String> = None;

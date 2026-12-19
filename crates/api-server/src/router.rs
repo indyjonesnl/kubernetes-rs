@@ -1455,6 +1455,12 @@ pub fn build_router_with_lifecycle(
     // `/statusz` and `/flagz` behind ComponentStatusz / ComponentFlagz; in
     // protected_routes so they are authenticated and authorized (#3436).
     protected_routes = crate::zpages::install(protected_routes);
+    // `routes.Index{}.Install` (apiserver/pkg/server/config.go:1100-1102,
+    // `Config.EnableIndex`, default true): `/` and `/index.html` list the
+    // server's paths. In protected_routes: `/` is not in any anonymous role.
+    protected_routes = protected_routes
+        .route("/", get(crate::root_index::root_index))
+        .route("/index.html", get(crate::root_index::root_index));
     // `cfgCtlr.Install(c)` (apf_controller_debug.go:41): the APF dump routes,
     // present only when flow control is enabled.
     protected_routes =

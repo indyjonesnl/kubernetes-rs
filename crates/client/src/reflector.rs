@@ -1,7 +1,8 @@
 //! List+watch reflector with resourceVersion resume and an in-memory store.
 //!
-//! Upstream: `k8s.io/client-go/tools/cache`: Reflector -> DeltaFIFO
-//! ([`crate::delta_fifo`]) -> `processDeltas` (controller.go:581-613) into a
+//! Upstream: `k8s.io/client-go/tools/cache`: Reflector -> queue
+//! ([`crate::informer_queue`]: RealFIFO by default, DeltaFIFO selectable) ->
+//! `processDeltasInBatch` (controller.go:615) or `processDeltas` (:581-613) into a
 //! keyed store (the DeltaFIFO's `KnownObjects`) plus a broadcast event channel
 //! (the informer's handler callbacks). The reflector only writes the queue
 //! (`Replace` after a list, `Add`/`Update`/`Delete` per watch event); a
@@ -25,11 +26,10 @@ use serde::de::DeserializeOwned;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::api_status::{is_expired_error, is_too_large_resource_version, is_too_many_requests};
-use crate::delta_fifo::{
-    Delta, DeltaFifo, DeltaFifoOptions, DeltaObject, DeltaType, KeyListerGetter,
-};
+use crate::delta_fifo::{Delta, DeltaObject, DeltaType, KeyListerGetter};
 use crate::http::{ApiClient, GetError, KubernetesList};
-use crate::index::{IndexFunc, IndexedStore};
+use crate::index::{IndexFunc, IndexedStore, Transaction, TransactionStore};
+use crate::informer_queue::{Queue, QueueKind};
 use crate::pager::{ListOptions, ListPage, ListPager};
 use crate::watch::{watch_stream, WatchEvent};
 
@@ -242,7 +242,11 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     store: Arc<IndexedStore<T>>,
     /// The DeltaFIFO the reflector writes and `processDeltas` drains
     /// (`EmitDeltaTypeReplaced`, `KnownObjects` = `store`, as an informer).
-    fifo: DeltaFifo<T>,
+    fifo: Queue<T>,
+    /// `InOrderInformersBatchProcess` (client-go/features/known_features.go:96,
+    /// default true): with a `RealFIFO`, `processLoop` uses `PopBatch` +
+    /// `processDeltasInBatch` (controller.go:221-246).
+    batch_process: bool,
     processing: Processing,
     /// A `process_loop` is running.
     consumer_running: AtomicBool,
@@ -271,6 +275,92 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     /// Tracked registrations made before the first list completed; they get
     /// the initial list regardless of `announce_initial_list`.
     initial_sinks: Mutex<Vec<InitialListSink<T>>>,
+}
+
+/// `processDeltasInBatch` (controller.go:615-700): one transaction per delta
+/// (`Update` when the store holds the key, else `Add`; `Delete`), applied
+/// atomically with `TransactionStore::transaction`, then the handler
+/// callbacks (`notify`) in order. If the store reports a
+/// [`TransactionError`], only the callbacks of the writes it applied run and
+/// the batch fails with "not all items in the batch successfully processed".
+///
+/// The keys of a batch are unique (`PopBatch`), so the object a write
+/// replaced, which the transaction returns, is the one `Get` finds before the
+/// transaction upstream. The store here is always a `TransactionStore`, so
+/// the per-delta fallback upstream takes for other stores is not ported.
+pub fn process_deltas_in_batch<T, S>(
+    store: &S,
+    key_fn: &dyn Fn(&T) -> String,
+    deltas: &[Delta<T>],
+    mut notify: impl FnMut(StoreEvent<T>),
+) -> Result<()>
+where
+    T: Clone,
+    S: TransactionStore<T> + ?Sized,
+{
+    /// What the callback of one transaction tells the handler.
+    enum Callback<T> {
+        Write(T),
+        Delete(T),
+        DeleteUnknown(String, Option<T>),
+    }
+    let mut txns = Vec::with_capacity(deltas.len());
+    let mut callbacks = Vec::with_capacity(deltas.len());
+    for d in deltas {
+        match (&d.delta_type, &d.object) {
+            (
+                DeltaType::Sync | DeltaType::Replaced | DeltaType::Added | DeltaType::Updated,
+                DeltaObject::Object(o),
+            ) => {
+                // Add and Update are the same write; the handler event
+                // (`OnAdd` / `OnUpdate`) follows from what it replaced.
+                txns.push(Transaction::Update(key_fn(o), Arc::new(o.clone())));
+                callbacks.push(Callback::Write(o.clone()));
+            }
+            (DeltaType::Deleted, DeltaObject::Object(o)) => {
+                txns.push(Transaction::Delete(key_fn(o)));
+                callbacks.push(Callback::Delete(o.clone()));
+            }
+            (DeltaType::Deleted, DeltaObject::DeletedFinalStateUnknown(t)) => {
+                txns.push(Transaction::Delete(t.key.clone()));
+                callbacks.push(Callback::DeleteUnknown(t.key.clone(), t.obj.clone()));
+            }
+            _ => {}
+        }
+    }
+    let mut run = |cb: Callback<T>, old: Option<Arc<T>>| {
+        notify(match cb {
+            Callback::Write(new) => match old {
+                Some(old) => StoreEvent::Modified {
+                    old: Some(Arc::unwrap_or_clone(old)),
+                    new,
+                },
+                None => StoreEvent::Added(new),
+            },
+            Callback::Delete(o) => StoreEvent::Deleted(o),
+            Callback::DeleteUnknown(key, obj) => StoreEvent::DeletedFinalStateUnknown { key, obj },
+        })
+    };
+    match store.transaction(txns) {
+        Ok(olds) => {
+            for (cb, old) in callbacks.into_iter().zip(olds) {
+                run(cb, old);
+            }
+            Ok(())
+        }
+        Err(err) => {
+            // Only the callbacks of the successful writes.
+            let mut callbacks: Vec<Option<Callback<T>>> = callbacks.into_iter().map(Some).collect();
+            for (i, old) in err.successful_indices.iter().zip(err.olds.iter().cloned()) {
+                if let Some(cb) = callbacks.get_mut(*i).and_then(Option::take) {
+                    run(cb, old);
+                }
+            }
+            Err(anyhow::anyhow!(
+                "not all items in the batch successfully processed: {err}"
+            ))
+        }
+    }
 }
 
 /// `cache.TransformFunc`: rewrites an object before it is stored.
@@ -308,14 +398,18 @@ where
         let key_fn = Arc::new(key_fn);
         let store = Arc::new(IndexedStore::new(indexers));
         let fifo_key = Arc::clone(&key_fn);
-        let mut opts = DeltaFifoOptions::new(Arc::new(move |o: &T| Ok(fifo_key(o))));
-        opts.known_objects = Some(Arc::new(StoreKnown(Arc::clone(&store))));
-        opts.emit_delta_type_replaced = true;
+        let fifo = Queue::new(
+            QueueKind::default(),
+            Arc::new(move |o: &T| Ok(fifo_key(o))),
+            Arc::new(StoreKnown(Arc::clone(&store))),
+            None,
+        );
         Self {
             lw,
             key_fn,
             store,
-            fifo: DeltaFifo::new(opts),
+            fifo,
+            batch_process: true,
             processing: Processing::default(),
             consumer_running: AtomicBool::new(false),
             initial_done: AtomicBool::new(false),
@@ -353,6 +447,29 @@ where
         let f: Transform<T> = Arc::new(f);
         self.fifo
             .set_transformer(Arc::new(move |o| f(o).context("reflector transform")));
+        self
+    }
+
+    /// Choose the queue (`InOrderInformers`, controller.go `newQueueFIFO`):
+    /// `RealFIFO` by default, as release-1.35; `DeltaFIFO` is the gate-off
+    /// path. Set it before running the reflector.
+    pub fn with_queue(mut self, kind: QueueKind) -> Self {
+        if self.fifo.kind() != kind {
+            let key_fn = Arc::clone(&self.key_fn);
+            self.fifo = Queue::new(
+                kind,
+                Arc::new(move |o: &T| Ok(key_fn(o))),
+                Arc::new(StoreKnown(Arc::clone(&self.store))),
+                self.fifo.transformer().cloned(),
+            );
+        }
+        self
+    }
+
+    /// `InOrderInformersBatchProcess`: false makes a `RealFIFO` consumer use
+    /// `Pop` + `processDeltas` (controller.go:221-246).
+    pub fn with_batch_process(mut self, on: bool) -> Self {
+        self.batch_process = on;
         self
     }
 
@@ -667,22 +784,40 @@ where
                 }
                 _ => continue,
             };
-            if initial {
-                // `isInInitialList` adds go to tracked registrations
-                // (`processorListener.add` starts the tracker).
-                for sink in self.initial_sinks.lock().unwrap().iter() {
-                    if let Some(tracker) = sink.tracker.upgrade() {
-                        tracker.start();
-                        let _ = sink.tx.send(event.clone());
-                    }
-                }
-                if !self.announce_initial_list.load(Ordering::SeqCst) {
-                    continue;
-                }
-            }
-            let _ = self.tx.send(event);
+            self.emit(event, initial);
         }
         Ok(())
+    }
+
+    /// The handler notification of one applied delta.
+    fn emit(&self, event: StoreEvent<T>, initial: bool) {
+        if initial {
+            // `isInInitialList` adds go to tracked registrations
+            // (`processorListener.add` starts the tracker).
+            for sink in self.initial_sinks.lock().unwrap().iter() {
+                if let Some(tracker) = sink.tracker.upgrade() {
+                    tracker.start();
+                    let _ = sink.tx.send(event.clone());
+                }
+            }
+            if !self.announce_initial_list.load(Ordering::SeqCst) {
+                return;
+            }
+        }
+        let _ = self.tx.send(event);
+    }
+
+    /// `processDeltasInBatch` (controller.go:615-700) over the store, which is
+    /// a `TransactionStore`; see [`process_deltas_in_batch`].
+    fn process_batch(&self, deltas: &[Delta<T>], initial: bool) -> Result<()> {
+        process_deltas_in_batch(&*self.store, &*self.key_fn, deltas, |e| {
+            self.emit(e, initial)
+        })
+    }
+
+    /// Whether the consumer pops batches (`useBatchProcess`, controller.go:222-226).
+    fn use_batch(&self) -> bool {
+        self.batch_process && self.fifo.kind() == QueueKind::Real
     }
 
     /// After a pop: the initial list is done once the queue says so.
@@ -698,10 +833,13 @@ where
     /// hook, and the inline consumer). Returns the number of keys processed.
     pub fn process_pending(&self) -> usize {
         let mut n = 0;
-        while let Some(p) = self
-            .fifo
-            .try_pop(|d, initial| self.process_deltas(d, initial))
-        {
+        while let Some(p) = if self.use_batch() {
+            self.fifo
+                .try_pop_batch(|d, initial| self.process_batch(d, initial))
+        } else {
+            self.fifo
+                .try_pop(|d, initial| self.process_deltas(d, initial))
+        } {
             if let Err(e) = p.result {
                 tracing::warn!("reflector: processing deltas failed: {e:#}");
             }
@@ -730,11 +868,17 @@ where
         let _guard = ConsumerGuard(&self.consumer_running);
         // Anything queued before the consumer started.
         self.process_pending();
-        while let Ok(p) = self
-            .fifo
-            .pop(|d, initial| self.process_deltas(d, initial))
-            .await
-        {
+        loop {
+            let popped = if self.use_batch() {
+                self.fifo
+                    .pop_batch(|d, initial| self.process_batch(d, initial))
+                    .await
+            } else {
+                self.fifo
+                    .pop(|d, initial| self.process_deltas(d, initial))
+                    .await
+            };
+            let Ok(p) = popped else { break };
             if let Err(e) = p.result {
                 tracing::warn!("reflector: processing deltas failed: {e:#}");
             }

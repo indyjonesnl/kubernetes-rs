@@ -16,6 +16,7 @@ use std::time::Duration;
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use kubernetes_rs_client::api_status::ApiStatusError;
+use kubernetes_rs_client::informer_queue::QueueKind;
 use kubernetes_rs_client::reflector::{ListWatch, Reflector, StoreEvent, WatchItem};
 use kubernetes_rs_client::watch::WatchEvent;
 use tokio::sync::{broadcast, mpsc};
@@ -115,6 +116,15 @@ fn reflector(lw: &Arc<ScriptedLw>) -> Arc<TestReflector> {
     Arc::new(Reflector::new(lw.clone(), key as fn(&Obj) -> String).announcing_initial_list())
 }
 
+/// The `InOrderInformers`-off informer: a DeltaFIFO queue.
+fn reflector_delta(lw: &Arc<ScriptedLw>) -> Arc<TestReflector> {
+    Arc::new(
+        Reflector::new(lw.clone(), key as fn(&Obj) -> String)
+            .with_queue(QueueKind::Delta)
+            .announcing_initial_list(),
+    )
+}
+
 async fn recv(rx: &mut broadcast::Receiver<StoreEvent<Obj>>) -> StoreEvent<Obj> {
     rx.recv().await.unwrap()
 }
@@ -190,14 +200,38 @@ async fn several_updates_of_one_key_end_on_the_latest() {
     h.abort();
 }
 
+/// (3b) A RealFIFO never drops a delete (`RealFIFO.Delete` always queues,
+/// the_real_fifo.go): the handler sees the delete of the unknown key too.
+#[tokio::test(start_paused = true)]
+async fn real_fifo_queues_a_delete_of_an_unknown_key() {
+    let lw = Arc::new(ScriptedLw::default());
+    lw.list(vec![o("a", 1)], "10");
+    let tx = lw.session();
+    let r = reflector(&lw);
+    let mut rx = r.subscribe();
+    let r2 = r.clone();
+    let h = tokio::spawn(async move { r2.run().await });
+    recv(&mut rx).await; // add a
+
+    tx.send(deleted("z", 1, "11")).unwrap();
+    tx.send(deleted("a", 1, "12")).unwrap();
+    tx.send(added("c", 1, "13")).unwrap();
+    assert_eq!(brief(&recv(&mut rx).await), ("delete", "z".into(), Some(1)));
+    assert_eq!(brief(&recv(&mut rx).await), ("delete", "a".into(), Some(1)));
+    assert_eq!(brief(&recv(&mut rx).await), ("add", "c".into(), Some(1)));
+    assert!(r.store().get("a").is_none());
+    assert_eq!(r.store().len(), 1);
+    h.abort();
+}
+
 /// (3) A watch delete removes the key and notifies; a delete of a key that is
-/// neither queued nor known is dropped by the queue (`DeltaFIFO.Delete`).
+/// neither queued nor known is dropped by a DeltaFIFO (`DeltaFIFO.Delete`).
 #[tokio::test(start_paused = true)]
 async fn watch_delete_removes_the_key_and_unknown_deletes_are_dropped() {
     let lw = Arc::new(ScriptedLw::default());
     lw.list(vec![o("a", 1)], "10");
     let tx = lw.session();
-    let r = reflector(&lw);
+    let r = reflector_delta(&lw);
     let mut rx = r.subscribe();
     let r2 = r.clone();
     let h = tokio::spawn(async move { r2.run().await });
@@ -267,15 +301,17 @@ async fn start_consumer(r: &Arc<TestReflector>) -> tokio::task::JoinHandle<()> {
 /// (5) A re-list while the consumer is behind. `sync_once` never yields here
 /// (every scripted response is ready), so the consumer task does not run
 /// between the first list and the re-list: the re-list's `Replace` and the
-/// watch `Deleted` that follows meet keys that are still queued, and the
-/// DeltaFIFO coalesces the tombstone with the real delete
-/// (`dedupDeltas`/`isDeletionDup`): one real OnDelete for b, no unknown.
+/// watch `Deleted` that follows meet keys that are still queued. With a
+/// DeltaFIFO (`InOrderInformers` off) the queue coalesces the tombstone with
+/// the real delete (`dedupDeltas`/`isDeletionDup`): one real OnDelete for b,
+/// no unknown. A RealFIFO (default) coalesces nothing: see
+/// `relist_while_the_consumer_is_behind_keeps_every_delta_in_order`.
 #[tokio::test(start_paused = true)]
 async fn relist_while_the_consumer_is_behind_coalesces_the_deletes() {
     let lw = Arc::new(ScriptedLw::default());
     lw.list(vec![o("a", 1), o("b", 1)], "10");
     lw.list(vec![o("a", 1)], "20");
-    let r = reflector(&lw);
+    let r = reflector_delta(&lw);
     let mut rx = r.subscribe();
     let consumer = start_consumer(&r).await;
 
@@ -314,6 +350,121 @@ async fn relist_while_the_consumer_is_behind_coalesces_the_deletes() {
     assert_eq!(r.store().len(), 1);
     assert_eq!(r.store().get("a").unwrap().v, 1);
     drop(tx1);
+}
+
+/// (5b) The same script on the default RealFIFO: the tombstone the re-list
+/// queued for b (the_real_fifo.go Replace) and the watch's own `Deleted` stay
+/// two deltas, so b's handler sees add, unknown delete, delete. The batches are
+/// cut at the initial population and at a repeated key (PopBatch).
+#[tokio::test(start_paused = true)]
+async fn relist_while_the_consumer_is_behind_keeps_every_delta_in_order() {
+    let lw = Arc::new(ScriptedLw::default());
+    lw.list(vec![o("a", 1), o("b", 1)], "10");
+    lw.list(vec![o("a", 1)], "20");
+    let r = reflector(&lw);
+    let mut rx = r.subscribe();
+    let consumer = start_consumer(&r).await;
+
+    let tx1 = lw.session();
+    tx1.send(modified("a", 2, "11")).unwrap();
+    tx1.send(Err(expired())).unwrap();
+    assert!(r.sync_once().await.is_err());
+    assert!(r.store().is_empty(), "the consumer has not run");
+    r.reset_for_relist();
+    let tx2 = lw.session();
+    tx2.send(deleted("b", 1, "21")).unwrap();
+    drop(tx2);
+    r.sync_once().await.unwrap();
+
+    r.close();
+    consumer.await.unwrap();
+    let mut events = vec![];
+    while let Ok(e) = rx.try_recv() {
+        events.push(e);
+    }
+    let m = by_key(&events);
+    assert_eq!(
+        m["b"],
+        vec![("add", Some(1)), ("unknown", Some(1)), ("delete", Some(1))]
+    );
+    assert_eq!(
+        m["a"],
+        vec![("add", Some(1)), ("update", Some(2)), ("update", Some(1))]
+    );
+    assert_eq!(r.store().len(), 1);
+    assert_eq!(r.store().get("a").unwrap().v, 1);
+    drop(tx1);
+}
+
+/// A batch applies in one store transaction and notifies in queue order: the
+/// events of distinct keys keep the order they were queued in, and an update
+/// reports the object it replaced.
+#[tokio::test(start_paused = true)]
+async fn a_batch_notifies_in_queue_order_with_the_replaced_object() {
+    let lw = Arc::new(ScriptedLw::default());
+    lw.list(vec![o("a", 1)], "10");
+    let r = reflector(&lw);
+    let mut rx = r.subscribe();
+    let consumer = start_consumer(&r).await;
+
+    let tx = lw.session();
+    tx.send(added("b", 1, "11")).unwrap();
+    tx.send(modified("a", 2, "12")).unwrap();
+    tx.send(added("c", 1, "13")).unwrap();
+    drop(tx);
+    r.sync_once().await.unwrap();
+    r.close();
+    consumer.await.unwrap();
+
+    let mut events = vec![];
+    while let Ok(e) = rx.try_recv() {
+        events.push(e);
+    }
+    let order: Vec<_> = events.iter().map(|e| brief(e).1).collect();
+    assert_eq!(order, ["a", "b", "a", "c"]);
+    match &events[2] {
+        StoreEvent::Modified { old, new } => {
+            assert_eq!(old.as_ref().unwrap().v, 1);
+            assert_eq!(new.v, 2);
+        }
+        e => panic!("{e:?}"),
+    }
+    assert_eq!(r.store().len(), 3);
+}
+
+/// `InOrderInformersBatchProcess` off: the RealFIFO consumer uses `Pop` and
+/// `processDeltas` (controller.go:221-246); the outcome is the same.
+#[tokio::test(start_paused = true)]
+async fn real_fifo_without_batch_processing_pops_one_delta_at_a_time() {
+    let lw = Arc::new(ScriptedLw::default());
+    lw.list(vec![o("a", 1)], "10");
+    let r = Arc::new(
+        Reflector::new(lw.clone(), key as fn(&Obj) -> String)
+            .with_batch_process(false)
+            .announcing_initial_list(),
+    );
+    let mut rx = r.subscribe();
+    let consumer = start_consumer(&r).await;
+    let tx = lw.session();
+    tx.send(modified("a", 2, "11")).unwrap();
+    tx.send(deleted("a", 2, "12")).unwrap();
+    drop(tx);
+    r.sync_once().await.unwrap();
+    r.close();
+    consumer.await.unwrap();
+    let mut events = vec![];
+    while let Ok(e) = rx.try_recv() {
+        events.push(brief(&e));
+    }
+    assert_eq!(
+        events,
+        [
+            ("add", "a".to_string(), Some(1)),
+            ("update", "a".to_string(), Some(2)),
+            ("delete", "a".to_string(), Some(2)),
+        ]
+    );
+    assert!(r.store().is_empty());
 }
 
 /// (6) Closing the queue lets the consumer drain what is queued, then end:

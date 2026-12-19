@@ -1,6 +1,9 @@
-// Watch oracle: the real client-go pipeline Reflector -> DeltaFIFO ->
-// processDeltas (tools/cache/reflector.go, delta_fifo.go, controller.go:581)
-// driven by a scripted ListerWatcher. A case is a queue of list responses and
+// Watch oracle: the real client-go pipeline Reflector -> queue -> consumer
+// (tools/cache/reflector.go, controller.go) driven by a scripted
+// ListerWatcher, once per queue: "real" is the release-1.35 default
+// (InOrderInformers: RealFIFO, PopBatch + processDeltasInBatch,
+// controller.go:221-246, :615), "delta" the gate-off DeltaFIFO + processDeltas
+// (delta_fifo.go, controller.go:581). A case is a queue of list responses and
 // a queue of watch sessions; the driver runs ListAndWatchWithContext in a
 // loop (Run without the backoff sleep) until the script is exhausted.
 // Output per case: the informer-handler event log, the final store, the
@@ -76,6 +79,7 @@ type HEvent struct {
 
 type Out struct {
 	ID         string   `json:"id"`
+	Queue      string   `json:"queue"`
 	Events     []HEvent `json:"events"`
 	Store      []Obj    `json:"store"`
 	LastSyncRV string   `json:"lastSyncRv"`
@@ -273,18 +277,63 @@ func processDeltas(h *handler, store cache.Store, deltas cache.Deltas, initial b
 			if err := store.Delete(obj); err != nil {
 				return err
 			}
-			if dfsu, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-				e := HEvent{T: "delete", Name: dfsu.Key, Unknown: true}
-				if dfsu.Obj != nil {
-					e.RV = rvOf(dfsu.Obj)
-				}
-				h.add(e)
-			} else {
-				h.add(HEvent{T: "delete", Name: nameOf(obj), RV: rvOf(obj)})
-			}
+			h.addDelete(obj)
 		}
 	}
 	return nil
+}
+
+// processDeltasInBatch is controller.go:615-700 (unexported upstream). The
+// indexer is a TransactionStore (*cache), so the transaction path runs.
+func processDeltasInBatch(h *handler, store cache.Store, deltas []cache.Delta, initial bool) error {
+	txnStore, ok := store.(cache.TransactionStore)
+	if !ok {
+		panic("indexer is not a TransactionStore")
+	}
+	txns := make([]cache.Transaction, 0)
+	callbacks := make([]func(), 0)
+	for _, d := range deltas {
+		obj := d.Object
+		switch d.Type {
+		case cache.Sync, cache.Replaced, cache.Added, cache.Updated:
+			if old, exists, err := store.Get(obj); err == nil && exists {
+				txns = append(txns, cache.Transaction{Type: cache.TransactionTypeUpdate, Object: obj})
+				callbacks = append(callbacks, func() {
+					h.add(HEvent{T: "update", Name: nameOf(obj), RV: rvOf(obj), OldRV: rvOf(old)})
+				})
+			} else {
+				txns = append(txns, cache.Transaction{Type: cache.TransactionTypeAdd, Object: obj})
+				callbacks = append(callbacks, func() {
+					h.add(HEvent{T: "add", Name: nameOf(obj), RV: rvOf(obj)})
+				})
+			}
+		case cache.Deleted:
+			txns = append(txns, cache.Transaction{Type: cache.TransactionTypeDelete, Object: obj})
+			callbacks = append(callbacks, func() { h.addDelete(obj) })
+		}
+	}
+	if err := txnStore.Transaction(txns...); err != nil {
+		for _, i := range err.SuccessfulIndices {
+			callbacks[i]()
+		}
+		return fmt.Errorf("not all items in the batch successfully processed: %s", err.Error())
+	}
+	for _, cb := range callbacks {
+		cb()
+	}
+	return nil
+}
+
+func (h *handler) addDelete(obj interface{}) {
+	if dfsu, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		e := HEvent{T: "delete", Name: dfsu.Key, Unknown: true}
+		if dfsu.Obj != nil {
+			e.RV = rvOf(dfsu.Obj)
+		}
+		h.add(e)
+	} else {
+		h.add(HEvent{T: "delete", Name: nameOf(obj), RV: rvOf(obj)})
+	}
 }
 
 // gatedStore is the reflector's store: the unmodified DeltaFIFO, with the
@@ -302,64 +351,90 @@ func processDeltas(h *handler, store cache.Store, deltas cache.Deltas, initial b
 //     that is behind for the whole run (everything still queued when the
 //     next list or watch event arrives).
 type gatedStore struct {
-	*cache.DeltaFIFO
+	cache.ReflectorStore
 	drain func()
 	fast  bool
 }
 
 func (g *gatedStore) Add(o interface{}) error {
-	err := g.DeltaFIFO.Add(o)
+	err := g.ReflectorStore.Add(o)
 	if g.fast {
 		g.drain()
 	}
 	return err
 }
 func (g *gatedStore) Update(o interface{}) error {
-	err := g.DeltaFIFO.Update(o)
+	err := g.ReflectorStore.Update(o)
 	if g.fast {
 		g.drain()
 	}
 	return err
 }
 func (g *gatedStore) Delete(o interface{}) error {
-	err := g.DeltaFIFO.Delete(o)
+	err := g.ReflectorStore.Delete(o)
 	if g.fast {
 		g.drain()
 	}
 	return err
 }
 func (g *gatedStore) Replace(l []interface{}, rv string) error {
-	err := g.DeltaFIFO.Replace(l, rv)
+	err := g.ReflectorStore.Replace(l, rv)
 	if g.fast {
 		g.drain()
 	}
 	return err
 }
 
-func run(c Case) Out {
+func run(c Case, queue string) Out {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	lw := &fakeLW{lists: c.Lists, watches: c.Watches, ctx: ctx, cancel: cancel}
 	indexer := cache.NewIndexer(cache.DeletionHandlingMetaNamespaceKeyFunc, cache.Indexers{})
-	fifo := cache.NewDeltaFIFOWithOptions(cache.DeltaFIFOOptions{
-		KnownObjects:          indexer,
-		EmitDeltaTypeReplaced: true,
-	})
 	h := &handler{}
-	fifo.Close()
-	drain := func() {
-		for {
-			// processDeltas updates KnownObjects (the indexer) from inside
-			// the synchronous Pop callback, as the real consumer does.
-			_, err := fifo.Pop(func(obj interface{}, initial bool) error {
-				return processDeltas(h, indexer, obj.(cache.Deltas), initial)
-			})
-			if err != nil {
-				return
+	var rs cache.ReflectorStore
+	var drain func()
+	switch queue {
+	case "delta":
+		fifo := cache.NewDeltaFIFOWithOptions(cache.DeltaFIFOOptions{
+			KnownObjects:          indexer,
+			EmitDeltaTypeReplaced: true,
+		})
+		fifo.Close()
+		rs = fifo
+		drain = func() {
+			for {
+				// processDeltas updates KnownObjects (the indexer) from inside
+				// the synchronous Pop callback, as the real consumer does.
+				_, err := fifo.Pop(func(obj interface{}, initial bool) error {
+					return processDeltas(h, indexer, obj.(cache.Deltas), initial)
+				})
+				if err != nil {
+					return
+				}
 			}
 		}
+	case "real":
+		fifo := cache.NewRealFIFOWithOptions(cache.RealFIFOOptions{
+			KeyFunction:  cache.MetaNamespaceKeyFunc,
+			KnownObjects: indexer,
+		})
+		fifo.Close()
+		rs = fifo
+		drain = func() {
+			for {
+				// controller.processLoop with InOrderInformersBatchProcess.
+				err := fifo.PopBatch(func(deltas []cache.Delta, initial bool) error {
+					return processDeltasInBatch(h, indexer, deltas, initial)
+				})
+				if err != nil {
+					return
+				}
+			}
+		}
+	default:
+		panic("unknown queue " + queue)
 	}
-	gs := &gatedStore{DeltaFIFO: fifo, drain: drain, fast: c.Consumer != "lagging"}
+	gs := &gatedStore{ReflectorStore: rs, drain: drain, fast: c.Consumer != "lagging"}
 	r := cache.NewReflectorWithOptions(lw, &v1.ConfigMap{}, gs, cache.ReflectorOptions{Name: "oracle"})
 
 	for ctx.Err() == nil {
@@ -368,7 +443,7 @@ func run(c Case) Out {
 	// The script is over; a lagging consumer runs now.
 	drain()
 
-	out := Out{ID: c.ID, Events: h.log, LastSyncRV: r.LastSyncResourceVersion(), Calls: lw.calls}
+	out := Out{ID: c.ID, Queue: queue, Events: h.log, LastSyncRV: r.LastSyncResourceVersion(), Calls: lw.calls}
 	for _, o := range indexer.List() {
 		out.Store = append(out.Store, fromCM(o.(*v1.ConfigMap)))
 	}
@@ -378,7 +453,8 @@ func run(c Case) Out {
 }
 
 // normalise sorts each run of consecutive final-state-unknown deletes by name:
-// DeltaFIFO.Replace discovers them by map iteration (delta_fifo.go:580,609).
+// DeltaFIFO.Replace and RealFIFO.Replace discover them by map iteration
+// (delta_fifo.go:580,609; the_real_fifo.go knownObjects.ListKeys).
 func normalise(o *Out) {
 	ev := o.Events
 	for i := 0; i < len(ev); {
@@ -409,7 +485,9 @@ func main() {
 	}
 	outs := make([]Out, 0, len(cases))
 	for _, c := range cases {
-		outs = append(outs, run(c))
+		for _, queue := range []string{"real", "delta"} {
+			outs = append(outs, run(c, queue))
+		}
 	}
 	e := json.NewEncoder(os.Stdout)
 	e.SetIndent("", " ")

@@ -11,6 +11,7 @@ pub mod events;
 pub mod exec_auth;
 pub mod http;
 pub mod index;
+pub mod informer_queue;
 pub mod kubeconfig;
 pub mod metadata;
 pub mod pager;

@@ -13,6 +13,7 @@
 
 use futures::stream::{self, BoxStream, StreamExt};
 use kubernetes_rs_client::api_status::from_status_object;
+use kubernetes_rs_client::informer_queue::QueueKind;
 use kubernetes_rs_client::reflector::{ListWatch, Processing, Reflector, StoreEvent, WatchItem};
 use kubernetes_rs_client::watch::WatchEvent;
 use serde_json::{json, Value};
@@ -208,7 +209,7 @@ fn convert(e: StoreEvent<Obj>) -> Value {
 }
 
 /// The Rust side of one case: `{events, store, lastSyncRv, calls}`.
-async fn rust(c: &Value) -> Value {
+async fn rust(c: &Value, queue: QueueKind, batch: bool) -> Value {
     let done = Arc::new(Notify::new());
     let mock = Arc::new(Mock {
         s: Mutex::new(Script {
@@ -225,6 +226,8 @@ async fn rust(c: &Value) -> Value {
     let r = Arc::new(
         Reflector::new(mock.clone(), |o: &Obj| o.name.clone())
             .announcing_initial_list()
+            .with_queue(queue)
+            .with_batch_process(batch)
             .with_processing(if lagging {
                 Processing::Manual
             } else {
@@ -313,15 +316,30 @@ async fn reflector_matches_client_go() {
     let known = known.as_object().cloned().unwrap_or_default();
     let mut seen = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
-    for (c, x) in cases
+    // The Go oracle runs every case once per queue, in this order.
+    let queues = [("real", QueueKind::Real), ("delta", QueueKind::Delta)];
+    let runs: Vec<_> = cases
         .as_array()
         .unwrap()
         .iter()
-        .zip(expected.as_array().unwrap())
-    {
-        let id = c["id"].as_str().unwrap();
+        .flat_map(|c| queues.iter().map(move |q| (c, q)))
+        .collect();
+    assert_eq!(runs.len(), expected.as_array().unwrap().len());
+    // A RealFIFO consumer without batch processing (InOrderInformersBatchProcess
+    // off: Pop + processDeltas) must also match the "real" expectation:
+    // batching only changes how a unique-key run is applied, not what it does.
+    let mut variants = Vec::new();
+    for ((c, (qname, kind)), x) in runs.into_iter().zip(expected.as_array().unwrap()) {
+        variants.push((c, x, *qname, *kind, true));
+        if *kind == QueueKind::Real {
+            variants.push((c, x, "real-pop", *kind, false));
+        }
+    }
+    for (c, x, qname, kind, batch) in variants {
+        let id = format!("{}@{qname}", c["id"].as_str().unwrap());
         assert_eq!(x["id"], c["id"]);
-        let got = rust(c).await;
+        assert_eq!(x["queue"], if qname == "real-pop" { "real" } else { qname });
+        let got = rust(c, kind, batch).await;
         let parts: [(&str, Value, Value); 4] = [
             (
                 "events",

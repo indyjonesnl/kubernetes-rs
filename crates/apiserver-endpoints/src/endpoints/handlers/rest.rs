@@ -233,6 +233,11 @@ pub(super) fn decode<T: Object>(
     params: &HashMap<String, String>,
     body: &[u8],
 ) -> Result<(T, Vec<String>)> {
+    // Go's decoder replaces invalid UTF-8 inside strings with U+FFFD rather
+    // than rejecting the body (encoding/json "Unmarshal"); serde_json refuses
+    // it, so decode the replaced text. Borrowed when the body is valid UTF-8.
+    let lossy = String::from_utf8_lossy(body);
+    let body = lossy.as_bytes();
     // A generic JSON parse keeps the last of a duplicated key, where a typed
     // parse refuses the document. Upstream's strict decoder reports the
     // duplicate as a strict error, which Warn only warns about, so parse

@@ -2022,9 +2022,6 @@
  "ReplicationController/create/generatename-bad#outcome": {
   "rust": "invalid"
  },
- "Secret/update/data-change#outcome": {
-  "rust": "ok"
- },
  "StatefulSet/create/vct-dup#object": {
   "rust": {
    "apiVersion": "apps/v1",

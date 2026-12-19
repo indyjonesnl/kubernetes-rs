@@ -219,7 +219,7 @@ where
                     );
                 }
                 Err(DumpingJsonRejection::Decode(transform_decode_error::<T>(
-                    &rej.body_text(),
+                    &syntax_error_first(&bytes).unwrap_or_else(|| rej.body_text()),
                     &bytes,
                 )))
             }
@@ -239,8 +239,29 @@ where
 /// create handlers did that while the rest of the server answered 400, so the
 /// response shape depended on which handler you happened to hit (#1915).
 pub fn decode_request_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> crate::Result<T> {
-    serde_json::from_slice(body)
-        .map_err(|e| crate::Error::BadRequest(transform_decode_error::<T>(&e.to_string(), body)))
+    // Go replaces invalid UTF-8 inside strings with U+FFFD while decoding;
+    // serde_json refuses it, so decode the replaced text (borrowed, free, when
+    // the body is valid UTF-8).
+    let text = String::from_utf8_lossy(body);
+    serde_json::from_str(&text).map_err(|e| {
+        let msg = syntax_error_first(body).unwrap_or_else(|| e.to_string());
+        crate::Error::BadRequest(transform_decode_error::<T>(&msg, body))
+    })
+}
+
+/// Go's `json.Unmarshal` runs `checkValid` over the whole document before it
+/// decodes any value (vendor/sigs.k8s.io/json/internal/golang/encoding/json/
+/// decode.go `unmarshal`/`Unmarshal`, line 106), so a syntax error anywhere in
+/// the body wins over a typed-decode error from an earlier member (for
+/// example an invalid base64 `[]byte` value). serde decodes in one pass and
+/// reports the typed error as soon as it meets it, so on a decode failure
+/// re-scan the body for syntax validity and, if it is invalid, report that
+/// error instead. The happy path pays nothing.
+pub fn syntax_error_first(body: &[u8]) -> Option<String> {
+    // Not `serde_json`: `checkValid` is a byte scanner that accepts any byte
+    // >= 0x20 inside a string (invalid UTF-8 is replaced by U+FFFD at decode
+    // time, not a syntax error), where serde_json rejects it.
+    crate::patch::gojson::syntax_error(body)
 }
 
 /// Port of upstream `transformDecodeError`

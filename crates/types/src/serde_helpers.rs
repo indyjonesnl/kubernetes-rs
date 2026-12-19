@@ -96,8 +96,133 @@ pub mod bytes_b64 {
         let Some(encoded) = Option::<String>::deserialize(d)? else {
             return Ok(Vec::new());
         };
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
-            .map_err(serde::de::Error::custom)
+        super::go_base64::decode(&encoded).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Go `encoding/base64` `StdEncoding.Decode`, ported from
+/// `/usr/local/go/src/encoding/base64/base64.go` (`Decode` and `decodeQuantum`).
+///
+/// `encoding/json` decodes every Go `[]byte` field (`Secret.Data`,
+/// `ConfigMap.BinaryData`, ...) through `StdEncoding.Decode`, so a value that
+/// is not valid base64 fails the request with
+/// `illegal base64 data at input byte N` instead of being stored as raw text.
+/// Properties kept: standard alphabet, mandatory `=` padding, `\r` and `\n`
+/// skipped anywhere, and unused trailing bits ignored (not `Strict()`).
+pub mod go_base64 {
+    use std::fmt;
+
+    /// `base64.CorruptInputError`: the byte offset of the first bad input.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct CorruptInputError(pub usize);
+
+    impl fmt::Display for CorruptInputError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "illegal base64 data at input byte {}", self.0)
+        }
+    }
+
+    impl std::error::Error for CorruptInputError {}
+
+    fn decode_map(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    fn skip_newlines(src: &[u8], mut si: usize) -> usize {
+        while si < src.len() && (src[si] == b'\n' || src[si] == b'\r') {
+            si += 1;
+        }
+        si
+    }
+
+    /// `decodeQuantum`: append the bytes of one 4-character group to `out`
+    /// and return the new source index.
+    fn decode_quantum(
+        src: &[u8],
+        mut si: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<usize, CorruptInputError> {
+        let mut dbuf = [0u8; 4];
+        let mut j = 0usize;
+        let dlen;
+        loop {
+            if j == 4 {
+                dlen = 4;
+                break;
+            }
+            if si == src.len() {
+                // j == 0: clean end of input. Otherwise padding is required
+                // (`enc.padChar != NoPadding`), so the quantum is truncated.
+                if j == 0 {
+                    return Ok(si);
+                }
+                return Err(CorruptInputError(si - j));
+            }
+            let input = src[si];
+            si += 1;
+            if let Some(v) = decode_map(input) {
+                dbuf[j] = v;
+                j += 1;
+                continue;
+            }
+            if input == b'\n' || input == b'\r' {
+                continue;
+            }
+            if input != b'=' {
+                return Err(CorruptInputError(si - 1));
+            }
+            // Padding reached.
+            match j {
+                0 | 1 => return Err(CorruptInputError(si - 1)),
+                2 => {
+                    // "==" is expected, the first "=" is already consumed.
+                    si = skip_newlines(src, si);
+                    if si == src.len() {
+                        return Err(CorruptInputError(src.len()));
+                    }
+                    if src[si] != b'=' {
+                        return Err(CorruptInputError(si - 1));
+                    }
+                    si += 1;
+                }
+                _ => {}
+            }
+            si = skip_newlines(src, si);
+            if si < src.len() {
+                return Err(CorruptInputError(si)); // trailing garbage
+            }
+            dlen = j;
+            break;
+        }
+        let val = (u32::from(dbuf[0]) << 18)
+            | (u32::from(dbuf[1]) << 12)
+            | (u32::from(dbuf[2]) << 6)
+            | u32::from(dbuf[3]);
+        let bytes = [(val >> 16) as u8, (val >> 8) as u8, val as u8];
+        out.extend_from_slice(&bytes[..dlen - 1]);
+        Ok(si)
+    }
+
+    /// `base64.StdEncoding.DecodeString`.
+    pub fn decode(src: &str) -> Result<Vec<u8>, CorruptInputError> {
+        decode_bytes(src.as_bytes())
+    }
+
+    /// `base64.StdEncoding.Decode` over raw bytes (Go strings need not be UTF-8).
+    pub fn decode_bytes(src: &[u8]) -> Result<Vec<u8>, CorruptInputError> {
+        let mut out = Vec::with_capacity(src.len() / 4 * 3 + 3);
+        let mut si = 0;
+        while si < src.len() {
+            si = decode_quantum(src, si, &mut out)?;
+        }
+        Ok(out)
     }
 }
 

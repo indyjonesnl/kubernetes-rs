@@ -98,6 +98,89 @@ mod tests {
         (a, m)
     }
 
+    // Defaults: componentbaseconfig / scheduler defaults.go:144-152.
+    #[test]
+    fn client_connection_defaults_are_50_qps_100_burst() {
+        let (a, m) = parse_with_matches(&[]);
+        let le = a.leader_election_settings().unwrap();
+        let cc = effective_component_config(&a, &m, &le)
+            .unwrap()
+            .client_connection;
+        assert_eq!(cc.qps, 50.0);
+        assert_eq!(cc.burst, 100);
+        assert_eq!(cc.content_type, "application/vnd.kubernetes.protobuf");
+    }
+
+    // options.go:135-160 ApplyDeprecated: a passed flag overrides the default.
+    #[test]
+    fn kube_api_flags_override_client_connection_without_config() {
+        let (a, m) = parse_with_matches(&[
+            "--kube-api-qps=7.5",
+            "--kube-api-burst=11",
+            "--kube-api-content-type=application/json",
+        ]);
+        let le = a.leader_election_settings().unwrap();
+        let cc = effective_component_config(&a, &m, &le)
+            .unwrap()
+            .client_connection;
+        assert_eq!(cc.qps, 7.5);
+        assert_eq!(cc.burst, 11);
+        assert_eq!(cc.content_type, "application/json");
+    }
+
+    // options.go:224-227: with --config the deprecated client flags are not
+    // applied ("This parameter is ignored if a config file is specified").
+    #[test]
+    fn kube_api_flags_are_ignored_with_a_config_file() {
+        let dir = std::env::temp_dir().join(format!("sched-cc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cfg.yaml");
+        std::fs::write(
+            &file,
+            "apiVersion: kubescheduler.config.k8s.io/v1\nkind: KubeSchedulerConfiguration\nclientConnection:\n  qps: 3\n  burst: 4\n",
+        )
+        .unwrap();
+        let (a, m) = parse_with_matches(&[
+            "--config",
+            file.to_str().unwrap(),
+            "--kube-api-qps=99",
+            "--kube-api-burst=199",
+        ]);
+        let le = a.leader_election_settings().unwrap();
+        let cc = effective_component_config(&a, &m, &le)
+            .unwrap()
+            .client_connection;
+        assert_eq!((cc.qps, cc.burst), (3.0, 4));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // client-go rest/config.go:370-381: QPS 0 and burst 0 mean the defaults,
+    // a negative QPS disables throttling.
+    #[test]
+    fn zero_qps_and_burst_mean_the_client_go_defaults() {
+        let limits = |qps: f64, burst: f64| {
+            let (client, events) =
+                build_scheduler_clients("http://127.0.0.1:1", true, None, None, None, qps, burst)
+                    .unwrap();
+            assert_eq!(
+                (client.qps(), client.burst()),
+                (events.qps(), events.burst())
+            );
+            (client.qps(), client.burst())
+        };
+        assert_eq!(limits(0.0, 0.0), (5.0, 10.0));
+        assert_eq!(limits(50.0, 100.0), (50.0, 100.0));
+        assert_eq!(limits(-1.0, 7.0), (-1.0, 7.0));
+    }
+
+    // options.go:205: `--master` overrides the kubeconfig's server address;
+    // it is the same override as `--api-server-url`.
+    #[test]
+    fn master_flag_is_the_server_url_override() {
+        let (a, _) = parse_with_matches(&["--master=https://10.0.0.1:6443"]);
+        assert_eq!(a.api_server_url.as_deref(), Some("https://10.0.0.1:6443"));
+    }
+
     // server.go:179-185: /configz reports the effective config, i.e. the flag
     // overrides that the elector actually uses.
     #[test]

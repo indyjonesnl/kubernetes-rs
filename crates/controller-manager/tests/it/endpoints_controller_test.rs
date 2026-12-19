@@ -155,8 +155,10 @@ pub(crate) fn create_test_pod(
             reason: None,
             host_ip: Some("192.168.1.10".to_string()),
             host_i_ps: None,
+            pod_i_ps: pod_ip
+                .as_ref()
+                .map(|ip| vec![kubernetes_rs_common::resources::PodIP { ip: ip.clone() }]),
             pod_ip,
-            pod_i_ps: None,
             nominated_node_name: None,
             qos_class: None,
             start_time: None,

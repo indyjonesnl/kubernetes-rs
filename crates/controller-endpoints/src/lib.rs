@@ -2,6 +2,7 @@
 //! Split out of `kubernetes-rs-controller-manager` (#5473); the controller-manager re-exports each
 //! module under its old path, so existing `controllers::<name>` paths keep working.
 
+pub mod address_type;
 pub mod endpoints;
 pub mod endpoints_tracker;
 pub mod endpointslice;

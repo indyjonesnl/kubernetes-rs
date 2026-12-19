@@ -283,6 +283,9 @@ mod tests {
             status: Some(kubernetes_rs_common::resources::PodStatus {
                 phase: Some(kubernetes_rs_common::types::Phase::Running),
                 pod_ip: Some("10.89.0.22".to_string()),
+                pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                    ip: "10.89.0.22".to_string(),
+                }]),
                 conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
                     condition_type: "Ready".to_string(),
                     status: "True".to_string(),
@@ -373,6 +376,9 @@ mod tests {
             status: Some(kubernetes_rs_common::resources::PodStatus {
                 phase: Some(Phase::Running),
                 pod_ip: Some("10.0.0.1".to_string()),
+                pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                    ip: "10.0.0.1".to_string(),
+                }]),
                 conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
                     condition_type: "Ready".to_string(),
                     status: "True".to_string(),
@@ -470,6 +476,9 @@ mod tests {
             status: Some(kubernetes_rs_common::resources::PodStatus {
                 phase: Some(Phase::Running),
                 pod_ip: Some("10.0.0.2".to_string()),
+                pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                    ip: "10.0.0.2".to_string(),
+                }]),
                 conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
                     condition_type: "Ready".to_string(),
                     status: "False".to_string(),
@@ -906,6 +915,9 @@ mod tests {
             status: Some(kubernetes_rs_common::resources::PodStatus {
                 phase: Some(kubernetes_rs_common::types::Phase::Running),
                 pod_ip: Some(ip.to_string()),
+                pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                    ip: ip.to_string(),
+                }]),
                 conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
                     condition_type: "Ready".to_string(),
                     status: "True".to_string(),
@@ -1475,6 +1487,9 @@ mod tests {
             status: Some(kubernetes_rs_common::resources::PodStatus {
                 phase: Some(Phase::Running),
                 pod_ip: Some("10.0.0.1".to_string()),
+                pod_i_ps: Some(vec![kubernetes_rs_common::resources::PodIP {
+                    ip: "10.0.0.1".to_string(),
+                }]),
                 conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
                     condition_type: "Ready".to_string(),
                     status: "True".to_string(),

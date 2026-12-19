@@ -16,6 +16,7 @@ pub mod metadata;
 pub mod pager;
 pub mod protobuf_envelope;
 pub mod ratelimit;
+pub mod real_fifo;
 pub mod reflector;
 pub mod resync;
 pub mod retry_watcher;

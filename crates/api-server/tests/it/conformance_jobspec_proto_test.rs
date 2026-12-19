@@ -86,9 +86,9 @@ fn jobspec_with_pod_failure_policy_and_success_policy_roundtrips_via_json() {
         .pod_failure_policy
         .as_ref()
         .expect("podFailurePolicy decoded");
-    assert_eq!(pfp.rules.len(), 2, "two rules decoded");
+    assert_eq!(pfp.rules.as_ref().unwrap().len(), 2, "two rules decoded");
 
-    let fail_job = &pfp.rules[0];
+    let fail_job = &pfp.rules.as_ref().unwrap()[0];
     assert_eq!(fail_job.action, "FailJob");
     let on_exit = fail_job
         .on_exit_codes
@@ -96,16 +96,21 @@ fn jobspec_with_pod_failure_policy_and_success_policy_roundtrips_via_json() {
         .expect("FailJob rule has onExitCodes");
     assert_eq!(on_exit.container_name.as_deref(), Some("worker"));
     assert_eq!(on_exit.operator, "In");
-    assert_eq!(on_exit.values, vec![42, 99]);
+    assert_eq!(on_exit.values, Some(vec![42, 99]));
 
-    let ignore = &pfp.rules[1];
+    let ignore = &pfp.rules.as_ref().unwrap()[1];
     assert_eq!(ignore.action, "Ignore");
-    assert_eq!(ignore.on_pod_conditions.len(), 1);
+    assert_eq!(ignore.on_pod_conditions.as_ref().unwrap().len(), 1);
     assert_eq!(
-        ignore.on_pod_conditions[0].condition_type,
+        ignore.on_pod_conditions.as_ref().unwrap()[0].condition_type,
         "DisruptionTarget"
     );
-    assert_eq!(ignore.on_pod_conditions[0].status.as_deref(), Some("True"));
+    assert_eq!(
+        ignore.on_pod_conditions.as_ref().unwrap()[0]
+            .status
+            .as_deref(),
+        Some("True")
+    );
 
     // SuccessPolicy
     let sp = spec.success_policy.as_ref().expect("successPolicy decoded");
@@ -152,12 +157,11 @@ fn jobspec_omits_unset_pod_failure_policy_and_success_policy_in_json() {
         "successPolicy must be omitted when None; got {json}",
     );
 
-    // A rule with an empty on_pod_conditions vec must still skip the field —
-    // otherwise we'd diverge from upstream JSON and confuse round-trippers.
+    // v1 `json:"onPodConditions,omitempty"` drops nil AND empty slices.
     let rule = PodFailurePolicyRule {
         action: "Count".into(),
         on_exit_codes: None,
-        on_pod_conditions: Vec::new(),
+        on_pod_conditions: Some(Vec::new()),
     };
     let rule_json = serde_json::to_value(&rule).expect("encode rule");
     assert!(
@@ -319,14 +323,18 @@ fn jobspec_proto_decode_round_trips_into_typed_jobspec() {
     let pfp: PodFailurePolicy = serde_json::from_value(pfp_value).unwrap_or_else(|e| {
         panic!("typed PodFailurePolicy decode failed: {e}\nproto-decoded value: {decoded}")
     });
-    assert_eq!(pfp.rules.len(), 1, "exactly one PodFailurePolicyRule");
-    assert_eq!(pfp.rules[0].action, "FailJob");
-    let on_exit = pfp.rules[0]
+    assert_eq!(
+        pfp.rules.as_ref().unwrap().len(),
+        1,
+        "exactly one PodFailurePolicyRule"
+    );
+    assert_eq!(pfp.rules.as_ref().unwrap()[0].action, "FailJob");
+    let on_exit = pfp.rules.as_ref().unwrap()[0]
         .on_exit_codes
         .as_ref()
         .expect("onExitCodes must be present");
     assert_eq!(on_exit.operator, "In");
-    assert_eq!(on_exit.values, vec![1]);
+    assert_eq!(on_exit.values, Some(vec![1]));
 
     let sp_value = decoded
         .get("successPolicy")

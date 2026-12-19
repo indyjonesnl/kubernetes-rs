@@ -212,15 +212,15 @@ fn pod_replacement_failed_requires_failure_policy() {
     // With a podFailurePolicy, only "Failed" is allowed → "TerminatingOrFailed" rejected.
     j.spec.pod_replacement_policy = Some("TerminatingOrFailed".to_string());
     j.spec.pod_failure_policy = Some(PodFailurePolicy {
-        rules: vec![PodFailurePolicyRule {
+        rules: Some(vec![PodFailurePolicyRule {
             action: "Ignore".to_string(),
             on_exit_codes: Some(PodFailurePolicyOnExitCodesRequirement {
                 container_name: None,
                 operator: "In".to_string(),
-                values: vec![1],
+                values: Some(vec![1]),
             }),
-            on_pod_conditions: vec![],
-        }],
+            on_pod_conditions: Some(vec![]),
+        }]),
     });
     assert!(has(&validate_job(&j), "spec.podReplacementPolicy"));
 }
@@ -229,15 +229,15 @@ fn pod_replacement_failed_requires_failure_policy() {
 fn pfp_bad_action_rejected() {
     let mut j = valid_job();
     j.spec.pod_failure_policy = Some(PodFailurePolicy {
-        rules: vec![PodFailurePolicyRule {
+        rules: Some(vec![PodFailurePolicyRule {
             action: "Explode".to_string(),
             on_exit_codes: Some(PodFailurePolicyOnExitCodesRequirement {
                 container_name: None,
                 operator: "In".to_string(),
-                values: vec![1],
+                values: Some(vec![1]),
             }),
-            on_pod_conditions: vec![],
-        }],
+            on_pod_conditions: Some(vec![]),
+        }]),
     });
     assert!(has(
         &validate_job(&j),
@@ -249,15 +249,15 @@ fn pfp_bad_action_rejected() {
 fn pfp_zero_value_for_in_rejected() {
     let mut j = valid_job();
     j.spec.pod_failure_policy = Some(PodFailurePolicy {
-        rules: vec![PodFailurePolicyRule {
+        rules: Some(vec![PodFailurePolicyRule {
             action: "FailJob".to_string(),
             on_exit_codes: Some(PodFailurePolicyOnExitCodesRequirement {
                 container_name: None,
                 operator: "In".to_string(),
-                values: vec![0],
+                values: Some(vec![0]),
             }),
-            on_pod_conditions: vec![],
-        }],
+            on_pod_conditions: Some(vec![]),
+        }]),
     });
     assert!(has(
         &validate_job(&j),
@@ -270,18 +270,18 @@ fn pfp_both_exit_and_conditions_rejected() {
     use kubernetes_rs_common::resources::workloads::PodFailurePolicyOnPodConditionsPattern;
     let mut j = valid_job();
     j.spec.pod_failure_policy = Some(PodFailurePolicy {
-        rules: vec![PodFailurePolicyRule {
+        rules: Some(vec![PodFailurePolicyRule {
             action: "FailJob".to_string(),
             on_exit_codes: Some(PodFailurePolicyOnExitCodesRequirement {
                 container_name: None,
                 operator: "In".to_string(),
-                values: vec![1],
+                values: Some(vec![1]),
             }),
-            on_pod_conditions: vec![PodFailurePolicyOnPodConditionsPattern {
+            on_pod_conditions: Some(vec![PodFailurePolicyOnPodConditionsPattern {
                 condition_type: "DisruptionTarget".to_string(),
                 status: Some("True".to_string()),
-            }],
-        }],
+            }]),
+        }]),
     });
     let errs = validate_job(&j);
     assert!(errs
@@ -403,4 +403,143 @@ fn nil_selector_and_no_template_labels_renders_null() {
         ),
         "got: {errs:?}"
     );
+}
+
+/// `ValidateImmutableField(spec.PodFailurePolicy, oldSpec.PodFailurePolicy, ...)`
+/// (batch validation.go:629) reports the internal `*batch.PodFailurePolicy`
+/// (pkg/apis/batch/types.go:246,257), which has no json tags and no omitempty:
+/// a nil `Rules`/`OnPodConditions` slice marshals as `null`, an empty one as
+/// `[]`.
+fn pod_failure_policy_immutable_message(
+    policy: kubernetes_rs_common::resources::PodFailurePolicy,
+) -> String {
+    let old = valid_job();
+    let mut new = valid_job();
+    new.spec.pod_failure_policy = Some(policy);
+    let errs = kubernetes_rs_validation::job::validate_job_update(
+        &new,
+        &old,
+        &JobValidationOptions {
+            require_prefixed_labels: true,
+            ..Default::default()
+        },
+    );
+    errs.iter()
+        .find(|e| e.field == "spec.podFailurePolicy" && e.detail == "field is immutable")
+        .unwrap_or_else(|| panic!("no immutable error in {errs:?}"))
+        .to_string()
+}
+
+#[test]
+fn pod_failure_policy_immutable_keeps_nil_vs_empty_rules() {
+    use kubernetes_rs_common::resources::PodFailurePolicy;
+    let nil = pod_failure_policy_immutable_message(PodFailurePolicy { rules: None });
+    assert!(nil.contains(r#"{"Rules":null}"#), "{nil}");
+    let empty = pod_failure_policy_immutable_message(PodFailurePolicy {
+        rules: Some(vec![]),
+    });
+    assert!(empty.contains(r#"{"Rules":[]}"#), "{empty}");
+}
+
+#[test]
+fn pod_failure_policy_immutable_keeps_nil_vs_empty_on_pod_conditions() {
+    use kubernetes_rs_common::resources::{PodFailurePolicy, PodFailurePolicyRule};
+    let rule = |conds| PodFailurePolicy {
+        rules: Some(vec![PodFailurePolicyRule {
+            action: "Count".to_string(),
+            on_exit_codes: None,
+            on_pod_conditions: conds,
+        }]),
+    };
+    let nil = pod_failure_policy_immutable_message(rule(None));
+    assert!(nil.contains(r#""OnPodConditions":null"#), "{nil}");
+    let empty = pod_failure_policy_immutable_message(rule(Some(vec![])));
+    assert!(empty.contains(r#""OnPodConditions":[]"#), "{empty}");
+}
+
+#[test]
+fn pod_failure_policy_decode_preserves_nil_vs_empty() {
+    use kubernetes_rs_common::resources::PodFailurePolicy;
+    let p = |s: &str| serde_json::from_str::<PodFailurePolicy>(s).unwrap();
+    assert_eq!(p("{}").rules, None);
+    assert_eq!(p(r#"{"rules":null}"#).rules, None);
+    assert_eq!(p(r#"{"rules":[]}"#).rules, Some(vec![]));
+    let r = p(r#"{"rules":[{"action":"Count"},{"action":"Count","onPodConditions":[]}]}"#);
+    let rules = r.rules.unwrap();
+    assert_eq!(rules[0].on_pod_conditions, None);
+    assert_eq!(rules[1].on_pod_conditions, Some(vec![]));
+}
+
+/// v1 `Rules` has no omitempty (staging/src/k8s.io/api/batch/v1/types.go:254):
+/// nil is `null`, empty is `[]`; `OnPodConditions` has omitempty (:243).
+#[test]
+fn pod_failure_policy_encode_matches_v1_tags() {
+    use kubernetes_rs_common::resources::{PodFailurePolicy, PodFailurePolicyRule};
+    let j = |p: &PodFailurePolicy| serde_json::to_value(p).unwrap();
+    assert_eq!(
+        j(&PodFailurePolicy { rules: None }),
+        serde_json::json!({"rules": null})
+    );
+    assert_eq!(
+        j(&PodFailurePolicy {
+            rules: Some(vec![])
+        }),
+        serde_json::json!({"rules": []})
+    );
+    let rule = |c| PodFailurePolicy {
+        rules: Some(vec![PodFailurePolicyRule {
+            action: "Count".to_string(),
+            on_exit_codes: None,
+            on_pod_conditions: c,
+        }]),
+    };
+    for c in [None, Some(vec![])] {
+        assert_eq!(
+            j(&rule(c)),
+            serde_json::json!({"rules": [{"action": "Count"}]})
+        );
+    }
+}
+
+/// `OnExitCodes.Values` is `[]int32` with no tag in the internal type
+/// (batch/types.go:203) and `json:"values"` without omitempty in v1
+/// (staging/src/k8s.io/api/batch/v1/types.go:199): nil is `null`, empty `[]`.
+#[test]
+fn pod_failure_policy_on_exit_codes_values_keep_nil_vs_empty() {
+    use kubernetes_rs_common::resources::{
+        PodFailurePolicy, PodFailurePolicyOnExitCodesRequirement, PodFailurePolicyRule,
+    };
+    let policy = |values| PodFailurePolicy {
+        rules: Some(vec![PodFailurePolicyRule {
+            action: "Count".to_string(),
+            on_exit_codes: Some(PodFailurePolicyOnExitCodesRequirement {
+                container_name: None,
+                operator: "In".to_string(),
+                values,
+            }),
+            on_pod_conditions: None,
+        }]),
+    };
+    // decode
+    let p = |s: &str| serde_json::from_str::<PodFailurePolicyOnExitCodesRequirement>(s).unwrap();
+    assert_eq!(p(r#"{"operator":"In"}"#).values, None);
+    assert_eq!(p(r#"{"operator":"In","values":null}"#).values, None);
+    assert_eq!(p(r#"{"operator":"In","values":[]}"#).values, Some(vec![]));
+    // encode (v1 tag has no omitempty)
+    let enc = |v| serde_json::to_value(policy(v)).unwrap()["rules"][0]["onExitCodes"].clone();
+    assert_eq!(
+        enc(None),
+        serde_json::json!({"operator": "In", "values": null})
+    );
+    assert_eq!(
+        enc(Some(vec![])),
+        serde_json::json!({"operator": "In", "values": []})
+    );
+    // immutable-field message
+    let nil = pod_failure_policy_immutable_message(policy(None));
+    assert!(nil.contains(r#""Values":null"#), "{nil}");
+    let empty = pod_failure_policy_immutable_message(policy(Some(vec![])));
+    assert!(empty.contains(r#""Values":[]"#), "{empty}");
+    let some = pod_failure_policy_immutable_message(policy(Some(vec![1, 2])));
+    assert!(some.contains(r#""Values":[1,2]"#), "{some}");
 }

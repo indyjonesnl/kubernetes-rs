@@ -183,6 +183,16 @@ fn validate_job_spec_core(
         }
     }
 
+    // validation.go:218-223: managedBy precedes the completionMode checks.
+    // managedBy — domain-prefixed path, length-bounded.
+    if let Some(managed_by) = &spec.managed_by {
+        let mb_path = fld_path.child("managedBy");
+        errs.extend(validate_domain_prefixed_path(managed_by, &mb_path));
+        if managed_by.len() > MAX_MANAGED_BY_LENGTH {
+            errs.push(Error::too_long(&mb_path, MAX_MANAGED_BY_LENGTH));
+        }
+    }
+
     let is_indexed = spec.completion_mode.as_deref() == Some(INDEXED_COMPLETION);
     if let Some(mode) = &spec.completion_mode {
         if mode != NON_INDEXED_COMPLETION && mode != INDEXED_COMPLETION {
@@ -292,6 +302,50 @@ fn validate_job_spec_core(
         }
     }
 
+    // validation.go:259-277: podFailurePolicy, successPolicy and
+    // podReplacementPolicy are validated before the pod template.
+    // podFailurePolicy.
+    if let Some(pfp) = &spec.pod_failure_policy {
+        errs.extend(validate_pod_failure_policy(
+            spec,
+            pfp.rules.as_deref().unwrap_or(&[]),
+            &fld_path.child("podFailurePolicy"),
+        ));
+    }
+
+    // successPolicy — Indexed-only; then the per-rule checks.
+    if let Some(sp) = &spec.success_policy {
+        let sp_path = fld_path.child("successPolicy");
+        if !is_indexed {
+            // `field.Invalid(fldPath.Child("successPolicy"), *spec.SuccessPolicy, ...)`
+            // (batch validation.go:268). The internal `batch.SuccessPolicy` has no JSON
+            // tags, so `json.Marshal` uses the Go field names and renders a nil
+            // pointer as `null`.
+            errs.push(Error::invalid(
+                &sp_path,
+                BadValue::marshal(&GoSuccessPolicy {
+                    rules: sp
+                        .rules
+                        .iter()
+                        .map(|r| GoSuccessPolicyRule {
+                            succeeded_indexes: r.succeeded_indexes.as_deref(),
+                            succeeded_count: r.succeeded_count,
+                        })
+                        .collect(),
+                }),
+                "requires indexed completion mode",
+            ));
+        } else {
+            errs.extend(validate_success_policy(spec, &sp.rules, &sp_path));
+        }
+    }
+
+    // podReplacementPolicy.
+    errs.extend(validate_pod_replacement_policy(
+        spec,
+        &fld_path.child("podReplacementPolicy"),
+    ));
+
     // The template is held to the same rules as a standalone pod: upstream's
     // `ValidateJobSpec` calls `ValidatePodTemplateSpec` on it
     // (`pkg/apis/batch/validation/validation.go:276`), so a Job with no
@@ -333,57 +387,6 @@ fn validate_job_spec_core(
             "only \"Never\" is supported when podFailurePolicy is specified",
         ));
     }
-
-    // managedBy — domain-prefixed path, length-bounded.
-    if let Some(managed_by) = &spec.managed_by {
-        let mb_path = fld_path.child("managedBy");
-        errs.extend(validate_domain_prefixed_path(managed_by, &mb_path));
-        if managed_by.len() > MAX_MANAGED_BY_LENGTH {
-            errs.push(Error::too_long(&mb_path, MAX_MANAGED_BY_LENGTH));
-        }
-    }
-
-    // podFailurePolicy.
-    if let Some(pfp) = &spec.pod_failure_policy {
-        errs.extend(validate_pod_failure_policy(
-            spec,
-            &pfp.rules,
-            &fld_path.child("podFailurePolicy"),
-        ));
-    }
-
-    // successPolicy — Indexed-only; then the per-rule checks.
-    if let Some(sp) = &spec.success_policy {
-        let sp_path = fld_path.child("successPolicy");
-        if !is_indexed {
-            // `field.Invalid(fldPath.Child("successPolicy"), *spec.SuccessPolicy, ...)`
-            // (batch validation.go:268). The internal `batch.SuccessPolicy` has no JSON
-            // tags, so `json.Marshal` uses the Go field names and renders a nil
-            // pointer as `null`.
-            errs.push(Error::invalid(
-                &sp_path,
-                BadValue::marshal(&GoSuccessPolicy {
-                    rules: sp
-                        .rules
-                        .iter()
-                        .map(|r| GoSuccessPolicyRule {
-                            succeeded_indexes: r.succeeded_indexes.as_deref(),
-                            succeeded_count: r.succeeded_count,
-                        })
-                        .collect(),
-                }),
-                "requires indexed completion mode",
-            ));
-        } else {
-            errs.extend(validate_success_policy(spec, &sp.rules, &sp_path));
-        }
-    }
-
-    // podReplacementPolicy.
-    errs.extend(validate_pod_replacement_policy(
-        spec,
-        &fld_path.child("podReplacementPolicy"),
-    ));
 
     errs
 }
@@ -456,14 +459,16 @@ pub fn validate_job_template_spec(
     if template.spec.selector.is_some() {
         errs.push(Error::invalid(
             &spec_path.child("selector"),
-            String::new(),
+            // `field.Invalid(..., spec.Spec.Selector, ...)` (batch validation.go:893).
+            BadValue::marshal(&template.spec.selector),
             "`selector` will be auto-generated",
         ));
     }
     if template.spec.manual_selector == Some(true) {
         errs.push(Error::not_supported(
             &spec_path.child("manualSelector"),
-            "true",
+            // `spec.Spec.ManualSelector` is a `*bool` (validation.go:896): bare `true`.
+            true,
             &["nil", "false"],
         ));
     }
@@ -683,11 +688,45 @@ fn validate_job_spec_update(
         &old_spec.completion_mode,
         &fld_path.child("completionMode"),
     ));
-    errs.extend(validate_immutable_field(
-        &spec.pod_failure_policy,
-        &old_spec.pod_failure_policy,
-        &fld_path.child("podFailurePolicy"),
-    ));
+    // `ValidateImmutableField(spec.PodFailurePolicy, oldSpec.PodFailurePolicy, ...)`
+    // (validation.go:629): the bad value is the internal `*batch.PodFailurePolicy`,
+    // marshalled with Go field names.
+    if serde_json::to_value(&spec.pod_failure_policy).ok()
+        != serde_json::to_value(&old_spec.pod_failure_policy).ok()
+    {
+        let bad = match &spec.pod_failure_policy {
+            Some(p) => BadValue::marshal(&GoPodFailurePolicy {
+                rules: p.rules.as_ref().map(|rules| {
+                    rules
+                        .iter()
+                        .map(|r| GoPodFailurePolicyRule {
+                            action: &r.action,
+                            on_exit_codes: r.on_exit_codes.as_ref().map(|c| GoOnExitCodes {
+                                container_name: c.container_name.as_deref(),
+                                operator: &c.operator,
+                                values: c.values.as_deref(),
+                            }),
+                            on_pod_conditions: r.on_pod_conditions.as_ref().map(|conds| {
+                                conds
+                                    .iter()
+                                    .map(|c| GoOnPodCondition {
+                                        type_: &c.condition_type,
+                                        status: c.status.as_deref().unwrap_or(""),
+                                    })
+                                    .collect()
+                            }),
+                        })
+                        .collect()
+                }),
+            }),
+            None => BadValue::Json(serde_json::Value::Null),
+        };
+        errs.push(Error::invalid(
+            &fld_path.child("podFailurePolicy"),
+            bad,
+            "field is immutable",
+        ));
+    }
     errs.extend(validate_immutable_field(
         &spec.backoff_limit_per_index,
         &old_spec.backoff_limit_per_index,
@@ -910,6 +949,7 @@ fn validate_pod_failure_policy(
         }
 
         if let Some(on_exit) = &rule.on_exit_codes {
+            let on_exit_values = on_exit.values.as_deref().unwrap_or(&[]);
             let oec_path = rule_path.child("onExitCodes");
             let op_path = oec_path.child("operator");
             if on_exit.operator.is_empty() {
@@ -931,22 +971,22 @@ fn validate_pod_failure_policy(
                 }
             }
             let values_path = oec_path.child("values");
-            if on_exit.values.is_empty() {
+            if on_exit_values.is_empty() {
                 errs.push(Error::invalid(
                     &values_path,
                     String::new(),
                     "at least one value is required",
                 ));
-            } else if on_exit.values.len() > MAX_ON_EXIT_CODES_VALUES {
+            } else if on_exit_values.len() > MAX_ON_EXIT_CODES_VALUES {
                 errs.push(Error::too_many(
                     &values_path,
-                    on_exit.values.len(),
+                    on_exit_values.len(),
                     MAX_ON_EXIT_CODES_VALUES,
                 ));
             }
             let mut seen: HashSet<i32> = HashSet::new();
             let mut ordered = true;
-            for (j, &v) in on_exit.values.iter().enumerate() {
+            for (j, &v) in on_exit_values.iter().enumerate() {
                 let vp = values_path.index(j);
                 if on_exit.operator == "In" && v == 0 {
                     errs.push(Error::invalid(&vp, v, "must not be 0 for the In operator"));
@@ -954,7 +994,7 @@ fn validate_pod_failure_policy(
                 if !seen.insert(v) {
                     errs.push(Error::duplicate(&vp, v));
                 }
-                if j > 0 && on_exit.values[j - 1] > v {
+                if j > 0 && on_exit_values[j - 1] > v {
                     ordered = false;
                 }
             }
@@ -967,16 +1007,17 @@ fn validate_pod_failure_policy(
             }
         }
 
-        if !rule.on_pod_conditions.is_empty() {
+        let on_pod_conditions = rule.on_pod_conditions.as_deref().unwrap_or(&[]);
+        if !on_pod_conditions.is_empty() {
             let opc_path = rule_path.child("onPodConditions");
-            if rule.on_pod_conditions.len() > MAX_ON_POD_CONDITIONS_PATTERNS {
+            if on_pod_conditions.len() > MAX_ON_POD_CONDITIONS_PATTERNS {
                 errs.push(Error::too_many(
                     &opc_path,
-                    rule.on_pod_conditions.len(),
+                    on_pod_conditions.len(),
                     MAX_ON_POD_CONDITIONS_PATTERNS,
                 ));
             }
-            for (j, pattern) in rule.on_pod_conditions.iter().enumerate() {
+            for (j, pattern) in on_pod_conditions.iter().enumerate() {
                 let p_path = opc_path.index(j);
                 for msg in is_qualified_name(&pattern.condition_type) {
                     errs.push(Error::invalid(
@@ -1004,18 +1045,18 @@ fn validate_pod_failure_policy(
         }
 
         let has_exit = rule.on_exit_codes.is_some();
-        let has_cond = !rule.on_pod_conditions.is_empty();
+        let has_cond = !on_pod_conditions.is_empty();
         if has_exit && has_cond {
             errs.push(Error::invalid(
                 &rule_path,
-                String::new(),
+                BadValue::Omit,
                 "specifying both OnExitCodes and OnPodConditions is not supported",
             ));
         }
         if !has_exit && !has_cond {
             errs.push(Error::invalid(
                 &rule_path,
-                String::new(),
+                BadValue::Omit,
                 "specifying one of OnExitCodes and OnPodConditions is required",
             ));
         }
@@ -1761,4 +1802,40 @@ struct GoSuccessPolicyRule<'a> {
     succeeded_indexes: Option<&'a str>,
     #[serde(rename = "SucceededCount")]
     succeeded_count: Option<i32>,
+}
+
+/// `batch.PodFailurePolicy` (pkg/apis/batch/types.go) as `json.Marshal` sees the
+/// internal type: Go field names, nil slices and pointers render as `null`.
+#[derive(serde::Serialize)]
+struct GoPodFailurePolicy<'a> {
+    #[serde(rename = "Rules")]
+    rules: Option<Vec<GoPodFailurePolicyRule<'a>>>,
+}
+
+#[derive(serde::Serialize)]
+struct GoPodFailurePolicyRule<'a> {
+    #[serde(rename = "Action")]
+    action: &'a str,
+    #[serde(rename = "OnExitCodes")]
+    on_exit_codes: Option<GoOnExitCodes<'a>>,
+    #[serde(rename = "OnPodConditions")]
+    on_pod_conditions: Option<Vec<GoOnPodCondition<'a>>>,
+}
+
+#[derive(serde::Serialize)]
+struct GoOnExitCodes<'a> {
+    #[serde(rename = "ContainerName")]
+    container_name: Option<&'a str>,
+    #[serde(rename = "Operator")]
+    operator: &'a str,
+    #[serde(rename = "Values")]
+    values: Option<&'a [i32]>,
+}
+
+#[derive(serde::Serialize)]
+struct GoOnPodCondition<'a> {
+    #[serde(rename = "Type")]
+    type_: &'a str,
+    #[serde(rename = "Status")]
+    status: &'a str,
 }

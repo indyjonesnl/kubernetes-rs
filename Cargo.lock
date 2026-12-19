@@ -4243,7 +4243,6 @@ dependencies = [
  "base64",
  "chrono",
  "chrono-tz",
- "cron",
  "ed25519-dalek",
  "kubernetes-rs-cel",
  "kubernetes-rs-common",

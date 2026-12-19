@@ -12,7 +12,8 @@
 //! The `BeginCreate`, `BeginUpdate`, `AfterDelete` and `Decorator` hooks are
 //! ported; `AfterCreate` and `AfterUpdate` are not, as no in-tree registry
 //! sets them. Not yet ported, and added with the first resource that needs
-//! them: `ResetFieldsStrategy` and managed-fields timestamp handling.
+//! it: `ResetFieldsStrategy`. The managed-fields timestamp transformer
+//! (store.go:757-761) is in [`super::managed_fields_timestamps`].
 
 use std::sync::Arc;
 
@@ -1562,6 +1563,10 @@ impl<T: Object, S: Storage> UpdateAttempt<'_, T, S> {
         )
         .await
         .map_err(|e| with_group_kind(e, &self.store.qualified_resource.group, &obj))?;
+
+        // Ignore changes that only affect managed fields timestamps
+        // (store.go:757-761).
+        super::managed_fields_timestamps::ignore_managed_fields_timestamps(&mut obj, existing)?;
 
         if let Some(v) = self.update_validation {
             v.validate(self.ctx, &obj, existing).await?;

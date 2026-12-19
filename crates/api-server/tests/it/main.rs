@@ -242,6 +242,7 @@ mod list_empty_items_router_test;
 mod list_pagination_test;
 mod list_resource_version_floor_guard_test;
 mod list_resource_version_router_test;
+mod managed_fields_timestamps_test;
 mod managedfields_update_test;
 mod map_admission_plugin_test;
 mod map_authorizer_test;

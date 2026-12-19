@@ -19,6 +19,7 @@ pub mod request_timeout;
 pub mod response;
 pub mod secure_serving;
 pub mod table;
+pub mod timestamp_comparison;
 pub mod tokenfile;
 pub mod warning;
 

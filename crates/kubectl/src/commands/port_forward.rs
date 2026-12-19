@@ -330,7 +330,13 @@ pub fn lookup_container_port_number_by_name(pod: &Pod, name: &str) -> Result<u16
         for ctr in spec.containers.iter().chain(init) {
             for p in ctr.ports.iter().flatten() {
                 if p.name.as_deref() == Some(name) {
-                    return Ok(p.container_port);
+                    return u16::try_from(p.container_port).map_err(|_| {
+                        anyhow::anyhow!(
+                            "invalid container port {} for '{}'",
+                            p.container_port,
+                            name
+                        )
+                    });
                 }
             }
         }

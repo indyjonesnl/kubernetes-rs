@@ -32,7 +32,11 @@ pub fn host_ports_signer(pod: &Pod) -> Value {
         let init = spec.init_containers.iter().flatten();
         for container in spec.containers.iter().chain(init) {
             for port in container.ports.iter().flatten() {
-                if let Some(p) = port.host_port.filter(|&p| p != 0) {
+                if let Some(p) = port
+                    .host_port
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|&p| p != 0)
+                {
                     ports.push(p);
                 }
             }

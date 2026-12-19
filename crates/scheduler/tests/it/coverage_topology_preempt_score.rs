@@ -116,10 +116,10 @@ fn make_container_with_port(
         args: None,
         working_dir: None,
         ports: Some(vec![ContainerPort {
-            container_port: host_port,
+            container_port: i32::from(host_port),
             name: None,
             protocol: protocol.to_string(),
-            host_port: Some(host_port),
+            host_port: Some(i32::from(host_port)),
             host_ip: host_ip.map(|s| s.to_string()),
         }]),
         env: None,

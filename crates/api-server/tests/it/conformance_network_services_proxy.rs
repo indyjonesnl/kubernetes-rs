@@ -86,7 +86,7 @@ fn pod_listening_on(namespace: &str, name: &str, port: u16) -> Pod {
                 name: "app".to_string(),
                 image: "nginx:alpine".to_string(),
                 ports: Some(vec![ContainerPort {
-                    container_port: port,
+                    container_port: i32::from(port),
                     name: Some("http".to_string()),
                     protocol: "TCP".to_string(),
                     host_port: None,

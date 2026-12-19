@@ -1223,7 +1223,7 @@ fn test_validate_tolerations_error_toleration_seconds_without_no_execute() {
 
 #[test]
 fn host_network_requires_hostport_matches_containerport() {
-    let make = |host_network: Option<bool>, host_port: Option<u16>| {
+    let make = |host_network: Option<bool>, host_port: Option<i32>| {
         let mut c = minimal_container("app", "busybox");
         c.ports = Some(vec![ContainerPort {
             container_port: 80,
@@ -2184,4 +2184,142 @@ fn test_container_claim_unknown_lists_pod_claim_names() {
             r#"spec.containers[0].resources.claims[0]: Not found: "missing-claim": must be one of the names in pod.spec.resourceClaims: a, b"#
         ]
     );
+}
+
+/// `validatePodResourceClaim` (validation.go:3222-3257): neither source set,
+/// and each name validated as a DNS-1123 subdomain.
+#[test]
+fn resource_claim_requires_one_source_and_valid_names() {
+    use kubernetes_rs_resources::pod::PodResourceClaim;
+    let make = |name: Option<&str>, tpl: Option<&str>| {
+        let mut spec = minimal_spec(vec![minimal_container("app", "busybox")]);
+        spec.resource_claims = Some(vec![PodResourceClaim {
+            name: "r".into(),
+            resource_claim_name: name.map(String::from),
+            resource_claim_template_name: tpl.map(String::from),
+        }]);
+        validate_pod_create(&pod_with_spec(spec), true)
+    };
+    let errs = make(None, None);
+    assert!(
+        errs.iter().any(|e| e.field == "spec.resourceClaims[0]"
+            && e.detail
+                .contains("must specify one of: `resourceClaimName`, `resourceClaimTemplateName`")),
+        "{errs:?}"
+    );
+    let errs = make(Some("Bad_Name"), None);
+    assert!(
+        errs.iter()
+            .any(|e| e.field == "spec.resourceClaims[0].resourceClaimName"),
+        "{errs:?}"
+    );
+    assert!(make(Some("ok"), None).is_empty());
+}
+
+/// `validateWindows` (validation.go:4858): linux-only fields are forbidden
+/// on a windows pod, container fields included.
+#[test]
+fn windows_pod_forbids_linux_only_fields() {
+    use kubernetes_rs_resources::pod::{PodOS, SecurityContext};
+    let mut c = minimal_container("app", "busybox");
+    c.security_context = Some(SecurityContext {
+        privileged: Some(true),
+        ..Default::default()
+    });
+    let mut spec = minimal_spec(vec![c]);
+    spec.os = Some(PodOS {
+        name: "windows".into(),
+    });
+    spec.host_pid = Some(true);
+    let errs = validate_pod_create(&pod_with_spec(spec), true);
+    for f in [
+        "spec.hostPID",
+        "spec.containers[0].securityContext.privileged",
+    ] {
+        assert!(
+            errs.iter()
+                .any(|e| e.field == f && e.detail == "cannot be set for a windows pod"),
+            "missing {f}: {errs:?}"
+        );
+    }
+}
+
+/// `validateWindows` (validation.go:4858-4950): the full matrix of fields
+/// forbidden on a windows pod, pod level and container level.
+#[test]
+fn windows_pod_forbids_the_full_linux_only_matrix() {
+    let spec: PodSpec = serde_json::from_value(serde_json::json!({
+        "os": {"name": "windows"},
+        "terminationGracePeriodSeconds": 30,
+        "hostUsers": false,
+        "hostPID": true,
+        "hostIPC": true,
+        "shareProcessNamespace": true,
+        "securityContext": {
+            "appArmorProfile": {"type": "RuntimeDefault"},
+            "seLinuxOptions": {"level": "s0"},
+            "seccompProfile": {"type": "RuntimeDefault"},
+            "fsGroup": 1,
+            "fsGroupChangePolicy": "Always",
+            "sysctls": [{"name": "kernel.shm_rmid_forced", "value": "0"}],
+            "runAsUser": 1,
+            "runAsGroup": 1,
+            "supplementalGroups": [1],
+            "supplementalGroupsPolicy": "Merge",
+            "seLinuxChangePolicy": "MountOption"
+        },
+        "containers": [{
+            "name": "c", "image": "busybox",
+            "securityContext": {
+                "appArmorProfile": {"type": "RuntimeDefault"},
+                "seLinuxOptions": {"level": "s0"},
+                "seccompProfile": {"type": "RuntimeDefault"},
+                "capabilities": {"add": ["NET_ADMIN"]},
+                "readOnlyRootFilesystem": true,
+                "privileged": true,
+                "allowPrivilegeEscalation": true,
+                "procMount": "Default",
+                "runAsUser": 1,
+                "runAsGroup": 1
+            }
+        }]
+    }))
+    .unwrap();
+    let errs = validate_pod_create(&pod_with_spec(spec), true);
+    let forbidden: std::collections::HashSet<&str> = errs
+        .iter()
+        .filter(|e| e.detail == "cannot be set for a windows pod")
+        .map(|e| e.field.as_str())
+        .collect();
+    let expected = [
+        "spec.securityContext.appArmorProfile",
+        "spec.securityContext.seLinuxOptions",
+        "spec.hostUsers",
+        "spec.hostPID",
+        "spec.hostIPC",
+        "spec.securityContext.seccompProfile",
+        "spec.securityContext.fsGroup",
+        "spec.securityContext.fsGroupChangePolicy",
+        "spec.securityContext.sysctls",
+        "spec.shareProcessNamespace",
+        "spec.securityContext.runAsUser",
+        "spec.securityContext.runAsGroup",
+        "spec.securityContext.supplementalGroups",
+        "spec.securityContext.supplementalGroupsPolicy",
+        "spec.securityContext.seLinuxChangePolicy",
+        "spec.containers[0].securityContext.appArmorProfile",
+        "spec.containers[0].securityContext.seLinuxOptions",
+        "spec.containers[0].securityContext.seccompProfile",
+        "spec.containers[0].securityContext.capabilities",
+        "spec.containers[0].securityContext.readOnlyRootFilesystem",
+        "spec.containers[0].securityContext.privileged",
+        "spec.containers[0].securityContext.allowPrivilegeEscalation",
+        "spec.containers[0].securityContext.procMount",
+        "spec.containers[0].securityContext.runAsUser",
+        "spec.containers[0].securityContext.runAsGroup",
+    ];
+    for f in expected {
+        assert!(forbidden.contains(f), "missing {f}: {errs:?}");
+    }
+    assert_eq!(forbidden.len(), expected.len(), "{forbidden:?}");
 }

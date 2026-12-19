@@ -1719,7 +1719,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                         if let Some(ports) = &container.ports {
                             for cp in ports {
                                 if cp.name.as_deref() == Some(name.as_str()) {
-                                    return Some(cp.container_port as i32);
+                                    return Some(cp.container_port);
                                 }
                             }
                         }

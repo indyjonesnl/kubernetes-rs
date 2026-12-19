@@ -842,8 +842,10 @@ pub(crate) fn validate_pod_spec_for(
             errs.extend(os_errs);
         } else if pod_os.name == "linux" {
             // validateLinux runs only for an explicit, valid `spec.os.name: linux`
-            // (validation.go:4717-4725); validateWindows is out of scope.
+            // (validation.go:4717-4725).
             errs.extend(crate::pod_spec_linux::validate_linux(spec, fld_path));
+        } else if pod_os.name == "windows" {
+            errs.extend(crate::pod_spec_linux::validate_windows(spec, fld_path));
         }
     }
 
@@ -1228,6 +1230,28 @@ pub(crate) fn gather_pod_resource_claim_names(
         .collect()
 }
 
+/// The internal `core.PodResourceClaim` as `json.Marshal` renders it for the
+/// `field.Invalid` bad value: the internal type has no json tags, so keys are
+/// the Go field names and nil pointers are `null`
+/// (`pkg/apis/core/types.go` PodResourceClaim).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct GoPodResourceClaim<'a> {
+    name: &'a str,
+    resource_claim_name: Option<&'a str>,
+    resource_claim_template_name: Option<&'a str>,
+}
+
+impl<'a> From<&'a PodResourceClaim> for GoPodResourceClaim<'a> {
+    fn from(c: &'a PodResourceClaim) -> Self {
+        Self {
+            name: &c.name,
+            resource_claim_name: c.resource_claim_name.as_deref(),
+            resource_claim_template_name: c.resource_claim_template_name.as_deref(),
+        }
+    }
+}
+
 fn validate_pod_resource_claims(claims: &[PodResourceClaim], fld_path: &Path) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
@@ -1246,12 +1270,41 @@ fn validate_pod_resource_claims(claims: &[PodResourceClaim], fld_path: &Path) ->
             }
         }
 
+        // `field.Invalid(fldPath, claim, ...)`: the bad value is the whole
+        // internal claim, marshalled with Go field names (no json tags).
         if claim.resource_claim_name.is_some() && claim.resource_claim_template_name.is_some() {
             errs.push(Error::invalid(
                 &idx,
-                claim.name.clone(),
+                BadValue::marshal(&GoPodResourceClaim::from(claim)),
                 "at most one of `resourceClaimName` or `resourceClaimTemplateName` may be specified",
             ));
+        }
+        if claim.resource_claim_name.is_none() && claim.resource_claim_template_name.is_none() {
+            errs.push(Error::invalid(
+                &idx,
+                BadValue::marshal(&GoPodResourceClaim::from(claim)),
+                "must specify one of: `resourceClaimName`, `resourceClaimTemplateName`",
+            ));
+        }
+        // `ValidateResourceClaimName` / `ValidateResourceClaimTemplateName`
+        // are `NameIsDNSSubdomain` (validation.go:336-342).
+        if let Some(n) = claim.resource_claim_name.as_ref() {
+            for msg in is_dns1123_subdomain(n) {
+                errs.push(Error::invalid(
+                    &idx.child("resourceClaimName"),
+                    n.clone(),
+                    msg,
+                ));
+            }
+        }
+        if let Some(n) = claim.resource_claim_template_name.as_ref() {
+            for msg in is_dns1123_subdomain(n) {
+                errs.push(Error::invalid(
+                    &idx.child("resourceClaimTemplateName"),
+                    n.clone(),
+                    msg,
+                ));
+            }
         }
     }
     errs
@@ -3112,7 +3165,7 @@ pub fn validate_topology_spread_constraints(
             errs.push(Error::invalid(
                 &sub.child("maxSkew"),
                 c.max_skew as i64,
-                "must be greater than 0",
+                "must be greater than zero",
             ));
         }
         if c.topology_key.is_empty() {
@@ -3147,7 +3200,7 @@ pub fn validate_topology_spread_constraints(
                 errs.push(Error::invalid(
                     &md_path,
                     md as i64,
-                    "must be greater than 0",
+                    "must be greater than zero",
                 ));
             }
             if c.when_unsatisfiable != "DoNotSchedule" {
@@ -3257,6 +3310,39 @@ fn split_maybe_subscripted_path(field_path: &str) -> Option<(&str, &str)> {
 /// `apiVersion` + `fieldPath` required, subscripted `metadata.annotations`/
 /// `metadata.labels` keys validated as qualified names (others reject the
 /// subscript), and non-subscripted paths checked against the allowlist.
+/// Port of `podshelper.ConvertDownwardAPIFieldLabel`
+/// (`pkg/apis/core/pods/helpers.go:61-97`), value argument dropped (always "").
+fn convert_downward_api_field_label(version: &str, label: &str) -> Result<String, String> {
+    if version != "v1" {
+        return Err(format!("unsupported pod version: {version}"));
+    }
+    if let Some((path, _)) = split_maybe_subscripted_path(label) {
+        return match path {
+            "metadata.annotations" | "metadata.labels" => Ok(label.to_string()),
+            _ => Err(format!("field label does not support subscript: {label}")),
+        };
+    }
+    match label {
+        "metadata.annotations"
+        | "metadata.labels"
+        | "metadata.name"
+        | "metadata.namespace"
+        | "metadata.uid"
+        | "spec.nodeName"
+        | "spec.restartPolicy"
+        | "spec.serviceAccountName"
+        | "spec.schedulerName"
+        | "status.phase"
+        | "status.hostIP"
+        | "status.hostIPs"
+        | "status.podIP"
+        | "status.podIPs" => Ok(label.to_string()),
+        // Backwards compatibility with old v1 clients.
+        "spec.host" => Ok("spec.nodeName".to_string()),
+        _ => Err(format!("field label not supported: {label}")),
+    }
+}
+
 fn validate_object_field_selector(
     fs: &kubernetes_rs_resources::pod::ObjectFieldSelector,
     allowed: &[&str],
@@ -3272,7 +3358,23 @@ fn validate_object_field_selector(
         return errs;
     }
 
-    if let Some((path, subscript)) = split_maybe_subscripted_path(&fs.field_path) {
+    // `podshelper.ConvertDownwardAPIFieldLabel(fs.APIVersion, fs.FieldPath, "")`.
+    let internal_field_path = match convert_downward_api_field_label(
+        fs.api_version.as_deref().unwrap_or(""),
+        &fs.field_path,
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            errs.push(Error::invalid(
+                &fld_path.child("fieldPath"),
+                fs.field_path.clone(),
+                format!("error converting fieldPath: {err}"),
+            ));
+            return errs;
+        }
+    };
+
+    if let Some((path, subscript)) = split_maybe_subscripted_path(&internal_field_path) {
         match path {
             "metadata.annotations" => {
                 for msg in is_qualified_name(&subscript.to_lowercase()) {
@@ -3292,10 +3394,10 @@ fn validate_object_field_selector(
                 ));
             }
         }
-    } else if !allowed.contains(&fs.field_path.as_str()) {
+    } else if !allowed.contains(&internal_field_path.as_str()) {
         errs.push(Error::not_supported(
             &fld_path.child("fieldPath"),
-            fs.field_path.clone(),
+            internal_field_path.clone(),
             allowed,
         ));
     }
@@ -3450,16 +3552,15 @@ pub(crate) fn is_config_map_key(value: &str) -> Vec<String> {
 /// a valid config-map key.
 fn validate_config_or_secret_key_selector(name: &str, key: &str, fld_path: &Path) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
-    if name.is_empty() {
-        errs.push(Error::required(&fld_path.child("name"), ""));
-    } else {
-        for msg in is_dns1123_subdomain(name) {
-            errs.push(Error::invalid(
-                &fld_path.child("name"),
-                name.to_string(),
-                msg,
-            ));
-        }
+    // `nameFn := ValidateNameFunc(ValidateSecretName); nameFn(s.Name, false)`
+    // (validation.go:3019-3053): an empty name is an Invalid regexp failure,
+    // not Required.
+    for msg in is_dns1123_subdomain(name) {
+        errs.push(Error::invalid(
+            &fld_path.child("name"),
+            name.to_string(),
+            msg,
+        ));
     }
     if key.is_empty() {
         errs.push(Error::required(&fld_path.child("key"), ""));
@@ -4934,7 +5035,7 @@ fn validate_dns_policy(policy: Option<&str>, fld_path: &Path) -> ErrorList {
         errs.push(Error::not_supported(
             fld_path,
             p.to_string(),
-            &["ClusterFirst", "ClusterFirstWithHostNet", "Default", "None"],
+            &["ClusterFirstWithHostNet", "ClusterFirst", "Default", "None"],
         ));
     }
     errs

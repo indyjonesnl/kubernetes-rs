@@ -107,8 +107,8 @@ fn port_mappings(pod: &Pod) -> Vec<v1::PortMapping> {
         for p in ports {
             out.push(v1::PortMapping {
                 protocol: protocol_to_cri(Some(p.protocol.as_str())),
-                container_port: i32::from(p.container_port),
-                host_port: p.host_port.map(i32::from).unwrap_or(0),
+                container_port: p.container_port,
+                host_port: p.host_port.unwrap_or(0),
                 host_ip: p.host_ip.clone().unwrap_or_default(),
             });
         }

@@ -2795,7 +2795,11 @@ impl IptablesManager {
                     continue;
                 };
                 for port in ports {
-                    let Some(host_port) = port.host_port.filter(|hp| *hp > 0) else {
+                    let Some(host_port) = port
+                        .host_port
+                        .and_then(|hp| u16::try_from(hp).ok())
+                        .filter(|hp| *hp > 0)
+                    else {
                         continue;
                     };
                     let proto = port.protocol.to_lowercase();

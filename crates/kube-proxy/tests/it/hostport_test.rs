@@ -38,10 +38,10 @@ fn pod_with_hostport(
                 name: "c".to_string(),
                 image: "nginx".to_string(),
                 ports: Some(vec![ContainerPort {
-                    container_port,
+                    container_port: i32::from(container_port),
                     name: Some("http".to_string()),
                     protocol: protocol.to_string(),
-                    host_port: Some(host_port),
+                    host_port: Some(i32::from(host_port)),
                     host_ip: None,
                 }]),
                 command: None,

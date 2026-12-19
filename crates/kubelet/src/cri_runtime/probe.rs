@@ -20,7 +20,7 @@ pub fn resolve_port(container: &Container, port: &IntOrString) -> Option<i32> {
             ports
                 .iter()
                 .find(|p| p.name.as_deref() == Some(name.as_str()))
-                .map(|p| i32::from(p.container_port))
+                .map(|p| p.container_port)
         }),
     }
 }

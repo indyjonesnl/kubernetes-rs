@@ -88,10 +88,10 @@ fn pod_with_hostport_ip(
                 name: "c".to_string(),
                 image: "registry.k8s.io/e2e-test-images/agnhost:2.55".to_string(),
                 ports: Some(vec![ContainerPort {
-                    container_port,
+                    container_port: i32::from(container_port),
                     name: Some("http".to_string()),
                     protocol: protocol.to_string(),
-                    host_port: Some(host_port),
+                    host_port: Some(i32::from(host_port)),
                     host_ip: host_ip.map(String::from),
                 }]),
                 ..Default::default()

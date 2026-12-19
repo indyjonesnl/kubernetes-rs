@@ -63,7 +63,8 @@ fn cases() -> Vec<(&'static str, serde_json::Value, &'static str)> {
         (
             "configMapKeyRef with no name",
             json!({"containers": [{"name": "c", "image": "n", "env": [{"name": "e", "valueFrom": {"configMapKeyRef": {"key": "k"}}}]}]}),
-            "spec.containers[0].env[0].valueFrom.configMapKeyRef.name: Required value",
+            // `ValidateSecretName("")` is a regexp failure, not Required (validation.go:3019).
+            "spec.containers[0].env[0].valueFrom.configMapKeyRef.name: Invalid value: \"\"",
         ),
         (
             "secretKeyRef with no key",

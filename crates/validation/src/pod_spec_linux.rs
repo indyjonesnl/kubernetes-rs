@@ -86,3 +86,118 @@ pub fn validate_linux(spec: &PodSpec, fld_path: &Path) -> ErrorList {
     }
     errs
 }
+
+/// `validateWindows` (`pkg/apis/core/validation/validation.go:4858-4950`):
+/// Linux-only security fields are forbidden on a Windows pod, on the pod and on
+/// every container in `VisitContainersWithPath` order. Upstream's internal
+/// `PodSecurityContext` is never nil after v1 conversion
+/// (`pkg/apis/core/v1/conversion.go:362-369`) and also carries `hostPID`,
+/// `hostIPC`, `shareProcessNamespace` and `hostUsers`, so those are checked
+/// regardless of `spec.securityContext`.
+pub fn validate_windows(spec: &PodSpec, fld_path: &Path) -> ErrorList {
+    const DETAIL: &str = "cannot be set for a windows pod";
+    let mut errs = Vec::new();
+    let sc_path = fld_path.child("securityContext");
+    let mut forbid = |p: Path| errs.push(Error::forbidden(&p, DETAIL));
+    let sc = spec.security_context.as_ref();
+    if sc.is_some_and(|s| s.app_armor_profile.is_some()) {
+        forbid(sc_path.child("appArmorProfile"));
+    }
+    if sc.is_some_and(|s| s.se_linux_options.is_some()) {
+        forbid(sc_path.child("seLinuxOptions"));
+    }
+    if spec.host_users.is_some() {
+        forbid(fld_path.child("hostUsers"));
+    }
+    if spec.host_pid == Some(true) {
+        forbid(fld_path.child("hostPID"));
+    }
+    if spec.host_ipc == Some(true) {
+        forbid(fld_path.child("hostIPC"));
+    }
+    if sc.is_some_and(|s| s.seccomp_profile.is_some()) {
+        forbid(sc_path.child("seccompProfile"));
+    }
+    if sc.is_some_and(|s| s.fs_group.is_some()) {
+        forbid(sc_path.child("fsGroup"));
+    }
+    if sc.is_some_and(|s| s.fs_group_change_policy.is_some()) {
+        forbid(sc_path.child("fsGroupChangePolicy"));
+    }
+    if sc.is_some_and(|s| s.sysctls.as_ref().is_some_and(|v| !v.is_empty())) {
+        forbid(sc_path.child("sysctls"));
+    }
+    if spec.share_process_namespace.is_some() {
+        forbid(fld_path.child("shareProcessNamespace"));
+    }
+    if sc.is_some_and(|s| s.run_as_user.is_some()) {
+        forbid(sc_path.child("runAsUser"));
+    }
+    if sc.is_some_and(|s| s.run_as_group.is_some()) {
+        forbid(sc_path.child("runAsGroup"));
+    }
+    if sc.is_some_and(|s| s.supplemental_groups.is_some()) {
+        forbid(sc_path.child("supplementalGroups"));
+    }
+    if sc.is_some_and(|s| s.supplemental_groups_policy.is_some()) {
+        forbid(sc_path.child("supplementalGroupsPolicy"));
+    }
+    if sc.is_some_and(|s| s.se_linux_change_policy.is_some()) {
+        forbid(sc_path.child("seLinuxChangePolicy"));
+    }
+
+    let mut check = |path: Path, sc: Option<&kubernetes_rs_resources::pod::SecurityContext>| {
+        let Some(sc) = sc else { return };
+        let p = path.child("securityContext");
+        let mut f = |c: &str| errs.push(Error::forbidden(&p.child(c), DETAIL));
+        if sc.app_armor_profile.is_some() {
+            f("appArmorProfile");
+        }
+        if sc.se_linux_options.is_some() {
+            f("seLinuxOptions");
+        }
+        if sc.seccomp_profile.is_some() {
+            f("seccompProfile");
+        }
+        if sc.capabilities.is_some() {
+            f("capabilities");
+        }
+        if sc.read_only_root_filesystem.is_some() {
+            f("readOnlyRootFilesystem");
+        }
+        if sc.privileged.is_some() {
+            f("privileged");
+        }
+        if sc.allow_privilege_escalation.is_some() {
+            f("allowPrivilegeEscalation");
+        }
+        if sc.proc_mount.is_some() {
+            f("procMount");
+        }
+        if sc.run_as_user.is_some() {
+            f("runAsUser");
+        }
+        if sc.run_as_group.is_some() {
+            f("runAsGroup");
+        }
+    };
+    for (i, c) in spec.init_containers.iter().flatten().enumerate() {
+        check(
+            fld_path.child("initContainers").index(i),
+            c.security_context.as_ref(),
+        );
+    }
+    for (i, c) in spec.containers.iter().enumerate() {
+        check(
+            fld_path.child("containers").index(i),
+            c.security_context.as_ref(),
+        );
+    }
+    for (i, c) in spec.ephemeral_containers.iter().flatten().enumerate() {
+        check(
+            fld_path.child("ephemeralContainers").index(i),
+            c.security_context.as_ref(),
+        );
+    }
+    errs
+}

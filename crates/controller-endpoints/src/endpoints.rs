@@ -934,7 +934,7 @@ impl<S: Storage + 'static> EndpointsController<S> {
         pod.spec.as_ref()?.containers.iter().find_map(|c| {
             c.ports.as_ref()?.iter().find_map(|p| {
                 if p.name.as_deref() == Some(port_name) {
-                    Some(p.container_port)
+                    u16::try_from(p.container_port).ok()
                 } else {
                     None
                 }

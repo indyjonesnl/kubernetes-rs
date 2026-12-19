@@ -620,6 +620,20 @@ pub struct Job {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<JobStatus>,
+
+    /// Transient, never serialized: set by `SetDefaults_Job` when it made
+    /// `metadata.labels` the SAME map as `spec.template.metadata.labels`
+    /// (pkg/apis/batch/v1/defaults.go:51-54: template labels non-nil and the
+    /// Job has no labels). Rust has no map aliasing, so
+    /// `PrepareForCreate`'s `generateSelector` (pkg/registry/batch/job/
+    /// strategy.go:230-262) reads this to mirror its writes into the Job's own
+    /// labels. True while the object has stayed typed and in-process
+    /// since defaulting: a JSON round trip (a webhook or MutatingAdmissionPolicy
+    /// patch) drops it, which is faithful, because upstream decodes the patched
+    /// object into fresh maps too (webhook/mutating/dispatcher.go:381-390,
+    /// policy/mutating/dispatcher.go:260-274) and does not re-alias.
+    #[serde(skip)]
+    pub template_labels_alias: bool,
 }
 
 impl Job {
@@ -632,6 +646,7 @@ impl Job {
             metadata: ObjectMeta::new(name).with_namespace(namespace),
             spec,
             status: None,
+            template_labels_alias: false,
         }
     }
 }

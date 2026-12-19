@@ -10,6 +10,7 @@ pub mod cel_evaluators;
 pub mod equivalent;
 pub mod exec_credential;
 pub mod operation_options;
+pub mod post_patch_defaulting;
 pub mod rules_matcher;
 pub mod service_resolver;
 pub mod side_effects;
@@ -1058,6 +1059,9 @@ pub struct AdmissionWebhookManager<S: Storage> {
     /// (test isolation).
     equivalence: Option<Arc<dyn equivalent::EquivalenceProvider>>,
     config_cache: Arc<ConfigCache>,
+    /// `GetObjectDefaulter()` for the built-in kinds, run on the object after
+    /// each applied patch (dispatcher.go:390).
+    post_patch_defaulter: Option<post_patch_defaulting::SharedPostPatchDefaulter>,
 }
 
 /// Watch-backed cache of the raw webhook configurations, per storage prefix.
@@ -1131,6 +1135,15 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         self
     }
 
+    /// Default a patched built-in object with `d` (dispatcher.go:390).
+    pub fn with_post_patch_defaulter(
+        mut self,
+        d: post_patch_defaulting::SharedPostPatchDefaulter,
+    ) -> Self {
+        self.post_patch_defaulter = Some(d);
+        self
+    }
+
     fn equivalence(&self) -> Option<Arc<dyn equivalent::EquivalenceProvider>> {
         self.equivalence
             .clone()
@@ -1146,6 +1159,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             client: AdmissionWebhookClient::new(),
             equivalence: None,
             config_cache: Arc::new(ConfigCache::default()),
+            post_patch_defaulter: None,
         }
     }
 
@@ -2884,9 +2898,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
     }
 
     /// `o.GetObjectDefaulter().Default(attr.VersionedObject)` for a custom
-    /// resource (see the call site). Nothing when the GVR has no CRD: a
-    /// built-in type is defaulted by its typed decode.
+    /// resource (see the call site), and the registered defaulting funcs for a
+    /// built-in kind (`post_patch_defaulter`). Nothing more when the GVR has no
+    /// CRD.
     async fn default_post_patch(&self, gvr: &GroupVersionResource, object: &mut Value) {
+        if let Some(defaulter) = &self.post_patch_defaulter {
+            defaulter.default_object(gvr, object).await;
+        }
         if gvr.group.is_empty() {
             return;
         }

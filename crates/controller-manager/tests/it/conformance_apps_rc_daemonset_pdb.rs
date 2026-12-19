@@ -121,6 +121,7 @@ fn make_job(
     use kubernetes_rs_common::resources::workloads::{Job, JobSpec};
     let labels = app_labels(name);
     Job {
+        template_labels_alias: false,
         type_meta: TypeMeta {
             kind: "Job".to_string(),
             api_version: "batch/v1".to_string(),

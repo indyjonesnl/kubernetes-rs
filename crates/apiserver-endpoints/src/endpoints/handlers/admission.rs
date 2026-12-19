@@ -166,6 +166,11 @@ pub trait AdmissionObject: Send + Sync {
     /// Replace the object with `value` decoded as its own type; on error the
     /// object is left as it was.
     fn replace_from_value(&mut self, value: serde_json::Value) -> serde_json::Result<()>;
+    /// The last defaulting pass of a patched object decided whether a Job's
+    /// labels alias its template labels (`SetDefaults_Job`,
+    /// batch/v1/defaults.go:51-54): set the in-process alias the JSON round
+    /// trip cannot carry, or clear it. No-op for every other kind.
+    fn set_template_labels_alias(&mut self, _aliased: bool) {}
 }
 
 impl<T: Object> AdmissionObject for T {
@@ -181,6 +186,13 @@ impl<T: Object> AdmissionObject for T {
     fn replace_from_value(&mut self, value: serde_json::Value) -> serde_json::Result<()> {
         *self = serde_json::from_value(value)?;
         Ok(())
+    }
+    fn set_template_labels_alias(&mut self, aliased: bool) {
+        if let Some(job) =
+            (self as &mut dyn std::any::Any).downcast_mut::<kubernetes_rs_common::resources::Job>()
+        {
+            job.template_labels_alias = aliased;
+        }
     }
 }
 
@@ -1506,12 +1518,32 @@ impl Admission<'_> {
         // (apiserver/pkg/server/options/admission.go:179): the whole admit
         // phase, both reinvoker passes included, is one `step` observation.
         let step_op = op.clone();
-        kubernetes_rs_admission_webhook::admission_metrics::with_step_metrics(
-            &step_op,
-            kubernetes_rs_admission_webhook::admission_metrics::STEP_ADMIT,
-            self.admit_reinvoking(op, obj, old),
-        )
-        .await
+        // The webhook and policy dispatchers default each patched object as
+        // JSON (dispatcher.go:390, policy dispatcher.go:274); the label alias
+        // their last defaulting pass decided is restored on the typed object
+        // here, since upstream's typed object carries it through the chain.
+        // Boxed: the chain's state machine is large, and an unoptimised build
+        // must not hold it inline in this frame as well as in the wrappers
+        // (pod_chain_fits_a_small_stack, #3644).
+        let (result, alias) =
+            kubernetes_rs_admission_webhook::post_patch_defaulting::track(Box::pin(
+                kubernetes_rs_admission_webhook::admission_metrics::with_step_metrics(
+                    &step_op,
+                    kubernetes_rs_admission_webhook::admission_metrics::STEP_ADMIT,
+                    self.admit_reinvoking(op, &mut *obj, old),
+                ),
+            ))
+            .await;
+        result?;
+        // `Some` means a patch was applied and defaulted (a successful patch
+        // replaces the typed object, `Dirty`, whatever it did to the JSON:
+        // policy dispatcher.go:272-273, webhook dispatcher.go:388-390), so the
+        // original marker no longer describes the object: the last pass's
+        // decision replaces it. `None`: nothing was patched.
+        if let (Operation::Create, Some(aliased)) = (&step_op, alias) {
+            obj.set_template_labels_alias(aliased);
+        }
+        Ok(())
     }
 
     async fn admit_reinvoking(
@@ -1598,13 +1630,27 @@ impl Admission<'_> {
             reinvocation.restore_webhook_context(webhook_ctx);
             return Err(denied(reason));
         }
+        // `versionedAttr.Dirty` (dispatcher.go:388): set once a webhook's
+        // non-empty patch was applied, whether or not it changed the object
+        // (two webhooks that cancel out still leave it set). The dispatcher
+        // answers `AllowWithPatch` exactly when it applied one; a webhook that
+        // allowed without a patch, an empty patch, or one failing open leaves
+        // the object as it was.
+        let dirty = matches!(response, AdmissionResponse::AllowWithPatch(_));
+        // The typed object is replaced only when a webhook patched it (`dirty`;
+        // webhook/mutating/dispatcher.go:235-237, set at :388): the patched JSON
+        // decodes into fresh maps, so a Job's `SetDefaults_Job` label alias
+        // (batch/v1/defaults.go:51-54) is broken by a webhook patch, and kept
+        // when no webhook patched. Echoing the object back through JSON would
+        // break it for every create. The defaulting after a patch (:390) is the
+        // handler's `convert`, which re-aliases a Job whose labels the patch removed.
         let decoded = match mutated {
-            Some(value) => obj.replace_from_value(value).map_err(|e| {
+            Some(value) if dirty => obj.replace_from_value(value).map_err(|e| {
                 Error::Internal(format!(
                     "failed to decode the object mutated by admission: {e}"
                 ))
             }),
-            None => Ok(()),
+            _ => Ok(()),
         };
         // The next pass compares the typed object (what the plugins hand on),
         // not the raw webhook output, against the last webhook output: a

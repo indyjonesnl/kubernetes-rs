@@ -1265,6 +1265,7 @@ impl<S: Storage + 'static> CronJobController<S> {
         let annotations = Some(annotations);
 
         let job = Job {
+            template_labels_alias: false,
             type_meta: kubernetes_rs_common::types::TypeMeta {
                 kind: "Job".to_string(),
                 api_version: "batch/v1".to_string(),

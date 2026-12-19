@@ -157,18 +157,11 @@ pub struct Args {
     #[arg(long, default_value = "360")]
     pub attach_detach_max_wait_for_unmount_seconds: u64,
 
-    /// `AttachDetachControllerConfiguration.DisableForceDetachOnTimeout`.
-    #[arg(long, default_value_t = false)]
-    pub attach_detach_disable_force_detach_on_timeout: bool,
-
-    /// `--attach-detach-reconcile-sync-period`
-    /// (`ReconcilerSyncLoopPeriod`, default 60s; must be at least 1s).
-    #[arg(long, default_value_t = 60)]
-    pub attach_detach_reconcile_sync_period_seconds: u64,
-
-    /// `--disable-attach-detach-reconcile-sync`.
-    #[arg(long, default_value_t = false)]
-    pub disable_attach_detach_reconcile_sync: bool,
+    /// `--disable-attach-detach-reconcile-sync`,
+    /// `--attach-detach-reconcile-sync-period` and
+    /// `--disable-force-detach-on-timeout` (options/attachdetachcontroller.go).
+    #[command(flatten)]
+    pub attach_detach_flags: crate::flags_attach_detach::AttachDetachFlags,
 
     /// `--default-fstype` of external-provisioner, for every `--csi-provisioner`.
     #[arg(long, default_value = "")]
@@ -1165,6 +1158,11 @@ pub async fn run_cli() -> Result<()> {
     if !endpoint_flags_errs.is_empty() {
         anyhow::bail!("invalid flags: {}", endpoint_flags_errs.join("; "));
     }
+    // options.go `Validate()`: AttachDetachControllerOptions.Validate.
+    let attach_detach_flags_errs = args.attach_detach_flags.validate();
+    if !attach_detach_flags_errs.is_empty() {
+        anyhow::bail!("invalid flags: {}", attach_detach_flags_errs.join("; "));
+    }
     // options.go `Validate()`: `concurrent-*-syncs` must be > 0 where upstream checks.
     let concurrent_syncs_flags_errs = args.concurrent_syncs_flags.validate();
     if !concurrent_syncs_flags_errs.is_empty() {
@@ -1741,12 +1739,13 @@ pub async fn run_cli() -> Result<()> {
                     args.attach_detach_max_wait_for_unmount_seconds,
                 ))
                 .with_disable_force_detach_on_timeout(
-                    args.attach_detach_disable_force_detach_on_timeout,
+                    args.attach_detach_flags.disable_force_detach_on_timeout,
                 )
-                .with_reconciler_sync_period(std::time::Duration::from_secs(
-                    args.attach_detach_reconcile_sync_period_seconds,
-                ))
-                .with_disable_reconciliation_sync(args.disable_attach_detach_reconcile_sync),
+                .with_reconciler_sync_period(args.attach_detach_flags.reconciler_sync_period())
+                .with_disable_reconciliation_sync(
+                    args.attach_detach_flags
+                        .disable_attach_detach_reconcile_sync,
+                ),
         );
         spawn_controller!("AttachDetach controller", leader_elector, {
             let controller = attach_detach.clone();

@@ -84,6 +84,81 @@ impl<T> Inner<T> {
     }
 }
 
+/// `ThreadSafeStoreTransaction` (thread_safe_store.go:70-74): one keyed write.
+/// `Add` and `Update` are the same write (`addLocked` calls `updateLocked`);
+/// the type only tells `processDeltasInBatch` which handler callback to run.
+pub enum Transaction<T> {
+    Add(String, Arc<T>),
+    Update(String, Arc<T>),
+    Delete(String),
+}
+
+/// `TransactionStore` (store.go:92-96): apply several writes under one lock
+/// acquisition.
+pub trait TransactionStore<T> {
+    /// `threadSafeMap.Transaction` (thread_safe_store.go:247-269): every write
+    /// in order under one write lock. Returns, per write, the object it
+    /// replaced or deleted (what `processDeltasInBatch` reads with `Get` before
+    /// the transaction; the same thing because the keys of a batch are unique).
+    /// A store that cannot apply some writes returns a [`TransactionError`]
+    /// (store.go:100-110) naming the ones it did.
+    fn transaction(
+        &self,
+        txns: Vec<Transaction<T>>,
+    ) -> Result<Vec<Option<Arc<T>>>, TransactionError<T>>;
+}
+
+/// `TransactionError` (store.go:100-110).
+pub struct TransactionError<T> {
+    /// `SuccessfulIndices`: the writes that were applied.
+    pub successful_indices: Vec<usize>,
+    /// What each of those writes replaced or deleted, in the same order.
+    pub olds: Vec<Option<Arc<T>>>,
+    /// `TotalTransactions`
+    pub total_transactions: usize,
+    pub errors: Vec<String>,
+}
+
+impl<T> std::fmt::Display for TransactionError<T> {
+    /// store.go:106-109.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "failed to execute ({}/{}) transactions failed due to: [{}]",
+            self.total_transactions - self.successful_indices.len(),
+            self.total_transactions,
+            self.errors.join(" ")
+        )
+    }
+}
+
+impl<T> TransactionStore<T> for IndexedStore<T> {
+    fn transaction(
+        &self,
+        txns: Vec<Transaction<T>>,
+    ) -> Result<Vec<Option<Arc<T>>>, TransactionError<T>> {
+        let mut g = self.write();
+        let mut olds = Vec::with_capacity(txns.len());
+        for txn in txns {
+            match txn {
+                Transaction::Add(key, obj) | Transaction::Update(key, obj) => {
+                    let old = g.items.insert(key.clone(), obj.clone());
+                    g.update_indices(old.as_deref(), Some(&*obj), &key);
+                    olds.push(old);
+                }
+                Transaction::Delete(key) => {
+                    let old = g.items.remove(&key);
+                    if let Some(o) = &old {
+                        g.update_indices(Some(&**o), None, &key);
+                    }
+                    olds.push(old);
+                }
+            }
+        }
+        Ok(olds)
+    }
+}
+
 /// `threadSafeMap` with indexers.
 pub struct IndexedStore<T> {
     inner: RwLock<Inner<T>>,

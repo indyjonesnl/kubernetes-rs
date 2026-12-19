@@ -241,3 +241,36 @@ fn arc_accessors_need_no_clone_and_index_arc_shares() {
     assert!(s.get_arc("a").is_none());
     assert!(Arc::ptr_eq(&kept, &s.by_index_arc("v", "y").unwrap()[0]));
 }
+
+/// `threadSafeMap.Transaction` (thread_safe_store.go:247): the writes apply in
+/// order under one lock, the indexes follow, and each write reports what it
+/// replaced or deleted.
+#[test]
+fn transaction_applies_writes_in_order_and_keeps_indexes() {
+    use kubernetes_rs_client::index::{Transaction, TransactionStore};
+    let s = store();
+    s.insert("a/one", p("a", "one", &["x"]));
+    s.insert("a/two", p("a", "two", &["x"]));
+    let olds = s
+        .transaction(vec![
+            Transaction::Add("b/three".into(), Arc::new(p("b", "three", &["x"]))),
+            Transaction::Update("a/one".into(), Arc::new(p("a", "one", &["z"]))),
+            Transaction::Delete("a/two".into()),
+            Transaction::Delete("a/missing".into()),
+            // The same key again: sees the earlier write of this transaction.
+            Transaction::Update("a/one".into(), Arc::new(p("a", "one", &["w"]))),
+        ])
+        .ok()
+        .unwrap();
+    assert_eq!(olds.len(), 5);
+    assert!(olds[0].is_none());
+    assert_eq!(olds[1].as_deref(), Some(&p("a", "one", &["x"])));
+    assert_eq!(olds[2].as_deref(), Some(&p("a", "two", &["x"])));
+    assert!(olds[3].is_none());
+    assert_eq!(olds[4].as_deref(), Some(&p("a", "one", &["z"])));
+    assert_eq!(s.len(), 2);
+    assert_eq!(s.index_keys("label", "x").unwrap(), vec!["b/three"]);
+    assert!(s.index_keys("label", "z").unwrap().is_empty());
+    assert_eq!(s.index_keys("label", "w").unwrap(), vec!["a/one"]);
+    assert_eq!(s.list_by_namespace("a").unwrap().len(), 1);
+}

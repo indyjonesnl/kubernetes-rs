@@ -25,6 +25,7 @@ mod list_envelope_test;
 mod metadata_test;
 mod oracle_watch;
 mod pager_test;
+mod process_batch_test;
 mod protobuf_envelope_test;
 mod real_fifo_test;
 mod reflector_consumer_test;

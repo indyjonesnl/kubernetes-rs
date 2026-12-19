@@ -1,4 +1,5 @@
 use futures::stream::BoxStream;
+use kubernetes_rs_client::informer_queue::QueueKind;
 use kubernetes_rs_client::reflector::{ListWatch, Processing, Reflector, StoreEvent, WatchItem};
 use kubernetes_rs_client::watch::WatchEvent;
 use std::sync::{Arc, Mutex};
@@ -546,7 +547,9 @@ async fn manual_processing_defers_store_events_and_has_synced() {
     assert!(!r.has_synced());
     assert!(!r.is_idle());
     assert!(rx.try_recv().is_err());
-    assert_eq!(r.process_pending(), 3, "a, b and c: one pop per key");
+    // RealFIFO: PopBatch takes the initial list (a, b: the initial population
+    // bounds the batch), then c.
+    assert_eq!(r.process_pending(), 2, "batch [a, b], then batch [c]");
     assert!(r.is_idle());
     assert!(r.has_synced());
     assert_eq!(r.store().len(), 3);
@@ -675,15 +678,16 @@ impl ListWatch<Obj> for ListsLw {
 /// controller.go:581-613): every list item is `OnAdd` when new and `OnUpdate`
 /// when its key is already known (the initial list included: `OnAdd`); a known
 /// key missing from the list is `OnDelete(DeletedFinalStateUnknown)`.
-#[tokio::test]
-async fn list_emits_add_update_and_final_state_unknown_deletes() {
+async fn list_emits_events(kind: QueueKind) {
     let lw = Arc::new(ListsLw {
         lists: Mutex::new(vec![
             (vec![ob("a", 1), ob("b", 1)], "5".into()),
             (vec![ob("a", 2), ob("c", 1)], "9".into()),
         ]),
     });
-    let r = Reflector::new(lw, key).announcing_initial_list();
+    let r = Reflector::new(lw, key)
+        .with_queue(kind)
+        .announcing_initial_list();
     let mut ev = r.subscribe();
     let _ = r.sync_once().await; // empty watch = VeryShortWatchError
     assert!(matches!(ev.try_recv().unwrap(), StoreEvent::Added(o) if o.name == "a"));
@@ -691,19 +695,37 @@ async fn list_emits_add_update_and_final_state_unknown_deletes() {
     assert!(ev.try_recv().is_err());
     r.reset_for_relist();
     let _ = r.sync_once().await; // empty watch = VeryShortWatchError
-    assert!(
-        matches!(ev.try_recv().unwrap(), StoreEvent::Modified { new: o, .. } if o.name == "a" && o.v == 2)
-    );
-    assert!(matches!(ev.try_recv().unwrap(), StoreEvent::Added(o) if o.name == "c"));
-    match ev.try_recv().unwrap() {
+    let mut events = Vec::new();
+    while let Ok(e) = ev.try_recv() {
+        events.push(e);
+    }
+    // DeltaFIFO.Replace queues the listed objects first and the tombstones
+    // after (delta_fifo.go:555-630); RealFIFO.Replace queues the tombstones of
+    // keys the list lacks first (the_real_fifo.go).
+    let unknown = |e: &StoreEvent<Obj>| matches!(e, StoreEvent::DeletedFinalStateUnknown { .. });
+    let (tomb, listed): (Vec<_>, Vec<_>) = events.into_iter().partition(unknown);
+    assert_eq!(tomb.len(), 1);
+    assert!(matches!(&listed[0], StoreEvent::Modified { new: o, .. } if o.name == "a" && o.v == 2));
+    assert!(matches!(&listed[1], StoreEvent::Added(o) if o.name == "c"));
+    assert_eq!(listed.len(), 2);
+    match &tomb[0] {
         StoreEvent::DeletedFinalStateUnknown { key, obj } => {
             assert_eq!(key, "b");
-            assert_eq!(obj.unwrap().v, 1);
+            assert_eq!(obj.as_ref().unwrap().v, 1);
         }
         other => panic!("want DeletedFinalStateUnknown, got {other:?}"),
     }
-    assert!(ev.try_recv().is_err());
     assert!(r.store().get("b").is_none());
+}
+
+#[tokio::test]
+async fn list_emits_add_update_and_final_state_unknown_deletes() {
+    list_emits_events(QueueKind::Real).await;
+}
+
+#[tokio::test]
+async fn list_emits_add_update_and_final_state_unknown_deletes_delta_fifo() {
+    list_emits_events(QueueKind::Delta).await;
 }
 
 /// handleAnyWatch (reflector.go:970, :987-990): a watch that ends with no
@@ -1032,8 +1054,7 @@ async fn initial_list_emits_no_events() {
 /// emits Added/Modified/Deleted for exactly the differences, carrying the
 /// last known object for deletions — mirroring upstream delta_fifo.go
 /// `Replace` (delta_fifo.go:555-615).
-#[tokio::test(start_paused = true)]
-async fn relist_emits_added_modified_and_deleted_for_the_diff() {
+async fn relist_diff(kind: QueueKind) {
     let source = Arc::new(Mutex::new((
         vec![
             Obj {
@@ -1055,7 +1076,7 @@ async fn relist_emits_added_modified_and_deleted_for_the_diff() {
         source: source.clone(),
         watch_calls: Mutex::new(vec![]),
     });
-    let r = Reflector::new(lw.clone(), key);
+    let r = Reflector::new(lw.clone(), key).with_queue(kind);
     let mut events = r.subscribe();
     r.sync_once().await.unwrap();
     assert!(events.try_recv().is_err(), "initial list stays silent");
@@ -1087,29 +1108,38 @@ async fn relist_emits_added_modified_and_deleted_for_the_diff() {
     assert_eq!(r.store().get("a").unwrap().v, 2);
     assert!(r.store().get("c").is_none());
 
+    let mut got = Vec::new();
+    while let Ok(e) = events.try_recv() {
+        got.push(e);
+    }
+    // The tombstone for c comes after the listed objects with a DeltaFIFO and
+    // before them with a RealFIFO (see `list_emits_events`).
+    let unknown = |e: &StoreEvent<Obj>| matches!(e, StoreEvent::DeletedFinalStateUnknown { .. });
+    let (tomb, listed): (Vec<_>, Vec<_>) = got.into_iter().partition(unknown);
+    assert_eq!(listed.len(), 3);
+    assert!(matches!(&listed[0], StoreEvent::Modified { new: o, .. } if o.name == "a"));
+    assert!(matches!(&listed[1], StoreEvent::Modified { new: o, .. } if o.name == "b"));
+    assert!(matches!(&listed[2], StoreEvent::Added(o) if o.name == "d"));
     assert!(matches!(
-        events.try_recv().unwrap(),
-        StoreEvent::Modified { new: o, .. } if o.name == "a"
+        tomb.as_slice(),
+        [StoreEvent::DeletedFinalStateUnknown { key, obj: Some(o) }] if key == "c" && o.v == 1
     ));
-    assert!(matches!(
-        events.try_recv().unwrap(),
-        StoreEvent::Modified { new: o, .. } if o.name == "b"
-    ));
-    assert!(matches!(
-        events.try_recv().unwrap(),
-        StoreEvent::Added(o) if o.name == "d"
-    ));
-    assert!(matches!(
-        events.try_recv().unwrap(),
-        StoreEvent::DeletedFinalStateUnknown { key, obj: Some(o) } if key == "c" && o.v == 1
-    ));
-    assert!(events.try_recv().is_err(), "no extra events");
 
     // The re-list resumed the watch from the new list rv.
     assert_eq!(
         lw.watch_calls.lock().unwrap().as_slice(),
         &[Some("10".to_string()), Some("11".to_string())]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn relist_emits_added_modified_and_deleted_for_the_diff() {
+    relist_diff(QueueKind::Real).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn relist_emits_added_modified_and_deleted_for_the_diff_delta_fifo() {
+    relist_diff(QueueKind::Delta).await;
 }
 
 /// A re-list with no changes in the store emits Modified for the existing

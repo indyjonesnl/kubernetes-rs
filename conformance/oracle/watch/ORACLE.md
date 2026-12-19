@@ -1,15 +1,27 @@
 # watch oracle (client-go reflector / informer)
 
-Real Go: `k8s.io/client-go/tools/cache` `Reflector` -> `DeltaFIFO`
-(`EmitDeltaTypeReplaced`, `KnownObjects` = an indexer) -> `processDeltas` ->
+Real Go: `k8s.io/client-go/tools/cache` `Reflector` -> queue -> consumer ->
 handler `OnAdd` / `OnUpdate` / `OnDelete`, over a scripted `ListerWatcher`
-(`oracle.go`, `KUBE_FEATURE_WatchListClient=false`).
+(`oracle.go`, `KUBE_FEATURE_WatchListClient=false`), once per queue
+(`"queue"` in `expected.json`, every case runs both):
+
+- `real`: the release-1.35 default (`InOrderInformers`): `RealFIFO`
+  (`KnownObjects` = an indexer) -> `PopBatch` -> `processDeltasInBatch`
+  (`InOrderInformersBatchProcess`; the indexer is a `TransactionStore`).
+- `delta`: the gate-off path: `DeltaFIFO` (`EmitDeltaTypeReplaced`) ->
+  `Pop` -> `processDeltas`.
+
+Rust runs `QueueKind::Real` and `QueueKind::Delta` against them, and
+`Real` once more with batch processing off (`Pop` + `processDeltas`), which
+must give the `real` result too.
 
 Upstream sources: `reflector.go` (`ListAndWatch`, `list`, `watch`, `handleWatch`,
 `relistResourceVersion`, `isWatchErrorRetriable`, `VeryShortWatchError`),
-`delta_fifo.go` (`Replace`, `Delete`), `controller.go` (`processDeltas`).
+`delta_fifo.go` (`Replace`, `Delete`), `the_real_fifo.go` (`Replace`,
+`PopBatch`), `controller.go` (`processDeltas`, `processDeltasInBatch`,
+`newQueueFIFO`).
 
-Cases: 124 (hand-written from `reflector_test.go`, 40 seeded `rand-*`, and the
+Cases: 124 x 2 queues (hand-written from `reflector_test.go`, 40 seeded `rand-*`, and the
 lagging-consumer cases below, from `gen_cases.py`). Each runs list/watch scripts and records handler events,
 final store, `LastSyncResourceVersion` and the list/watch calls made.
 
@@ -33,13 +45,13 @@ each case says how (`"consumer"` in `cases.json`):
   delta_fifo.go:380-418). The `lag-*` cases (8 hand-written, 40 seeded
   `lag-rand-*`) cover that.
 
-Go (`oracle.go` `gatedStore`): the DeltaFIFO and the Reflector are unmodified
+Go (`oracle.go` `gatedStore`): the queues and the Reflector are unmodified
 client-go. Only the source (the scripted ListerWatcher) and the Pop calls are
-gated: the DeltaFIFO is closed up front, which makes `Pop` drain what is queued
-and then return `ErrFIFOClosed` (delta_fifo.go:499-553) while `Add` / `Update` /
-`Delete` / `Replace` keep queueing, so "drain" is a synchronous pop-until-empty.
-`processDeltas` updates `KnownObjects` from inside the Pop callback, as the real
-consumer does. Rust: `Processing::Inline` / `Processing::Manual` +
+gated: the queue is closed up front, which makes `Pop` / `PopBatch` drain what
+is queued and then return `ErrFIFOClosed` (delta_fifo.go:499-553,
+the_real_fifo.go:187-310) while `Add` / `Update` / `Delete` / `Replace` keep
+queueing, so "drain" is a synchronous pop-until-empty. The consumer updates
+`KnownObjects` from inside the Pop callback, as the real consumer does. Rust: `Processing::Inline` / `Processing::Manual` +
 `Reflector::process_pending` (the default `Processing::Consumer` runs
 `process_loop` next to the reflector and is covered by unit tests).
 

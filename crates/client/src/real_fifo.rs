@@ -102,6 +102,11 @@ impl<T: Clone> RealFifo<T> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Set the transformer after construction (the options carry it upstream).
+    pub fn set_transformer(&mut self, f: TransformFn<T>) {
+        self.transformer = Some(f);
+    }
+
     /// `Transformer`.
     pub fn transformer(&self) -> Option<&TransformFn<T>> {
         self.transformer.as_ref()

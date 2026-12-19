@@ -55,6 +55,11 @@ struct Args {
     #[arg(long, default_value = "info")]
     log_level: String,
 
+    /// Upstream component-base logging flags (`-v`, `--vmodule`,
+    /// `--logging-format`, `--log-flush-frequency`, `--log-*`).
+    #[command(flatten)]
+    logging: kubernetes_rs_logging::LoggingArgs,
+
     /// Sync interval in seconds
     #[arg(long, default_value = "1")]
     sync_interval: u64,
@@ -359,7 +364,10 @@ async fn main() -> Result<()> {
         tokio::spawn(async move {
             let msg = watcher.changed().await;
             eprintln!("kube-proxy: {msg}");
-            std::process::exit(1);
+            kubernetes_rs_common::tracing::flush_and_exit(
+                kubernetes_rs_common::tracing::EXIT_FLUSH_TIMEOUT,
+                1,
+            );
         });
     }
     apply_feature_gates(&args)?;
@@ -374,7 +382,8 @@ async fn main() -> Result<()> {
         );
     }
 
-    kubernetes_rs_common::tracing::init_basic_tracing("kube-proxy", &args.log_level)?;
+    let _log_flush =
+        kubernetes_rs_logging::init_from_flags("kube-proxy", &args.log_level, &args.logging)?;
 
     // `Options.Run`: `platformCleanup(.., o.CleanupAndExit)`; with `--cleanup`
     // the error (if any) is returned and the process exits (options.go:367-370).

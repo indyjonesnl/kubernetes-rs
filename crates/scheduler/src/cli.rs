@@ -43,6 +43,11 @@ pub struct Args {
     #[arg(long, default_value = "info")]
     pub log_level: String,
 
+    /// Upstream component-base logging flags (`-v`, `--vmodule`,
+    /// `--logging-format`, `--log-flush-frequency`, `--log-*`).
+    #[command(flatten)]
+    pub logging: kubernetes_rs_logging::LoggingArgs,
+
     /// Comma-separated `[component:]Gate=bool` pairs, e.g.
     /// `StorageCapacityScoring=true` or `kube:StorageCapacityScoring=true`;
     /// may be repeated (upstream `--feature-gates`,
@@ -461,7 +466,8 @@ pub async fn run_cli() -> Result<()> {
         .map_err(|e| e.exit())
         .unwrap();
 
-    kubernetes_rs_common::tracing::init_basic_tracing("scheduler", &args.log_level)?;
+    let _log_flush =
+        kubernetes_rs_logging::init_from_flags("scheduler", &args.log_level, &args.logging)?;
 
     // `ComponentGlobalsRegistry.Set()` (cmd/kube-scheduler/app/server.go:105) then
     // options `Validate` (compatibility/registry.go:430-451).
@@ -491,7 +497,7 @@ pub async fn run_cli() -> Result<()> {
         use crate::component_config::write_config;
         write_config(out, &component_config).map_err(|e| anyhow::anyhow!(e))?;
         info!(file = out, "Wrote configuration");
-        std::process::exit(0);
+        kubernetes_rs_logging::flush_and_exit(kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT, 0);
     }
 
     let profiles = match &args.config {
@@ -632,10 +638,16 @@ pub async fn run_cli() -> Result<()> {
                     on_stopped_leading: Arc::new(move || {
                         if stopped_ctx.is_cancelled() {
                             info!("Requested to terminate, exiting");
-                            std::process::exit(0);
+                            kubernetes_rs_logging::flush_and_exit(
+                                kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
+                                0,
+                            );
                         }
                         tracing::error!("Leaderelection lost");
-                        std::process::exit(1);
+                        kubernetes_rs_logging::flush_and_exit(
+                            kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
+                            1,
+                        );
                     }),
                     on_new_leader: None,
                 },

@@ -24,6 +24,7 @@ kubernetes-rs-cel = { path = "../cel" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
 mimalloc = { version = "0.1", optional = true }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-logging = { path = "../logging" }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-client = { path = "../client" }
 # secure serving + delegated authn/authz for /metrics, /statusz, /flagz (#3437)

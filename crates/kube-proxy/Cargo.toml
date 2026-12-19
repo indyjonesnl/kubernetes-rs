@@ -23,6 +23,7 @@ redis = ["kubernetes-rs-storage/redis"]
 kubernetes-rs-validation-base = { path = "../validation-base" }
 mimalloc = { version = "0.1", optional = true }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-logging = { path = "../logging" }
 # api-client: StorageBackend::Api + the shared ApiStorage adapter (now lives in
 # the storage crate; resolves the old controller-manager dependency, #1146).
 kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }

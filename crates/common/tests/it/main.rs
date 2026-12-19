@@ -19,6 +19,7 @@ mod defaults_token_request;
 mod fuzz_roundtrip_jsonproto_test;
 mod intorstring_lossy_type_guard;
 mod ipaddress_test;
+mod k8s_json_log;
 mod k8s_openapi_parity;
 mod list_empty_items_invariant_test;
 mod local_gates;

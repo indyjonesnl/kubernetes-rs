@@ -22,6 +22,7 @@ redis = ["kubernetes-rs-storage/redis"]
 [dependencies]
 mimalloc = { version = "0.1", optional = true }
 kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-logging = { path = "../logging" }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-client = { path = "../client" }
 tokio.workspace = true

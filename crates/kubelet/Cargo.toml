@@ -26,6 +26,7 @@ rcgen = { workspace = true }
 x509-parser = { workspace = true }
 mimalloc = { version = "0.1", optional = true }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-logging = { path = "../logging" }
 pem.workspace = true
 prometheus.workspace = true
 # api-client: StorageBackend::Api lets the in-cluster kubelet read/write via

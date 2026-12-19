@@ -109,3 +109,28 @@ async fn exec_credential_plugin_failure_is_getting_credentials_error() {
     assert!(format!("{e:?}").contains("getting credentials"), "{e:?}");
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// `RoundTrip` (exec.go:356-374) also wraps the websocket upgrade: a 401 on it
+/// makes `maybeRefreshCreds`, so the next upgrade carries the new token.
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_credential_is_refreshed_after_an_upgrade_returns_401() {
+    let d = tempfile::tempdir().unwrap();
+    let (url, seen) = server(vec![401, 200]).await;
+    let c = ApiClient::new(&url, false, None)
+        .unwrap()
+        .with_exec_authenticator(counting_auth(d.path()));
+    let key = "dGhlIHNhbXBsZSBub25jZQ==";
+    let first = c
+        .websocket_upgrade_request("/exec", key, &[])
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 401);
+    let second = c
+        .websocket_upgrade_request("/exec", key, &[])
+        .await
+        .unwrap();
+    assert_eq!(second.status(), 200);
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen[0].ends_with("Bearer tok-1"), "{seen:?}");
+    assert!(seen[1].ends_with("Bearer tok-2"), "{seen:?}");
+}

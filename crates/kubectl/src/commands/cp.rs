@@ -488,6 +488,33 @@ pub fn untar_all<R: std::io::Read, W: std::io::Write>(
     Ok(())
 }
 
+/// `exec` URL path for `command` (`kubectl/pkg/cmd/cp/cp.go` builds an
+/// `ExecOptions` and runs it through the same remote-command executor as
+/// `kubectl exec`).
+fn exec_path(
+    namespace: &str,
+    pod_name: &str,
+    container: Option<&str>,
+    command: &[String],
+    stdin: bool,
+) -> String {
+    let mut url_path = format!("/api/v1/namespaces/{}/pods/{}/exec?", namespace, pod_name);
+    for cmd in command {
+        url_path.push_str(&format!("command={}&", urlencoding::encode(cmd)));
+    }
+    if let Some(cont) = container {
+        url_path.push_str(&format!("container={}&", cont));
+    }
+    if stdin {
+        url_path.push_str("stdin=true&");
+    }
+    url_path.push_str("stdout=true&stderr=true");
+    url_path
+}
+
+/// Run `command` with `stdin_data` on its stdin through the shared websocket
+/// session (`exec_stream_io`: heartbeat, write deadline, stdin CLOSE, error
+/// channel). A non-zero exit stays a `RemoteCommandExit`.
 async fn exec_with_stdin(
     client: &ApiClient,
     namespace: &str,
@@ -496,79 +523,41 @@ async fn exec_with_stdin(
     command: &[String],
     stdin_data: &[u8],
 ) -> Result<()> {
-    use crate::websocket::{StreamChannel, StreamMessage};
-    use futures::{SinkExt, StreamExt};
-    use tokio_tungstenite::{connect_async, tungstenite::Message};
-
-    // Build the exec URL with query parameters
-    let mut url_path = format!("/api/v1/namespaces/{}/pods/{}/exec?", namespace, pod_name);
-
-    for cmd in command {
-        url_path.push_str(&format!("command={}&", urlencoding::encode(cmd)));
-    }
-
-    if let Some(cont) = container {
-        url_path.push_str(&format!("container={}&", cont));
-    }
-
-    url_path.push_str("stdin=true&stdout=true&stderr=true");
-
-    // Get WebSocket URL
-    let ws_url = client.get_ws_url(&url_path)?;
-    let url = url::Url::parse(&ws_url)?;
-
-    // Connect WebSocket
-    let (ws_stream, _) = connect_async(url.as_str())
-        .await
-        .context("Failed to connect to exec WebSocket")?;
-
-    let (mut write, mut read) = ws_stream.split();
-
-    // Send stdin data
-    let stdin_msg = StreamMessage::new(StreamChannel::Stdin, stdin_data.to_vec());
-    write
-        .send(Message::Binary(stdin_msg.encode()))
-        .await
-        .context("Failed to send stdin data")?;
-
-    // Close stdin to signal end of input
-    write.close().await.ok();
-
-    // Read output (for error handling)
-    while let Some(msg) = read.next().await {
-        match msg {
-            Ok(Message::Binary(data)) => {
-                if let Ok(stream_msg) = StreamMessage::decode(&data) {
-                    match stream_msg.channel {
-                        StreamChannel::Stdout
-                            // Print any stdout for debugging
-                            if !stream_msg.data.is_empty() => {
-                                print!("{}", String::from_utf8_lossy(&stream_msg.data));
-                            }
-                        StreamChannel::Stderr
-                            // Print stderr
-                            if !stream_msg.data.is_empty() => {
-                                eprint!("{}", String::from_utf8_lossy(&stream_msg.data));
-                            }
-                        StreamChannel::Error => {
-                            return Err(anyhow::anyhow!(
-                                "Exec error: {}",
-                                String::from_utf8_lossy(&stream_msg.data)
-                            ));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Ok(Message::Close(_)) => break,
-            Err(e) => return Err(anyhow::anyhow!("WebSocket error: {}", e)),
-            _ => {}
-        }
-    }
-
-    Ok(())
+    exec_with_stdin_hb(
+        client,
+        namespace,
+        pod_name,
+        container,
+        command,
+        stdin_data,
+        crate::websocket::Heartbeat::default(),
+    )
+    .await
 }
 
+/// [`exec_with_stdin`] with explicit heartbeat timings (for tests).
+pub async fn exec_with_stdin_hb(
+    client: &ApiClient,
+    namespace: &str,
+    pod_name: &str,
+    container: Option<&str>,
+    command: &[String],
+    stdin_data: &[u8],
+    heartbeat: crate::websocket::Heartbeat,
+) -> Result<()> {
+    let path = exec_path(namespace, pod_name, container, command, true);
+    crate::websocket::exec_stream_io(
+        client,
+        &path,
+        Some(std::io::Cursor::new(stdin_data.to_vec())),
+        tokio::io::stdout(),
+        tokio::io::stderr(),
+        heartbeat,
+    )
+    .await
+}
+
+/// Run `command` and capture its stdout through the shared websocket session.
 async fn exec_capture_output(
     client: &ApiClient,
     namespace: &str,
@@ -576,66 +565,37 @@ async fn exec_capture_output(
     container: Option<&str>,
     command: &[String],
 ) -> Result<Vec<u8>> {
-    use crate::websocket::{StreamChannel, StreamMessage};
-    use futures::StreamExt;
-    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    exec_capture_output_hb(
+        client,
+        namespace,
+        pod_name,
+        container,
+        command,
+        crate::websocket::Heartbeat::default(),
+    )
+    .await
+}
 
-    // Build the exec URL with query parameters
-    let mut url_path = format!("/api/v1/namespaces/{}/pods/{}/exec?", namespace, pod_name);
-
-    for cmd in command {
-        url_path.push_str(&format!("command={}&", urlencoding::encode(cmd)));
-    }
-
-    if let Some(cont) = container {
-        url_path.push_str(&format!("container={}&", cont));
-    }
-
-    url_path.push_str("stdout=true&stderr=true");
-
-    // Get WebSocket URL
-    let ws_url = client.get_ws_url(&url_path)?;
-    let url = url::Url::parse(&ws_url)?;
-
-    // Connect WebSocket
-    let (ws_stream, _) = connect_async(url.as_str())
-        .await
-        .context("Failed to connect to exec WebSocket")?;
-
-    let (_, mut read) = ws_stream.split();
-
-    // Capture stdout data
+/// [`exec_capture_output`] with explicit heartbeat timings (for tests).
+pub async fn exec_capture_output_hb(
+    client: &ApiClient,
+    namespace: &str,
+    pod_name: &str,
+    container: Option<&str>,
+    command: &[String],
+    heartbeat: crate::websocket::Heartbeat,
+) -> Result<Vec<u8>> {
+    let path = exec_path(namespace, pod_name, container, command, false);
     let mut output = Vec::new();
-
-    while let Some(msg) = read.next().await {
-        match msg {
-            Ok(Message::Binary(data)) => {
-                if let Ok(stream_msg) = StreamMessage::decode(&data) {
-                    match stream_msg.channel {
-                        StreamChannel::Stdout => {
-                            // Append stdout data to output buffer
-                            output.extend_from_slice(&stream_msg.data);
-                        }
-                        StreamChannel::Stderr => {
-                            // Log stderr but don't include in output
-                            eprintln!("{}", String::from_utf8_lossy(&stream_msg.data));
-                        }
-                        StreamChannel::Error => {
-                            return Err(anyhow::anyhow!(
-                                "Exec error: {}",
-                                String::from_utf8_lossy(&stream_msg.data)
-                            ));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Ok(Message::Close(_)) => break,
-            Err(e) => return Err(anyhow::anyhow!("WebSocket error: {}", e)),
-            _ => {}
-        }
-    }
-
+    crate::websocket::exec_stream_io(
+        client,
+        &path,
+        None::<tokio::io::Empty>,
+        &mut output,
+        tokio::io::stderr(),
+        heartbeat,
+    )
+    .await?;
     Ok(output)
 }
 

@@ -1463,6 +1463,17 @@ fn parse_cli_or_plugin() -> Cli {
     }
 }
 
+/// `cmdutil.checkErr` for `utilexec.ExitError` (`kubectl/pkg/cmd/util/helpers.go:208`):
+/// a remote command that exited non-zero prints
+/// `command terminated with exit code N` and `kubectl` exits with N.
+fn remote_command_exit(err: anyhow::Error) -> anyhow::Error {
+    if let Some(exit) = err.downcast_ref::<kubernetes_rs_kubectl::websocket::RemoteCommandExit>() {
+        eprintln!("{exit}");
+        std::process::exit(exit.0);
+    }
+    err
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // cobra's hidden `__complete` / `__completeNoDesc` command
@@ -1889,7 +1900,8 @@ async fn main() -> Result<()> {
                 stdin,
                 quiet,
             )
-            .await?;
+            .await
+            .map_err(remote_command_exit)?;
         }
         Commands::PortForward {
             pod_name,
@@ -1923,7 +1935,8 @@ async fn main() -> Result<()> {
                 container.as_deref(),
                 no_preserve,
             )
-            .await?;
+            .await
+            .map_err(remote_command_exit)?;
         }
         Commands::Edit {
             resource_type,
@@ -2058,7 +2071,8 @@ async fn main() -> Result<()> {
                 timeout,
             };
             commands::attach::execute(&client, &target, container.as_deref(), tty, stdin, quiet)
-                .await?;
+                .await
+                .map_err(remote_command_exit)?;
         }
         Commands::Set { command } => {
             commands::set::execute_set(&client, command, &default_namespace).await?;

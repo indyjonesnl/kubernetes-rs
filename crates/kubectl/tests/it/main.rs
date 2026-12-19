@@ -24,6 +24,7 @@ mod describe_workloads;
 mod drain_tests;
 mod edit_editor_tests;
 mod exec_attach_portforward_tests;
+mod exec_websocket;
 mod get_ignore_not_found;
 mod get_label_columns;
 mod info_commands_tests;

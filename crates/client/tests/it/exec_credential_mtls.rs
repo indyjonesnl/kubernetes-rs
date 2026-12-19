@@ -35,6 +35,16 @@ fn client_identity() -> ClientIdentity {
 /// A TLS api-server that REQUIRES a client certificate chaining to one of
 /// `trusted`, answers `{}` and records the DER of the certificate presented.
 async fn server(trusted: Vec<CertificateDer<'static>>) -> (u16, Arc<Mutex<Vec<Vec<u8>>>>) {
+    let (port, seen, _) = server_alpn(trusted, false).await;
+    (port, seen)
+}
+
+/// [`server`], optionally offering `h2` next to `http/1.1`; also records the
+/// ALPN protocol each connection negotiated.
+async fn server_alpn(
+    trusted: Vec<CertificateDer<'static>>,
+    offer_h2: bool,
+) -> (u16, Arc<Mutex<Vec<Vec<u8>>>>, Arc<Mutex<Vec<Vec<u8>>>>) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let server_cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
     let key = PrivatePkcs8KeyDer::from(server_cert.key_pair.serialize_der());
@@ -45,15 +55,20 @@ async fn server(trusted: Vec<CertificateDer<'static>>) -> (u16, Arc<Mutex<Vec<Ve
     let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
         .build()
         .unwrap();
-    let config = rustls::ServerConfig::builder()
+    let mut config = rustls::ServerConfig::builder()
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![server_cert.cert.der().clone()], key.into())
         .unwrap();
+    if offer_h2 {
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    }
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen2 = seen.clone();
+    let alpn = Arc::new(Mutex::new(Vec::new()));
+    let alpn2 = alpn.clone();
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
@@ -61,10 +76,14 @@ async fn server(trusted: Vec<CertificateDer<'static>>) -> (u16, Arc<Mutex<Vec<Ve
             };
             let acceptor = acceptor.clone();
             let seen = seen2.clone();
+            let alpn = alpn2.clone();
             tokio::spawn(async move {
                 let Ok(mut tls) = acceptor.accept(stream).await else {
                     return;
                 };
+                if let Some(p) = tls.get_ref().1.alpn_protocol() {
+                    alpn.lock().unwrap().push(p.to_vec());
+                }
                 let peer = tls
                     .get_ref()
                     .1
@@ -85,7 +104,7 @@ async fn server(trusted: Vec<CertificateDer<'static>>) -> (u16, Arc<Mutex<Vec<Ve
             });
         }
     });
-    (port, seen)
+    (port, seen, alpn)
 }
 
 /// A plugin that prints the certificate named by the first line of `current`.
@@ -205,4 +224,25 @@ async fn request_authorization_header_does_not_suppress_the_exec_certificate() {
         .with_exec_authenticator(plugin(d.path(), &[&id]));
     c.get::<serde_json::Value>("/api").await.unwrap();
     assert_eq!(seen.lock().unwrap().as_slice(), [id.der.as_ref().to_vec()]);
+}
+
+/// The websocket upgrade connection presents the plugin's certificate too
+/// (`websocket.RoundTripperFor` -> `TLSConfigFor` reads `GetCertHolder`), and
+/// does so over HTTP/1.1 although the server offers h2.
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_plugin_client_certificate_is_presented_on_the_websocket_upgrade() {
+    let d = tempfile::tempdir().unwrap();
+    let id = client_identity();
+    let (port, seen, alpn) = server_alpn(vec![id.der.clone()], true).await;
+    let c = ApiClient::new(&format!("https://127.0.0.1:{port}"), true, None)
+        .unwrap()
+        .with_exec_authenticator(plugin(d.path(), &[&id]));
+    // The server answers with a plain 200, not 101: only the connection matters.
+    let resp = c
+        .websocket_upgrade_request("/exec", "dGhlIHNhbXBsZSBub25jZQ==", &[])
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(seen.lock().unwrap().as_slice(), [id.der.as_ref().to_vec()]);
+    assert_eq!(alpn.lock().unwrap().as_slice(), [b"http/1.1".to_vec()]);
 }

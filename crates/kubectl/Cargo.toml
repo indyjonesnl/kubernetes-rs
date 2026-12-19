@@ -52,3 +52,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 serial_test = { workspace = true }
+# exec_websocket: a websocket server over plain TCP and over TLS.
+rcgen = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }

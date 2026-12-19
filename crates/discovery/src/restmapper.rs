@@ -1310,6 +1310,59 @@ pub fn served_resources_for_group_version(
     }
 }
 
+/// A namespaced resource whose content a namespace deletion removes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamespacedResource {
+    pub group: String,
+    /// The version it was discovered at (the group's preferred one when it is
+    /// served there).
+    pub version: String,
+    pub resource: String,
+}
+
+/// What the namespace controller deletes: `discoverResourcesFn`
+/// (`cmd/kube-controller-manager/app/core.go:666`, `ServerPreferredNamespacedResources`)
+/// filtered to `discovery.SupportsAllVerbs{Verbs: ["delete"]}`
+/// (`pkg/controller/namespace/deletion/namespaced_resources_deleter.go:519`).
+///
+/// Every namespaced top-level resource of every served group, built-in or
+/// defined by an established CRD in `crds`, that supports `delete`. A resource
+/// served at several versions is listed once, at the group's preferred version
+/// when it is served there; the order is core first, then the built-in groups,
+/// then the CRD groups, as [`served_group_resources`] lists them.
+pub fn namespaced_deletable_resources(crds: &[serde_json::Value]) -> Vec<NamespacedResource> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for g in served_group_resources(crds) {
+        let mut versions = vec![g.preferred_version.clone()];
+        versions.extend(
+            g.versions
+                .iter()
+                .filter(|v| **v != g.preferred_version)
+                .cloned(),
+        );
+        for version in versions {
+            let Some(resources) = served_resources_for_group_version(&g.name, &version, crds)
+            else {
+                continue;
+            };
+            for r in resources {
+                if !r.namespaced || !r.verbs.iter().any(|v| v == "delete") {
+                    continue;
+                }
+                if seen.insert((g.name.clone(), r.name.clone())) {
+                    out.push(NamespacedResource {
+                        group: g.name.clone(),
+                        version: version.clone(),
+                        resource: r.name,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

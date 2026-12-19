@@ -112,7 +112,7 @@ impl Patcher for ApplyConfigPatcher {
 /// `field_kind`; undeclared fields are rejected only for built-in kinds with a
 /// Rust type (`undeclared_field`; rest tracked in #3129).
 pub fn apply_structured_merge_diff(original: &Value, patch: &Value) -> Result<Value, String> {
-    let merged = merge_values(original, patch, "");
+    let merged = merge_values(original, patch, "")?;
     // `typeConverter.ObjectToTyped(patch)` (smd.go:128-131) precedes
     // `validatePatch`.
     if let Some(path) = undeclared_field(original, &merged, patch) {

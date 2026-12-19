@@ -180,7 +180,7 @@ fn field_manager(case: &Value) -> FieldManager {
             })
         }
         // `NewDeducedTypeConverter`: a custom resource without a schema.
-        "deduced" => None,
+        "deduced" => Some(Arc::new(Type::Deduced)),
         other => panic!("unknown schema {other}"),
     };
     let mut reset = ResetFields::new();

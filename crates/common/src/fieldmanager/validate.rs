@@ -143,14 +143,16 @@ fn walk(v: &Value, ty: &Type, path: &mut String, root: bool, errs: &mut Vec<Stri
             let Some(items) = v.as_array() else {
                 return err(errs, path, format!("expected list, got {}", go_v(v)));
             };
-            let mut seen: Vec<String> = Vec::new();
+            // `observedKeys.Has(pe)` (validate.go:144-146): path elements compare
+            // by `PathElement.Equals`, i.e. their values by `value.Equals`.
+            let mut seen: super::fieldset::IdentityMap<()> = super::fieldset::IdentityMap::new();
             for (i, item) in items.iter().enumerate() {
                 let element = match kind {
-                    ListKind::Atomic => Ok(format!("i:{i}")),
+                    ListKind::Atomic => Ok((format!("i:{i}"), Value::Null)),
                     ListKind::Map(keys) => keyed_element(keys, item),
                     ListKind::Set => set_element(item),
                 };
-                let element = match element {
+                let (element, identity) = match element {
                     Ok(e) => e,
                     // validate.go:131-138: report, and "bail on this element":
                     // the walk of this list ends, the errors so far stay.
@@ -161,10 +163,10 @@ fn walk(v: &Value, ty: &Type, path: &mut String, root: bool, errs: &mut Vec<Stri
                 };
                 let rendered = path_string(std::slice::from_ref(&element));
                 if !matches!(kind, ListKind::Atomic) {
-                    if seen.contains(&element) {
+                    if seen.contains(&identity) {
                         err(errs, path, format!("duplicate entries for key {rendered}"));
                     }
-                    seen.push(element);
+                    seen.insert(identity, ());
                 }
                 let before = path.len();
                 path.push_str(&rendered);
@@ -176,19 +178,22 @@ fn walk(v: &Value, ty: &Type, path: &mut String, root: bool, errs: &mut Vec<Stri
 }
 
 /// `keyedAssociativeListItemToPathElement` (typed/helpers.go:200-233).
-fn keyed_element(keys: &[(String, Option<Value>)], item: &Value) -> Result<String, String> {
+fn keyed_element(
+    keys: &[(String, Option<Value>)],
+    item: &Value,
+) -> Result<(String, Value), String> {
     if item.is_null() {
         return Err("associative list with keys may not have a null element".into());
     }
     let Some(obj) = item.as_object() else {
         return Err("associative list with keys may not have non-map elements".into());
     };
-    let mut sorted = std::collections::BTreeMap::new();
+    let mut sorted = serde_json::Map::new();
     for (key, default) in keys {
         // A key the item omits takes the schema default; with none, it is
         // left out ("a different entry in the associative list").
         if let Some(v) = obj.get(key).or(default.as_ref()) {
-            sorted.insert(key.as_str(), v);
+            sorted.insert(key.clone(), v.clone());
         }
     }
     if !keys.is_empty() && sorted.is_empty() {
@@ -198,14 +203,15 @@ fn keyed_element(keys: &[(String, Option<Value>)], item: &Value) -> Result<Strin
             quoted.join(" ")
         ));
     }
-    Ok(format!(
-        "k:{}",
-        serde_json::to_string(&sorted).unwrap_or_default()
+    let identity = Value::Object(sorted);
+    Ok((
+        format!("k:{}", super::fieldset::canonical(&identity)),
+        identity,
     ))
 }
 
 /// `setItemToPathElement` (typed/helpers.go:235-253).
-fn set_element(item: &Value) -> Result<String, String> {
+fn set_element(item: &Value) -> Result<(String, Value), String> {
     match item {
         Value::Object(_) => {
             Err("associative list without keys has an element that's a map type".into())
@@ -214,7 +220,7 @@ fn set_element(item: &Value) -> Result<String, String> {
         Value::Null => {
             Err("associative list without keys has an element that's an explicit null".into())
         }
-        other => Ok(format!("v:{other}")),
+        other => Ok((super::fieldset::set_element_key(other), other.clone())),
     }
 }
 

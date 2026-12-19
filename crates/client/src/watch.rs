@@ -49,6 +49,19 @@ pub fn parse_watch_line<T: DeserializeOwned>(line: &str) -> Result<WatchEvent<T>
     // Sniff the envelope type first with a raw-value object so an ERROR
     // envelope (whose object is a Status, not a T) doesn't fail T-decoding.
     let raw: RawEvent<serde_json::Value> = serde_json::from_str(line)?;
+    watch_event_from_raw(raw)
+}
+
+/// One protobuf watch frame (`restclientwatch.Decoder.Decode`) into a typed
+/// event, with the same ERROR handling as [`parse_watch_line`].
+pub fn parse_watch_frame<T: DeserializeOwned>(frame: &[u8]) -> Result<WatchEvent<T>> {
+    let (kind, object) = crate::content::decode_watch_frame(frame)?;
+    watch_event_from_raw(RawEvent { kind, object })
+}
+
+fn watch_event_from_raw<T: DeserializeOwned>(
+    raw: RawEvent<serde_json::Value>,
+) -> Result<WatchEvent<T>> {
     if raw.kind == "ERROR" {
         // `Request.Watch` / `handleAnyWatch`: `apierrors.FromObject(event.Object)`,
         // so `is_forbidden` / `is_resource_expired` / `is_too_large_resource_version`
@@ -94,7 +107,17 @@ pub async fn watch_stream<T: DeserializeOwned>(
         crate::http::GetError::Other(e) => e,
     })?;
 
+    // `newStreamWatcher` (rest/request.go:830-850): the stream decoder is chosen
+    // from the RESPONSE `Content-Type`, never from what was asked for. A
+    // missing one is JSON lines, as this repo's api-server always sends.
+    let protobuf = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(crate::content::is_protobuf_media_type);
+
     struct State<S, T> {
+        protobuf: bool,
         bytes: S,
         buffer: Vec<u8>,
         pending: VecDeque<Result<WatchEvent<T>>>,
@@ -102,6 +125,7 @@ pub async fn watch_stream<T: DeserializeOwned>(
     }
 
     let state = State {
+        protobuf,
         bytes: response.bytes_stream(),
         buffer: Vec::new(),
         pending: VecDeque::new(),
@@ -119,6 +143,12 @@ pub async fn watch_stream<T: DeserializeOwned>(
             match st.bytes.next().await {
                 Some(Ok(chunk)) => {
                     st.buffer.extend_from_slice(&chunk);
+                    if st.protobuf {
+                        while let Some(frame) = crate::content::next_frame(&mut st.buffer) {
+                            st.pending.push_back(parse_watch_frame(&frame));
+                        }
+                        continue;
+                    }
                     // Drain every complete \n-terminated line from the buffer.
                     while let Some(pos) = st.buffer.iter().position(|&b| b == b'\n') {
                         let line_bytes: Vec<u8> = st.buffer.drain(..=pos).collect();
@@ -137,6 +167,15 @@ pub async fn watch_stream<T: DeserializeOwned>(
                 }
                 None => {
                     st.done = true;
+                    if st.protobuf {
+                        if !st.buffer.is_empty() {
+                            st.buffer.clear();
+                            st.pending.push_back(Err(anyhow::anyhow!(
+                                "unexpected EOF in protobuf watch"
+                            )));
+                        }
+                        continue;
+                    }
                     // A trailing partial line without a newline: try to parse
                     // it rather than silently dropping a final event.
                     let leftover = String::from_utf8_lossy(&st.buffer).trim().to_string();

@@ -119,6 +119,10 @@ pub struct ApiClient {
     /// `Client.Timeout` includes reading the body). Components that never set
     /// `Config.Timeout` keep unbounded watches, as upstream's default zero.
     stream_timeout: Option<std::time::Duration>,
+    /// `rest.Config.AcceptContentTypes` / `ContentType` (see
+    /// [`crate::content`]); JSON unless [`Self::with_content_config`] says
+    /// otherwise.
+    content: crate::content::ContentConfig,
 }
 
 /// Server-trust half of the TLS settings (`insecure_skip_tls_verify`, CA),
@@ -487,11 +491,12 @@ struct ErrorMeta {
 }
 
 /// The negotiated decoders this client can run on a `Status` body
-/// (`Negotiator.Decoder`: JSON and YAML serializers).
+/// (`Negotiator.Decoder`: JSON, YAML and protobuf serializers).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum StatusDecoder {
     Json,
     Yaml,
+    Protobuf,
 }
 
 /// The `qualifiedResource` and `name` that `newUnstructuredResponseError`
@@ -575,7 +580,7 @@ fn error_meta(response: &reqwest::Response) -> ErrorMeta {
     // `transformResponse`: an empty `Content-Type` falls back to the client's
     // `application/json`; otherwise `ParseMediaType` failing is an internal
     // error and the negotiator knows JSON and YAML (the decoders this client
-    // can run). Protobuf/CBOR bodies take the generic path.
+    // can run). CBOR bodies take the generic path.
     let ct = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -586,6 +591,7 @@ fn error_meta(response: &reqwest::Response) -> ErrorMeta {
             Err(e) => (None, Some(e)),
             Ok(m) if m == "application/json" => (Some(StatusDecoder::Json), None),
             Ok(m) if m == "application/yaml" => (Some(StatusDecoder::Yaml), None),
+            Ok(m) if m == crate::content::PROTOBUF => (Some(StatusDecoder::Protobuf), None),
             Ok(_) => (None, None),
         },
     };
@@ -765,6 +771,9 @@ fn format_status_error(
     let decoded = match status_decoder {
         Some(StatusDecoder::Json) => serde_json::from_slice::<serde_json::Value>(body).ok(),
         Some(StatusDecoder::Yaml) => serde_yaml::from_slice::<serde_json::Value>(body).ok(),
+        Some(StatusDecoder::Protobuf) => crate::content::decode_protobuf_object(body)
+            .ok()
+            .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok()),
         None => None,
     };
     if let Some(v) = decoded {
@@ -1070,6 +1079,7 @@ impl ApiClient {
             exec_identity: Arc::new(std::sync::Mutex::new(None)),
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
             stream_timeout: None,
+            content: crate::content::ContentConfig::default(),
         })
     }
 
@@ -1165,6 +1175,7 @@ impl ApiClient {
             exec_identity: self.exec_identity.clone(),
             request_timeout: self.request_timeout,
             stream_timeout: self.stream_timeout,
+            content: self.content.clone(),
         }
     }
 
@@ -1438,6 +1449,58 @@ impl ApiClient {
     }
 
     /// Stamp the `User-Agent` on a request, when this client has one.
+    /// `Request.setAcceptHeader` (rest/request.go:204-211): the configured
+    /// `AcceptContentTypes`, else `<ContentType>, */*`.
+    fn with_accept(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        request.header(reqwest::header::ACCEPT, self.content.accept_header())
+    }
+
+    /// Decode a unary response body by the RESPONSE `Content-Type`
+    /// (`transformResponse`, rest/request.go:1209-1226).
+    async fn decode_response<R: DeserializeOwned>(&self, response: reqwest::Response) -> Result<R> {
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .map(str::to_string);
+        let bytes = response.bytes().await.context("Failed to read response")?;
+        let json = crate::content::decode_to_json(content_type.as_deref(), &self.content, &bytes)?;
+        serde_json::from_slice(&json).context("Failed to parse response")
+    }
+
+    /// `Request.Body(obj)`: encode with the configured content type and set
+    /// `Content-Type` (rest/request.go:525-537).
+    fn with_encoded_body<T: Serialize>(
+        &self,
+        request: reqwest::RequestBuilder,
+        body: &T,
+    ) -> Result<reqwest::RequestBuilder> {
+        let value = serde_json::to_value(body).context("Failed to serialize request body")?;
+        let (bytes, content_type) = self.content.encode_body(&value)?;
+        Ok(request
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(bytes))
+    }
+
+    /// Set the content negotiation of every request: client-go's
+    /// `rest.Config.AcceptContentTypes` and `ContentType`
+    /// (`cmd/kube-scheduler/app/options/options.go:381-394`,
+    /// `cmd/kube-proxy/app/server.go:423-426`). Either may be empty: no accept
+    /// list means `<content type>, */*`, no content type means JSON.
+    pub fn with_content_config(
+        mut self,
+        accept_content_types: impl Into<String>,
+        content_type: impl Into<String>,
+    ) -> Self {
+        self.content = crate::content::ContentConfig::new(accept_content_types, content_type);
+        self
+    }
+
+    /// The content negotiation this client was configured with.
+    pub fn content_config(&self) -> &crate::content::ContentConfig {
+        &self.content
+    }
+
     fn with_user_agent(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match &self.user_agent {
             Some(ua) => request.header(reqwest::header::USER_AGENT, ua),
@@ -1579,7 +1642,9 @@ impl ApiClient {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.acquire().await;
         let mut request = self.client.get(&url);
-        if !accept.is_empty() {
+        if accept.is_empty() {
+            request = self.with_accept(request);
+        } else {
             request = request.header("Accept", accept);
         }
         request = self.with_user_agent(request);
@@ -1614,10 +1679,9 @@ impl ApiClient {
             )));
         }
 
-        response
-            .json()
+        self.decode_response(response)
             .await
-            .map_err(|e| GetError::Other(anyhow::anyhow!("Failed to parse response: {}", e)))
+            .map_err(GetError::Other)
     }
 
     /// Get a list of resources, automatically unwrapping the Kubernetes List wrapper
@@ -1631,7 +1695,7 @@ impl ApiClient {
         let url = format!("{}{}", self.base_url, path);
         // Use the stream client (no total-request timeout) — a watch is a
         // long-lived stream and must not be killed by the CRUD timeout (#1165).
-        let mut request = self.stream_client.get(&url);
+        let mut request = self.with_accept(self.stream_client.get(&url));
         request = self.with_user_agent(request);
 
         request = self.with_auth(request);
@@ -1676,7 +1740,11 @@ impl ApiClient {
     ) -> (u16, Result<R>) {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.acquire().await;
-        let mut request = self.client.post(&url).json(body);
+        let request = self.with_accept(self.client.post(&url));
+        let mut request = match self.with_encoded_body(request, body) {
+            Ok(r) => r,
+            Err(e) => return (0, Err(e)),
+        };
         request = self.with_user_agent(request);
 
         request = self.with_auth(request);
@@ -1705,16 +1773,14 @@ impl ApiClient {
             );
         }
 
-        (
-            status.as_u16(),
-            response.json().await.context("Failed to parse response"),
-        )
+        (status.as_u16(), self.decode_response(response).await)
     }
 
     pub async fn put<T: Serialize, R: DeserializeOwned>(&self, path: &str, body: &T) -> Result<R> {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.acquire().await;
-        let mut request = self.client.put(&url).json(body);
+        let request = self.with_accept(self.client.put(&url));
+        let mut request = self.with_encoded_body(request, body)?;
         request = self.with_user_agent(request);
 
         request = self.with_auth(request);
@@ -1736,7 +1802,7 @@ impl ApiClient {
             ));
         }
 
-        response.json().await.context("Failed to parse response")
+        self.decode_response(response).await
     }
 
     /// DELETE with query parameters and optional JSON body (for DeleteOptions).
@@ -1797,13 +1863,13 @@ impl ApiClient {
         }
 
         self.limiter.acquire().await;
-        let mut request = self.client.delete(&url);
+        let mut request = self.with_accept(self.client.delete(&url));
         request = self.with_user_agent(request);
 
         request = self.with_auth(request);
 
         if let Some(b) = body {
-            request = request.header("Content-Type", "application/json").json(b);
+            request = self.with_encoded_body(request, b)?;
         }
 
         let response = self
@@ -1827,8 +1893,15 @@ impl ApiClient {
         if !status.is_success() {
             return Ok((status, None));
         }
-        let text = response.text().await.unwrap_or_default();
-        Ok((status, serde_json::from_str(&text).ok()))
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .map(str::to_string);
+        let bytes = response.bytes().await.unwrap_or_default();
+        let json = crate::content::decode_to_json(content_type.as_deref(), &self.content, &bytes)
+            .unwrap_or_default();
+        Ok((status, serde_json::from_slice(&json).ok()))
     }
 
     /// Check if a resource exists (GET returns 200). Returns false on 404.
@@ -1871,8 +1944,7 @@ impl ApiClient {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.acquire().await;
         let mut request = self
-            .client
-            .patch(&url)
+            .with_accept(self.client.patch(&url))
             .header("Content-Type", content_type)
             .body(body);
         request = self.with_user_agent(request);
@@ -1896,7 +1968,7 @@ impl ApiClient {
             ));
         }
 
-        response.json().await.context("Failed to parse response")
+        self.decode_response(response).await
     }
 
     /// Get a resource as plain text (for logs, etc.)

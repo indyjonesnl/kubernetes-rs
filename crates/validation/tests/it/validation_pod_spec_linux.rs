@@ -9,6 +9,7 @@ use kubernetes_rs_validation::pod_spec_linux::{validate_linux, validate_pod_host
 
 fn spec_with_override(h: &str) -> PodSpec {
     PodSpec {
+        termination_grace_period_seconds: Some(30),
         hostname_override: Some(h.to_string()),
         ..Default::default()
     }
@@ -90,6 +91,7 @@ fn win() -> Option<WindowsSecurityContextOptions> {
 #[test]
 fn pod_hostname_override_linux_pod_security_context() {
     let valid = PodSpec {
+        termination_grace_period_seconds: Some(30),
         security_context: Some(PodSecurityContext {
             run_as_user: Some(1),
             ..Default::default()
@@ -99,6 +101,7 @@ fn pod_hostname_override_linux_pod_security_context() {
     assert!(validate_linux(&valid, &Path::new("field")).is_empty());
 
     let invalid = PodSpec {
+        termination_grace_period_seconds: Some(30),
         security_context: Some(PodSecurityContext {
             windows_options: win(),
             ..Default::default()
@@ -126,6 +129,7 @@ fn pod_hostname_override_linux_container_windows_options() {
         ..Default::default()
     };
     let spec = PodSpec {
+        termination_grace_period_seconds: Some(30),
         init_containers: Some(vec![mk("i")]),
         containers: vec![mk("c")],
         ..Default::default()
@@ -149,6 +153,7 @@ mod via_pod_spec {
 
     fn base() -> PodSpec {
         PodSpec {
+            termination_grace_period_seconds: Some(30),
             containers: vec![Container {
                 name: "c".into(),
                 image: "busybox".into(),

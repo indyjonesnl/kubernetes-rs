@@ -22,7 +22,7 @@ mod old_template_options_tests {
             "metadata": {"name": "r", "namespace": "d", "resourceVersion": "1"},
             "spec": {"replicas": 1, "selector": {"a": "b"},
                 "template": {"metadata": {"labels": {"a": "b"}}, "spec": {
-                    "containers": [{"name": "c", "image": "x"}],
+                    "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "x"}],
                     "dnsConfig": {"searches": [search]}}}}
         }))
         .unwrap()

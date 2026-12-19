@@ -126,6 +126,7 @@ mod parity_tests {
                         ..ObjectMeta::default()
                     }),
                     spec: PodSpec {
+                        termination_grace_period_seconds: Some(30),
                         containers: vec![container()],
                         restart_policy: Some("Never".to_string()),
                         ..PodSpec::default()

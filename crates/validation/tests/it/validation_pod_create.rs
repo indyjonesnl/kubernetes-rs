@@ -42,6 +42,7 @@ fn pod_with_spec(spec: PodSpec) -> Pod {
 
 fn minimal_spec(containers: Vec<Container>) -> PodSpec {
     PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers,
         ..PodSpec::default()
     }
@@ -111,6 +112,7 @@ fn test_validate_pod_success_multiple_containers() {
 #[test]
 fn test_validate_pod_success_with_init_containers() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         init_containers: Some(vec![minimal_container("init-1", "busybox")]),
         containers: vec![minimal_container("c1", "nginx")],
         ..PodSpec::default()
@@ -126,6 +128,7 @@ fn test_validate_pod_success_with_init_containers() {
 #[test]
 fn test_validate_pod_success_restart_policy_never() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         restart_policy: Some("Never".to_string()),
         ..PodSpec::default()
@@ -136,6 +139,7 @@ fn test_validate_pod_success_restart_policy_never() {
 #[test]
 fn test_validate_pod_success_restart_policy_on_failure() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         restart_policy: Some("OnFailure".to_string()),
         ..PodSpec::default()
@@ -146,6 +150,7 @@ fn test_validate_pod_success_restart_policy_on_failure() {
 #[test]
 fn test_validate_pod_success_restart_policy_always() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         restart_policy: Some("Always".to_string()),
         ..PodSpec::default()
@@ -156,6 +161,7 @@ fn test_validate_pod_success_restart_policy_always() {
 #[test]
 fn test_validate_pod_success_active_deadline_seconds_positive() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         active_deadline_seconds: Some(1),
         ..PodSpec::default()
@@ -176,8 +182,8 @@ fn test_validate_pod_success_termination_grace_period_zero() {
 #[test]
 fn test_validate_pod_success_termination_grace_period_positive() {
     let pod = pod_with_spec(PodSpec {
-        containers: vec![minimal_container("c", "nginx")],
         termination_grace_period_seconds: Some(30),
+        containers: vec![minimal_container("c", "nginx")],
         ..PodSpec::default()
     });
     check(&pod, true, "terminationGracePeriodSeconds=30");
@@ -186,6 +192,7 @@ fn test_validate_pod_success_termination_grace_period_positive() {
 #[test]
 fn test_validate_pod_success_dns_policy_cluster_first() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         dns_policy: Some("ClusterFirst".to_string()),
         ..PodSpec::default()
@@ -196,6 +203,7 @@ fn test_validate_pod_success_dns_policy_cluster_first() {
 #[test]
 fn test_validate_pod_success_dns_policy_default() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         dns_policy: Some("Default".to_string()),
         ..PodSpec::default()
@@ -206,6 +214,7 @@ fn test_validate_pod_success_dns_policy_default() {
 #[test]
 fn test_validate_pod_success_dns_policy_none_with_config() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         dns_policy: Some("None".to_string()),
         dns_config: Some(PodDNSConfig {
@@ -259,6 +268,7 @@ fn test_validate_pod_error_restart_policy_invalid() {
     let cases = vec!["always", "onfailure", "never", "Invalid", "ALWAYS"];
     for policy in cases {
         let pod = pod_with_spec(PodSpec {
+            termination_grace_period_seconds: Some(30),
             containers: vec![minimal_container("c", "nginx")],
             restart_policy: Some(policy.to_string()),
             ..PodSpec::default()
@@ -281,6 +291,7 @@ fn test_validate_pod_error_restart_policy_invalid() {
 fn test_validate_pod_error_active_deadline_seconds_zero() {
     // Mirrors upstream: activeDeadlineSeconds must be > 0.
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         active_deadline_seconds: Some(0),
         ..PodSpec::default()
@@ -297,6 +308,7 @@ fn test_validate_pod_error_active_deadline_seconds_zero() {
 #[test]
 fn test_validate_pod_error_active_deadline_seconds_negative() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         active_deadline_seconds: Some(-1),
         ..PodSpec::default()
@@ -327,6 +339,7 @@ fn test_validate_pod_spec_termination_grace_period_negative_not_validated() {
 fn test_validate_pod_error_ephemeral_containers_on_create() {
     use kubernetes_rs_common::resources::pod::EphemeralContainer;
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         ephemeral_containers: Some(vec![EphemeralContainer {
             name: "dbg".to_string(),
@@ -366,6 +379,7 @@ fn test_validate_pod_error_ephemeral_containers_on_create() {
 #[test]
 fn test_validate_pod_error_dns_policy_invalid() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         dns_policy: Some("InvalidPolicy".to_string()),
         ..PodSpec::default()
@@ -383,6 +397,7 @@ fn test_validate_pod_error_dns_policy_invalid() {
 fn test_validate_pod_error_dns_policy_none_without_config() {
     // Mirrors: upstream requires dnsConfig when dnsPolicy is None.
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         dns_policy: Some("None".to_string()),
         dns_config: None,
@@ -601,6 +616,7 @@ fn test_validate_containers_error_duplicate_name_in_containers() {
 #[test]
 fn test_validate_containers_error_duplicate_name_across_init_and_regular() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         init_containers: Some(vec![minimal_container("shared-name", "busybox")]),
         containers: vec![minimal_container("shared-name", "nginx")],
         ..PodSpec::default()
@@ -800,6 +816,7 @@ fn test_validate_init_containers_error_readiness_probe_forbidden() {
     // Init containers may not have readinessProbe.
     // Mirrors: upstream TestValidateInitContainers readinessProbe error.
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         init_containers: Some(vec![Container {
             name: "init".to_string(),
             image: "busybox".to_string(),
@@ -848,6 +865,7 @@ fn test_validate_restartable_init_container_allows_readiness_probe() {
     // readinessProbe — unlike a plain init container. Mirrors upstream
     // validateInitContainers (forbidden only "without restartPolicy=Always").
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         init_containers: Some(vec![Container {
             name: "sidecar".to_string(),
             image: "busybox".to_string(),
@@ -887,6 +905,7 @@ fn test_validate_init_containers_error_lifecycle_forbidden() {
     use kubernetes_rs_common::resources::pod::LifecycleHandler;
     // Init containers may not have lifecycle hooks.
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         init_containers: Some(vec![Container {
             name: "init".to_string(),
             image: "busybox".to_string(),
@@ -932,6 +951,7 @@ fn test_validate_init_containers_success_liveness_probe_allowed() {
     // Only restartable init containers (restartPolicy=Always) may have a
     // livenessProbe (validation.go:3840-3868 validateInitContainers).
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         init_containers: Some(vec![Container {
             name: "init".to_string(),
             image: "busybox".to_string(),
@@ -966,6 +986,7 @@ fn test_validate_init_containers_success_liveness_probe_allowed() {
 fn test_validate_pod_spec_volumes_success_unique_names() {
     use kubernetes_rs_common::resources::pod::{EmptyDirVolumeSource, Volume};
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         volumes: Some(vec![
             Volume {
@@ -1016,6 +1037,7 @@ fn test_validate_pod_spec_volumes_success_unique_names() {
 fn test_validate_pod_spec_volumes_error_duplicate_names() {
     use kubernetes_rs_common::resources::pod::{EmptyDirVolumeSource, Volume};
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         volumes: Some(vec![
             Volume {
@@ -1119,6 +1141,7 @@ fn test_validate_tolerations_success() {
 
     for (label, tol) in cases {
         let pod = pod_with_spec(PodSpec {
+            termination_grace_period_seconds: Some(30),
             containers: vec![minimal_container("c", "nginx")],
             tolerations: Some(vec![tol]),
             ..PodSpec::default()
@@ -1130,6 +1153,7 @@ fn test_validate_tolerations_success() {
 #[test]
 fn test_validate_tolerations_error_invalid_operator() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         tolerations: Some(vec![Toleration {
             key: Some("foo".to_string()),
@@ -1152,6 +1176,7 @@ fn test_validate_tolerations_error_invalid_operator() {
 #[test]
 fn test_validate_tolerations_error_invalid_effect() {
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         tolerations: Some(vec![Toleration {
             key: Some("foo".to_string()),
@@ -1176,6 +1201,7 @@ fn test_validate_tolerations_error_exists_with_value() {
     // Exists operator must not have a value.
     // Mirrors upstream: validation_test.go tolerations error cases.
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         tolerations: Some(vec![Toleration {
             key: Some("foo".to_string()),
@@ -1199,6 +1225,7 @@ fn test_validate_tolerations_error_exists_with_value() {
 fn test_validate_tolerations_error_toleration_seconds_without_no_execute() {
     // tolerationSeconds requires effect=NoExecute.
     let pod = pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         tolerations: Some(vec![Toleration {
             key: Some("foo".to_string()),
@@ -1278,6 +1305,7 @@ fn host_network_requires_hostport_matches_containerport() {
 
 fn pod_with_toleration(op: &str, value: &str) -> Pod {
     pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         tolerations: Some(vec![Toleration {
             key: Some("foo".to_string()),
@@ -1359,6 +1387,7 @@ fn update_with_comparison_operator_follows_the_old_spec_when_the_gate_is_off() {
     use kubernetes_rs_validation::pod::validate_pod_spec_update;
     let _g = with_feature(Feature::TaintTolerationComparisonOperators, false);
     let spec = |tols: Vec<Toleration>| PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         tolerations: Some(tols),
         ..PodSpec::default()
@@ -1393,6 +1422,7 @@ mod pod_update_fidelity {
 
     fn spec(image: &str) -> PodSpec {
         PodSpec {
+            termination_grace_period_seconds: Some(30),
             containers: vec![minimal_container("c", image)],
             ..PodSpec::default()
         }
@@ -1654,6 +1684,7 @@ mod pod_only_rules_on_create_and_resize {
 fn pod_with_volume_json(vol: serde_json::Value) -> Pod {
     let v: kubernetes_rs_common::resources::pod::Volume = serde_json::from_value(vol).unwrap();
     pod_with_spec(PodSpec {
+        termination_grace_period_seconds: Some(30),
         containers: vec![minimal_container("c", "nginx")],
         volumes: Some(vec![v]),
         ..PodSpec::default()
@@ -2010,6 +2041,7 @@ fn win_errs(spec: PodSpec, allow_privileged: bool) -> Vec<String> {
 #[serial_test::serial]
 fn test_validate_windows_host_process_pod_valid_all_host_process() {
     let spec = PodSpec {
+        termination_grace_period_seconds: Some(30),
         security_context: win_pod_sc(Some(true)),
         host_network: Some(true),
         init_containers: Some(vec![win_container("i", Some(true))]),
@@ -2023,6 +2055,7 @@ fn test_validate_windows_host_process_pod_valid_all_host_process() {
 #[serial_test::serial]
 fn test_validate_windows_host_process_pod_missing_host_network() {
     let spec = PodSpec {
+        termination_grace_period_seconds: Some(30),
         security_context: win_pod_sc(Some(true)),
         containers: vec![minimal_container("c", "nginx")],
         ..PodSpec::default()
@@ -2039,6 +2072,7 @@ fn test_validate_windows_host_process_pod_missing_host_network() {
 #[serial_test::serial]
 fn test_validate_windows_host_process_pod_mixed_containers() {
     let spec = PodSpec {
+        termination_grace_period_seconds: Some(30),
         host_network: Some(true),
         init_containers: Some(vec![win_container("i", Some(true))]),
         containers: vec![minimal_container("c", "nginx")],
@@ -2054,6 +2088,7 @@ fn test_validate_windows_host_process_pod_mixed_containers() {
 #[serial_test::serial]
 fn test_validate_windows_host_process_pod_value_mismatch() {
     let spec = PodSpec {
+        termination_grace_period_seconds: Some(30),
         security_context: win_pod_sc(Some(true)),
         host_network: Some(true),
         containers: vec![win_container("c", Some(false))],
@@ -2070,6 +2105,7 @@ fn test_validate_windows_host_process_pod_value_mismatch() {
 #[serial_test::serial]
 fn test_validate_windows_host_process_pod_disallowed_by_policy() {
     let spec = PodSpec {
+        termination_grace_period_seconds: Some(30),
         host_network: Some(true),
         containers: vec![win_container("c", Some(true))],
         ..PodSpec::default()
@@ -2149,7 +2185,7 @@ fn test_container_resources_fractional_extended_resource() {
 
 fn claim_errs(pod_claims: serde_json::Value) -> Vec<String> {
     let spec: PodSpec = serde_json::from_value(serde_json::json!({
-        "containers": [{
+        "terminationGracePeriodSeconds": 30, "containers": [{
             "name": "c",
             "image": "busybox",
             "resources": {"claims": [{"name": "missing-claim"}]}
@@ -2322,4 +2358,52 @@ fn windows_pod_forbids_the_full_linux_only_matrix() {
         assert!(forbidden.contains(f), "missing {f}: {errs:?}");
     }
     assert_eq!(forbidden.len(), expected.len(), "{forbidden:?}");
+}
+
+/// `ValidatePodSpec` (validation.go:4627-4629): a nil
+/// `terminationGracePeriodSeconds` is Required (defaulting sets 30 first).
+#[test]
+fn nil_termination_grace_period_is_required() {
+    let mut spec = minimal_spec(vec![minimal_container("app", "busybox")]);
+    spec.termination_grace_period_seconds = None;
+    let errs = validate_pod_create(&pod_with_spec(spec.clone()), true);
+    assert!(
+        errs.iter()
+            .any(|e| e.field == "spec.terminationGracePeriodSeconds"
+                && matches!(
+                    e.error_type,
+                    kubernetes_rs_validation::field::ErrorType::Required
+                )),
+        "{errs:?}"
+    );
+    spec.termination_grace_period_seconds = Some(30);
+    assert!(validate_pod_create(&pod_with_spec(spec), true).is_empty());
+}
+
+/// `validatePodResourceClaim` (validation.go:3224-3228): static (mirror)
+/// pods cannot use resource claims; the answer is one Forbidden on the empty
+/// path. A pod template has no metadata, so it is not subject to the check.
+#[test]
+fn static_pod_forbids_resource_claims() {
+    use kubernetes_rs_resources::pod::PodResourceClaim;
+    let mut spec = minimal_spec(vec![minimal_container("app", "busybox")]);
+    spec.termination_grace_period_seconds = Some(30);
+    spec.resource_claims = Some(vec![PodResourceClaim {
+        name: "r".into(),
+        resource_claim_name: Some("c".into()),
+        resource_claim_template_name: None,
+    }]);
+    let mut pod = pod_with_spec(spec);
+    assert!(validate_pod_create(&pod, true).is_empty());
+    pod.metadata.annotations = Some(
+        [("kubernetes.io/config.mirror".to_string(), "x".to_string())]
+            .into_iter()
+            .collect(),
+    );
+    let errs = validate_pod_create(&pod, true);
+    assert!(
+        errs.iter().any(|e| e.field.is_empty()
+            && e.detail == "static pods do not support resource claims"),
+        "{errs:?}"
+    );
 }

@@ -93,7 +93,7 @@ mod update_tests {
                 "schedule": "*/5 * * * *",
                 "concurrencyPolicy": "Allow",
                 "jobTemplate": {"spec": {"template": {"spec": {
-                    "containers": [{"name": "c", "image": "i",
+                    "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i",
                                     "imagePullPolicy": "IfNotPresent",
                                     "terminationMessagePolicy": "File"}],
                     "restartPolicy": "OnFailure",

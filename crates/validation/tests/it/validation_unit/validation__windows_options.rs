@@ -179,7 +179,7 @@ mod tests {
 
         let mut pod: Pod = serde_json::from_value(serde_json::json!({
             "metadata": {"name": "p", "namespace": "d"},
-            "spec": {"containers": [{"name": "c", "image": "i"}]}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i"}]}
         }))
         .unwrap();
         pod.spec.as_mut().unwrap().containers[0].security_context = Some(SecurityContext {
@@ -196,7 +196,7 @@ mod tests {
 
         let mut pod2: Pod = serde_json::from_value(serde_json::json!({
             "metadata": {"name": "p", "namespace": "d"},
-            "spec": {"containers": [{"name": "c", "image": "i"}], "securityContext": {}}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i"}], "securityContext": {}}
         }))
         .unwrap();
         pod2.spec

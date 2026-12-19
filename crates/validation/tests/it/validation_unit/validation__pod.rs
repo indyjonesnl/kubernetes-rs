@@ -144,6 +144,7 @@ mod tests {
 
     fn pod_spec_with_active_deadline(active_deadline_seconds: Option<i64>) -> PodSpec {
         PodSpec {
+            termination_grace_period_seconds: Some(30),
             containers: vec![Container {
                 name: "c".to_string(),
                 image: "pause".to_string(),
@@ -307,7 +308,7 @@ mod tests {
     fn pod_spec_update_forbidden_carries_diff_text() {
         let spec = |node: &str| -> PodSpec {
             serde_json::from_value(serde_json::json!({
-                "containers": [{"name": "c", "image": "i"}],
+                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i"}],
                 "restartPolicy": "Always",
                 "nodeName": node
             }))
@@ -345,7 +346,7 @@ mod tests {
     fn pod_spec_update_diff_keeps_empty_node_selector() {
         let spec = |node: &str| -> PodSpec {
             serde_json::from_value(serde_json::json!({
-                "containers": [{"name": "c", "image": "i"}],
+                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i"}],
                 "restartPolicy": "Always",
                 "nodeSelector": {},
                 "nodeName": node
@@ -901,7 +902,7 @@ mod tests {
     fn env_pod(env: serde_json::Value) -> Pod {
         serde_json::from_value(serde_json::json!({
             "metadata": {"name": "p", "namespace": "default"},
-            "spec": {"containers": [{"name": "c", "image": "i", "env": env}]}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i", "env": env}]}
         }))
         .unwrap()
     }
@@ -1251,7 +1252,7 @@ mod tests {
         kubernetes_rs_common::capabilities::reset_for_test();
         let pod: Pod = serde_json::from_value(serde_json::json!({
             "metadata": {"name": "p", "namespace": "default"},
-            "spec": {"containers": [{
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{
                 "name": "c", "image": "i",
                 "securityContext": {"privileged": true}
             }]}
@@ -1275,7 +1276,7 @@ mod tests {
     fn pod_spec_unmasked_procmount_needs_host_users_false() {
         // fixtures_procMount.go:93 `failRequiresError`: a container with
         // procMount Unmasked and hostUsers unset fails API validation.
-        let mut spec = serde_json::json!({"containers": [{"name": "c", "image": "i",
+        let mut spec = serde_json::json!({"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i",
             "securityContext": {"procMount": "Unmasked"}}]});
         let pod = |spec: &serde_json::Value| -> Pod {
             serde_json::from_value(serde_json::json!({"apiVersion": "v1", "kind": "Pod",
@@ -1689,7 +1690,7 @@ mod tests {
         let pod: Pod = serde_json::from_value(serde_json::json!({
             "apiVersion": "v1", "kind": "Pod",
             "metadata": {"name": "p"},
-            "spec": {"containers": [
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [
                 {"name": "a", "image": "i", "ports": [{"containerPort": 80, "protocol": "TCP", "hostPort": 8080}]},
                 {"name": "b", "image": "i", "ports": [{"containerPort": 81, "protocol": "TCP", "hostPort": 8080}]}
             ]}
@@ -1708,7 +1709,7 @@ mod tests {
         let pod2: Pod = serde_json::from_value(serde_json::json!({
             "apiVersion": "v1", "kind": "Pod",
             "metadata": {"name": "p"},
-            "spec": {"containers": [
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [
                 {"name": "a", "image": "i", "ports": [{"containerPort": 80, "protocol": "TCP", "hostPort": 8080}]},
                 {"name": "b", "image": "i", "ports": [{"containerPort": 81, "protocol": "UDP", "hostPort": 8080}]}
             ]}
@@ -2179,7 +2180,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "apiVersion": "v1", "kind": "Pod",
             "metadata": {"name": "p", "namespace": "default"},
-            "spec": {"containers": [{"name": "c", "image": "i", "resources": res}]}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i", "resources": res}]}
         }))
         .unwrap()
     }

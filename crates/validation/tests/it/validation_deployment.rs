@@ -55,6 +55,7 @@ fn make_template(labels: &[(&str, &str)]) -> PodTemplateSpec {
         // A pod template is validated like a standalone pod now, so the
         // fixture needs the one container upstream requires.
         spec: PodSpec {
+            termination_grace_period_seconds: Some(30),
             containers: vec![Container {
                 name: "c".to_string(),
                 image: "nginx".to_string(),

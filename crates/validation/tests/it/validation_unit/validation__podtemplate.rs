@@ -37,7 +37,7 @@ mod tests {
     }
 
     fn web() -> PodSpec {
-        serde_json::from_value(serde_json::json!({"containers":[{"name":"web","image":"x"}]}))
+        serde_json::from_value(serde_json::json!({"terminationGracePeriodSeconds": 30, "containers":[{"name":"web","image":"x"}]}))
             .unwrap()
     }
 
@@ -56,7 +56,7 @@ mod tests {
     }
 
     fn ctr_spec() -> serde_json::Value {
-        serde_json::json!({"containers":[{"name":"ctr","image":"x"}],
+        serde_json::json!({"terminationGracePeriodSeconds": 30, "containers":[{"name":"ctr","image":"x"}],
             "initContainers":[{"name":"init-ctr","image":"x"}]})
     }
 
@@ -67,7 +67,7 @@ mod tests {
     fn template_forbids_ephemeral_containers_with_the_template_message() {
         let errs = tpl_errs(
             &[],
-            serde_json::json!({"containers":[{"name":"ctr","image":"x"}],
+            serde_json::json!({"terminationGracePeriodSeconds": 30, "containers":[{"name":"ctr","image":"x"}],
                 "ephemeralContainers":[{"name":"dbg","image":"x"}]}),
         );
         assert_eq!(
@@ -82,7 +82,10 @@ mod tests {
     /// (validation.go:4027-4029).
     #[test]
     fn empty_containers_is_a_bare_required_error() {
-        let errs = tpl_errs(&[], serde_json::json!({"containers":[]}));
+        let errs = tpl_errs(
+            &[],
+            serde_json::json!({"terminationGracePeriodSeconds": 30, "containers":[]}),
+        );
         assert!(
             errs.iter()
                 .any(|e| e == "template.spec.containers: Required value"),
@@ -257,7 +260,7 @@ mod tests {
     fn template_spec_runs_the_annotation_checks() {
         let t: PodTemplateSpec = serde_json::from_value(serde_json::json!({
             "metadata":{"annotations":{"kubernetes.io/config.mirror":"h"}},
-            "spec":{"containers":[{"name":"web","image":"x"}]}
+            "spec":{"terminationGracePeriodSeconds": 30, "containers":[{"name":"web","image":"x"}]}
         }))
         .unwrap();
         let errs = validate_pod_template_spec(&t, &Path::new("template"), false);
@@ -278,7 +281,7 @@ mod update_leniency_tests {
             "metadata": {"name": "t", "namespace": "d", "resourceVersion": "1"},
             "template": {
                 "metadata": {"annotations": {"controller.kubernetes.io/pod-deletion-cost": cost}},
-                "spec": {"containers": [{"name": "c", "image": "x"}]}
+                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "x"}]}
             }
         }))
         .unwrap()
@@ -306,7 +309,7 @@ mod old_template_options_tests {
         serde_json::from_value(serde_json::json!({
             "metadata": {"name": "t", "namespace": "d", "resourceVersion": "1"},
             "template": {"spec": {
-                "containers": [{"name": "c", "image": "x"}],
+                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "x"}],
                 "dnsConfig": {"searches": [search]}
             }}
         }))

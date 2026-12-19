@@ -28,7 +28,7 @@ fn valid_rc_passes() {
     let errs = validate_replication_controller(&rc(json!({
         "replicas": 3,
         "selector": {"app": "web"},
-        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}}
+        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}}
     })));
     assert!(errs.is_empty(), "unexpected errors: {errs:?}");
 }
@@ -38,7 +38,7 @@ fn negative_replicas_rejected() {
     let errs = validate_replication_controller(&rc(json!({
         "replicas": -1,
         "selector": {"app": "web"},
-        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"containers": []}}
+        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"terminationGracePeriodSeconds": 30, "containers": []}}
     })));
     assert!(
         has(&errs, "spec.replicas", ErrorType::Invalid),
@@ -50,7 +50,7 @@ fn negative_replicas_rejected() {
 fn empty_selector_required() {
     let errs = validate_replication_controller(&rc(json!({
         "selector": {},
-        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"containers": []}}
+        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"terminationGracePeriodSeconds": 30, "containers": []}}
     })));
     assert!(
         has(&errs, "spec.selector", ErrorType::Required),
@@ -62,7 +62,7 @@ fn empty_selector_required() {
 fn template_labels_must_match_selector() {
     let errs = validate_replication_controller(&rc(json!({
         "selector": {"app": "web"},
-        "template": {"metadata": {"labels": {"app": "other"}}, "spec": {"containers": []}}
+        "template": {"metadata": {"labels": {"app": "other"}}, "spec": {"terminationGracePeriodSeconds": 30, "containers": []}}
     })));
     assert!(
         errs.iter().any(|e| e.field.starts_with("spec.template")),
@@ -75,7 +75,7 @@ fn negative_min_ready_seconds_rejected() {
     let errs = validate_replication_controller(&rc(json!({
         "selector": {"app": "web"},
         "minReadySeconds": -5,
-        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"containers": []}}
+        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"terminationGracePeriodSeconds": 30, "containers": []}}
     })));
     assert!(
         has(&errs, "spec.minReadySeconds", ErrorType::Invalid),
@@ -89,7 +89,7 @@ fn absent_replicas_required() {
     // `replicas == nil` -> Required.
     let errs = validate_replication_controller(&rc(json!({
         "selector": {"app": "web"},
-        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"containers": []}}
+        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"terminationGracePeriodSeconds": 30, "containers": []}}
     })));
     assert!(
         has(&errs, "spec.replicas", ErrorType::Required),
@@ -105,7 +105,7 @@ fn non_always_restart_policy_not_supported() {
         "selector": {"app": "web"},
         "template": {
             "metadata": {"labels": {"app": "web"}},
-            "spec": {"containers": [], "restartPolicy": "Never"}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [], "restartPolicy": "Never"}
         }
     })));
     assert!(
@@ -125,7 +125,7 @@ fn always_restart_policy_ok() {
         "selector": {"app": "web"},
         "template": {
             "metadata": {"labels": {"app": "web"}},
-            "spec": {"containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}], "restartPolicy": "Always"}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}], "restartPolicy": "Always"}
         }
     })));
     assert!(errs.is_empty(), "unexpected errors: {errs:?}");
@@ -139,7 +139,7 @@ fn active_deadline_seconds_forbidden() {
         "selector": {"app": "web"},
         "template": {
             "metadata": {"labels": {"app": "web"}},
-            "spec": {"containers": [], "activeDeadlineSeconds": 30}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [], "activeDeadlineSeconds": 30}
         }
     })));
     assert!(
@@ -195,7 +195,7 @@ fn selector_mismatch_renders_nil_labels_as_null_and_empty_as_object() {
     let nil_labels = validate_replication_controller(&rc(json!({
         "replicas": 1,
         "selector": {"app": "web"},
-        "template": {"spec": {"containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}}
+        "template": {"spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}}
     })));
     assert_eq!(
         rendered(&nil_labels),
@@ -204,7 +204,7 @@ fn selector_mismatch_renders_nil_labels_as_null_and_empty_as_object() {
     let empty_labels = validate_replication_controller(&rc(json!({
         "replicas": 1,
         "selector": {"app": "web"},
-        "template": {"metadata": {"labels": {}}, "spec": {"containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}}
+        "template": {"metadata": {"labels": {}}, "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}}
     })));
     assert_eq!(
         rendered(&empty_labels),

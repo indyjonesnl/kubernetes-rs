@@ -151,6 +151,7 @@ fn validate_pod_template_spec_opts(
         &fld_path.child("spec"),
         &opts,
         false,
+        None,
     ));
 
     // `ValidatePodTemplateSpec` (validation.go:7077-7079).

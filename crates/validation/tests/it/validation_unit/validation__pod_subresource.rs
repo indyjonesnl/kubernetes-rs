@@ -106,7 +106,7 @@ mod tests {
         let old = pod(serde_json::json!({
             "metadata": {"name": "p"},
             "spec": {
-                "containers": [{"name": "c", "image": "busybox"}],
+                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "busybox"}],
                 "resources": {"requests": {"cpu": "1"}}
             }
         }));
@@ -121,7 +121,7 @@ mod tests {
     /// A pod as `TestValidatePodResize`'s `mkPod`: one container with the
     /// given requests/limits, plus optional extra spec JSON merged in.
     fn mk(req: serde_json::Value, lim: serde_json::Value, extra: serde_json::Value) -> Pod {
-        let mut spec = serde_json::json!({"containers": [{
+        let mut spec = serde_json::json!({"terminationGracePeriodSeconds": 30, "containers": [{
             "name": "container", "image": "busybox",
             "resources": {"requests": req, "limits": lim}
         }]});
@@ -250,13 +250,13 @@ mod tests {
         use serde_json::json;
         let two = |a: &str, b: &str| {
             pod(
-                json!({"metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"}, "spec": {"containers": [
+                json!({"metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"}, "spec": {"terminationGracePeriodSeconds": 30, "containers": [
                     {"name": a, "image": "busybox"}, {"name": b, "image": "busybox"}
                 ]}}),
             )
         };
         let one = pod(
-            json!({"metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"}, "spec": {"containers": [
+            json!({"metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"}, "spec": {"terminationGracePeriodSeconds": 30, "containers": [
                 {"name": "a", "image": "busybox"}
             ]}}),
         );
@@ -317,7 +317,7 @@ mod tests {
         let with = |image: &str| {
             pod(json!({
                 "metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"},
-                "spec": {"containers": [{"name": "cnt", "image": "busybox"}],
+                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox"}],
                          "restartPolicy": "OnFailure",
                          "ephemeralContainers": [{"name": "a", "image": image}]}
             }))
@@ -348,7 +348,7 @@ mod tests {
         let with = |ecs: serde_json::Value| {
             pod(json!({
                 "metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"},
-                "spec": {"containers": [{"name": "cnt", "image": "busybox"}],
+                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox"}],
                          "restartPolicy": "OnFailure", "ephemeralContainers": ecs}
             }))
         };
@@ -398,7 +398,7 @@ mod tests {
     fn mirror_pods_refuse_both_subresources() {
         let old = pod(serde_json::json!({
             "metadata": {"name": "p", "annotations": {MIRROR_POD_ANNOTATION_KEY: "x"}},
-            "spec": {"containers": [{"name": "c", "image": "busybox"}]}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "busybox"}]}
         }));
         let errs = validate_pod_resize(&old.clone(), &old);
         assert_eq!(errs.len(), 1, "{errs:?}");
@@ -416,7 +416,7 @@ mod tests {
         pod(serde_json::json!({
             "metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"},
             "spec": {
-                "containers": [{"name": "c", "image": "busybox"}],
+                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "busybox"}],
                 "resources": pod_res
             }
         }))
@@ -472,13 +472,13 @@ mod tests {
         let with = |ec: serde_json::Value| {
             pod(json!({
                 "metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"},
-                "spec": {"containers": [{"name": "cnt", "image": "busybox"}],
+                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox"}],
                          "ephemeralContainers": [ec]}
             }))
         };
         let empty = pod(json!({
             "metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"},
-            "spec": {"containers": [{"name": "cnt", "image": "busybox"}]}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox"}]}
         }));
         for (key, val) in [
             ("ports", json!([])),

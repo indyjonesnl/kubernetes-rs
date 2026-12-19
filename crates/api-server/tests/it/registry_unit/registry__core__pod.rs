@@ -92,6 +92,9 @@ mod tests {
     fn annotated(ann: serde_json::Value) -> Pod {
         let mut p = with_meta(serde_json::json!({}), serde_json::json!({}), ann);
         p.metadata.resource_version = Some("1".to_string());
+        // Validated without defaulting here; `ValidatePodSpec` requires it
+        // (validation.go:4627-4629).
+        p.spec.as_mut().unwrap().termination_grace_period_seconds = Some(30);
         p
     }
 

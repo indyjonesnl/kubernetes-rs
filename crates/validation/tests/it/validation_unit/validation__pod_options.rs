@@ -30,7 +30,7 @@ mod tests {
     use serde_json::json;
 
     fn spec(v: serde_json::Value) -> PodSpec {
-        let mut base = json!({"containers": [{"name": "c", "image": "i"}]});
+        let mut base = json!({"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i"}]});
         for (k, val) in v.as_object().unwrap() {
             base[k] = val.clone();
         }
@@ -97,7 +97,9 @@ mod tests {
         );
         let _b = kubernetes_rs_common::feature_gates::with_feature(Feature::EnvFiles, false);
         let with_env = |env: serde_json::Value| {
-            spec(json!({"containers": [{"name": "c", "image": "i", "env": env}]}))
+            spec(
+                json!({"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i", "env": env}]}),
+            )
         };
         let derive = |new: &PodSpec, old: Option<&PodSpec>| {
             get_validation_options_from_pod_spec_and_meta(Some(new), old)
@@ -188,8 +190,10 @@ mod tests {
     }
 
     fn sleep_spec(hook: &str, secs: i64) -> PodSpec {
-        spec(json!({"containers": [{"name": "c", "image": "i",
-            "lifecycle": {hook: {"sleep": {"seconds": secs}}}}]}))
+        spec(
+            json!({"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i",
+            "lifecycle": {hook: {"sleep": {"seconds": secs}}}}]}),
+        )
     }
 
     /// `TestValidateAllowPodLifecycleSleepActionZeroValue` (util_test.go:4654):
@@ -229,7 +233,9 @@ mod tests {
     #[test]
     fn indivisible_huge_pages_values_option() {
         let c = |res: serde_json::Value| {
-            spec(json!({"containers": [{"name": "c", "image": "i", "resources": res}]}))
+            spec(
+                json!({"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i", "resources": res}]}),
+            )
         };
         let on = |s: &PodSpec| opts(Some(s)).allow_indivisible_huge_pages_values;
         assert!(on(&c(json!({"limits": {"hugepages-2Mi": "3Mi"}}))));
@@ -263,7 +269,7 @@ mod tests {
         let dev = json!([{"name": "v", "devicePath": "/dev/x"}]);
         match key {
             "containers" => {
-                json!({"containers": [{"name": "c", "image": "i", "volumeDevices": dev}]})
+                json!({"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i", "volumeDevices": dev}]})
             }
             "initContainers" => {
                 json!({"initContainers": [{"name": "c", "image": "i", "volumeDevices": dev}]})
@@ -421,10 +427,12 @@ mod tests {
         assert!(opts(None).allow_container_restart_policy_rules);
         assert!(opts(Some(&spec(json!({})))).allow_container_restart_policy_rules);
         // The in-use helper, which relaxes the option when the gate is off.
-        let regular = spec(json!({"containers": [restart_container(Some("Never"), json!([]))]}));
+        let regular = spec(
+            json!({"terminationGracePeriodSeconds": 30, "containers": [restart_container(Some("Never"), json!([]))]}),
+        );
         assert!(container_restart_rules_in_use(&regular));
         let regular_rules = spec(
-            json!({"containers": [restart_container(Some("Never"), restart_rule("Restart"))]}),
+            json!({"terminationGracePeriodSeconds": 30, "containers": [restart_container(Some("Never"), restart_rule("Restart"))]}),
         );
         assert!(container_restart_rules_in_use(&regular_rules));
         let init = spec(json!({"initContainers": [restart_container(Some("Never"), json!([]))]}));
@@ -446,7 +454,9 @@ mod tests {
     #[test]
     fn allow_restart_all_containers_option() {
         let action = |a: &str| {
-            spec(json!({"containers": [restart_container(Some("Never"), restart_rule(a))]}))
+            spec(
+                json!({"terminationGracePeriodSeconds": 30, "containers": [restart_container(Some("Never"), restart_rule(a))]}),
+            )
         };
         assert!(restart_all_containers_action_in_use(&action(
             "RestartAllContainers"
@@ -496,8 +506,10 @@ mod tests {
             (Some(init_spec(json!([side(&rp), plain(&rp)]))), true),
             (Some(init_spec(json!([plain(&rp), plain(&rp)]))), false),
             (
-                Some(spec(json!({"containers": [
-                    {"name": "c", "image": "i", "resizePolicy": rp}]}))),
+                Some(spec(
+                    json!({"terminationGracePeriodSeconds": 30, "containers": [
+                    {"name": "c", "image": "i", "resizePolicy": rp}]}),
+                )),
                 false,
             ),
         ];
@@ -550,7 +562,12 @@ mod tests {
         for gate in [true, false] {
             let _a = with_feature(Feature::PodLevelResources, gate);
             let _b = with_feature(Feature::InPlacePodLevelResourcesVerticalScaling, gate);
-            for old in [None, Some(spec(json!({"containers": []})))] {
+            for old in [
+                None,
+                Some(spec(
+                    json!({"terminationGracePeriodSeconds": 30, "containers": []}),
+                )),
+            ] {
                 let o = opts(old.as_ref());
                 assert_eq!(o.pod_level_resources_enabled, gate);
                 assert_eq!(
@@ -568,7 +585,7 @@ mod tests {
     fn pod_level_resources_rule_is_gated() {
         use kubernetes_rs_validation::pod::validate_pod_spec_with_options;
         let s = spec(json!({
-            "containers": [{"name": "c", "image": "i",
+            "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i",
                 "terminationMessagePolicy": "File", "imagePullPolicy": "Always"}],
             "os": {"name": "windows"},
             "resources": {"limits": {"cpu": "1"}},

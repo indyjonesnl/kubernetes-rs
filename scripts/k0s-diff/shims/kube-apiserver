@@ -4,7 +4,7 @@
 # Task 3, Deliverable 2 — the real flag-adapter. k0s launches this file (staged
 # via shims/stage-kube-apiserver.sh) believing it is the upstream Go
 # kube-apiserver. It translates the ~40-flag k0s argv into the ~15 flags
-# kubernetes-rs-api-server (crates/api-server/src/main.rs) actually understands,
+# kubernetes-rs-api-server (crates/api-server/src/cli.rs) actually understands,
 # logs EVERY k0s flag it has to drop, then execs kubernetes-rs-api-server.
 # Staged by the generic shims/stage-swap.sh (component marker = api-server).
 #

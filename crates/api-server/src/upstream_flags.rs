@@ -148,7 +148,7 @@ pub struct UpstreamCompatArgs {
     #[arg(
         long,
         default_value = "2m",
-        value_parser = kubernetes_rs_api_server::authorization_webhook::parse_go_duration
+        value_parser = crate::authorization_webhook::parse_go_duration
     )]
     pub authentication_token_webhook_cache_ttl: std::time::Duration,
 
@@ -334,7 +334,7 @@ impl UpstreamCompatArgs {
             bail!("--secure-port 0 is invalid: HTTPS serving cannot be switched off");
         }
         if let Some(f) = &self.tracing_config_file {
-            kubernetes_rs_api_server::tracing_config::validate_tracing_config_file(f)
+            crate::tracing_config::validate_tracing_config_file(f)
                 .map_err(|e| anyhow::anyhow!(e))?;
         }
         // server_run_options.go:208 `Validate`.
@@ -430,8 +430,8 @@ impl UpstreamCompatArgs {
     /// implemented yet (`discoveryURL`, egress selector, `anonymous`) are
     /// startup errors rather than silently ignored.
     pub fn apply_authentication_config(&self, service_account_issuers: &[String]) -> Result<()> {
-        use kubernetes_rs_api_server::authentication_config as ac;
-        use kubernetes_rs_api_server::oidc_authenticator as oidc;
+        use crate::authentication_config as ac;
+        use crate::oidc_authenticator as oidc;
         let Some(path) = &self.authentication_config else {
             return Ok(());
         };
@@ -493,7 +493,7 @@ impl UpstreamCompatArgs {
         } else {
             self.oidc_signing_algs.clone()
         };
-        let opts = kubernetes_rs_api_server::oidc_authenticator::OidcOptions::from_flags(
+        let opts = crate::oidc_authenticator::OidcOptions::from_flags(
             &issuer,
             &client,
             self.oidc_username_claim.as_deref().unwrap_or("sub"),
@@ -505,7 +505,7 @@ impl UpstreamCompatArgs {
             &self.oidc_required_claim,
         )
         .map_err(|e| anyhow::anyhow!(e))?;
-        let a = kubernetes_rs_api_server::oidc_authenticator::OidcAuthenticator::from_options(opts)
+        let a = crate::oidc_authenticator::OidcAuthenticator::from_options(opts)
             .map_err(|e| anyhow::anyhow!(e))?;
         kubernetes_rs_middleware::set_oidc_token_authenticator(std::sync::Arc::new(a));
         Ok(())
@@ -892,7 +892,7 @@ pub fn parse_watch_cache_sizes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Args;
+    use crate::cli::Args;
     use clap::Parser;
 
     fn argv(text: &str) -> Vec<String> {

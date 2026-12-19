@@ -339,6 +339,7 @@ mod protobuf_wire_decode_upstream;
 mod proxy_method_routing_test;
 mod proxy_node_name_port_test;
 mod proxy_test;
+mod public_routes_authz_test;
 mod put_create_on_update_test;
 mod put_metadata_inheritance_guard_test;
 mod pv_defaults_test;

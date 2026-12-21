@@ -143,6 +143,46 @@ fn reconcile_updates_kubelet_owned_labels() {
     assert_eq!(existing.metadata.resource_version.as_deref(), Some("3"));
 }
 
+/// Labels the kubelet does not own survive a restart: CSI topology labels
+/// (`nodeinfomanager.updateTopologyLabels`), node-role labels, `kubectl label`.
+/// Wholesale replacement dropped them, so a stock CSI provisioner failed with
+/// "topologyKeys [...] were not found on any nodes" after every kubelet restart.
+///
+/// Upstream ref: `updateDefaultLabels`, kubelet_node_status.go:236-270.
+#[test]
+fn reconcile_preserves_labels_it_does_not_own() {
+    let mut existing = node_from_json(serde_json::json!({
+        "apiVersion": "v1",
+        "kind": "Node",
+        "metadata": {"name": "node-1", "resourceVersion": "3", "labels": {
+            "topology.hostpath.csi/node": "node-1",
+            "node-role.kubernetes.io/control-plane": "",
+            "kubernetes.io/os": "stale",
+        }},
+        "status": {},
+    }));
+    let desired = node_from_json(serde_json::json!({
+        "apiVersion": "v1",
+        "kind": "Node",
+        "metadata": {"name": "node-1", "labels": {"kubernetes.io/os": "linux"}},
+        "status": {},
+    }));
+
+    reconcile_existing_node(&mut existing, &desired);
+
+    let labels = existing.metadata.labels.as_ref().unwrap();
+    assert_eq!(
+        labels.get("topology.hostpath.csi/node").map(String::as_str),
+        Some("node-1")
+    );
+    assert!(labels.contains_key("node-role.kubernetes.io/control-plane"));
+    assert_eq!(
+        labels.get("kubernetes.io/os").map(String::as_str),
+        Some("linux"),
+        "a kubelet-owned label is still refreshed"
+    );
+}
+
 /// A node that genuinely has no spec yet gets the kubelet's initial one, so a
 /// first registration that raced with something else still ends up schedulable.
 #[test]

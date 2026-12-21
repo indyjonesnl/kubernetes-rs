@@ -454,6 +454,9 @@ fi
 # pod to be placed first (see vs_pin_tests_to_swapped_node, #1710). Static-pod and
 # daemonset modules are cluster-wide, so every spec already exercises them.
 if [ "$VS_SWAP" = "join-worker" ] && [ -n "${VS_NODE_NAME:-}" ]; then
+  # Synchronous, before hydrophone exists: keeps its conformance pod off the
+  # swapped node (which cannot route the service VIP). The pin below lifts it.
+  vs_hold_swapped_node "$KUBECONFIG_FILE" "$VS_NODE_NAME"
   vs_pin_tests_to_swapped_node "$KUBECONFIG_FILE" "$VS_NODE_NAME" &
 fi
 

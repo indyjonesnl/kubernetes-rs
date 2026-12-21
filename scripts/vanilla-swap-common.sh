@@ -718,6 +718,20 @@ vs_guard_cluster() {
 # Test-pod pinning (join-worker only)
 # ---------------------------------------------------------------------------
 
+# vs_hold_swapped_node <kubeconfig> <swapped-node>
+# Cordon the swapped node BEFORE hydrophone deploys its conformance pod, so the
+# pod cannot land there. The runner reaches the api-server through 10.96.0.1:443,
+# which the swapped node cannot route (kube-proxy is scoped off it, #1652). The
+# race was real: in run 50562977714 the pod was placed on the swapped node, every
+# one of the 191 specs failed with "dial tcp 10.96.0.1:443: i/o timeout" (4 passed),
+# while the run of 2026-11-28 placed it on the vanilla worker and passed.
+# vs_pin_tests_to_swapped_node lifts the cordon once the pod is placed.
+vs_hold_swapped_node() {
+  local kubeconfig="$1" node="$2"
+  KUBECONFIG="$kubeconfig" kubectl cordon "$node" >/dev/null 2>&1 \
+    || vs_warn "could not cordon '$node' before the runner starts; the conformance pod may land on it"
+}
+
 # vs_pin_tests_to_swapped_node <kubeconfig> <swapped-node>
 # Make every node EXCEPT the swapped one unschedulable, so the scoped subset
 # actually exercises the module under test.
@@ -753,9 +767,13 @@ vs_pin_tests_to_swapped_node() {
     sleep 2
   done
   if [ -z "$placed" ]; then
+    KUBECONFIG="$kubeconfig" kubectl uncordon "$keep" >/dev/null 2>&1 || true
     vs_warn "conformance pod never got a node; leaving every node schedulable (tests may not run on $keep)"
     return 0
   fi
+  # The runner is placed (on a node with kube-proxy, because $keep was held
+  # unschedulable): let tests run on the swapped node from here on.
+  KUBECONFIG="$kubeconfig" kubectl uncordon "$keep" >/dev/null 2>&1 || true
   # Newline-separated, NOT the space-separated `{.items[*].metadata.name}`: the
   # driver sets IFS=$'\n\t', so a space-separated list would arrive as one word
   # and `kubectl cordon "<all three names>"` would simply fail.

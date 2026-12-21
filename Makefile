@@ -244,6 +244,29 @@ e2e: ## Full automated end-to-end: recreate cluster + run Hydrophone conformance
 e2e-sonobuoy: ## Full automated end-to-end: recreate cluster + run Sonobuoy conformance
 	./scripts/cluster-up.sh --conformance sonobuoy $(CLUSTER_ARGS)
 
+# Single node on a standard Linux host: etcd + containerd + Flannel + CoreDNS +
+# csi-driver-host-path, only the Kubernetes components are ours, authn/RBAC on.
+# Host processes, needs root for up/down (see scripts/standard-stack.sh --help).
+standard-stack-build: ## Standard stack: fetch etcd/addon manifests and build the five binaries
+	./scripts/standard-stack.sh fetch
+	./scripts/standard-stack.sh build
+
+standard-stack-up: ## Standard stack: start the node and apply addons (run as root)
+	./scripts/standard-stack.sh up
+	./scripts/standard-stack.sh addons
+	./scripts/standard-stack.sh wait
+
+standard-stack-conformance: ## Standard stack: run the conformance suite. Args: CONFORMANCE_ARGS=
+	./scripts/standard-stack.sh conformance $(CONFORMANCE_ARGS)
+
+standard-stack-down: ## Standard stack: stop everything (run as root)
+	./scripts/standard-stack.sh down
+
+standard-stack-purge: ## Standard stack: stop and delete etcd, containerd and kubelet state (run as root)
+	./scripts/standard-stack.sh purge
+
+CONFORMANCE_ARGS ?=
+
 # Quick start
 quick-start: ## Interactive setup using dev-setup.sh script
 	./scripts/dev-setup.sh

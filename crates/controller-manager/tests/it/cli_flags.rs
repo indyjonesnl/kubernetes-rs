@@ -666,6 +666,37 @@ mod api_mode_csr_signing_tests {
     }
 }
 
+mod api_mode_opt_in_controller_tests {
+    use super::*;
+
+    /// `--api-server-url` / `--kubeconfig` selects API mode, which builds the
+    /// library config from the flags: the opt-in controllers must not be
+    /// hard-wired off there (a stock external-attacher needs the
+    /// AttachDetachController to create its `VolumeAttachment`s).
+    #[test]
+    fn api_mode_config_carries_opt_in_controller_flags() {
+        let base = ["controller-manager", "--kubeconfig", "/dev/null"];
+        let c = api_mode_config(&Args::try_parse_from(base).unwrap(), None, None, false).unwrap();
+        assert!(!c.attach_detach_controller);
+        assert!(!c.bootstrap_signer_controller);
+        assert!(!c.token_cleaner_controller);
+        assert!(!c.selinux_warning_controller);
+
+        let args = Args::try_parse_from(base.into_iter().chain([
+            "--attach-detach-controller",
+            "--bootstrap-signer-controller",
+            "--token-cleaner-controller",
+            "--selinux-warning-controller",
+        ]))
+        .unwrap();
+        let c = api_mode_config(&args, None, None, false).unwrap();
+        assert!(c.attach_detach_controller);
+        assert!(c.bootstrap_signer_controller);
+        assert!(c.token_cleaner_controller);
+        assert!(c.selinux_warning_controller);
+    }
+}
+
 mod attach_detach_flag_tests {
     use super::*;
 

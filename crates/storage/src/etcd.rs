@@ -411,6 +411,13 @@ impl EtcdStorage {
         compaction_interval: std::time::Duration,
         tls: Option<EtcdTlsConfig>,
     ) -> Result<Self> {
+        // tonic's rustls needs a process-default CryptoProvider. Both aws-lc-rs and
+        // ring are linked in, so rustls cannot choose and panics inside
+        // `Client::connect` on any https:// etcd endpoint, with or without
+        // `--etcd-cafile/--etcd-certfile/--etcd-keyfile`. Go's crypto/tls has a
+        // built-in provider, so upstream has no equivalent; this is Rust-specific.
+        // An error means a provider is already installed, which is fine.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         // `credentialsForEndpoint` (etcd client.go): `http://` drops the
         // credentials, `https://`/`unixs:` require them, `unix:` and bare
         // `host:port` use them if supplied.

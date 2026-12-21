@@ -125,9 +125,9 @@ async fn mtls_server(pki: &Pki) -> (u16, tokio::task::JoinHandle<bool>) {
 }
 
 async fn connect(port: u16, tls: EtcdTlsConfig) {
-    // tonic's rustls picks the process default provider; both aws-lc-rs and
-    // ring are linked, so name one (the binaries do the same at startup).
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    // No manual `install_default()` here: EtcdStorage must install the process
+    // default rustls CryptoProvider itself (both aws-lc-rs and ring are linked, so
+    // tonic cannot pick one), or the binaries panic on `--etcd-cafile`.
     // Fails after the handshake (the peer does not speak gRPC); what is under
     // test is whether the TLS layer authenticated.
     let _ = tokio::time::timeout(
@@ -194,4 +194,22 @@ async fn handshake_fails_when_server_cert_is_untrusted() {
         !server.await.unwrap(),
         "untrusted server: handshake must fail"
     );
+}
+
+/// An `https://` endpoint with no `EtcdTlsConfig` at all (no `--etcd-cafile` /
+/// `--etcd-certfile` / `--etcd-keyfile`) must fail or succeed cleanly, never
+/// panic for want of a process-default rustls CryptoProvider.
+#[tokio::test]
+async fn https_endpoint_without_tls_flags_does_not_panic() {
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        EtcdStorage::new_with_compaction_interval(
+            vec!["https://127.0.0.1:1".to_string()],
+            std::time::Duration::from_secs(0),
+            None,
+        ),
+    )
+    .await;
+    // The outcome is irrelevant (the client connects lazily); reaching this line
+    // means constructing the client did not panic.
 }

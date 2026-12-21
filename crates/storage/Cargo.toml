@@ -45,6 +45,8 @@ futures.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 prometheus.workspace = true
+# Process-default CryptoProvider for the etcd TLS client (src/etcd.rs).
+rustls.workspace = true
 
 [dev-dependencies]
 # Paused-clock tests of the etcd compactor loops (`start_paused`).
@@ -58,7 +60,6 @@ criterion = "0.5"
 tempfile = "3.27.0"
 # In-process mTLS server for the etcd client TLS handshake tests.
 rcgen.workspace = true
-rustls.workspace = true
 tokio-rustls.workspace = true
 # Holds a real SQLite write lock from a second connection in the
 # busy-contention test (#3877); same sqlx rhino links.

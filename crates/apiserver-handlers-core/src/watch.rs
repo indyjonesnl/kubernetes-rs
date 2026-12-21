@@ -746,6 +746,21 @@ where
     // ADDED. Seeded from the initial list, then moved into the watch task.
     let mut deleted_from_watch: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    // A watch that opens WITHOUT initial events (client-go resumes from a list
+    // resourceVersion) still has to know which objects sit outside the selector.
+    // Upstream's cacheWatcher.convertToWatchEvent
+    // (staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go:374-395)
+    // emits DELETED only when the previous object passed the filter; this
+    // storage event has no previous object, so the open-time snapshot stands in
+    // for it. Without this a MODIFIED of an unrelated object surfaced as DELETED.
+    if !should_send_initial {
+        seed_excluded_from_snapshot(
+            &existing_resources,
+            &label_selector,
+            &field_selector,
+            &mut deleted_from_watch,
+        );
+    }
     if should_send_initial {
         for object in &existing_resources {
             if let Some(rv) = object.metadata().resource_version.as_ref() {
@@ -1372,6 +1387,16 @@ where
         let mut deleted_from_watch: std::collections::HashSet<String> =
             std::collections::HashSet::new();
 
+        // Resumed watch: see the note in `watch_namespaced_inner`.
+        if !should_send_initial {
+            seed_excluded_from_snapshot(
+                &existing_resources,
+                &label_selector,
+                &field_selector,
+                &mut deleted_from_watch,
+            );
+        }
+
         // Send initial state as ADDED events (only when appropriate)
         if should_send_initial {
             for object in &existing_resources {
@@ -1959,6 +1984,43 @@ pub fn watch_added_matches<T: Serialize + HasMetadata>(
     }
 }
 
+/// Record which objects of the open-time snapshot sit outside the selector, for a
+/// watch that sends no initial events. See the note in `watch_namespaced_inner`.
+pub fn seed_excluded_from_snapshot<T: Serialize + HasMetadata>(
+    objects: &[T],
+    label_selector: &Option<String>,
+    field_selector: &Option<WatchFieldSelector>,
+    excluded: &mut std::collections::HashSet<String>,
+) {
+    if label_selector.as_deref().is_none_or(str::is_empty) && field_selector.is_none() {
+        return;
+    }
+    for object in objects {
+        watch_added_matches(object, label_selector, field_selector, excluded);
+    }
+}
+
+/// [`seed_excluded_from_snapshot`] for the raw-JSON watch paths.
+fn seed_excluded_from_snapshot_json(
+    objects: &[serde_json::Value],
+    label_selector: &Option<String>,
+    field_selector: &Option<WatchFieldSelector>,
+    excluded: &mut std::collections::HashSet<String>,
+) {
+    if label_selector.as_deref().is_none_or(str::is_empty) && field_selector.is_none() {
+        return;
+    }
+    for object in objects {
+        json_watch_event(
+            "ADDED",
+            object.clone(),
+            label_selector,
+            field_selector,
+            excluded,
+        );
+    }
+}
+
 /// Decide the watch event type for a MODIFIED storage event under the combined
 /// label+field selector. Applies the same transition semantics to BOTH selector
 /// kinds: into-match → ADDED, out-of-match → DELETED (once), match→match →
@@ -2490,6 +2552,16 @@ pub async fn watch_cluster_scoped_json(
         // in or out surfaces as ADDED / DELETED (see `json_watch_event`).
         let mut excluded: std::collections::HashSet<String> = std::collections::HashSet::new();
 
+        // Resumed watch: see the note in `watch_namespaced_inner`.
+        if !should_send_initial {
+            seed_excluded_from_snapshot_json(
+                &existing_resources,
+                &label_selector,
+                &field_selector,
+                &mut excluded,
+            );
+        }
+
         if should_send_initial {
             for object in existing_resources {
                 if let Some(rv) = json_resource_version(&object) {
@@ -2744,6 +2816,16 @@ pub async fn watch_namespaced_json(
         // Names currently outside the selector, so a change that moves one
         // in or out surfaces as ADDED / DELETED (see `json_watch_event`).
         let mut excluded: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        // Resumed watch: see the note in `watch_namespaced_inner`.
+        if !should_send_initial {
+            seed_excluded_from_snapshot_json(
+                &existing_resources,
+                &label_selector,
+                &field_selector,
+                &mut excluded,
+            );
+        }
 
         if should_send_initial {
             for object in existing_resources {

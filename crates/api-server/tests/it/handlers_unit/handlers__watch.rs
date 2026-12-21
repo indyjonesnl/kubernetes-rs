@@ -294,6 +294,30 @@ mod selector_transition_tests {
         assert!(!excluded.contains("c1"));
     }
 
+    /// A watch resumed from a list resourceVersion sends no initial events. Its
+    /// exclusion set must still know the snapshot's non-matching objects, or the
+    /// first MODIFIED of an unrelated object is sent as DELETED (Testkube's pod
+    /// watcher read that as "execution finished" and aborted).
+    #[test]
+    fn seeded_snapshot_suppresses_modified_of_unmatched_object() {
+        let fs = sel("color=blue");
+        let mut excluded = HashSet::new();
+        seed_excluded_from_snapshot(
+            &[cr("other", "red"), cr("mine", "blue")],
+            &None,
+            &fs,
+            &mut excluded,
+        );
+        assert!(excluded.contains("other") && !excluded.contains("mine"));
+        assert!(
+            watch_modified_event_type(&cr("other", "red"), &None, &fs, &mut excluded).is_none(),
+            "an object that never matched must not surface as DELETED"
+        );
+        let et = watch_modified_event_type(&cr("mine", "red"), &None, &fs, &mut excluded)
+            .expect("an object that left the selector still emits DELETED");
+        assert!(matches!(et, WatchEventType::Deleted));
+    }
+
     #[test]
     fn modified_match_to_match_stays_modified() {
         let fs = sel("color=blue");

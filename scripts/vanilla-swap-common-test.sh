@@ -462,10 +462,15 @@ if grep -q "cordon vanilla-swap-kubelet-worker" "$PIN_CALLS"; then
 else
   bad "must cordon the vanilla worker so test pods cannot land there"
 fi
-if grep -q "cordon kubernetes-rs-node" "$PIN_CALLS"; then
+if grep -q "^kubectl cordon kubernetes-rs-node" "$PIN_CALLS"; then
   bad "must NOT cordon the swapped node — it is where tests have to run"
 else
   ok "leaves the swapped node schedulable"
+fi
+if grep -q "^kubectl uncordon kubernetes-rs-node" "$PIN_CALLS"; then
+  ok "lifts the hold on the swapped node once the runner is placed"
+else
+  bad "must uncordon the swapped node once the conformance pod is placed"
 fi
 if grep -q "get pod e2e-conformance-test" "$PIN_CALLS"; then
   ok "waits for the conformance pod to be placed before cordoning"
@@ -491,10 +496,33 @@ PIN_CALLS="$PIN_CALLS" PATH="$PIN_BIN:$PATH" VS_PIN_WAIT=1 bash -c "
   source '$SCRIPT_DIR/vanilla-swap-common.sh'
   vs_pin_tests_to_swapped_node /dev/null kubernetes-rs-node
 " >/dev/null 2>&1
-if grep -q "cordon" "$PIN_CALLS"; then
+if grep -q "^kubectl cordon" "$PIN_CALLS"; then
   bad "must not cordon anything when the conformance pod never scheduled"
 else
   ok "no cordon when the conformance pod never scheduled"
+fi
+if grep -q "^kubectl uncordon kubernetes-rs-node" "$PIN_CALLS"; then
+  ok "releases the held swapped node when the conformance pod never scheduled"
+else
+  bad "must uncordon the swapped node when the conformance pod never scheduled"
+fi
+
+# vs_hold_swapped_node cordons exactly the swapped node, before the runner exists.
+: >"$PIN_CALLS"
+PIN_CALLS="$PIN_CALLS" PATH="$PIN_BIN:$PATH" bash -c "
+  set -euo pipefail
+  source '$SCRIPT_DIR/vanilla-swap-common.sh'
+  vs_hold_swapped_node /dev/null kubernetes-rs-node
+" >/dev/null 2>&1
+if [ "$(grep -c '^kubectl' "$PIN_CALLS")" = "1" ] && grep -q "^kubectl cordon kubernetes-rs-node" "$PIN_CALLS"; then
+  ok "hold cordons only the swapped node"
+else
+  bad "vs_hold_swapped_node must run exactly 'kubectl cordon <swapped-node>': $(cat "$PIN_CALLS")"
+fi
+if grep -n "vs_hold_swapped_node" "$SCRIPT_DIR/vanilla-swap-run.sh" | head -1 | grep -q .; then
+  ok "driver holds the swapped node before starting the runner"
+else
+  bad "driver must call vs_hold_swapped_node"
 fi
 
 # Only the join-worker leg needs this: a static-pod or daemonset module is

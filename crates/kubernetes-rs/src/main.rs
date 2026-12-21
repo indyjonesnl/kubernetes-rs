@@ -277,12 +277,48 @@ struct Args {
     )]
     enable_aggregator_routing: bool,
 
-    /// ClusterIP CIDR kube-proxy scopes its POSTROUTING MASQUERADE rule to.
-    /// Defaults to the IPv4 range of `--service-cluster-ip-range` (kube-proxy
-    /// here is IPv4-only), so a non-default service range needs no second
-    /// flag (#2446).
+    /// Pod-network CIDR(s). Two consumers share this flag:
+    ///
+    /// * node IPAM (`--allocate-node-cidrs`): the range carved into per-node
+    ///   `spec.podCIDR` subnets, as kube-controller-manager's `--cluster-cidr`
+    ///   (`cmd/kube-controller-manager/app/options/nodeipamcontroller.go`).
+    ///   Required when `--allocate-node-cidrs` is set.
+    /// * kube-proxy: the CIDR it scopes its POSTROUTING MASQUERADE rule to.
+    ///   Defaults to the IPv4 range of `--service-cluster-ip-range` (kube-proxy
+    ///   here is IPv4-only), so a non-default service range needs no second
+    ///   flag (#2446).
     #[arg(long)]
     cluster_cidr: Option<String>,
+
+    /// Allocate `node.spec.podCIDR` from `--cluster-cidr` (the node-ipam
+    /// controller). Off by default, as upstream kube-controller-manager
+    /// `--allocate-node-cidrs` (`options/kubecloudshared.go`, consumed by
+    /// `startNodeIpamController`, `app/core.go:106`). A pflag bool: bare
+    /// `--allocate-node-cidrs` or `=true|false`. Needed by CNI plugins that
+    /// take their subnet from the node object (Flannel `--kube-subnet-mgr`).
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false,
+        action = clap::ArgAction::Set,
+    )]
+    allocate_node_cidrs: bool,
+
+    /// Per-node pod-CIDR mask size for a single-stack cluster (default 24 for
+    /// IPv4, 64 for IPv6). Not allowed with a dual-stack `--cluster-cidr`.
+    /// Same flag and semantics as the standalone controller-manager.
+    #[arg(long, default_value_t = 0)]
+    node_cidr_mask_size: u8,
+
+    /// IPv4 per-node pod-CIDR mask size in a dual-stack cluster (default 24).
+    #[arg(long, default_value_t = 0)]
+    node_cidr_mask_size_ipv4: u8,
+
+    /// IPv6 per-node pod-CIDR mask size in a dual-stack cluster (default 64).
+    #[arg(long, default_value_t = 0)]
+    node_cidr_mask_size_ipv6: u8,
 
     /// NodePort range in iptables `start:end` form — must match the
     /// apiserver's `--service-node-port-range`. Hyphen also accepted.
@@ -492,6 +528,9 @@ async fn async_main() -> Result<()> {
     let sched_config = scheduler_config_from_args(&args)?;
     // Built before `args` is partially moved below.
     let pv_recycler = recycler_config_from_args(&args)?;
+    // Likewise: validates `--allocate-node-cidrs` / `--cluster-cidr` up front, so a
+    // bad range fails at startup (`NodeIPAMControllerOptions.Validate`).
+    let node_ipam = node_ipam_config(&args)?;
 
     kubernetes_rs_common::tracing::init_basic_tracing("kubernetes-rs", &args.log_level)?;
 
@@ -666,9 +705,9 @@ async fn async_main() -> Result<()> {
         pv_recycler,
         metrics_config,
         ca_cert_pem: cm_ca_pem,
-        // All-in-one does not expose node-IPAM flags; pod-CIDR allocation is a
-        // multi-node compose concern (flannel stack runs the standalone CM).
-        node_ipam: None,
+        // `startNodeIpamController` (app/core.go:106): node IPAM runs only with
+        // `--allocate-node-cidrs`, exactly as the standalone controller-manager.
+        node_ipam,
         csi_attachers,
         attach_detach_controller: args.attach_detach_controller,
         bootstrap_signer_controller: args.bootstrap_signer_controller,
@@ -839,6 +878,37 @@ fn kube_proxy_cluster_cidr(
         .or_else(|| cidrs.first())
         .cloned()
         .unwrap_or_else(|| kubernetes_rs_kube_proxy::iptables::DEFAULT_CLUSTER_CIDR.to_string())
+}
+
+/// Node-IPAM configuration from the all-in-one flags, or `None` when
+/// `--allocate-node-cidrs` is off. Same resolution as the standalone
+/// controller-manager's `node_ipam_params` (`crates/controller-manager/src/cli.rs`),
+/// i.e. upstream `startNodeIpamController` (`app/core.go:106`) +
+/// `NodeIPAMControllerOptions.Validate`.
+fn node_ipam_config(
+    args: &Args,
+) -> anyhow::Result<Option<kubernetes_rs_controller_manager::controllers::node_ipam::NodeIpamConfig>>
+{
+    use kubernetes_rs_controller_manager::controllers::node_ipam::{
+        NodeCidrMaskSizes, NodeIpamConfig,
+    };
+    if !args.allocate_node_cidrs {
+        return Ok(None);
+    }
+    let cidr = args.cluster_cidr.as_deref().ok_or_else(|| {
+        anyhow::anyhow!("--cluster-cidr is required when --allocate-node-cidrs is set")
+    })?;
+    NodeIpamConfig::from_flags(
+        cidr,
+        NodeCidrMaskSizes {
+            general: args.node_cidr_mask_size,
+            ipv4: args.node_cidr_mask_size_ipv4,
+            ipv6: args.node_cidr_mask_size_ipv6,
+        },
+        Some(&args.service_cluster_ip_range),
+    )
+    .map(Some)
+    .map_err(|e| anyhow::anyhow!(e))
 }
 
 fn recycler_config_from_args(
@@ -1056,6 +1126,54 @@ mod kube_proxy_cluster_cidr_tests {
         }
         let a = Args::try_parse_from(["kubernetes-rs"]).unwrap();
         assert!(a.cluster_cidr.is_none());
+    }
+}
+
+#[cfg(test)]
+mod node_ipam_flag_tests {
+    use super::*;
+
+    fn parse(extra: &[&str]) -> Args {
+        let mut v = vec!["kubernetes-rs"];
+        v.extend_from_slice(extra);
+        Args::try_parse_from(v).unwrap()
+    }
+
+    #[test]
+    fn off_by_default() {
+        assert!(node_ipam_config(&parse(&[])).unwrap().is_none());
+        // A cluster CIDR alone (kube-proxy's use of the flag) does not enable it.
+        let a = parse(&["--cluster-cidr", "10.244.0.0/16"]);
+        assert!(node_ipam_config(&a).unwrap().is_none());
+    }
+
+    #[test]
+    fn allocate_requires_cluster_cidr() {
+        let err = node_ipam_config(&parse(&["--allocate-node-cidrs"])).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "--cluster-cidr is required when --allocate-node-cidrs is set"
+        );
+    }
+
+    #[test]
+    fn enabled_with_cluster_cidr() {
+        for flag in ["--allocate-node-cidrs", "--allocate-node-cidrs=true"] {
+            let a = parse(&[flag, "--cluster-cidr", "10.244.0.0/16"]);
+            assert!(node_ipam_config(&a).unwrap().is_some(), "{flag}");
+        }
+        let a = parse(&[
+            "--allocate-node-cidrs=false",
+            "--cluster-cidr",
+            "10.244.0.0/16",
+        ]);
+        assert!(node_ipam_config(&a).unwrap().is_none());
+    }
+
+    #[test]
+    fn invalid_cluster_cidr_is_rejected() {
+        let a = parse(&["--allocate-node-cidrs", "--cluster-cidr", "not-a-cidr"]);
+        assert!(node_ipam_config(&a).is_err());
     }
 }
 

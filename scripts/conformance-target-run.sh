@@ -348,6 +348,16 @@ wait_for_done_marker() {
     done
 }
 
+# conformance_pod_exists <kubeconfig>
+# True when hydrophone got as far as creating the conformance pod, i.e. the suite
+# may still be running (or finished) in it.
+conformance_pod_exists() {
+    local kc="${1:-}" ns="${CONFORMANCE_NAMESPACE:-conformance}"
+    command -v kubectl >/dev/null 2>&1 || return 1
+    timeout 60 kubectl --kubeconfig "$kc" --request-timeout=30s -n "$ns" \
+        get pod e2e-conformance-test >/dev/null 2>&1
+}
+
 # sleep_while_alive <pid> <seconds>: sleep up to <seconds>, one second at a
 # time; false as soon as <pid> is gone.
 sleep_while_alive() {
@@ -536,21 +546,41 @@ fi
 # hydrophone runs in the background so the done-marker watcher (#3024) has its
 # pid; `tail --pid` mirrors run.log to stdout live, as the old `| tee` did, and
 # exits once hydrophone has and the file is drained.
-rm -f "$OUTPUT_DIR/.hydrophone-stopped-at-done"
-: > "$OUTPUT_DIR/run.log"
-set +e
-${hydro_bound[@]+"${hydro_bound[@]}"} "${hydro_cmd[@]}" > "$OUTPUT_DIR/run.log" 2>&1 &
-hydro_pid=$!
-tail -n +1 -f --pid="$hydro_pid" "$OUTPUT_DIR/run.log" &
-tail_pid=$!
-stop_hydrophone_at_done "$hydro_pid" "$KUBECONFIG_PATH" "$OUTPUT_DIR" &
-watcher_pid=$!
-wait "$hydro_pid"
-hydro_exit=$?
-kill "$watcher_pid" 2>/dev/null
-wait "$watcher_pid" 2>/dev/null
-wait "$tail_pid" 2>/dev/null
-set -e
+# Deploy failures (a transient registry error pulling the conformance image,
+# "failed to deploy tests: failed to create Pod: ... TLS handshake timeout")
+# happen before any spec ran, so the run is simply repeated: clean the namespace
+# and deploy again, up to HYDROPHONE_DEPLOY_RETRIES attempts (default 3).
+HYDROPHONE_DEPLOY_RETRIES="${HYDROPHONE_DEPLOY_RETRIES:-3}"
+hydro_started=$(date +%s)
+attempt=1
+while :; do
+    rm -f "$OUTPUT_DIR/.hydrophone-stopped-at-done"
+    : > "$OUTPUT_DIR/run.log"
+    set +e
+    ${hydro_bound[@]+"${hydro_bound[@]}"} "${hydro_cmd[@]}" > "$OUTPUT_DIR/run.log" 2>&1 &
+    hydro_pid=$!
+    tail -n +1 -f --pid="$hydro_pid" "$OUTPUT_DIR/run.log" &
+    tail_pid=$!
+    stop_hydrophone_at_done "$hydro_pid" "$KUBECONFIG_PATH" "$OUTPUT_DIR" &
+    watcher_pid=$!
+    wait "$hydro_pid"
+    hydro_exit=$?
+    kill "$watcher_pid" 2>/dev/null
+    wait "$watcher_pid" 2>/dev/null
+    wait "$tail_pid" 2>/dev/null
+    set -e
+    if [ "$hydro_exit" -ne 0 ] && ! ls "$OUTPUT_DIR"/junit_*.xml >/dev/null 2>&1 \
+       && grep -q 'failed to deploy tests' "$OUTPUT_DIR/run.log" \
+       && [ "$attempt" -lt "$HYDROPHONE_DEPLOY_RETRIES" ]; then
+        echo "[conformance-target-run] target=$TARGET hydrophone failed to deploy the conformance pod (attempt $attempt/$HYDROPHONE_DEPLOY_RETRIES) — cleaning up and retrying" >&2
+        cp "$OUTPUT_DIR/run.log" "$OUTPUT_DIR/run.attempt$attempt.log"
+        "$HYDROPHONE_BIN" --cleanup --kubeconfig "$KUBECONFIG_PATH" >/dev/null 2>&1 || true
+        sleep "${HYDROPHONE_DEPLOY_RETRY_SLEEP:-15}"
+        attempt=$((attempt + 1))
+        continue
+    fi
+    break
+done
 
 if [ -e "$OUTPUT_DIR/.hydrophone-stopped-at-done" ]; then
     echo "[conformance-target-run] target=$TARGET hydrophone stopped after the done marker (exit $hydro_exit) — salvaging results" >&2
@@ -565,7 +595,20 @@ elif [ "${#hydro_bound[@]}" -gt 0 ] && { [ "$hydro_exit" -eq 124 ] || [ "$hydro_
 # still holds the results, so wait for the done marker and copy them out.
 elif [ "$hydro_exit" -ne 0 ] && ! ls "$OUTPUT_DIR"/junit_*.xml >/dev/null 2>&1; then
     echo "[conformance-target-run] target=$TARGET hydrophone exited $hydro_exit without junit — salvaging results from the pod" >&2
-    wait_for_done_marker "$KUBECONFIG_PATH" || echo "[conformance-target-run] done marker not seen within ${SALVAGE_DONE_WAIT:-120}s; trying anyway" >&2
+    # Hydrophone can die while the suite is still running (v0.7.0 panics with a nil
+    # dereference in streamPodLogs when the log stream cannot be opened, logs.go:104).
+    # If the conformance pod exists, wait for its done marker for what is left of
+    # HYDROPHONE_TIMEOUT instead of the short default. SALVAGE_DONE_WAIT overrides.
+    salvage_wait="${SALVAGE_DONE_WAIT:-}"
+    if [ -z "$salvage_wait" ]; then
+        salvage_wait=120
+        if conformance_pod_exists "$KUBECONFIG_PATH"; then
+            total="$HYDROPHONE_TIMEOUT"; [ "$total" != "0" ] || total=14400
+            left=$(( total - ($(date +%s) - hydro_started) ))
+            [ "$left" -le 120 ] || salvage_wait=$left
+        fi
+    fi
+    wait_for_done_marker "$KUBECONFIG_PATH" "$salvage_wait" || echo "[conformance-target-run] done marker not seen within ${salvage_wait}s; trying anyway" >&2
     salvage_junit_from_pod "$OUTPUT_DIR" "$KUBECONFIG_PATH"
 fi
 

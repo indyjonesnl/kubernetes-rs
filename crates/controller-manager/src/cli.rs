@@ -1009,13 +1009,16 @@ pub fn api_mode_config(
         csr_signing: csr_signing_config(args, &controller_selector_for(args)),
         sync_interval: args.sync_interval,
         pv_recycler: recycler_config!(args, crate::controllers::pv_recycler)?,
-        // The standalone binary spawns these itself (with leader election).
+        // `--csi-attacher` is still not parsed here (see `spawn_controller!` in
+        // `run_cli`, which API mode never reaches); the opt-in controllers below
+        // are plain booleans the library spawns itself, so a flag given with
+        // `--api-server-url` must reach it instead of being dropped.
         csi_attachers: Vec::new(),
-        attach_detach_controller: false,
-        bootstrap_signer_controller: false,
-        selinux_warning_controller: false,
+        attach_detach_controller: args.attach_detach_controller,
+        bootstrap_signer_controller: args.bootstrap_signer_controller,
+        selinux_warning_controller: args.selinux_warning_controller,
         terminated_pod_gc_threshold: args.terminated_pod_gc_threshold,
-        token_cleaner_controller: false,
+        token_cleaner_controller: args.token_cleaner_controller,
         service_cluster_ip_range: args.service_cluster_ip_range.clone().unwrap_or_default(),
         // Route HPA metric fetches through the same kubeconfig-derived
         // credentials as the data plane (CA + bearer token, honouring the

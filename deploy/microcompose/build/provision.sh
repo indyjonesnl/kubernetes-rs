@@ -3,7 +3,7 @@
 # OS layer only — no kubernetes-rs binaries (sync.sh pushes those). Versions track
 # containerd.Dockerfile; config.toml is staged from deploy/containerd/ by up.sh.
 set -eu
-CONTAINERD_VERSION="${CONTAINERD_VERSION:-2.2.4}"
+CONTAINERD_VERSION="${CONTAINERD_VERSION:-2.4.3}"
 CNI_VERSION="${CNI_VERSION:-1.6.2}"
 ARCH=amd64
 

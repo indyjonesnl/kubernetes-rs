@@ -156,6 +156,14 @@ J
 J
   ;;
   nojunit) : ;;  # produce nothing
+  # Transient registry error while deploying the conformance pod: fails
+  # FAKE_FLAKY_FAILS times (counter file), then behaves like pass.
+  deployflaky) n=$(cat "$FAKE_COUNTER" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE_COUNTER"
+               if [ "$n" -lt "${FAKE_FLAKY_FAILS:-1}" ]; then
+                 echo "09:25:22 ERR Error: failed to deploy tests: failed to create Pod: failed to pull and unpack image: net/http: TLS handshake timeout."
+                 exit 1
+               fi
+               echo '<testsuite><testcase name="x" status="passed"></testcase></testsuite>' > "$out/junit_01.xml" ;;
   # Hydrophone's results copy-out failed right after the suite ended: ginkgo's
   # summary is in the log, then `cat /tmp/results/e2e.log` finds nothing and
   # hydrophone exits 1 with no junit. The suite itself passed / failed as printed.
@@ -489,6 +497,28 @@ EOF
   [ "$rc_sv" -eq 0 ] && [ "$(gho passed)" = "1" ] && echo "$out_sv" | grep -q "salvaged junit from pod" \
     && ok "hydrophone exits non-zero w/o junit => results salvaged from the pod sidecar" \
     || bad "salvage-after-download-failure rc=$rc_sv passed=$(gho passed): $out_sv"
+
+  # Transient deploy failure (ghcr TLS timeout) is retried and then scores.
+  export HYDROPHONE_DEPLOY_RETRY_SLEEP=0
+  rm -f "$TMP/ctr"
+  set +e
+  out_df=$(FAKE_COUNTER="$TMP/ctr" FAKE_MODE=deployflaky FAKE_FLAKY_FAILS=1 run_cli --target sig-node \
+      --kubeconfig "$KC" --hydrophone "$FAKE" --output-dir "$TMP/odf" 2>&1)
+  rc_df=$?
+  set -e
+  [ "$rc_df" -eq 0 ] && [ "$(gho passed)" = "1" ] && echo "$out_df" | grep -q "retrying" \
+    && ok "deploy failure is retried and the run then scores" \
+    || bad "deploy retry rc=$rc_df passed=$(gho passed): $out_df"
+  # Persistent deploy failure gives up after HYDROPHONE_DEPLOY_RETRIES attempts.
+  rm -f "$TMP/ctr"
+  set +e
+  FAKE_COUNTER="$TMP/ctr" FAKE_MODE=deployflaky FAKE_FLAKY_FAILS=99 HYDROPHONE_DEPLOY_RETRIES=2 run_cli --target sig-node \
+      --kubeconfig "$KC" --hydrophone "$FAKE" --output-dir "$TMP/odf2" >/dev/null 2>&1
+  rc_df2=$?
+  set -e
+  [ "$rc_df2" -ne 0 ] && [ "$(cat "$TMP/ctr")" = "2" ] \
+    && ok "persistent deploy failure stops after HYDROPHONE_DEPLOY_RETRIES attempts" \
+    || bad "deploy retry bound rc=$rc_df2 attempts=$(cat "$TMP/ctr" 2>/dev/null)"
 
   # Default must fit inside the workflow's timeout-minutes with bring-up room.
   def="$(grep -oE 'HYDROPHONE_TIMEOUT:-[0-9]+' "$RUNNER" | head -1 | grep -oE '[0-9]+$')"

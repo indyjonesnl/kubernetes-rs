@@ -1,0 +1,71 @@
+name: Bring up the k3s baseline cluster (+ kubectl + Hydrophone)
+description: >
+  Install kubectl and Hydrophone and bring up an UNMODIFIED upstream k3s server
+  (scripts/k3s-up.sh). No kubernetes-rs code is involved. The counterpart of
+  ci/actions/bring-up-cluster, so the conformance engine runs the same Hydrophone
+  harness against either cluster.
+inputs:
+  k3s-version:
+    description: k3s release (the container tag uses '-' where the release uses '+')
+    required: false
+    default: v1.35.9+k3s1
+  nodes:
+    description: Total k3s nodes (server plus agents on a private container network)
+    required: false
+    default: '2'
+  hydrophone-version:
+    description: Hydrophone release tag
+    required: false
+    default: v0.7.0
+  kubectl-version:
+    description: kubectl release tag (match the conformance image)
+    required: false
+    default: v1.35.0
+outputs:
+  kubeconfig:
+    description: Path to the generated kubeconfig
+    value: ${{ steps.up.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - name: Confirm Docker daemon
+      shell: bash
+      run: |
+        docker version
+        docker info --format '{{ .ServerVersion }}'
+
+    - name: Install kubectl
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.local/bin"
+        curl -fSL --retry 5 --retry-all-errors --retry-delay 5 \
+          "https://dl.k8s.io/release/${{ inputs.kubectl-version }}/bin/linux/amd64/kubectl" \
+          -o "$HOME/.local/bin/kubectl"
+        chmod +x "$HOME/.local/bin/kubectl"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+    - name: Install Hydrophone
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.local/bin"
+        curl -fSL --retry 5 --retry-all-errors --retry-delay 5 \
+          -o /tmp/hydrophone.tar.gz \
+          "https://github.com/kubernetes-sigs/hydrophone/releases/download/${{ inputs.hydrophone-version }}/hydrophone_Linux_x86_64.tar.gz"
+        tar -xzf /tmp/hydrophone.tar.gz -C "$HOME/.local/bin" hydrophone
+        chmod +x "$HOME/.local/bin/hydrophone"
+
+    - name: Start k3s
+      id: up
+      shell: bash
+      env:
+        K3S_VERSION: ${{ inputs.k3s-version }}
+        K3S_NODES: ${{ inputs.nodes }}
+      run: |
+        set -euo pipefail
+        export PATH="$HOME/.local/bin:$PATH"
+        mkdir -p "$HOME/.kube"
+        bash scripts/k3s-up.sh --version "$K3S_VERSION" --nodes "$K3S_NODES" --kubeconfig "$HOME/.kube/k3s-baseline-config"
+        echo "KUBECONFIG=$HOME/.kube/k3s-baseline-config" >> "$GITHUB_ENV"
+        echo "path=$HOME/.kube/k3s-baseline-config" >> "$GITHUB_OUTPUT"

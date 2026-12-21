@@ -36,6 +36,26 @@ on:
         required: false
         type: string
         default: ""
+      cluster:
+        description: "Cluster under test: kubernetes-rs (our compose stack) or k3s (the unmodified upstream baseline, no kubernetes-rs code). The harness is identical; a k3s run never publishes a badge."
+        required: false
+        type: string
+        default: kubernetes-rs
+      parallel:
+        description: "Ginkgo procs override. Empty = the target's 'parallel' in ci/conformance/targets.json."
+        required: false
+        type: string
+        default: ''
+      k3s-version:
+        description: "k3s release for cluster=k3s."
+        required: false
+        type: string
+        default: v1.35.9+k3s1
+      k3s-nodes:
+        description: "Nodes in the k3s cluster (server + agents). 2 matches the two-node kubernetes-rs compose stack."
+        required: false
+        type: string
+        default: '2'
       publish-badge:
         description: "Publish the target badge on a full run (ignored for focused runs)."
         required: false
@@ -62,6 +82,26 @@ on:
         required: false
         type: string
         default: ""
+      cluster:
+        description: "Cluster under test: kubernetes-rs (our compose stack) or k3s (the unmodified upstream baseline, no kubernetes-rs code). The harness is identical; a k3s run never publishes a badge."
+        required: false
+        type: string
+        default: kubernetes-rs
+      parallel:
+        description: "Ginkgo procs override. Empty = the target's 'parallel' in ci/conformance/targets.json."
+        required: false
+        type: string
+        default: ''
+      k3s-version:
+        description: "k3s release for cluster=k3s."
+        required: false
+        type: string
+        default: v1.35.9+k3s1
+      k3s-nodes:
+        description: "Nodes in the k3s cluster (server + agents). 2 matches the two-node kubernetes-rs compose stack."
+        required: false
+        type: string
+        default: '2'
       publish-badge:
         description: "Publish the target badge on a full run (ignored for focused runs)."
         required: false
@@ -102,6 +142,7 @@ jobs:
       # review. Bash has no such problem.
       - name: Resolve image tag
         id: tag
+        if: ${{ inputs.cluster == 'kubernetes-rs' }}
         env:
           REQUESTED: ${{ inputs.image-tag }}
         run: |
@@ -118,6 +159,7 @@ jobs:
           fi
 
       - name: Record image provenance
+        if: ${{ inputs.cluster == 'kubernetes-rs' }}
         # #1696: `:main` can lag main HEAD (publish-images.yml queues), so a
         # nightly may test old binaries. Record the digest under test and warn
         # when `main` != the immutable sha-<main HEAD> tag. Warn-only.
@@ -130,7 +172,17 @@ jobs:
             bash scripts/image-provenance.sh "$REQUESTED" "$main_sha"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Bring up k3s baseline cluster
+        if: ${{ inputs.cluster == 'k3s' }}
+        uses: ./ci/actions/bring-up-k3s
+        with:
+          k3s-version: ${{ inputs.k3s-version }}
+          nodes: ${{ inputs.k3s-nodes }}
+          hydrophone-version: ${{ env.HYDROPHONE_VERSION }}
+          kubectl-version: v1.35.0
+
       - name: Bring up cluster
+        if: ${{ inputs.cluster == 'kubernetes-rs' }}
         uses: ./ci/actions/bring-up-cluster
         with:
           compose-file: ${{ inputs.compose-file }}
@@ -146,11 +198,18 @@ jobs:
           # conformance-target-run.sh reads component logs off the same stack
           # the bring-up used.
           COMPOSE_STACK: ${{ inputs.compose-file }}
+          CLUSTER: ${{ inputs.cluster }}
+          PARALLEL: ${{ inputs.parallel }}
+          # Recorded in run-summary.json; hydrophone has no version flag of its own.
+          HYDROPHONE_VERSION: ${{ env.HYDROPHONE_VERSION }}
         run: |
           set -euo pipefail
-          args=(--target "$TARGET" --output-dir "target-out/$TARGET")
+          args=(--target "$TARGET" --output-dir "target-out/$TARGET" --cluster-kind "$CLUSTER")
           if [ -n "$FOCUS" ]; then
             args+=(--focus "$FOCUS")
+          fi
+          if [ -n "$PARALLEL" ]; then
+            args+=(--parallel "$PARALLEL")
           fi
           bash scripts/conformance-target-run.sh "${args[@]}"
 
@@ -164,7 +223,7 @@ jobs:
         # 33417910655 on fix/1831-put-should-delete-during-update pushed 93/95
         # over the sig-api-machinery badge (#1835). A branch run still produces
         # counts and artifacts — it just may not publish.
-        if: ${{ always() && steps.run.outcome == 'success' && inputs.publish-badge && inputs.focus == '' && github.ref == 'refs/heads/main' }}
+        if: ${{ always() && steps.run.outcome == 'success' && inputs.publish-badge && inputs.focus == '' && inputs.cluster == 'kubernetes-rs' && github.ref == 'refs/heads/main' }}
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -177,12 +236,16 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: conformance-${{ inputs.target }}${{ inputs.focus != '' && '-focused' || '' }}
+          name: conformance-${{ inputs.target }}${{ inputs.cluster == 'k3s' && '-k3s' || '' }}${{ inputs.focus != '' && '-focused' || '' }}
           path: target-out/${{ inputs.target }}/
           retention-days: 14
 
+      - name: Tear down k3s baseline
+        if: ${{ always() && inputs.cluster == 'k3s' }}
+        run: bash scripts/k3s-down.sh
+
       - name: Tear down cluster
-        if: always()
+        if: ${{ always() && inputs.cluster == 'kubernetes-rs' }}
         env:
           COMPOSE_STACK: ${{ inputs.compose-file }}
         run: |

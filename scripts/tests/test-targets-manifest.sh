@@ -29,9 +29,13 @@ jq -e 'all(.[];
     and (.skip|type=="string"))' "$MANIFEST" >/dev/null \
     || fail "every entry needs a non-empty string name/focus, a string skip, and a kind"
 
-# kind must be sig or feature.
-jq -e 'all(.[].kind; . == "sig" or . == "feature")' "$MANIFEST" >/dev/null \
-    || fail "every kind must be \"sig\" or \"feature\""
+# kind must be sig, feature or suite (suite = a whole-suite run, e.g. "full").
+jq -e 'all(.[].kind; . == "sig" or . == "feature" or . == "suite")' "$MANIFEST" >/dev/null \
+    || fail "every kind must be \"sig\", \"feature\" or \"suite\""
+
+# parallel is optional; when present it is a positive integer (ginkgo --procs).
+jq -e 'all(.[]; (.parallel // 1) | (type == "number" and . >= 1 and . == floor))' "$MANIFEST" >/dev/null \
+    || fail "parallel, when set, must be a positive integer"
 
 # Names unique (they become the workflow suffix + badge slug + label).
 dupes=$(jq -r '[.[].name] | group_by(.) | map(select(length>1)) | .[][0] // empty' "$MANIFEST")
@@ -41,7 +45,7 @@ dupes=$(jq -r '[.[].name] | group_by(.) | map(select(length>1)) | .[][0] // empt
 jq -e 'all(.[].name; test("^[a-z][a-z0-9-]*$"))' "$MANIFEST" >/dev/null \
     || fail "target names must match ^[a-z][a-z0-9-]*\$ (path-safe)"
 
-# sig-kind names must carry the sig- prefix (feature-kind names must NOT).
+# sig-kind names must carry the sig- prefix (feature- and suite-kind names must NOT).
 jq -e 'all(.[]; if .kind == "sig" then (.name|test("^sig-")) else (.name|test("^sig-")|not) end)' "$MANIFEST" >/dev/null \
     || fail "kind:sig names must start with 'sig-'; kind:feature names must not"
 
@@ -63,4 +67,5 @@ done
 
 sigs=$(jq '[.[]|select(.kind=="sig")]|length' "$MANIFEST")
 feats=$(jq '[.[]|select(.kind=="feature")]|length' "$MANIFEST")
-echo "PASS: targets manifest valid ($(jq length "$MANIFEST") targets: $sigs sig, $feats feature)"
+suites=$(jq '[.[]|select(.kind=="suite")]|length' "$MANIFEST")
+echo "PASS: targets manifest valid ($(jq length "$MANIFEST") targets: $sigs sig, $feats feature, $suites suite)"

@@ -14,15 +14,25 @@ on:
         required: false
         default: ''
       image-tag:
-        description: "GHCR image tag to test (default: the immutable sha-<this commit> tag), or 'local' to build this ref from source (use 'local' to prove a PR)."
+        description: "GHCR image tag to test (default: the immutable sha-<this commit> tag), or 'local' to build this ref from source (use 'local' to prove a PR). Ignored for cluster=k3s."
         required: false
         default: ""
+      cluster:
+        description: "Cluster under test: kubernetes-rs, or k3s = the unmodified upstream baseline (same harness, no kubernetes-rs code, never publishes a badge)."
+        required: false
+        type: choice
+        options: [kubernetes-rs, k3s]
+        default: kubernetes-rs
+      parallel:
+        description: "Ginkgo procs override. Empty = this target's default from ci/conformance/targets.json."
+        required: false
+        default: ''
 
-# Per-target, per-ref group so a newer run supersedes an older one for THIS
-# target on THIS ref,
-# without cancelling other targets' runs (independence: FR-003).
+# Per-target, per-cluster, per-ref group so a newer run supersedes an older one for
+# THIS target on THIS cluster on THIS ref, without cancelling other targets' runs
+# (independence: FR-003) or the same target's run on the other cluster.
 concurrency:
-  group: conformance-sig-instrumentation-${{ github.ref }}
+  group: conformance-sig-instrumentation-${{ github.event.inputs.cluster || 'kubernetes-rs' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,6 +44,8 @@ jobs:
     with:
       target: sig-instrumentation
       focus: ${{ github.event.inputs.focus || '' }}
+      cluster: ${{ github.event.inputs.cluster || 'kubernetes-rs' }}
+      parallel: ${{ github.event.inputs.parallel || '' }}
       # Forwarded verbatim. 'local' means "build this ref from source"; the
       # engine turns it into the empty tag the bring-up action wants, in a
       # shell step. Do NOT try to map it here: a `${{ }}` expression cannot

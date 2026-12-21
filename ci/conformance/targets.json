@@ -68,5 +68,13 @@
     "focus": "\\[sig-architecture\\].*\\[Conformance\\]|\\[Conformance\\].*\\[sig-architecture\\]",
     "skip": "\\[Flaky\\]",
     "description": "cluster precondition: at least two untainted (schedulable) nodes"
+  },
+  {
+    "name": "full",
+    "kind": "suite",
+    "focus": "\\[Conformance\\]",
+    "skip": "\\[Flaky\\]",
+    "parallel": 8,
+    "description": "the whole [Conformance] suite (every SIG) in ONE Hydrophone run. Run it on kubernetes-rs and on the unmodified k3s baseline (cluster input) to compare wall-clock on the same hardware, and again after any hardware change"
   }
 ]

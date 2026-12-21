@@ -1020,8 +1020,16 @@ pub fn reconcile_existing_node_status(existing: &mut Node, initial: &Node) -> bo
     requires_update
 }
 
+/// `reconcileExistingNode`'s label half: `updateDefaultLabels`
+/// (`pkg/kubelet/kubelet_node_status.go:236-270`) touches only the kubelet's
+/// default labels. Every other label belongs to someone else (CSI topology
+/// labels from `nodeinfomanager.updateTopologyLabels`, node-role, `kubectl
+/// label`, cloud-controller zone labels) and must survive a kubelet restart.
 pub fn reconcile_existing_node(existing: &mut Node, desired: &Node) {
-    existing.metadata.labels = desired.metadata.labels.clone();
+    update_default_labels(
+        &desired.metadata.labels.clone().unwrap_or_default(),
+        &mut existing.metadata.labels,
+    );
     if existing.spec.is_none() {
         existing.spec = desired.spec.clone();
     }
@@ -8237,10 +8245,17 @@ pub fn update_default_labels(
     initial: &HashMap<String, String>,
     existing: &mut Option<HashMap<String, String>>,
 ) -> bool {
-    const DEFAULT_LABELS: [&str; 5] = [
+    const DEFAULT_LABELS: [&str; 12] = [
         "kubernetes.io/hostname",
+        "topology.kubernetes.io/zone",
+        "topology.kubernetes.io/region",
+        "failure-domain.beta.kubernetes.io/zone",
+        "failure-domain.beta.kubernetes.io/region",
+        "node.kubernetes.io/instance-type",
+        "beta.kubernetes.io/instance-type",
         "kubernetes.io/os",
         "kubernetes.io/arch",
+        "node.kubernetes.io/windows-build",
         "beta.kubernetes.io/os",
         "beta.kubernetes.io/arch",
     ];

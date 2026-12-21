@@ -3,7 +3,7 @@
 # v1 instead of the Docker/Podman socket the old bollard kubelet used.
 FROM debian:sid-slim
 
-ARG CONTAINERD_VERSION=2.2.4
+ARG CONTAINERD_VERSION=2.4.3
 ARG CNI_VERSION=1.6.2
 # TARGETARCH (amd64 | arm64) is injected by BuildKit and matches the release
 # asset naming of both containerd and the CNI plugins, so the same Dockerfile

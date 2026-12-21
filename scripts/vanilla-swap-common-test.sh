@@ -211,6 +211,53 @@ got="$(vs_verdict 11 0 124)"
 # startup, then killed part-way through 52 sig-apps specs, with junit still
 # inside the conformance pod — no counts, no badge. Both sides of the budget
 # live in different files, so guard the relationship.
+# vs_hydrophone_timeout: the runner's own bound must undercut the driver's outer timeout
+[ "$(vs_hydrophone_timeout 4500)" = 4200 ] && ok "vs_hydrophone_timeout: 4500s suite => 4200s hydrophone bound" || bad "vs_hydrophone_timeout 4500 => $(vs_hydrophone_timeout 4500)"
+[ "$(vs_hydrophone_timeout 4500 600)" = 3900 ] && ok "vs_hydrophone_timeout: explicit margin" || bad "vs_hydrophone_timeout margin"
+# suite shorter than margin + minimum hydrophone time is rejected, not halved:
+# halving left < the 120 s salvage copy window once the 60 s SIGKILL grace is paid
+if out="$(vs_hydrophone_timeout 200)"; then bad "200s suite (<= margin) must be rejected, got '$out'"; else ok "vs_hydrophone_timeout: suite not longer than the margin rejected"; fi
+if out="$(vs_hydrophone_timeout 1)"; then bad "1s suite must be rejected (integer division gave 0)"; else [ "$out" = 0 ] && ok "vs_hydrophone_timeout: 1s suite rejected" || bad "1s suite printed '$out'"; fi
+if vs_hydrophone_timeout 359 >/dev/null; then bad "margin+59 must be rejected"; else ok "vs_hydrophone_timeout: margin + 59 rejected"; fi
+[ "$(vs_hydrophone_timeout 360)" = 60 ] && ok "vs_hydrophone_timeout: margin + 60 is the smallest accepted suite" || bad "360s suite => $(vs_hydrophone_timeout 360 2>&1)"
+if vs_hydrophone_timeout abc >/dev/null; then bad "non-numeric suite should be rejected"; else ok "vs_hydrophone_timeout: non-numeric rejected"; fi
+if vs_hydrophone_timeout 0 >/dev/null; then bad "zero suite should be rejected"; else ok "vs_hydrophone_timeout: zero rejected"; fi
+# vs_resolve_hydrophone_timeout: what the driver actually exports
+[ "$(vs_cleanup_allowance)" = 300 ] && ok "vs_cleanup_allowance: 60 s SIGKILL grace + 120 s salvage copy + 120 s diagnostics = 300" || bad "allowance $(vs_cleanup_allowance)"
+[ "$(HYDROPHONE_KILL_AFTER=120 vs_cleanup_allowance)" = 360 ] && ok "vs_cleanup_allowance: follows HYDROPHONE_KILL_AFTER" || bad "kill-after not honoured"
+if HYDROPHONE_KILL_AFTER=x vs_cleanup_allowance >/dev/null; then bad "non-numeric HYDROPHONE_KILL_AFTER accepted"; else ok "vs_cleanup_allowance: non-numeric kill-after rejected"; fi
+[ "$(vs_resolve_hydrophone_timeout 4500 2>/dev/null)" = 4200 ] && ok "resolve: default suite => 4200s" || bad "resolve default"
+for s in 0 -5 abc '' 1 200 359; do
+  if vs_resolve_hydrophone_timeout "$s" >/dev/null 2>&1; then bad "resolve: suite '$s' must be rejected"; else ok "resolve: suite '$s' rejected"; fi
+done
+[ "$(vs_resolve_hydrophone_timeout 4500 1000 2>/dev/null)" = 1000 ] && ok "resolve: explicit bound under the cap is kept" || bad "resolve explicit"
+[ "$(vs_resolve_hydrophone_timeout 4500 4200 2>/dev/null)" = 4200 ] && ok "resolve: explicit bound == cap is kept" || bad "resolve explicit at cap"
+for e in 4201 4500 9999 0 -1 abc; do
+  if vs_resolve_hydrophone_timeout 4500 "$e" >/dev/null 2>&1; then bad "resolve: explicit HYDROPHONE_TIMEOUT '$e' must be rejected"; else ok "resolve: explicit HYDROPHONE_TIMEOUT '$e' rejected"; fi
+done
+# every accepted config leaves grace + salvage + diagnostics before the outer kill
+for s in 360 361 1200 4500 5400; do
+  b="$(vs_resolve_hydrophone_timeout "$s" 2>/dev/null)" || { bad "suite $s unexpectedly rejected"; continue; }
+  left=$(( s - b ))
+  [ "$left" -ge "$(vs_cleanup_allowance)" ] && [ "$b" -gt 0 ] \
+    && ok "resolve: suite $s => bound $b leaves $left s >= allowance" || bad "suite $s bound $b leaves only $left s"
+done
+# the real driver rejects bad timeouts before any bring-up. The tool gate runs first
+# and CI's unit-test job has no kind/hydrophone, so put no-op stubs for the missing
+# ones on PATH; the driver must exit on the timeout check before using any of them.
+STUBS="$(mktemp -d)"
+for t in kind docker kubectl jq hydrophone; do
+  command -v "$t" >/dev/null 2>&1 || { printf '#!/bin/sh\nexit 99\n' >"$STUBS/$t"; chmod +x "$STUBS/$t"; }
+done
+for v in 0 abc 200; do
+  out="$(PATH="$PATH:$STUBS" VS_TEST_TIMEOUT=$v bash "$SCRIPT_DIR/vanilla-swap-run.sh" --module api-server 2>&1)"; rc=$?
+  if [ "$rc" -eq "$VS_EX_USAGE" ] && grep -q 'invalid suite timeout configuration' <<<"$out"; then ok "driver: VS_TEST_TIMEOUT=$v exits $VS_EX_USAGE before bring-up"; else bad "driver VS_TEST_TIMEOUT=$v rc=$rc: $(tail -2 <<<"$out")"; fi
+done
+out="$(PATH="$PATH:$STUBS" HYDROPHONE_TIMEOUT=99999 bash "$SCRIPT_DIR/vanilla-swap-run.sh" --module api-server 2>&1)"; rc=$?
+rm -rf "$STUBS"
+if [ "$rc" -eq "$VS_EX_USAGE" ] && grep -q 'cleanup allowance' <<<"$out"; then ok "driver: explicit HYDROPHONE_TIMEOUT above the cap is rejected"; else bad "driver explicit timeout rc=$rc: $(tail -2 <<<"$out")"; fi
+grep -q 'export HYDROPHONE_TIMEOUT$' "$SCRIPT_DIR/vanilla-swap-run.sh" && grep -q 'timeout "$VS_TEST_TIMEOUT" bash' "$SCRIPT_DIR/vanilla-swap-run.sh" \
+  && ok "driver exports the validated bound and runs the validated outer timeout" || bad "driver does not use the validated values"
 if vs_test_budget_ok 4500 90 15; then ok "vs_test_budget_ok: 75-min suite fits a 90-min job"; else bad "4500s/90min should fit"; fi
 if vs_test_budget_ok 5400 90 15; then bad "90-min suite must NOT fit a 90-min job"; else ok "vs_test_budget_ok: suite == job budget rejected"; fi
 if vs_test_budget_ok 0 90 15; then bad "zero suite timeout should be rejected"; else ok "vs_test_budget_ok: zero suite timeout rejected"; fi

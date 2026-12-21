@@ -1499,6 +1499,57 @@ vs_test_budget_ok() {
   [ "$suite" -le "$(( (job_min - reserve) * 60 ))" ]
 }
 
+# vs_hydrophone_timeout <suite-timeout-seconds> [margin-seconds]
+# The bound to hand conformance-target-run.sh as HYDROPHONE_TIMEOUT: the suite
+# timeout minus a margin. The driver wraps the whole runner in `timeout
+# $VS_TEST_TIMEOUT`; the runner's own default bound is 4 h, which that wrapper
+# always beats. A runner killed from outside never reaches its salvage step, so a
+# hydrophone that died mid-suite (v0.7.0 panics in streamPodLogs, logs.go:104) left
+# no score even when the conformance pod went on to finish. With the runner's own
+# bound the margin pays for hydrophone's SIGKILL grace, the junit copy out of the
+# pod and the diagnostics, and all of them happen before the outer kill.
+# Prints the number. A suite that cannot give hydrophone at least VS_MIN_HYDROPHONE
+# seconds on top of the margin is rejected (returns 1, prints 0): shrinking the
+# margin to fit would let the outer kill land inside the cleanup window.
+VS_MIN_HYDROPHONE=60
+vs_hydrophone_timeout() {
+  local suite="${1:-0}" margin="${2:-300}"
+  case "$suite$margin" in *[!0-9]*|'') echo 0; return 1 ;; esac
+  [ "$suite" -gt 0 ] || { echo 0; return 1; }
+  [ "$suite" -ge "$(( margin + VS_MIN_HYDROPHONE ))" ] || { echo 0; return 1; }
+  echo "$(( suite - margin ))"
+}
+
+# vs_cleanup_allowance — seconds the runner needs AFTER its own hydrophone bound
+# expires and BEFORE the outer `timeout` fires: the SIGKILL grace
+# (HYDROPHONE_KILL_AFTER, default 60), the junit copy out of the pod
+# (salvage_junit_from_pod, `timeout 120`) and 120 s for diagnostics/results.
+vs_cleanup_allowance() {
+  local kill="${HYDROPHONE_KILL_AFTER:-60}"
+  case "$kill" in *[!0-9]*|'') return 1 ;; esac
+  echo "$(( kill + 120 + 120 ))"
+}
+
+# vs_resolve_hydrophone_timeout <suite-seconds> [explicit-hydrophone-seconds]
+# Prints the HYDROPHONE_TIMEOUT the driver exports, or returns 1 (reason on stderr)
+# when no configuration can leave time for the cleanup. Zero disables a `timeout`,
+# so zero/negative/non-numeric values are errors, never passed through. An explicit
+# value is kept only if it also fits under the outer timeout with the allowance.
+vs_resolve_hydrophone_timeout() {
+  local suite="${1:-}" explicit="${2:-}" margin bound
+  case "$suite" in ''|*[!0-9]*|0) vs_warn "VS_TEST_TIMEOUT must be a positive integer (seconds), got '$suite'"; return 1 ;; esac
+  margin="$(vs_cleanup_allowance)" || { vs_warn "HYDROPHONE_KILL_AFTER must be a non-negative integer, got '${HYDROPHONE_KILL_AFTER:-}'"; return 1; }
+  bound="$(vs_hydrophone_timeout "$suite" "$margin")" \
+    || { vs_warn "VS_TEST_TIMEOUT=$suite s is too short: it needs >= $(( margin + VS_MIN_HYDROPHONE )) s (cleanup allowance $margin s + $VS_MIN_HYDROPHONE s for hydrophone)"; return 1; }
+  if [ -n "$explicit" ]; then
+    case "$explicit" in *[!0-9]*|0) vs_warn "HYDROPHONE_TIMEOUT must be a positive integer (seconds), got '$explicit'"; return 1 ;; esac
+    [ "$explicit" -le "$bound" ] \
+      || { vs_warn "HYDROPHONE_TIMEOUT=$explicit s leaves less than the $margin s cleanup allowance under VS_TEST_TIMEOUT=$suite s (max $bound s)"; return 1; }
+    echo "$explicit"; return 0
+  fi
+  echo "$bound"
+}
+
 # vs_progress_counts <runner-stdout-file> — echo "PASSED FAILED" recovered from
 # ginkgo's progress stream. Always succeeds; 0 0 when there is nothing to read.
 #

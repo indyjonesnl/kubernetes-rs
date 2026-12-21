@@ -72,6 +72,14 @@ vs_guard_recipe "$MODULE"
 # --- version skew (FR-007 edge) --------------------------------------------
 vs_version_skew_check "$VS_K8S_VERSION"
 
+# --- suite timeouts (validated BEFORE any bring-up) ---------------------------
+# `timeout 0` disables the bound, so a zero or garbage VS_TEST_TIMEOUT must stop
+# here instead of running unbounded. The runner gets HYDROPHONE_TIMEOUT below the
+# outer timeout by its cleanup allowance, or the outer kill beats the salvage.
+VS_TEST_TIMEOUT="${VS_TEST_TIMEOUT:-4500}"
+HYDROPHONE_TIMEOUT="$(vs_resolve_hydrophone_timeout "$VS_TEST_TIMEOUT" "${HYDROPHONE_TIMEOUT:-}")" \
+  || vs_die "invalid suite timeout configuration (VS_TEST_TIMEOUT / HYDROPHONE_TIMEOUT)" "$VS_EX_USAGE"
+
 # --- workspace + teardown trap ---------------------------------------------
 # Cluster name is derived from the module so a leg is self-describing, but it can
 # be overridden: debugging a leg locally otherwise destroys any existing
@@ -474,7 +482,13 @@ set +e
 # at all. Cleared, the same lines go to stdout and land in $RESULT_OUT. The
 # workflow reads run-result.json, not the runner's step outputs, so nothing
 # downstream loses information.
-env -u GITHUB_OUTPUT timeout "${VS_TEST_TIMEOUT:-4500}" bash "$SCRIPT_DIR/conformance-target-run.sh" \
+# The runner bounds hydrophone itself (HYDROPHONE_TIMEOUT) and salvages the
+# results from the conformance pod when it expires or hydrophone dies. That bound
+# has to be shorter than the outer `timeout`, or the outer kill always wins and the
+# salvage never runs (see vs_hydrophone_timeout). An explicit value is kept.
+# Both values were validated before bring-up (see "suite timeouts" above).
+export HYDROPHONE_TIMEOUT
+env -u GITHUB_OUTPUT timeout "$VS_TEST_TIMEOUT" bash "$SCRIPT_DIR/conformance-target-run.sh" \
   --target "$VS_TARGET" \
   --focus "$VS_FOCUS" \
   --skip "$VS_SKIP" \

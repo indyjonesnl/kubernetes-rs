@@ -44,5 +44,5 @@ disabled_plugins = []
   # CNI provides pod networking. The bridge config is installed in the image at
   # /etc/cni/net.d; plugins live in /opt/cni/bin.
   [plugins.'io.containerd.cri.v1.runtime'.cni]
-    bin_dir = '/opt/cni/bin'
+    bin_dirs = ['/opt/cni/bin']
     conf_dir = '/etc/cni/net.d'

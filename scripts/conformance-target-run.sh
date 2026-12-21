@@ -28,11 +28,22 @@
 #   finds it complete, else from registry.k8s.io. --image-source mirror|upstream|auto
 #   (env IMAGE_SOURCE) forces it. Mirror runs pass hydrophone --test-repo-list
 #   ci/mirror/e2e-repo-list.yaml; an explicit --conformance-image is never replaced.
+# Cluster kind: --cluster-kind kubernetes-rs|k3s (env CLUSTER_KIND, default kubernetes-rs).
+#   The harness is the same for both; the kind only switches the parts that are
+#   specific to OUR stack: the compose preflight, the image side-loading into our
+#   containerd, the payload-dump env and the component-log capture. A k3s run is
+#   the unmodified upstream baseline (scripts/k3s-up.sh) measured with the exact same
+#   Hydrophone invocation, so its timing is comparable to a kubernetes-rs run.
+# Run record: <output-dir>/run-summary.json (cluster kind, focus, parallelism,
+#   hydrophone wall-clock, counts, hardware, load average before/after, versions)
+#   and <output-dir>/slowest-specs.txt (the 25 longest specs from junit). Written
+#   for every cluster kind, so a hardware change can be re-measured.
 # Flags: --target --focus --skip --parallel --kubeconfig --conformance-image --image-source
-#        --output-dir --hydrophone --skip-preflight --preflight-arg -h|--help
+#        --output-dir --hydrophone --skip-preflight --preflight-arg --cluster-kind -h|--help
 #        --skip-preflight  Skip the cluster health gate (conformance-preflight.sh);
 #                          results then describe the cluster, not the code (#1777)
-#        --parallel N   ginkgo procs (default 2; ginkgo isolates [Serial] specs)
+#        --parallel N   ginkgo procs (default: the target's "parallel" in
+#                       ci/conformance/targets.json, else 2; ginkgo isolates [Serial] specs)
 #
 # Env: HYDROPHONE_TIMEOUT (seconds, default 14400; 0 = unbounded) bounds the
 #      hydrophone call; HYDROPHONE_KILL_AFTER (default 60) is the SIGKILL grace.
@@ -42,10 +53,6 @@
 #      hydrophone gets after it before being stopped and the junit salvaged (#3024).
 set -euo pipefail
 IFS=$'\n\t'
-
-# Enable payload dumps in api-server/kubelet so any panic / 5xx / decode
-# failure during the run logs the offending request body.
-export KUBERNETES_RS_DUMP_PAYLOADS=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
@@ -193,6 +200,17 @@ capture_component_logs() {
     local runtime="${CONTAINER_RUNTIME:-docker}"
     command -v "$runtime" >/dev/null 2>&1 || return 0
 
+    # k3s is one container: its log holds every component (api-server, kubelet,
+    # controller-manager, scheduler, kube-proxy). Nothing else to collect.
+    if [ "${CLUSTER_KIND:-kubernetes-rs}" = k3s ]; then
+        if "$runtime" logs "${K3S_CONTAINER:-k3s-baseline}" >"$out/component-k3s.log" 2>&1 && [ -s "$out/component-k3s.log" ]; then
+            echo "[conformance-target-run] captured k3s log -> $out/component-k3s.log"
+        else
+            rm -f "$out/component-k3s.log"
+        fi
+        return 0
+    fi
+
     # `all` keeps the whole log. Override only to bound a pathological run.
     local tail="${COMPONENT_LOG_TAIL:-all}"
 
@@ -274,6 +292,65 @@ spec_failures() {
             !is_suite_level(tc_name($0)) && tc_status($0) == "failed" { print "  - " tc_name($0) }' \
         | sed -e 's/&#39;/'"'"'/g' -e 's/&amp;/\&/g' -e 's/&lt;/</g' \
               -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e 's/&#34;/"/g'
+}
+
+# slowest_specs <junit> [n]: the n longest real specs as "seconds<TAB>name" (default 25).
+slowest_specs() {
+    local junit="$1" n="${2:-25}"
+    [ -f "$junit" ] || return 0
+    grep -oE '<testcase [^>]*>' "$junit" \
+        | awk -v skip="$GINKGO_SUITE_LEVEL_NODES" "$GINKGO_AWK_PRELUDE"'
+            !is_suite_level(tc_name($0)) && tc_status($0) != "skipped" && match($0, /time="[0-9.]+"/) {
+                printf "%s\t%s\n", substr($0, RSTART + 6, RLENGTH - 7), tc_name($0) }' \
+        | sort -t "$(printf '\t')" -k1,1 -gr | head -n "$n" \
+        | sed -e 's/&#39;/'"'"'/g' -e 's/&amp;/\&/g' -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e 's/&#34;/"/g'
+}
+
+# hardware_json: what the numbers were measured on. Re-run on new hardware and the
+# record says so; the load average says how busy the machine already was.
+hardware_json() {
+    local cpu mem load
+    cpu=$(sed -nE 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo 2>/dev/null | head -1)
+    mem=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null)
+    jq -n --arg host "$(hostname 2>/dev/null || echo unknown)" --arg cpu "${cpu:-unknown}" \
+        --argjson nproc "$(nproc 2>/dev/null || echo 0)" --argjson mem_mb "${mem:-0}" \
+        '{hostname: $host, cpu_model: $cpu, nproc: $nproc, mem_total_mb: $mem_mb}'
+}
+
+# write_run_summary <output-dir> <hydro_exit> <passed> <failed> <skipped> <verdict>
+# Writes run-summary.json + slowest-specs.txt and appends a short table to the job
+# summary. Best-effort: never changes the verdict.
+write_run_summary() {
+    local out="$1" hexit="$2" passed="$3" failed="$4" skipped="$5" verdict="$6"
+    local ended server hv nodes
+    ended=$(date +%s)
+    nodes=$(kubectl --kubeconfig "$KUBECONFIG_PATH" --request-timeout=15s get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ' || true)
+    server=$(kubectl --kubeconfig "$KUBECONFIG_PATH" --request-timeout=15s version -o json 2>/dev/null \
+        | jq -r '.serverVersion.gitVersion // empty' 2>/dev/null || true)
+    # hydrophone has no version flag of its own (`hydrophone version` reports the
+    # SERVER); the workflow pins the release and passes it in HYDROPHONE_VERSION.
+    hv="${HYDROPHONE_VERSION:-}"
+    slowest_specs "$(ls "$out"/junit_*.xml 2>/dev/null | head -1)" >"$out/slowest-specs.txt" 2>/dev/null || true
+    jq -n --arg kind "$CLUSTER_KIND" --arg target "$TARGET" --arg focus "$FOCUS" --arg skip "$SKIP" \
+        --argjson parallel "$PARALLEL" --arg server "${server:-unknown}" --arg hydrophone "${hv:-unknown}" \
+        --arg image "$CONFORMANCE_IMAGE" --arg images "$IMAGE_SOURCE" --arg verdict "$verdict" \
+        --argjson hexit "$hexit" --argjson started "$hydro_started" --argjson ended "$ended" \
+        --argjson passed "$passed" --argjson failed "$failed" --argjson skipped "$skipped" \
+        --arg load_before "${LOAD_BEFORE:-}" --arg load_after "$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true)" \
+        --argjson hw "$(hardware_json)" --argjson nodes "${nodes:-0}" \
+        '{cluster_kind: $kind, target: $target, focus: $focus, skip: $skip, parallel: $parallel,
+          server_version: $server, nodes: $nodes, hydrophone: $hydrophone, conformance_image: $image, image_source: $images,
+          verdict: $verdict, hydrophone_exit: $hexit,
+          started_epoch: $started, ended_epoch: $ended, hydrophone_wall_seconds: ($ended - $started),
+          passed: $passed, failed: $failed, skipped: $skipped,
+          loadavg_before: $load_before, loadavg_after: $load_after, hardware: $hw}' \
+        >"$out/run-summary.json" 2>/dev/null || return 0
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        jq -r '"### Conformance run: \(.target) on \(.cluster_kind)\n\n| | |\n|---|---|\n| Kubernetes | \(.server_version) |\n| Nodes | \(.nodes) |\n| Parallel | \(.parallel) |\n| Passed / failed / skipped | \(.passed) / \(.failed) / \(.skipped) |\n| Hydrophone wall-clock | \(.hydrophone_wall_seconds / 60 | floor) min \(.hydrophone_wall_seconds % 60) s |\n| Hardware | \(.hardware.nproc) cores, \(.hardware.mem_total_mb) MB, \(.hardware.cpu_model) |\n| Load before / after | \(.loadavg_before) / \(.loadavg_after) |"' \
+            "$out/run-summary.json" >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+    fi
+    echo "[conformance-target-run] run record -> $out/run-summary.json"
+    return 0
 }
 
 # Emit key=value results to $GITHUB_OUTPUT when running under Actions, else stdout.
@@ -407,7 +484,9 @@ CONFORMANCE_IMAGE="registry.k8s.io/conformance:v1.35.0"
 CONFORMANCE_IMAGE_EXPLICIT=0
 IMAGE_SOURCE="${IMAGE_SOURCE:-auto}"
 MIRROR_PREFIX="${MIRROR_PREFIX:-ghcr.io/indyjonesnl/kubernetes-rs/mirror}"
-OUTPUT_DIR=""; HYDROPHONE_BIN=""; PARALLEL=2
+OUTPUT_DIR=""; HYDROPHONE_BIN=""; PARALLEL=""
+CLUSTER_KIND="${CLUSTER_KIND:-kubernetes-rs}"
+K3S_CONTAINER="${K3S_CONTAINER:-k3s-baseline}"
 SKIP_PREFLIGHT="${SKIP_PREFLIGHT:-0}"
 # Extra flags handed to conformance-preflight.sh. The gate's defaults describe
 # the compose stack (kube-scheduler-node-1, kubernetes-rs-dns); a caller running
@@ -429,6 +508,7 @@ while [[ $# -gt 0 ]]; do
         --output-dir) [[ $# -ge 2 ]] || die "--output-dir requires a value"; OUTPUT_DIR="$2"; shift 2 ;;
         --hydrophone) [[ $# -ge 2 ]] || die "--hydrophone requires a value"; HYDROPHONE_BIN="$2"; shift 2 ;;
         --parallel) [[ $# -ge 2 ]] || die "--parallel requires a value"; PARALLEL="$2"; shift 2 ;;
+        --cluster-kind) [[ $# -ge 2 ]] || die "--cluster-kind requires a value"; CLUSTER_KIND="$2"; shift 2 ;;
         --skip-preflight) SKIP_PREFLIGHT=1; shift ;;
         --preflight-arg) [[ $# -ge 2 ]] || die "--preflight-arg requires a value"; PREFLIGHT_ARGS+=("$2"); shift 2 ;;
         *) die "unknown flag: $1 (use --help)" ;;
@@ -436,6 +516,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 [ -n "$TARGET" ] || die "--target required"
+case "$CLUSTER_KIND" in kubernetes-rs|k3s) ;; *) die "--cluster-kind must be kubernetes-rs|k3s, got '$CLUSTER_KIND'" ;; esac
+# Payload dumps in api-server/kubelet: any panic / 5xx / decode failure during
+# the run logs the offending request body. Only our components know the variable.
+[ "$CLUSTER_KIND" != kubernetes-rs ] || export KUBERNETES_RS_DUMP_PAYLOADS=1
 command -v jq >/dev/null 2>&1 || die "jq required"
 [ -f "$MANIFEST" ] || die "targets manifest not found: $MANIFEST"
 
@@ -444,6 +528,9 @@ entry=$(jq -c --arg t "$TARGET" '.[] | select(.name == $t)' "$MANIFEST")
 [ -n "$entry" ] || die "unknown target '$TARGET' (not in $MANIFEST)"
 [ "$FOCUS_OVERRIDDEN" -eq 1 ] || FOCUS=$(echo "$entry" | jq -r '.focus')
 [ -n "$SKIP" ] || SKIP=$(echo "$entry" | jq -r '.skip // "\\[Flaky\\]"')
+[ -n "$PARALLEL" ] || PARALLEL=$(echo "$entry" | jq -r '.parallel // 2')
+case "$PARALLEL" in ''|*[!0-9]*) die "--parallel must be a positive integer, got '$PARALLEL'" ;; esac
+[ "$((10#$PARALLEL))" -gt 0 ] || die "--parallel must be a positive integer, got '$PARALLEL'"
 
 [ -f "$KUBECONFIG_PATH" ] || die "kubeconfig not found: $KUBECONFIG_PATH"
 
@@ -491,6 +578,10 @@ echo "  images: $IMAGE_SOURCE${REPO_LIST_ARGS[*]:+ (${REPO_LIST_ARGS[*]})}"
 PREFLIGHT_BIN="$SCRIPT_DIR/conformance-preflight.sh"
 if [ "$SKIP_PREFLIGHT" = "1" ]; then
     echo "  preflight : SKIPPED (--skip-preflight)"
+elif [ "$CLUSTER_KIND" = k3s ]; then
+    # The gate checks our compose stack (static pods, per-node binaries, rhino).
+    # None of it exists in k3s; scripts/k3s-up.sh already waited for node + DNS.
+    echo "  preflight : not applicable to cluster-kind=k3s"
 elif [ ! -x "$PREFLIGHT_BIN" ]; then
     echo "  preflight : not found at $PREFLIGHT_BIN — continuing without it"
 else
@@ -505,7 +596,7 @@ fi
 # node's containerd via the host daemon (scripts/sideload-images.sh): the cluster's
 # own containerd can time out on registry TLS while the host pulls fine. Best
 # effort, never fails the run; SIDELOAD_IMAGES=0 disables it.
-if [ "${SIDELOAD_IMAGES:-1}" != "0" ] && [ -x "$SCRIPT_DIR/sideload-images.sh" ]; then
+if [ "$CLUSTER_KIND" = kubernetes-rs ] && [ "${SIDELOAD_IMAGES:-1}" != "0" ] && [ -x "$SCRIPT_DIR/sideload-images.sh" ]; then
     "$SCRIPT_DIR/sideload-images.sh" --image-source "$IMAGE_SOURCE" --conformance-image "$CONFORMANCE_IMAGE" || true
 fi
 
@@ -552,6 +643,7 @@ fi
 # and deploy again, up to HYDROPHONE_DEPLOY_RETRIES attempts (default 3).
 HYDROPHONE_DEPLOY_RETRIES="${HYDROPHONE_DEPLOY_RETRIES:-3}"
 hydro_started=$(date +%s)
+LOAD_BEFORE="$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true)"
 attempt=1
 while :; do
     rm -f "$OUTPUT_DIR/.hydrophone-stopped-at-done"
@@ -637,6 +729,7 @@ fi
 
 if [ "$HAD_JUNIT" -eq 0 ]; then
     echo "[conformance-target-run] target=$TARGET hydrophone_exit=$hydro_exit — NO junit produced (infra failure)"
+    write_run_summary "$OUTPUT_DIR" "$hydro_exit" 0 0 0 infra-failure
     emit_output 0 0 0 "$FOCUS_OVERRIDDEN"
     exit 1
 fi
@@ -667,6 +760,8 @@ if [ "$FAILED" -gt 0 ]; then
     fi
     capture_component_logs "$OUTPUT_DIR"
 fi
+
+write_run_summary "$OUTPUT_DIR" "$hydro_exit" "$PASSED" "$FAILED" "$SKIPPED" completed
 
 # Badge total (attempted) EXCLUDES skipped, per the existing update-badge counting.
 emit_output "$PASSED" "$FAILED" "$((PASSED + FAILED))" "$FOCUS_OVERRIDDEN"

@@ -603,5 +603,68 @@ STUB_FAIL="kubernetes-rs/mirror" CONTAINER_RT="$STUBBIN/fakert" bash "$SL" --ima
 STUB_FAIL="/" PULL_RETRIES=1 CONTAINER_RT="$STUBBIN/fakert" bash "$SL" --image-source upstream >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ] && ! grep -q "^exec" "$STUB_LOG" && ok "sideload: total pull failure => exit 0, no import" || bad "sideload total failure rc=$rc"
 
+# ---- run record + cluster kind (the same harness drives k3s and kubernetes-rs) ----
+rec="$TMP/orec"
+FAKE_MODE=pass HYDROPHONE_VERSION=v0.7.0 run_cli --target sig-node --kubeconfig "$KC" --hydrophone "$FAKE" --output-dir "$rec" >/dev/null 2>&1
+if [ -f "$rec/run-summary.json" ] \
+   && [ "$(jq -r .cluster_kind "$rec/run-summary.json")" = kubernetes-rs ] \
+   && [ "$(jq -r .verdict "$rec/run-summary.json")" = completed ] \
+   && [ "$(jq -r .parallel "$rec/run-summary.json")" = 2 ] \
+   && [ "$(jq -r .hydrophone "$rec/run-summary.json")" = v0.7.0 ] \
+   && [ "$(jq -r '.hardware.nproc > 0' "$rec/run-summary.json")" = true ] \
+   && [ "$(jq -r '.hydrophone_wall_seconds >= 0' "$rec/run-summary.json")" = true ]; then
+    ok "run record: run-summary.json carries kind, verdict, parallel, hydrophone and hardware"
+else bad "run-summary.json missing/wrong: $(cat "$rec/run-summary.json" 2>&1 | head -c 400)"; fi
+
+set +e
+rec="$TMP/ork3s"
+out_k3s=$(SKIP_PREFLIGHT=0 FAKE_MODE=pass run_cli --target sig-node --cluster-kind k3s --kubeconfig "$KC" --hydrophone "$FAKE" --output-dir "$rec" 2>&1); rc=$?
+if [ "$rc" -eq 0 ] && [ "$(jq -r .cluster_kind "$rec/run-summary.json")" = k3s ] \
+   && echo "$out_k3s" | grep -q 'preflight : not applicable to cluster-kind=k3s'; then
+    ok "cluster-kind k3s: runs the same harness, skips the compose preflight, records the kind"
+else bad "k3s run rc=$rc: $(echo "$out_k3s" | tail -5)"; fi
+
+out_bad=$(FAKE_MODE=pass run_cli --target sig-node --cluster-kind vanilla --kubeconfig "$KC" --hydrophone "$FAKE" --output-dir "$TMP/obad" 2>&1); rc=$?
+[ "$rc" -eq 2 ] && echo "$out_bad" | grep -q 'must be kubernetes-rs|k3s' \
+    && ok "cluster-kind: an unknown kind is a usage error (exit 2)" || bad "bad cluster-kind rc=$rc: $out_bad"
+
+# parallel comes from the target's manifest entry, --parallel overrides it
+rec="$TMP/ofull"
+FAKE_MODE=pass run_cli --target full --kubeconfig "$KC" --hydrophone "$FAKE" --output-dir "$rec" >/dev/null 2>&1
+[ "$(jq -r .parallel "$rec/run-summary.json" 2>/dev/null)" = 8 ] \
+    && ok "parallel: the full target's manifest default (8) is used" || bad "full parallel: $(jq -c '{parallel,focus}' "$rec/run-summary.json" 2>&1)"
+rec="$TMP/ofullp"
+FAKE_MODE=pass run_cli --target full --parallel 3 --kubeconfig "$KC" --hydrophone "$FAKE" --output-dir "$rec" >/dev/null 2>&1
+[ "$(jq -r .parallel "$rec/run-summary.json" 2>/dev/null)" = 3 ] \
+    && ok "parallel: --parallel overrides the manifest default" || bad "parallel override not applied"
+out_pz=$(FAKE_MODE=pass run_cli --target full --parallel x --kubeconfig "$KC" --hydrophone "$FAKE" --output-dir "$TMP/opz" 2>&1); rc=$?
+[ "$rc" -eq 2 ] && ok "parallel: a non-numeric value is a usage error" || bad "parallel x rc=$rc"
+for pv in 0 00 -1; do
+    out_pz=$(FAKE_MODE=pass run_cli --target full --parallel "$pv" --kubeconfig "$KC" --hydrophone "$FAKE" --output-dir "$TMP/opz0" 2>&1); rc=$?
+    [ "$rc" -eq 2 ] && grep -q 'must be a positive integer' <<<"$out_pz" \
+        && ok "parallel: '$pv' is a usage error (must be > 0)" || bad "parallel '$pv' rc=$rc: $(tail -1 <<<"$out_pz")"
+done
+set -e
+
+# an infra failure still leaves a run record (the timing of a run that died is data too)
+rec="$TMP/ornj"
+FAKE_MODE=nojunit run_cli --target sig-node --kubeconfig "$KC" --hydrophone "$FAKE" --output-dir "$rec" >/dev/null 2>&1 || true
+[ "$(jq -r .verdict "$rec/run-summary.json" 2>/dev/null)" = infra-failure ] \
+    && ok "run record: an infra failure is recorded as verdict=infra-failure" || bad "infra-failure record: $(cat "$rec/run-summary.json" 2>&1 | head -c 200)"
+
+# slowest_specs: longest first, real specs only (no skipped specs, no suite-level nodes)
+cat > "$TMP/times.xml" <<'EOF'
+<testsuite>
+  <testcase name="[SynchronizedBeforeSuite]" status="passed" time="90.0"></testcase>
+  <testcase name="[It] quick" status="passed" time="0.5"></testcase>
+  <testcase name="[It] slow &amp; steady" status="passed" time="42.25"></testcase>
+  <testcase name="[It] never ran" status="skipped" time="0"></testcase>
+  <testcase name="[It] middling" status="failed" time="7.0"></testcase>
+</testsuite>
+EOF
+got=$(slowest_specs "$TMP/times.xml" 2 | tr '\n' '|')
+[ "$got" = $'42.25\t[It] slow & steady|7.0\t[It] middling|' ] \
+    && ok "slowest_specs: longest real specs first, skipped and suite-level nodes excluded" || bad "slowest_specs got: $got"
+
 echo
 if [ "$failcnt" -eq 0 ]; then echo "PASS: conformance-target-run ($pass checks)"; else echo "FAILED: $failcnt of $((pass + failcnt))" >&2; exit 1; fi

@@ -75,6 +75,8 @@ pub struct KubeletConfig {
     pub volume_dir: String,
     pub cluster_dns: String,
     pub cluster_domain: String,
+    /// Kubelet `--resolv-conf`.
+    pub resolv_conf: String,
     pub network: String,
     pub sync_interval: u64,
     pub metrics_port: u16,
@@ -100,6 +102,7 @@ impl Default for KubeletConfig {
             volume_dir: "./volumes".to_string(),
             cluster_dns: "10.96.0.10".to_string(),
             cluster_domain: "cluster.local".to_string(),
+            resolv_conf: "/etc/resolv.conf".to_string(),
             network: "kubernetes-rs-network".to_string(),
             sync_interval: 3,
             metrics_port: 10250,
@@ -219,6 +222,7 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeletConfig) -> anyhow:
         .with_image_pull_manager(&config::KubeletConfiguration::default())
         .await?
         .with_hostname(&hostname)
+        .with_resolv_conf(&config.resolv_conf)
         // Upstream defaults (imageGC{High,Low}ThresholdPercent 85/80,
         // imageMinimumGCAge 2m, imageMaximumGCAge 0); the all-in-one binary
         // takes no KubeletConfiguration file.

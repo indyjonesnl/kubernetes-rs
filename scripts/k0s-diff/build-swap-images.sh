@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# scripts/k0s-diff/build-swap-images.sh <dns|kube-proxy>
+# scripts/k0s-diff/build-swap-images.sh <kube-proxy>
 #
-# Build the workload-swap container image for a v5/v6 component. Unlike the
-# baked v1..v4 binaries (build-swap-binaries.sh), v5 (kube-proxy) and v6 (dns)
+# Build the workload-swap container image for a v5 component. Unlike the
+# baked v1..v4 binaries (build-swap-binaries.sh), v5 (kube-proxy)
 # run as IN-CLUSTER PODS, so the kubernetes-rs binary must live in a *pullable
 # image*, not on /var/lib/k0s/bin. This helper:
 #
@@ -32,9 +32,8 @@ rn_musl_dir="${RN_MUSL_DIR:-${CARGO_TARGET_DIR:-$HOME/.cache/kubernetes-rs-targe
 
 component="${1:-}"
 case "$component" in
-  dns)         bin="kubernetes-rs-dns" ;;
   kube-proxy)  bin="kube-proxy" ;;      # crate [[bin]] name is "kube-proxy"
-  *) echo "usage: $(basename "$0") <dns|kube-proxy>" >&2; exit 1 ;;
+  *) echo "usage: $(basename "$0") <kube-proxy>" >&2; exit 1 ;;
 esac
 
 staged_name="kubernetes-rs-${component}"  # name inside the image / .build/

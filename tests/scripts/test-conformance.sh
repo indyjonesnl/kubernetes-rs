@@ -144,7 +144,7 @@ if [ -f "bootstrap-cluster.yaml" ]; then
     attempt=0
     while [ $attempt -lt $max_attempts ]; do
         if $KCTL get pods -n kube-system -l k8s-app=kube-dns 2>/dev/null | grep -q "Running"; then
-            echo -e "${GREEN}✓ cluster DNS (kubernetes-rs-dns) is ready${NC}\n"
+            echo -e "${GREEN}✓ cluster DNS (CoreDNS) is ready${NC}\n"
             break
         fi
         attempt=$((attempt + 1))

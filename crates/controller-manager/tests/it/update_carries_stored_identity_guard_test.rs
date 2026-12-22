@@ -210,7 +210,6 @@ fn other_components_that_build_fresh_and_update_adopt_the_stored_identity() {
     let mut files = rs_files(&crates.join("kubelet/src"));
     files.extend(rs_files(&crates.join("scheduler/src")));
     files.extend(rs_files(&crates.join("kube-proxy/src")));
-    files.extend(rs_files(&crates.join("dns/src")));
     files.push(crates.join("storage/src/event_recorder.rs"));
     for (dir, f) in [
         ("apiserver-bootstrap/src", "lib.rs"),

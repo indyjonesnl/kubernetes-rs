@@ -81,7 +81,7 @@ with `gh variable delete CLIPPY_RUNNER`. It deliberately does not carry the
 `ubuntu-24.04-arm`; binaries are not shared across architectures):
 
 1. `docker buildx build --target binaries` (`services.Dockerfile`) compiles every service
-   binary (`api-server kubelet scheduler controller-manager kube-proxy kubernetes-rs-dns
+   binary (`api-server kubelet scheduler controller-manager kube-proxy
    kubectl`) once, with the `release-fast` profile, and pushes the scratch image
    `ghcr.io/indyjonesnl/kubernetes-rs/binaries:sha-<git-sha>-<arch>` (its digest is logged in
    the job summary). It carries `/build-info.json` (sha, profile, features, arch, rustc).

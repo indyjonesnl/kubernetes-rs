@@ -16,9 +16,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 SHA=0123456789abcdef0123456789abcdef01234567
 TAG=krs-pkg-test-$$
 STUB=$TAG-binaries
-TARGETS=(scheduler controller-manager kube-proxy dns kubectl)
+TARGETS=(scheduler controller-manager kube-proxy kubectl)
 declare -A BIN=([scheduler]=scheduler [controller-manager]=controller-manager
-                [kube-proxy]=kube-proxy [dns]=kubernetes-rs-dns [kubectl]=kubectl)
+                [kube-proxy]=kube-proxy [kubectl]=kubectl)
 
 cleanup() {
   for t in "${TARGETS[@]}"; do docker rmi -f "$TAG-$t" >/dev/null 2>&1 || true; done
@@ -28,7 +28,7 @@ cleanup() {
 ctx=$(mktemp -d)
 trap cleanup EXIT
 
-for b in api-server kubelet scheduler controller-manager kube-proxy kubernetes-rs-dns kubectl; do
+for b in api-server kubelet scheduler controller-manager kube-proxy kubectl; do
   printf '#!/bin/sh\necho stub %s\n' "$b" > "$ctx/$b"; chmod +x "$ctx/$b"
 done
 echo '{"gitSha":"'$SHA'"}' > "$ctx/build-info.json"

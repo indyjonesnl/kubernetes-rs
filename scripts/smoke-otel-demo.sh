@@ -123,9 +123,7 @@ phase_bootstrap() {
   export KUBECONFIG="$KUBECONFIG_FILE"
   [ -f "$KUBECONFIG" ] || die "kubeconfig missing at $KUBECONFIG after bootstrap"
 
-  # Backend-agnostic readiness: the default path runs kubernetes-rs-dns (no
-  # CoreDNS Pod), the A/B path runs a CoreDNS Pod. Both back the kube-dns
-  # Service, so wait for a ready kube-dns endpoint rather than a Pod phase.
+  # Wait for a ready kube-dns endpoint (CoreDNS) rather than a Pod phase.
   echo -n "  waiting for kube-dns endpoints Ready "
   local deadline=$(( $(date +%s) + 120 ))
   while true; do

@@ -60,7 +60,7 @@
 # unique to itself, then break the moment someone changes its source.
 #
 # Current workspace members (Cargo.toml [workspace] members):
-#   api-server, common, controller-manager, dns,
+#   api-server, common, controller-manager,
 #   kubectl, kubelet, kube-proxy, kubernetes-rs, scheduler,
 #   storage
 
@@ -226,7 +226,6 @@ COPY crates/protobuf/Cargo.toml crates/protobuf/Cargo.toml
 COPY crates/admission-webhook/Cargo.toml crates/admission-webhook/Cargo.toml
 COPY crates/storage/Cargo.toml crates/storage/Cargo.toml
 COPY crates/client/Cargo.toml crates/client/Cargo.toml
-COPY crates/dns/Cargo.toml crates/dns/Cargo.toml
 COPY crates/kubernetes-rs/Cargo.toml crates/kubernetes-rs/Cargo.toml
 COPY crates/test_support/Cargo.toml crates/test_support/Cargo.toml
 COPY crates/streamproxy/Cargo.toml crates/streamproxy/Cargo.toml
@@ -302,7 +301,6 @@ RUN set -eux; \
         crates/admission-webhook/src/lib.rs \
         crates/storage/src/lib.rs \
         crates/client/src/lib.rs \
-        crates/dns/src/lib.rs \
         crates/test_support/src/lib.rs \
         crates/streamproxy/src/lib.rs \
         crates/csi/src/lib.rs \
@@ -317,7 +315,6 @@ RUN set -eux; \
         crates/kubectl/src/main.rs \
         crates/common/benches/regex_cache.rs \
         crates/storage/benches/watch_latency.rs \
-        crates/dns/src/main.rs \
         crates/kubernetes-rs/src/main.rs \
     ; do mkdir -p "$(dirname "$f")" && echo "fn main(){}" > "$f"; done
 # END generated: crate stubs
@@ -345,7 +342,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         --bin scheduler \
         --bin controller-manager \
         --bin kube-proxy \
-        --bin kubernetes-rs-dns \
         --bin kubectl \
  && cargo clean --profile release-fast \
 # BEGIN generated: crate cleanup (scripts/gen-dockerfile-crates.py)
@@ -411,7 +407,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-admission-webhook \
         -p kubernetes-rs-storage \
         -p kubernetes-rs-client \
-        -p kubernetes-rs-dns \
         -p kubernetes-rs \
         -p kubernetes-rs-test-support \
         -p kubernetes-rs-streamproxy \
@@ -494,7 +489,6 @@ COPY crates/protobuf/src ./crates/protobuf/src
 COPY crates/admission-webhook/src ./crates/admission-webhook/src
 COPY crates/storage/src ./crates/storage/src
 COPY crates/client/src ./crates/client/src
-COPY crates/dns/src ./crates/dns/src
 COPY crates/kubernetes-rs/src ./crates/kubernetes-rs/src
 COPY crates/test_support/src ./crates/test_support/src
 COPY crates/streamproxy/src ./crates/streamproxy/src
@@ -555,7 +549,6 @@ COPY crates/protobuf/tests ./crates/protobuf/tests
 COPY crates/admission-webhook/tests ./crates/admission-webhook/tests
 COPY crates/storage/tests ./crates/storage/tests
 COPY crates/client/tests ./crates/client/tests
-COPY crates/dns/tests ./crates/dns/tests
 COPY crates/kubernetes-rs/tests ./crates/kubernetes-rs/tests
 COPY crates/test_support/tests ./crates/test_support/tests
 COPY crates/streamproxy/tests ./crates/streamproxy/tests
@@ -608,7 +601,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         --bin scheduler \
         --bin controller-manager \
         --bin kube-proxy \
-        --bin kubernetes-rs-dns \
         --bin kubectl \
  && { [ "$USE_SCCACHE" = "1" ] && sccache --show-stats || true; } \
  && mkdir -p /out \
@@ -617,7 +609,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cp target/release-fast/scheduler          /out/scheduler \
  && cp target/release-fast/controller-manager /out/controller-manager \
  && cp target/release-fast/kube-proxy         /out/kube-proxy \
- && cp target/release-fast/kubernetes-rs-dns    /out/kubernetes-rs-dns \
  && cp target/release-fast/kubectl            /out/kubectl \
  && printf '{"gitSha":"%s","profile":"release-fast","cargoFeatures":"%s","targetArch":"%s","rustc":"%s"}\n' \
         "$KUBERNETES_RS_GIT_SHA" "$CARGO_FEATURES" "$(uname -m)" "$(rustc --version)" \
@@ -753,6 +744,7 @@ RUN ARCH=$(dpkg --print-architecture) && \
 # api-server entrypoint). iproute2 is installed above; needs NET_ADMIN /
 # privileged (the compose kubelet is privileged).
 COPY deploy/kubelet/entrypoint.sh /app/entrypoint.sh
+COPY deploy/resolv-conf.sh /app/resolv-conf.sh
 RUN chmod +x /app/entrypoint.sh
 
 # NOTE: do NOT declare `VOLUME ["/var/run"]` here. The container runtime
@@ -847,39 +839,6 @@ LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
       org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
 ENTRYPOINT ["/app/kube-proxy"]
 CMD ["--node-name", "node-1"]
-
-# ---------------------------------------------------------------------
-# Stage 8: dns runtime. Serves cluster.local on UDP+TCP/53, replaces
-# the CoreDNS pod from bootstrap-cluster.yaml. Stays a separate stage
-# rather than bundling into the api-server / kube-proxy images so the
-# blast radius of a DNS-only restart is one container, matching the
-# CoreDNS pattern it replaces.
-# ---------------------------------------------------------------------
-FROM debian:sid-slim AS dns
-
-RUN apt-get update && apt-get install -y \
-    ca-certificates \
-    libssl3 \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-
-COPY --from=binaries /kubernetes-rs-dns /app/kubernetes-rs-dns
-
-# 53 is privileged on Linux. The compose entry adds NET_BIND_SERVICE
-# (or runs as root) so this works without sysctl knobs.
-EXPOSE 53/udp
-EXPOSE 53/tcp
-
-# Revision label last, so a new commit only invalidates metadata, not the
-# apt/COPY layers above it.
-ARG KUBERNETES_RS_GIT_SHA=""
-LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
-      org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
-ENTRYPOINT ["/app/kubernetes-rs-dns"]
-# No CMD: the in-cluster Deployment runs arg-free so the binary
-# autodetects ClientConfig::in_cluster(); a baked-in --etcd-servers
-# default would defeat that detection (clap sees an explicit flag).
 
 # ---------------------------------------------------------------------
 # Stage: kubectl runtime. Replaces the standalone kubectl.Dockerfile, which

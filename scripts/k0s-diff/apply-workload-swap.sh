@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# scripts/k0s-diff/apply-workload-swap.sh <vN> <kube-proxy|dns> <registry_hostport>
+# scripts/k0s-diff/apply-workload-swap.sh <vN> <kube-proxy> <registry_hostport>
 #
-# Apply a v5/v6 in-cluster workload swap AFTER the all-Go stack passed smoke, and
+# Apply a v5 in-cluster workload swap AFTER the all-Go stack passed smoke, and
 # verify it converged. Called by run-variant.sh with KUBECONFIG already exported
 # (pointing at the variant's k0s admin kubeconfig).
 #
-#   dns        -> patch the kube-system coredns Deployment to kubernetes-rs-dns
-#                 (coredns-kubernetes-rs-dns.yaml); verify the pod goes Ready and
-#                 cluster DNS resolves via the kube-dns Service (10.96.0.10).
 #   kube-proxy -> patch the kube-system kube-proxy DaemonSet to
 #                 kubernetes-rs-kube-proxy (kube-proxy-kubernetes-rs.yaml); verify
 #                 the pod runs and (attempt) service routing.
@@ -50,49 +47,9 @@ dump_diag() {
 }
 
 case "$component" in
-  dns)
-    log "applying coredns -> kubernetes-rs-dns swap (image=$img)"
-    # Delete + recreate rather than `apply`/patch: the k0s coredns Deployment is
-    # server-created (no last-applied annotation) and a strategic merge would
-    # UNION our tcpSocket probes with CoreDNS's httpGet probes ("may not specify
-    # more than 1 handler type"). A clean recreate installs exactly our spec. The
-    # kube-dns Service (10.96.0.10) is a separate object and is left untouched.
-    kubectl -n kube-system delete deploy coredns --ignore-not-found --wait=true
-    sed "s#__KUBERNETES_RS_DNS_IMAGE__#${img}#g" "$here/coredns-kubernetes-rs-dns.yaml" \
-      | kubectl apply -f -
-    if ! kubectl -n kube-system rollout status deploy/coredns --timeout=150s; then
-      log "coredns rollout did not complete"; dump_diag "k8s-app=kube-dns"; exit 1
-    fi
-    # Functional check: resolve an in-cluster name via the kube-dns Service.
-    log "verifying cluster DNS resolution via 10.96.0.10"
-    kubectl -n default delete pod dnstest --ignore-not-found >/dev/null 2>&1 || true
-    kubectl -n default run dnstest --image=busybox:1.36 --restart=Never \
-      --command -- sleep 120 >/dev/null
-    if ! kubectl -n default wait --for=condition=Ready pod/dnstest --timeout=60s; then
-      log "dnstest pod not Ready"; dump_diag "k8s-app=kube-dns"; exit 1
-    fi
-    ok=0
-    for _ in $(seq 1 10); do
-      # grep -c (not -q): -q closes the pipe on first match and the upstream
-      # writer can die with SIGPIPE under pipefail (same pattern as run-variant.sh).
-      hits="$(kubectl -n default exec dnstest -- nslookup kubernetes.default.svc.cluster.local 10.96.0.10 2>&1 \
-           | tee -a "$diag" | grep -cE 'Address: *10\.96\.0\.1' || true)"
-      if [ "${hits:-0}" -gt 0 ]; then
-        ok=1; break
-      fi
-      sleep 3
-    done
-    kubectl -n default delete pod dnstest --ignore-not-found >/dev/null 2>&1 || true
-    if [ "$ok" != 1 ]; then
-      log "cluster DNS did NOT resolve kubernetes.default via kubernetes-rs-dns"
-      dump_diag "k8s-app=kube-dns"; exit 1
-    fi
-    log "CONVERGED: kubernetes-rs-dns resolves kubernetes.default -> 10.96.0.1"
-    ;;
-
   kube-proxy)
     log "applying kube-proxy -> kubernetes-rs-kube-proxy swap (image=$img)"
-    # Delete + recreate (see the dns branch): the k0s kube-proxy DaemonSet is
+    # Delete + recreate : the k0s kube-proxy DaemonSet is
     # server-created and a strategic merge would union our args/command with
     # k0s's. A clean recreate installs exactly our spec.
     kubectl -n kube-system delete ds kube-proxy --ignore-not-found --wait=true

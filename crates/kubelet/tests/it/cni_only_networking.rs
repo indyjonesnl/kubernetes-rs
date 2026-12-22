@@ -23,6 +23,7 @@ fn kubelet_config_is_cni_only_no_netstack_surface() {
         volume_dir: "./volumes".to_string(),
         cluster_dns: "10.96.0.10".to_string(),
         cluster_domain: "cluster.local".to_string(),
+        resolv_conf: "/etc/resolv.conf".to_string(),
         network: "kubernetes-rs-network".to_string(),
         sync_interval: 3,
         metrics_port: 10250,

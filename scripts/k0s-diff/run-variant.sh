@@ -54,7 +54,7 @@ img="$(awk '/^[[:space:]]*image:/{print $2; exit}' "$f")"
 if [ "${K0S_DIFF_REBUILD:-0}" = 1 ] || ! docker image inspect "$img" >/dev/null 2>&1; then
   # Baked component swaps (v1..v4) bake .build/kubernetes-rs-<component> +
   # .build/<k0s-binary>.real; produce them from source first (idempotent).
-  # v5 (kube-proxy) / v6 (dns) are workload swaps — same base image, no bake.
+  # v5 (kube-proxy) is a workload swap — same base image, no bake.
   case "$swap" in
     api-server|kubelet|scheduler|controller-manager)
       log "producing swap binaries for '$swap' (build-swap-binaries.sh)"
@@ -62,7 +62,7 @@ if [ "${K0S_DIFF_REBUILD:-0}" = 1 ] || ! docker image inspect "$img" >/dev/null 
       ;;
   esac
   case "$swap" in
-    kube-proxy|dns)
+    kube-proxy)
       # Workload swaps build the node image once, with the CONTAINERD_RS_BINARY
       # build-arg, in the pre-up block below — a plain build here would be a
       # redundant first build of the same image.
@@ -74,7 +74,7 @@ if [ "${K0S_DIFF_REBUILD:-0}" = 1 ] || ! docker image inspect "$img" >/dev/null 
   esac
 fi
 
-# --- v5/v6 workload-swap pre-up: local registry + pushed pod image ------------
+# --- v5 workload-swap pre-up: local registry + pushed pod image ------------
 # containerd-rs has NO local-image load path (containerd-rs.toml) — it can only
 # PULL. So for the workload swaps we stand up a throwaway HTTP registry on the
 # k0s-diff-net gateway (the host address the in-container containerd-rs reaches),
@@ -86,7 +86,7 @@ REGISTRY_HOSTPORT=""
 # Host port of the throwaway registry; override if 5000 is taken on the host.
 registry_port="${K0S_DIFF_REGISTRY_PORT:-5000}"
 case "$swap" in
-  kube-proxy|dns)
+  kube-proxy)
     # The pinned v0.1.3 runtime baked in the node image cannot pull a local
     # registry (no load path; predates CONTAINERD_RS_INSECURE_REGISTRIES; oci
     # defaults = HTTPS+verify). Bake a newer static-musl containerd-rs that
@@ -174,8 +174,8 @@ if ! bash "$here/smoke.sh"; then
   exit 0
 fi
 
-# --- workload swaps (v5 kube-proxy / v6 dns): apply AFTER smoke -------------
-# Unlike the baked binary swaps (v1..v4), v5/v6 replace an in-cluster workload
+# --- workload swap (v5 kube-proxy): apply AFTER smoke -------------
+# Unlike the baked binary swaps (v1..v4), v5 replaces an in-cluster workload
 # (DaemonSet/Deployment) with a kubernetes-rs pod image. The all-Go stack must be
 # healthy (smoke passed) first; only then do we swap the component and re-verify.
 # NB: the swap itself runs here, AFTER smoke. What must precede the compose
@@ -183,7 +183,7 @@ fi
 # pointing at the local registry) so containerd-rs can pull the swap image —
 # that is staged in a pre-up hook (see the swap!=baked branch near `up -d`).
 case "$swap" in
-  kube-proxy|dns)
+  kube-proxy)
     if ! bash "$here/apply-workload-swap.sh" "$v" "$swap" "$REGISTRY_HOSTPORT"; then
       log "WORKLOAD-SWAP-FAIL $v ($swap) — writing marker, skipping conformance"
       printf '{"variant":"%s","sig":"%s","swap":"%s","workloadSwap":"fail"}\n' \

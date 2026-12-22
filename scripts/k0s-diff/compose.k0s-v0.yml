@@ -1,7 +1,7 @@
 # TEMPLATE for the k0s differential conformance harness — DO NOT run directly.
 # gen-compose.sh fills the variant/build-arg/label markers below to emit
-# compose.k0s-v0.yml … compose.k0s-v6.yml (one per variant in lib.sh).
-# v0 (empty swap) resolves to the plain baseline; v1..v6 carry the swap wiring.
+# compose.k0s-v0.yml … compose.k0s-v5.yml (one per variant in lib.sh).
+# v0 (empty swap) resolves to the plain baseline; v1..v5 carry the swap wiring.
 #
 # ONE k0s container (kind-style): the stock k0s all-Go control plane + kubelet,
 # with the node container runtime swapped to containerd-rs (Rust CRI) + crun.
@@ -12,8 +12,8 @@
 # the pod netns/bundles the kubelet expects. This is why the brief's two-service
 # sketch is collapsed to one baked image here (see SPIKE-FINDINGS.md, Crux 1).
 #
-# Later variants (v1..v6) swap ONE upstream Go component (api-server, kubelet,
-# scheduler, controller-manager, kube-proxy, dns) for its kubernetes-rs build.
+# Later variants (v1..v5) swap ONE upstream Go component (api-server, kubelet,
+# scheduler, controller-manager, kube-proxy) for its kubernetes-rs build.
 # Those swaps are baked into the image / injected pre-k0s-start (Crux 1), never
 # bind-mounted over /var/lib/k0s/bin.
 services:
@@ -34,9 +34,9 @@ services:
     environment:
       K0S_DIFF_SHIM_MODE: "${K0S_DIFF_SHIM_MODE:-adapter}"
       # Extra HTTP-plain registries containerd-rs may pull from (comma-separated
-      # host:port). Empty on v0..v4. The v5/v6 workload swaps set this to the
+      # host:port). Empty on v0..v4. The v5 workload swap set this to the
       # k0s-diff-net gateway registry (run-variant.sh) so containerd-rs — which
-      # has NO local-image load path — can pull the kubernetes-rs-{dns,kube-proxy}
+      # has NO local-image load path — can pull the kubernetes-rs-kube-proxy
       # images over HTTP. Consumed by containerd-rs (crates/images/src/pull.rs).
       CONTAINERD_RS_INSECURE_REGISTRIES: "${CONTAINERD_RS_INSECURE_REGISTRIES:-}"
     # Skip the k0s image's kind-style resolv.conf rewrite (breaks in-container
@@ -80,7 +80,7 @@ networks:
   k0s-diff-net:
     name: k0s-diff-net
     # Pinned subnet/gateway (see lib.sh K0S_DIFF_NET_GATEWAY): makes the bridge
-    # gateway deterministic before `up` so the v5/v6 swaps can address the local
+    # gateway deterministic before `up` so the v5 swap can address the local
     # registry over the gateway. 10.201.0.0/24 avoids the busy 172.x docker pool
     # and the k0s pod/service CIDRs.
     ipam:

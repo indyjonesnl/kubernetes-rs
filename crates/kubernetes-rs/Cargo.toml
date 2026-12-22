@@ -19,7 +19,6 @@ sqlite = [
     "kubernetes-rs-controller-manager/sqlite",
     "kubernetes-rs-kubelet/sqlite",
     "kubernetes-rs-kube-proxy/sqlite",
-    "kubernetes-rs-dns/sqlite",
 ]
 redis = [
     "kubernetes-rs-storage/redis",
@@ -28,7 +27,6 @@ redis = [
     "kubernetes-rs-controller-manager/redis",
     "kubernetes-rs-kubelet/redis",
     "kubernetes-rs-kube-proxy/redis",
-    "kubernetes-rs-dns/redis",
 ]
 # Heap profiling via dhat (off by default). Build with
 # `--features dhat-heap` to swap in dhat's allocator; on a clean shutdown
@@ -49,7 +47,6 @@ kubernetes-rs-scheduler = { path = "../scheduler" }
 kubernetes-rs-controller-manager = { path = "../controller-manager" }
 kubernetes-rs-kubelet = { path = "../kubelet" }
 kubernetes-rs-kube-proxy = { path = "../kube-proxy" }
-kubernetes-rs-dns = { path = "../dns" }
 kubernetes-rs-client = { path = "../client" }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-common = { path = "../common" }

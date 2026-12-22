@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub mod deferred_restmapper;
 pub mod deleted_kinds;
 pub mod etag;
+pub mod group_priority;
 pub mod kube_version;
 pub mod negotiation;
 pub mod resource_config;
@@ -184,57 +185,98 @@ pub async fn get_core_api_at(headers: HeaderMap, server_address: &str) -> Respon
         .unwrap()
 }
 
-/// List groups registered via APIService objects from storage.
-/// Storage-only: returns group/version metadata without proxying to backends.
-async fn list_registered_apiservice_groups_with_storage(
+/// The stored APIService objects: each group's versions in `ByVersionPriority`
+/// order, and every group version's priority. Storage-only: nothing is proxied
+/// to a backend.
+async fn list_registered_apiservices(
     storage: &kubernetes_rs_storage::StorageBackend,
-) -> Vec<serde_json::Value> {
+) -> (
+    std::collections::BTreeMap<String, Vec<String>>,
+    group_priority::ServicePriorities,
+) {
     use kubernetes_rs_storage::Storage;
-    use std::cmp::Reverse;
-    use std::collections::HashMap;
 
     let prefix = kubernetes_rs_storage::build_prefix("apiservices", None);
     let items: Vec<serde_json::Value> = storage.list(&prefix).await.unwrap_or_default();
 
-    let mut by_group: HashMap<String, Vec<(String, i32)>> = HashMap::new();
+    let mut groups = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut priorities = group_priority::ServicePriorities::new();
     for item in &items {
         let group = item.pointer("/spec/group").and_then(|v| v.as_str());
         let version = item.pointer("/spec/version").and_then(|v| v.as_str());
-        let priority = item
-            .pointer("/spec/versionPriority")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(100) as i32;
-        if let (Some(g), Some(v)) = (group, version) {
-            by_group
-                .entry(g.to_string())
-                .or_default()
-                .push((v.to_string(), priority));
+        let (Some(group), Some(version)) = (group, version) else {
+            continue;
+        };
+        let priority = |field: &str| {
+            item.pointer(field)
+                .and_then(|v| v.as_i64())
+                .and_then(|v| i32::try_from(v).ok())
+                .unwrap_or_default()
+        };
+        groups
+            .entry(group.to_string())
+            .or_default()
+            .push(version.to_string());
+        priorities.insert(
+            (group.to_string(), version.to_string()),
+            group_priority::ServicePriority {
+                priority: (
+                    priority("/spec/groupPriorityMinimum"),
+                    priority("/spec/versionPriority"),
+                ),
+                remote: item.pointer("/spec/service").is_some_and(|s| !s.is_null()),
+            },
+        );
+    }
+    for (group, versions) in &mut groups {
+        group_priority::sort_versions(versions, |version| {
+            let priority = priorities
+                .get(&(group.clone(), version.clone()))
+                .map_or(0, |s| s.priority.1);
+            (priority, version)
+        });
+    }
+    (groups, priorities)
+}
+
+/// `calculateAPIGroupsLocked` (aggregated/handler.go): versions by version
+/// priority, groups by the highest group priority of their versions, then by
+/// name.
+fn sort_aggregated_groups(
+    groups: &mut [serde_json::Value],
+    services: &group_priority::ServicePriorities,
+    custom: &std::collections::HashSet<(String, String)>,
+) {
+    let name = |group: &serde_json::Value| {
+        group["metadata"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let priority = |group: &str, version: &str| {
+        let is_custom = custom.contains(&(group.to_string(), version.to_string()));
+        group_priority::aggregated_priority(services, group, version, is_custom)
+    };
+    for group in groups.iter_mut() {
+        let group_name = name(group);
+        if let Some(versions) = group["versions"].as_array_mut() {
+            group_priority::sort_versions(versions, |v| {
+                let version = v["version"].as_str().unwrap_or_default();
+                (priority(&group_name, version).1, version)
+            });
         }
     }
-
-    let mut out = Vec::new();
-    for (group, mut versions) in by_group {
-        versions.sort_by_key(|v| Reverse(v.1));
-        let versions_arr: Vec<serde_json::Value> = versions
-            .iter()
-            .map(|(v, _)| {
-                serde_json::json!({
-                    "groupVersion": format!("{}/{}", group, v),
-                    "version": v,
-                })
-            })
-            .collect();
-        let preferred = versions_arr
-            .first()
-            .cloned()
-            .unwrap_or(serde_json::json!({}));
-        out.push(serde_json::json!({
-            "name": group,
-            "versions": versions_arr,
-            "preferredVersion": preferred,
-        }));
-    }
-    out
+    groups.sort_by_cached_key(|group| {
+        let group_name = name(group);
+        let group_priority = group["versions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| priority(&group_name, v["version"].as_str().unwrap_or_default()).0)
+            .max()
+            .unwrap_or_default();
+        (std::cmp::Reverse(group_priority), group_name)
+    });
 }
 
 /// `IsCRDConditionTrue(crd, Established)` over a stored CRD document.
@@ -267,6 +309,9 @@ pub async fn get_api_groups(
         // Return aggregated discovery format for /apis with inline resources
         // Build groups, handling autoscaling specially (v1 + v2)
         let mut groups: Vec<serde_json::Value> = Vec::new();
+        let mut services = group_priority::ServicePriorities::new();
+        // The group versions that CRDs serve.
+        let mut custom = std::collections::HashSet::<(String, String)>::new();
         let mut seen_groups: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (name, version) in get_api_group_names() {
             if seen_groups.contains(name) {
@@ -411,6 +456,7 @@ pub async fn get_api_groups(
                         }
                     }
                 }
+                custom.extend(group_version_resources.keys().cloned());
                 // Build one group entry per unique group, with all versions and resources
                 let mut crd_groups: std::collections::HashMap<String, Vec<serde_json::Value>> =
                     std::collections::HashMap::new();
@@ -446,38 +492,34 @@ pub async fn get_api_groups(
             // document. We list APIService objects from storage to discover
             // registered groups (proxy resource fetching requires the full
             // ApiServerState which is not available in this crate).
-            for entry in list_registered_apiservice_groups_with_storage(storage.as_ref()).await {
-                let Some(name) = entry.get("name").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                if name.is_empty() || seen_groups.contains(name) {
+            let (registered, registered_priorities) =
+                list_registered_apiservices(storage.as_ref()).await;
+            services = registered_priorities;
+            for (name, versions) in registered {
+                if name.is_empty() || seen_groups.contains(&name) {
                     continue;
                 }
-                let mut versions_out: Vec<serde_json::Value> = Vec::new();
-                if let Some(vers) = entry.get("versions").and_then(|v| v.as_array()) {
-                    for v in vers {
-                        let Some(ver) = v.get("version").and_then(|x| x.as_str()) else {
-                            continue;
-                        };
-                        // Inline resource fetching via proxy requires the full
-                        // ApiServerState; emit an empty resources list here
-                        // (the group is still discoverable).
-                        versions_out.push(serde_json::json!({
-                            "version": ver,
+                // Inline resource fetching via proxy requires the full
+                // ApiServerState; emit an empty resources list here (the group
+                // is still discoverable).
+                let versions: Vec<serde_json::Value> = versions
+                    .iter()
+                    .map(|version| {
+                        serde_json::json!({
+                            "version": version,
                             "resources": [],
                             "freshness": "Current",
-                        }));
-                    }
-                }
-                if !versions_out.is_empty() {
-                    seen_groups.insert(name.to_string());
-                    groups.push(serde_json::json!({
-                        "metadata": { "name": name },
-                        "versions": versions_out,
-                    }));
-                }
+                        })
+                    })
+                    .collect();
+                seen_groups.insert(name.clone());
+                groups.push(serde_json::json!({
+                    "metadata": { "name": name },
+                    "versions": versions,
+                }));
             }
         }
+        sort_aggregated_groups(&mut groups, &services, &custom);
 
         let discovery = serde_json::json!({
             "kind": "APIGroupDiscoveryList",
@@ -851,6 +893,7 @@ pub async fn get_api_groups(
     // kubectl uses this to find resources by GVK. Without CRD groups here,
     // kubectl create/explain fails with "no matches for kind".
     // K8s ref: apiextensions-apiserver registers CRD API groups dynamically.
+    let mut custom_groups = std::collections::HashSet::<String>::new();
     if let Some(ref storage) = storage {
         use kubernetes_rs_storage::Storage;
         let crd_prefix = kubernetes_rs_storage::build_prefix("customresourcedefinitions", None);
@@ -898,6 +941,7 @@ pub async fn get_api_groups(
                 kube_version::sort_by_kube_aware_version_desc(&mut gv_versions, |v| {
                     v.version.as_str()
                 });
+                custom_groups.insert(group.clone());
                 merge_crd_group_versions(&mut groups, group, gv_versions);
             }
         }
@@ -905,44 +949,41 @@ pub async fn get_api_groups(
 
     // Merge in groups registered via APIService (kube-aggregator).
     // Skip groups we already expose to avoid duplicates.
+    let mut services = group_priority::ServicePriorities::new();
     if let Some(ref storage) = storage {
-        let registered = list_registered_apiservice_groups_with_storage(storage.as_ref()).await;
+        let (registered, registered_priorities) =
+            list_registered_apiservices(storage.as_ref()).await;
+        services = registered_priorities;
         let known: std::collections::HashSet<String> =
             groups.iter().map(|g| g.name.clone()).collect();
-        for entry in registered {
-            let name = entry
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+        for (name, versions) in registered {
             if name.is_empty() || known.contains(&name) {
                 continue;
             }
-            let versions: Vec<GroupVersionForDiscovery> = entry
-                .get("versions")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| {
-                            Some(GroupVersionForDiscovery {
-                                group_version: v.get("groupVersion")?.as_str()?.to_string(),
-                                version: v.get("version")?.as_str()?.to_string(),
-                            })
-                        })
-                        .collect()
+            let versions: Vec<GroupVersionForDiscovery> = versions
+                .into_iter()
+                .map(|version| GroupVersionForDiscovery {
+                    group_version: format!("{name}/{version}"),
+                    version,
                 })
-                .unwrap_or_default();
-            if versions.is_empty() {
-                continue;
-            }
-            let preferred = versions[0].clone();
+                .collect();
+            let preferred_version = versions[0].clone();
             groups.push(APIGroup {
                 name,
                 versions,
-                preferred_version: preferred,
+                preferred_version,
             });
         }
     }
+    // `apisHandler.ServeHTTP` (handler_apis.go): `SortedByGroupAndVersion`.
+    groups.sort_by_cached_key(|g| {
+        group_priority::legacy_group_key(
+            &services,
+            &g.name,
+            g.versions.iter().map(|v| v.version.as_str()),
+            custom_groups.contains(&g.name),
+        )
+    });
 
     let api_group_list = APIGroupList {
         kind: "APIGroupList".to_string(),

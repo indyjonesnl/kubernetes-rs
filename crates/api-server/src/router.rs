@@ -286,8 +286,7 @@ async fn api_groups_with_aggregated_resources(
 /// APIServices that proxy to an extension apiserver (`spec.service` set) are
 /// rebuilt here from the registration controller's mounted handlers
 /// ([`crate::aggregator_mux::apis_handler_groups`]), replacing the
-/// storage-ordered approximation the storage-only discovery crate emits, and
-/// are appended in upstream's order. Local APIServices (`spec.service` unset)
+/// approximation the storage-only discovery crate emits, in its place. Local APIServices (`spec.service` unset)
 /// describe built-in groups that discovery already carries. Without an
 /// installed registration controller the response is returned unchanged.
 async fn apis_handler_group_list(resp: Response) -> Response {
@@ -313,16 +312,18 @@ async fn apis_handler_group_list(resp: Response) -> Response {
     let Some(groups) = doc.get_mut("groups").and_then(|g| g.as_array_mut()) else {
         return Response::from_parts(parts, axum::body::Body::from(bytes));
     };
-    groups.retain(|g| {
-        g.get("name")
-            .and_then(|n| n.as_str())
-            .is_none_or(|n| !remote.contains(n))
-    });
     let remote_services: Vec<_> = services
         .into_iter()
         .filter(|a| remote.contains(&a.spec.group))
         .collect();
-    groups.extend(crate::aggregator_mux::apis_handler_groups(&remote_services));
+    // Each group keeps the place the discovery document gave it in
+    // `SortedByGroupAndVersion` order; only its contents are replaced.
+    for group in crate::aggregator_mux::apis_handler_groups(&remote_services) {
+        match groups.iter_mut().find(|g| g["name"] == group["name"]) {
+            Some(existing) => *existing = group,
+            None => groups.push(group),
+        }
+    }
     let new_bytes = serde_json::to_vec(&doc).unwrap_or_else(|_| bytes.to_vec());
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     Response::from_parts(parts, axum::body::Body::from(new_bytes))

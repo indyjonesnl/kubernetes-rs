@@ -10,6 +10,7 @@ pub mod field;
 pub mod go_regexp;
 pub mod gomail;
 pub mod ip;
+mod isprint;
 pub mod metav1;
 pub mod node_labels;
 pub mod objectmeta;

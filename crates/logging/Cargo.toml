@@ -1,0 +1,22 @@
+[package]
+name = "kubernetes-rs-logging"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "The upstream component-base logging flags (-v, --vmodule, --logging-format, --log-*) and their LoggingConfiguration validation, applied to the tracing subscriber."
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-types = { path = "../types" }
+kubernetes-rs-validation-base = { path = "../validation-base" }
+
+[lib]
+# Unit tests live in tests/it (one integration-test binary).
+test = false
+
+[dev-dependencies]

@@ -21,6 +21,7 @@ kubernetes-rs-cel = { path = "../cel" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
 mimalloc = { version = "0.1", optional = true }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-logging = { path = "../logging" }
 # api-client: StorageBackend::Api + the ApiStorage adapter used by run_with_api.
 kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
 kubernetes-rs-client = { path = "../client" }

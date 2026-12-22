@@ -128,7 +128,11 @@ where
 {
     spawn_hook_with(global(), name, hook, |name, e| {
         tracing::error!("PostStartHook {name:?} failed: {e}");
-        std::process::exit(FATAL_EXIT_CODE);
+        // klog.Fatalf flushes before exiting.
+        kubernetes_rs_common::tracing::flush_and_exit(
+            kubernetes_rs_common::tracing::EXIT_FLUSH_TIMEOUT,
+            FATAL_EXIT_CODE,
+        );
     })
 }
 

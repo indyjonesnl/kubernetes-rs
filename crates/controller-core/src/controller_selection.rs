@@ -9,6 +9,7 @@
 //! `-name` (disable); an explicit `name`/`-name` wins over `*`, and with no
 //! `*` nothing is on unless named.
 
+pub use kubernetes_rs_validation_base::field::go_quote;
 use std::collections::{HashMap, HashSet};
 
 /// `IsControllerEnabled(name, disabledByDefaultControllers, controllers)`.
@@ -62,77 +63,17 @@ pub fn validate_controllers(
     errs
 }
 
-/// Go's `%q` for a string (`strconv.Quote`): `"` and `\` and the C escapes
-/// `\a \b \f \n \r \t \v` are backslash-escaped; other non-printable
-/// runes become `\xNN` (< 0x80), `\uNNNN` (< 0x10000) or `\UNNNNNNNN`;
-/// printable runes pass through.
-///
-/// Go's `strconv.IsPrint` consults Unicode tables (L, M, N, P, S and ASCII
-/// space). The std library has no category tables, so [`is_print`] rejects the
-/// control, separator, format and private-use ranges explicitly; only
-/// unassigned code points can differ from Go.
-pub fn go_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x07' => out.push_str("\\a"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\x0b' => out.push_str("\\v"),
-            c if is_print(c) => out.push(c),
-            c => {
-                let r = c as u32;
-                if r < 0x80 {
-                    out.push_str(&format!("\\x{r:02x}"));
-                } else if r < 0x10000 {
-                    out.push_str(&format!("\\u{r:04x}"));
-                } else {
-                    out.push_str(&format!("\\U{r:08x}"));
-                }
-            }
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn is_print(c: char) -> bool {
-    if c == ' ' {
-        return true;
-    }
-    if c.is_control() || c.is_whitespace() {
-        return false;
-    }
-    !matches!(c as u32,
-        0x00AD
-        | 0x0600..=0x0605
-        | 0x061C
-        | 0x06DD
-        | 0x070F
-        | 0x180E
-        | 0x200B..=0x200F
-        | 0x202A..=0x202E
-        | 0x2060..=0x206F
-        | 0xD800..=0xF8FF
-        | 0xFEFF
-        | 0xFFF0..=0xFFFB
-        | 0xFFFE..=0xFFFF
-        | 0xE0000..=0xE0FFF
-        | 0xF0000..=0x10FFFF)
-}
-
 #[cfg(test)]
 mod tests {
     use super::go_quote;
 
     #[test]
     fn go_quote_matches_strconv_quote() {
+        // Unassigned code points and noncharacters are not printable either.
+        assert_eq!(
+            go_quote("\u{378}\u{fdd0}\u{1000c}\u{2a6e0}"),
+            "\"\\u0378\\ufdd0\\U0001000c\\U0002a6e0\""
+        );
         assert_eq!(go_quote("foo"), "\"foo\"");
         assert_eq!(go_quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
         assert_eq!(

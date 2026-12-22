@@ -246,11 +246,11 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
             node_pod_cidrs.clone(),
             Arc::new(|code| {
                 // Flush buffered log output so the "PodCIDRs changed" line
-                // is not lost when the process exits.
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
-                let _ = std::io::stderr().flush();
-                std::process::exit(code)
+                // is not lost when the process exits (klog.FlushAndExit).
+                kubernetes_rs_common::tracing::flush_and_exit(
+                    kubernetes_rs_common::tracing::EXIT_FLUSH_TIMEOUT,
+                    code,
+                )
             }),
         );
     }

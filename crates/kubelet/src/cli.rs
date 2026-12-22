@@ -107,6 +107,11 @@ pub struct Args {
     #[arg(long)]
     pub log_level: Option<String>,
 
+    /// Upstream component-base logging flags (`-v`, `--vmodule`,
+    /// `--logging-format`, `--log-flush-frequency`, `--log-*`).
+    #[command(flatten)]
+    pub logging: kubernetes_rs_logging::LoggingArgs,
+
     /// Sync interval in seconds
     #[arg(long)]
     pub sync_interval: Option<u64>,
@@ -712,6 +717,7 @@ pub async fn run_cli() -> Result<()> {
         .as_ref()
         .is_none_or(|c| c.debug_flags_handler_enabled());
 
+    let logging_args = args.logging.clone();
     let runtime_config = RuntimeConfig::build(
         args.root_dir,
         args.volume_dir,
@@ -724,7 +730,11 @@ pub async fn run_cli() -> Result<()> {
         etcd_endpoints,
     )?;
 
-    kubernetes_rs_common::tracing::init_basic_tracing("kubelet", &runtime_config.log_level)?;
+    let _log_flush = kubernetes_rs_logging::init_from_flags(
+        "kubelet",
+        &runtime_config.log_level,
+        &logging_args,
+    )?;
     kubernetes_rs_common::dump::install_panic_hook("kubelet");
 
     info!(
@@ -1039,7 +1049,7 @@ pub async fn run_cli() -> Result<()> {
                 .await
             {
                 tracing::error!("{e}");
-                std::process::exit(1);
+                kubernetes_rs_logging::flush_and_exit(kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT, 1);
             }
             let plugin_manager = pluginmanager::PluginManager::new(registry_dir);
             plugin_manager.register_metrics(&plugin_metrics.registry);
@@ -1221,7 +1231,7 @@ pub async fn run_cli() -> Result<()> {
             .await
             {
                 tracing::error!("Failed to serve the podresources API: {e}");
-                std::process::exit(1);
+                kubernetes_rs_logging::flush_and_exit(kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT, 1);
             }
         });
     }

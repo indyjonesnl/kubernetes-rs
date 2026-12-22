@@ -123,6 +123,11 @@ pub struct Args {
     #[arg(long, default_value = "info")]
     pub log_level: String,
 
+    /// Upstream component-base logging flags (`-v`, `--vmodule`,
+    /// `--logging-format`, `--log-flush-frequency`, `--log-*`).
+    #[command(flatten)]
+    pub logging: kubernetes_rs_logging::LoggingArgs,
+
     /// JWT secret for service account tokens
     #[arg(long, default_value = "kubernetes-rs-secret-change-in-production")]
     pub jwt_secret: String,
@@ -646,7 +651,7 @@ pub fn spawn_stop_signal_handler(stop: kubernetes_rs_middleware::lifecycle::Life
         info!("Received termination signal, starting graceful shutdown");
         stop.signal();
         tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
-        std::process::exit(1);
+        kubernetes_rs_logging::flush_and_exit(kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT, 1);
     });
 }
 
@@ -785,7 +790,8 @@ pub async fn run_cli() -> Result<()> {
         registry::core::service::ipranges::ServiceIpRanges::parse(&args.service_cluster_ip_range)
             .map_err(|e| anyhow::anyhow!(e))?;
 
-    kubernetes_rs_common::tracing::init_basic_tracing("api-server", &args.log_level)?;
+    let _log_flush =
+        kubernetes_rs_logging::init_from_flags("api-server", &args.log_level, &args.logging)?;
     // The audit metrics register at init upstream (audit/metrics.go).
     crate::audit_metrics::register_metrics();
     kubernetes_rs_common::dump::install_panic_hook("api-server");

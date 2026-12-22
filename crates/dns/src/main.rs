@@ -58,6 +58,16 @@ struct Args {
     #[arg(long, default_value = "info")]
     log_level: String,
 
+    /// Comma-separated `Gate=bool` pairs; the logging flags below have alpha
+    /// and beta options that are gated.
+    #[arg(long, default_value = "")]
+    feature_gates: String,
+
+    /// Upstream component-base logging flags (`-v`, `--vmodule`,
+    /// `--logging-format`, `--log-flush-frequency`, `--log-*`).
+    #[command(flatten)]
+    logging: kubernetes_rs_logging::LoggingArgs,
+
     /// Cluster zone suffix. Defaults to `cluster.local`.
     #[arg(long, default_value = "cluster.local")]
     cluster_zone: String,
@@ -134,7 +144,10 @@ fn resolve_api_config(args: &Args) -> Result<Option<ClientConfig>> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    kubernetes_rs_common::tracing::init_basic_tracing("dns", &args.log_level)?;
+    // Before logging: its flags are validated against the gates.
+    kubernetes_rs_common::feature_gates::set_from_str(&args.feature_gates)
+        .map_err(|e| anyhow::anyhow!("invalid --feature-gates: {e}"))?;
+    let _log_flush = kubernetes_rs_logging::init_from_flags("dns", &args.log_level, &args.logging)?;
     tracing::info!(
         "Starting kubernetes-rs DNS {}",
         kubernetes_rs_common::build_info::version_line()

@@ -53,6 +53,7 @@ ipnet = "2"
 mimalloc = { version = "0.1", optional = true }
 async-trait.workspace = true
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-logging = { path = "../logging" }
 kubernetes-rs-middleware = { path = "../middleware" }
 kubernetes-rs-discovery = { path = "../discovery" }
 kubernetes-rs-protobuf = { path = "../protobuf" }

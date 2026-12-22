@@ -123,9 +123,30 @@ pub async fn create_token_request(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    // Set metadata from path params so response includes them
+    // The create handler rejects a body namespace that is not the request's,
+    // and fills an unset one, before `TokenREST.Create` (create.go:~180,
+    // `EnsureObjectNamespaceMatchesRequestNamespace`, rest/meta.go:47-67).
+    kubernetes_rs_apiserver_registry::rest::ensure_object_namespace_matches_request_namespace(
+        Some(&namespace),
+        &mut token_request.metadata,
+    )?;
+
+    // "require name/namespace in the body to match URL if specified"
+    // (token.go:90-99). The namespace half is covered above.
+    let body_name = &token_request.metadata.name;
+    if !body_name.is_empty() && *body_name != service_account_name {
+        return Err(kubernetes_rs_common::Error::new_invalid(
+            "authentication.k8s.io",
+            "TokenRequest",
+            &service_account_name,
+            vec![kubernetes_rs_validation_base::field::Error::invalid(
+                &kubernetes_rs_validation_base::field::Path::new("metadata").child("name"),
+                body_name.as_str(),
+                "must match the service account name if specified",
+            )],
+        ));
+    }
     token_request.metadata.name = service_account_name.clone();
-    token_request.metadata.namespace = Some(namespace.clone());
 
     // Verify the service account exists
     let sa_key = kubernetes_rs_storage::build_key(

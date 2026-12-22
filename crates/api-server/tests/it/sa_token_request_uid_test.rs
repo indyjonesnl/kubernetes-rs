@@ -68,6 +68,33 @@ async fn a_matching_or_unset_uid_is_accepted_and_defaulted() {
     assert_eq!(v["metadata"]["uid"], "sa-uid");
 }
 
+/// A body name that is not the URL's is a 422 naming `metadata.name`, before
+/// the ServiceAccount lookup (`token.go:90-93`).
+#[tokio::test]
+async fn a_name_that_is_not_the_urls_is_invalid() {
+    let s = server().await;
+    let (st, _, v) = request(&s, json!({"name": "other"})).await;
+    assert_eq!(st, 422, "{v}");
+    assert_eq!(v["reason"], "Invalid");
+    assert_eq!(
+        v["message"],
+        "TokenRequest.authentication.k8s.io \"sa\" is invalid: metadata.name: Invalid value: \"other\": must match the service account name if specified"
+    );
+}
+
+/// A body namespace that is not the URL's never reaches `TokenREST.Create`:
+/// the create handler rejects it first (`rest/meta.go:47-67`).
+#[tokio::test]
+async fn a_namespace_that_is_not_the_urls_is_a_bad_request() {
+    let s = server().await;
+    let (st, _, v) = request(&s, json!({"namespace": "other"})).await;
+    assert_eq!(st, 400, "{v}");
+    assert_eq!(
+        v["message"],
+        "the namespace of the provided object does not match the namespace sent on the request"
+    );
+}
+
 /// Gate off: no Conflict, a warning on the response instead
 /// (`token.go:129-131`), and the token is still issued.
 #[tokio::test]

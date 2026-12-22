@@ -1,6 +1,7 @@
 //! `UnstructuredToVal` (`apiserver/pkg/cel/common/valuesunstructured.go`):
 //! schema-aware conversion of CR values for CRD validation rules.
 
+use kubernetes_rs_cel::cel_cost::CostOptions;
 use kubernetes_rs_cel::{CELContext, CELEvaluator};
 use kubernetes_rs_common::resources::crd::JSONSchemaProps;
 use serde_json::{json, Value};
@@ -12,7 +13,13 @@ fn schema(v: Value) -> JSONSchemaProps {
 fn eval(rule: &str, value: Value, s: Value) -> anyhow::Result<bool> {
     let mut ctx = CELContext::new();
     ctx.add_json_variable_with_schema("self", &value, &schema(s))?;
-    CELEvaluator::new().evaluate(rule, &ctx)
+    // the costed evaluation, as CRD rules run
+    let (result, _) = CELEvaluator::new().evaluate_with_cost(rule, &ctx, CostOptions::default());
+    match result {
+        Ok(cel::Value::Bool(b)) => Ok(b),
+        Ok(other) => Err(anyhow::anyhow!("not a boolean: {other:?}")),
+        Err(e) => Err(anyhow::anyhow!("{e}")),
+    }
 }
 
 fn obj(props: Value) -> Value {
@@ -117,11 +124,14 @@ fn cel_schema_values_invalid_values_are_errors() {
             json!({"l": {}}),
         ),
     ] {
-        let mut ctx = CELContext::new();
+        // binding succeeds; reading the value raises upstream's error
+        let field = v.as_object().unwrap().keys().next().unwrap().clone();
+        assert!(!eval(&format!("!has(self.{field})"), v.clone(), s.clone()).unwrap_or(false));
+        let err = eval(&format!("self.{field} == self.{field}"), v.clone(), s).unwrap_err();
+        let err = err.to_string();
         assert!(
-            ctx.add_json_variable_with_schema("self", &v, &schema(s))
-                .is_err(),
-            "{v}"
+            err.contains("invalid data, expected") || err.contains("Invalid "),
+            "{v}: {err}"
         );
     }
 }

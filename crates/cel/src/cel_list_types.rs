@@ -19,9 +19,8 @@
 //! `self` tree of `Val`s (bind it with `Context::add_variable_as_val`).
 //!
 //! Known differences from upstream:
-//! - Wiring into `CELContext` / the CRD validation path is a separate task;
-//!   until then `json_to_cel_value_with_schema` (plain lists) is what CRD rules
-//!   see.
+//! - CRD rules do not use these values: they evaluate over `cel::Value`, where
+//!   the same semantics are in `cel_unstructured`.
 //! - Map-list key properties are read by their raw names. Upstream reads them
 //!   through `cel.Escape`d names, which finds nothing for a property that needs
 //!   escaping (all such elements then share one key).

@@ -3404,7 +3404,6 @@ name = "kubernetes-rs-cel"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64",
  "cel",
  "chrono",
  "kubernetes-rs-cel-checker",

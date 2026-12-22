@@ -3,11 +3,14 @@
 // This module provides CEL expression evaluation for ValidatingAdmissionPolicy
 
 use crate::cel_struct::{self, CompiledExpression};
+use crate::cel_unstructured::Schemas;
 use anyhow::{anyhow, Result};
 use cel::{
-    objects::{Key, Map, OptionalValue},
-    Value,
+    objects::{Key, Map, Opaque, OptionalValue},
+    ExecutionError, Value,
 };
+use kubernetes_rs_common::go_base64;
+use kubernetes_rs_common::go_time::{self, Layout};
 use kubernetes_rs_resources::crd::{
     JSONSchemaProps, JSONSchemaPropsOrArray, JSONSchemaPropsOrBool,
 };
@@ -90,7 +93,14 @@ impl CELEvaluator {
         for (key, value) in &context.variables {
             let _ = cel_context.add_variable(key.clone(), value.clone());
         }
-        observed_eval(|| crate::cel_cost::eval_with_cost(program.expression(), &cel_context, opts))
+        observed_eval(|| {
+            crate::cel_cost::eval_with_schemas(
+                program.expression(),
+                &cel_context,
+                opts,
+                &context.schemas,
+            )
+        })
     }
 
     /// Evaluate a CEL expression with the given context
@@ -387,6 +397,8 @@ fn compile_failure_in(expression: &str, execute: bool) -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct CELContext {
     pub variables: HashMap<String, Value>,
+    /// The schema of each variable bound with one.
+    schemas: Schemas,
 }
 
 impl CELContext {
@@ -394,6 +406,7 @@ impl CELContext {
     pub fn new() -> Self {
         Self {
             variables: HashMap::new(),
+            schemas: Schemas::new(),
         }
     }
 
@@ -460,7 +473,9 @@ impl CELContext {
     }
 
     /// Like [`Self::add_json_variable`] but converts `value` with its
-    /// structural schema ([`json_to_cel_value_with_schema`]).
+    /// structural schema ([`json_to_cel_value_with_schema`]). Evaluate such a
+    /// context with [`CELEvaluator::evaluate_with_cost`], which raises the
+    /// [`ErrorValue`]s of mismatched values.
     pub fn add_json_variable_with_schema(
         &mut self,
         name: &str,
@@ -469,6 +484,8 @@ impl CELContext {
     ) -> Result<()> {
         let cel_value = json_to_cel_value_with_schema(value, schema)?;
         self.variables.insert(name.to_string(), cel_value);
+        self.schemas
+            .insert(name.to_string(), Arc::new(schema.clone()));
         Ok(())
     }
 
@@ -485,6 +502,8 @@ impl CELContext {
         };
         self.variables
             .insert(name.to_string(), Value::Opaque(Arc::new(opt)));
+        self.schemas
+            .insert(name.to_string(), Arc::new(schema.clone()));
         Ok(())
     }
 
@@ -578,21 +597,73 @@ fn strfmt_parse_duration(cand: &str) -> std::result::Result<i64, String> {
 }
 
 /// `strfmt.ParseDateTime` (`.../strfmt/time.go:67-81`): "" is the Unix epoch;
-/// otherwise RFC3339 (with or without fractional seconds) or
-/// `2006-01-02T15:04:05` (no zone, UTC).
+/// otherwise the RFC3339 layouts, then `2006-01-02T15:04:05` (no zone, UTC),
+/// whose error is the one returned.
 fn strfmt_parse_date_time(
     s: &str,
 ) -> std::result::Result<chrono::DateTime<chrono::FixedOffset>, String> {
     if s.is_empty() {
         return Ok(chrono::DateTime::UNIX_EPOCH.fixed_offset());
     }
-    chrono::DateTime::parse_from_rfc3339(s)
-        .or_else(|e| {
-            chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S")
-                .map(|n| n.and_utc().fixed_offset())
-                .map_err(|_| e)
-        })
-        .map_err(|e| e.to_string())
+    let parsed =
+        go_time::parse(Layout::Rfc3339, s).or_else(|_| go_time::parse(Layout::LocalDateTime, s))?;
+    fixed_offset_time(parsed)
+}
+
+/// The instant of a [`go_time::Parsed`].
+fn fixed_offset_time(
+    parsed: go_time::Parsed,
+) -> std::result::Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    chrono::FixedOffset::east_opt(parsed.offset_secs)
+        .and_then(|offset| parsed.local.and_local_timezone(offset).single())
+        .ok_or_else(|| "time out of range".to_string())
+}
+
+/// cel-go's `types.Err` as a value: what `UnstructuredToVal` returns for data
+/// that does not match its schema. It is raised when an expression reads the
+/// value ([`crate::cel_cost`]), not when the object is bound.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ErrorValue(pub ExecutionError);
+
+// `Opaque` equality needs `Eq`; an `ErrorValue` is never compared as a value,
+// the walker raises it first.
+impl Eq for ErrorValue {}
+
+impl Opaque for ErrorValue {
+    fn runtime_type_name(&self) -> &str {
+        "kubernetes.ErrorValue"
+    }
+}
+
+impl ErrorValue {
+    /// The error `value` carries, if it is one.
+    pub fn of(value: &Value) -> Option<&ExecutionError> {
+        match value {
+            Value::Opaque(o) => o.downcast_ref::<ErrorValue>().map(|e| &e.0),
+            _ => None,
+        }
+    }
+
+    /// The first error among `value` and, for lists and maps, its members.
+    pub fn find(value: &Value) -> Option<&ExecutionError> {
+        match value {
+            Value::List(l) => l.iter().find_map(Self::find),
+            Value::Map(m) => m.map.values().find_map(Self::find),
+            _ => Self::of(value),
+        }
+    }
+
+    pub fn into_value(error: ExecutionError) -> Value {
+        Value::Opaque(Arc::new(ErrorValue(error)))
+    }
+}
+
+/// `types.NewErr(message)`.
+fn new_err(message: impl Into<String>) -> Value {
+    ErrorValue::into_value(ExecutionError::function_error(
+        "unstructured",
+        message.into(),
+    ))
 }
 
 /// Schema-aware conversion of an unstructured value to a CEL value. Port of
@@ -602,12 +673,12 @@ fn strfmt_parse_date_time(
 /// `duration` / `date` / `date-time` / `byte` becomes a CEL duration /
 /// timestamp / timestamp / bytes; `number` is a double (whole numbers
 /// included); objects and arrays are converted member by member with their
-/// property / `additionalProperties` / `items` schema. Type mismatches are
-/// errors, with upstream's messages.
+/// property / `additionalProperties` / `items` schema. As upstream, a value
+/// that does not match its schema is not a conversion failure: it becomes an
+/// [`ErrorValue`] with upstream's message, raised only if it is read. In an
+/// object with properties a `null` member is absent (`unstructuredMap.Find`).
 ///
 /// Deliberate differences, each leniency rather than new behaviour:
-/// - `null` converts to CEL null regardless of `nullable` (upstream errors
-///   for `nullable=false`; nulls are pruned before validation here).
 /// - Members with no schema (unknown keys, schemaless nodes, nodes marked
 ///   `x-kubernetes-preserve-unknown-fields`) convert schema-blind, where
 ///   upstream wraps them in an opaque `unknownPreserved` value.
@@ -619,14 +690,18 @@ pub fn json_to_cel_value_with_schema(
 ) -> Result<Value> {
     use serde_json::Value as J;
     if value.is_null() {
-        return Ok(Value::Null);
+        return Ok(if schema.nullable == Some(true) {
+            Value::Null
+        } else {
+            new_err("invalid data, got null for schema with nullable=false")
+        });
     }
     if schema.x_kubernetes_int_or_string == Some(true) {
         return match value {
             J::String(s) => Ok(Value::String(Arc::new(s.clone()))),
             J::Number(n) if n.as_i64().is_some() => Ok(Value::Int(n.as_i64().unwrap())),
-            _ => Err(anyhow!(
-                "invalid data, expected XIntOrString value to be either a string or integer"
+            _ => Ok(new_err(
+                "invalid data, expected XIntOrString value to be either a string or integer",
             )),
         };
     }
@@ -641,15 +716,20 @@ pub fn json_to_cel_value_with_schema(
     };
     match schema.type_.as_deref().unwrap_or("") {
         "object" => {
-            let obj = value.as_object().ok_or_else(|| {
-                anyhow!("invalid data, expected a map for the provided schema with type=object")
-            })?;
+            let Some(obj) = value.as_object() else {
+                return Ok(new_err(
+                    "invalid data, expected a map for the provided schema with type=object",
+                ));
+            };
             let addl = match schema.additional_properties.as_deref() {
                 Some(JSONSchemaPropsOrBool::Schema(s)) => Some(s),
                 _ => None,
             };
             let mut map = HashMap::new();
             for (k, v) in obj {
+                if v.is_null() && schema.properties.is_some() {
+                    continue;
+                }
                 let child = schema.properties.as_ref().and_then(|p| p.get(k)).or(
                     if schema.properties.is_none() {
                         addl
@@ -666,14 +746,16 @@ pub fn json_to_cel_value_with_schema(
             Ok(Value::Map(Map { map: Arc::new(map) }))
         }
         "array" => {
-            let arr = value.as_array().ok_or_else(|| {
-                anyhow!("invalid data, expected an array for the provided schema with type=array")
-            })?;
+            let Some(arr) = value.as_array() else {
+                return Ok(new_err(
+                    "invalid data, expected an array for the provided schema with type=array",
+                ));
+            };
             let items = match schema.items.as_deref() {
                 Some(JSONSchemaPropsOrArray::Schema(s)) => s,
                 _ => {
-                    return Err(anyhow!(
-                        "invalid array type, expected Items with a non-empty Schema"
+                    return Ok(new_err(
+                        "invalid array type, expected Items with a non-empty Schema",
                     ))
                 }
             };
@@ -684,57 +766,55 @@ pub fn json_to_cel_value_with_schema(
             Ok(Value::List(Arc::new(vals?)))
         }
         "string" => {
-            let s = value.as_str().ok_or_else(|| {
-                anyhow!("invalid data, expected string, got {}", type_name(value))
-            })?;
+            let Some(s) = value.as_str() else {
+                return Ok(new_err(format!(
+                    "invalid data, expected string, got {}",
+                    type_name(value)
+                )));
+            };
             match schema.format.as_deref().unwrap_or("") {
-                "duration" => {
-                    let nanos = strfmt_parse_duration(s)
-                        .map_err(|e| anyhow!("Invalid duration {s}: {e}"))?;
-                    Ok(Value::Duration(chrono::Duration::nanoseconds(nanos)))
-                }
-                "date" => {
-                    let d = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
-                        .map_err(|e| anyhow!("Invalid date formatted string {s}: {e}"))?;
-                    let dt = d.and_hms_opt(0, 0, 0).expect("midnight is valid").and_utc();
-                    Ok(Value::Timestamp(dt.fixed_offset()))
-                }
-                "date-time" => {
-                    let dt = strfmt_parse_date_time(s)
-                        .map_err(|e| anyhow!("Invalid date-time formatted string {s}: {e}"))?;
-                    Ok(Value::Timestamp(dt))
-                }
-                "byte" => {
-                    use base64::Engine as _;
-                    let b = base64::engine::general_purpose::STANDARD
-                        .decode(s)
-                        .map_err(|e| anyhow!("Invalid byte formatted string {s}: {e}"))?;
-                    Ok(Value::Bytes(Arc::new(b)))
-                }
+                "duration" => Ok(match strfmt_parse_duration(s) {
+                    Ok(nanos) => Value::Duration(chrono::Duration::nanoseconds(nanos)),
+                    Err(e) => new_err(format!("Invalid duration {s}: {e}")),
+                }),
+                "date" => Ok(
+                    match go_time::parse(Layout::Date, s).and_then(fixed_offset_time) {
+                        Ok(dt) => Value::Timestamp(dt),
+                        Err(e) => new_err(format!("Invalid date formatted string {s}: {e}")),
+                    },
+                ),
+                "date-time" => Ok(match strfmt_parse_date_time(s) {
+                    Ok(dt) => Value::Timestamp(dt),
+                    Err(e) => new_err(format!("Invalid date-time formatted string {s}: {e}")),
+                }),
+                "byte" => Ok(match go_base64::decode_std(s.as_bytes()) {
+                    Ok(b) => Value::Bytes(Arc::new(b)),
+                    Err(e) => new_err(format!("Invalid byte formatted string {s}: {e}")),
+                }),
                 _ => Ok(Value::String(Arc::new(s.to_string()))),
             }
         }
         "number" => match value {
             J::Number(n) => Ok(Value::Float(n.as_f64().unwrap_or(f64::NAN))),
-            _ => Err(anyhow!(
+            _ => Ok(new_err(format!(
                 "invalid data, expected float, got {}",
                 type_name(value)
-            )),
+            ))),
         },
         "integer" => match value {
             J::Number(n) if n.is_i64() => Ok(Value::Int(n.as_i64().unwrap())),
             J::Number(n) if n.is_u64() => Ok(Value::UInt(n.as_u64().unwrap())),
-            _ => Err(anyhow!(
+            _ => Ok(new_err(format!(
                 "invalid data, expected int, got {}",
                 type_name(value)
-            )),
+            ))),
         },
         "boolean" => match value {
             J::Bool(b) => Ok(Value::Bool(*b)),
-            _ => Err(anyhow!(
+            _ => Ok(new_err(format!(
                 "invalid data, expected bool, got {}",
                 type_name(value)
-            )),
+            ))),
         },
         // No type: x-kubernetes-preserve-unknown-fields or an untyped node.
         _ => json_to_cel_value(value),

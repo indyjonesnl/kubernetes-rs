@@ -13,7 +13,6 @@ kubernetes-rs-resources = { path = "../resources" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
 kubernetes-rs-cel-checker = { path = "../cel-checker" }
 anyhow.workspace = true
-base64 = "0.22"
 cel.workspace = true
 chrono.workspace = true
 prometheus.workspace = true

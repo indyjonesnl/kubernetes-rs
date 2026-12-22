@@ -68,7 +68,7 @@ const JSON_PATCH_STRING_FN: &str = "__jsonPatchString";
 const OBJECT_FIELD_FN: &str = "__objectField";
 /// Guard on a comprehension range, a `size` argument and the right operand of
 /// `in`: the field view of a struct (see the module docs).
-const OBJECT_ITERABLE_FN: &str = "__objectIterable";
+pub(crate) const OBJECT_ITERABLE_FN: &str = "__objectIterable";
 /// Guard on the value of an optional (`?field:`) struct field, whose flag the
 /// 0.15 `Expr::Struct` evaluator does not honour: an absent optional becomes
 /// [`OMIT_FIELD`], which `new_value` drops.

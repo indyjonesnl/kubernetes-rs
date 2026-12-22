@@ -43,6 +43,1643 @@
   "warnings": []
  },
  {
+  "errors": [],
+  "id": "lazy-unused",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: has(self.a)"
+  ],
+  "id": "lazy-has",
+  "ok": true,
+  "remainingBudget": 9999999,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.a == 1"
+  ],
+  "id": "lazy-access",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected a map for the provided schema with type=object evaluating rule: self.o.x == 1"
+  ],
+  "id": "lazy-nested-object",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.o.x == 1"
+  ],
+  "id": "lazy-nested-field",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected a map for the provided schema with type=object evaluating rule: has(self.o.x)"
+  ],
+  "id": "lazy-has-nested",
+  "ok": true,
+  "remainingBudget": 9999999,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-or-absorbs",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.a == 1 && self.s == 'no'"
+  ],
+  "id": "lazy-and-absorbs",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l[1] == 2"
+  ],
+  "id": "lazy-index",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-index-good",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-size",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l.all(x, x > 0)"
+  ],
+  "id": "lazy-all",
+  "ok": true,
+  "remainingBudget": 9999987,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-exists",
+  "ok": true,
+  "remainingBudget": 9999985,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-in",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: 3 in self.l"
+  ],
+  "id": "lazy-in-missing",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l == [1, 2]"
+  ],
+  "id": "lazy-list-eq",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.l == [1]"
+  ],
+  "id": "lazy-list-eq-size",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-list-ne",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.m['k'] == 1"
+  ],
+  "id": "lazy-map-value",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.m == {'k': 1}"
+  ],
+  "id": "lazy-map-eq",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l.sum() == 1"
+  ],
+  "id": "lazy-sum",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected an array for the provided schema with type=array evaluating rule: self.l.size() == 1"
+  ],
+  "id": "lazy-list-type",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid duration soon: unable to parse soon as duration evaluating rule: self.d > duration('1s')"
+  ],
+  "id": "lazy-duration",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date-time formatted string soon: parsing time \"soon\" as \"2006-01-02T15:04:05\": cannot parse \"soon\" as \"2006\" evaluating rule: self.t > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-time",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected bool, got string evaluating rule: self.b"
+  ],
+  "id": "lazy-boolean",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected float, got string evaluating rule: self.num > 1.0"
+  ],
+  "id": "lazy-number",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected XIntOrString value to be either a string or integer evaluating rule: self.ios == 1"
+  ],
+  "id": "lazy-int-or-string",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: has(self.n)"
+  ],
+  "id": "lazy-null-property",
+  "ok": true,
+  "remainingBudget": 9999999,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, got null for schema with nullable=false evaluating rule: self.l[0] == 1"
+  ],
+  "id": "lazy-null-item",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:11: found no matching overload for '_==_' applied to '(int, null)'\n | self.l[0] == null\n | ..........^"
+  ],
+  "id": "lazy-null-item-nullable",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.a == oldSelf.a"
+  ],
+  "id": "lazy-oldself",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"integer\": invalid data, expected int, got string evaluating rule: self > 0"
+  ],
+  "id": "lazy-root",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": no such key: o evaluating rule: has(self.o.x)"
+  ],
+  "id": "lazy-has-absent-parent",
+  "ok": true,
+  "remainingBudget": 9999999,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": no such key: o evaluating rule: self.o.x == 1"
+  ],
+  "id": "lazy-absent-parent",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": no such key: zz evaluating rule: self.m['zz'] == 1"
+  ],
+  "id": "lazy-absent-key",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: 'k' in self.m"
+  ],
+  "id": "lazy-key-in-map",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected a map for the provided schema with type=object evaluating rule: has(self.o)"
+  ],
+  "id": "lazy-key-in-object",
+  "ok": true,
+  "remainingBudget": 9999999,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.l.all(x, x > 5)"
+  ],
+  "id": "lazy-all-false-first",
+  "ok": true,
+  "remainingBudget": 9999990,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.l.all(x, x > 5)"
+  ],
+  "id": "lazy-all-error-first",
+  "ok": true,
+  "remainingBudget": 9999987,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l.exists(x, x == 5)"
+  ],
+  "id": "lazy-exists-none",
+  "ok": true,
+  "remainingBudget": 9999985,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l.map(x, x + 1).size() == 2"
+  ],
+  "id": "lazy-map-macro",
+  "ok": true,
+  "remainingBudget": 9999967,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l.filter(x, true).size() == 2"
+  ],
+  "id": "lazy-filter-macro",
+  "ok": true,
+  "remainingBudget": 9999969,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-oldself-optional-unused",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: {'k': self.a}.size() == 1"
+  ],
+  "id": "lazy-map-literal",
+  "ok": true,
+  "remainingBudget": 9999966,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: [self.a, 1].size() == 2"
+  ],
+  "id": "lazy-list-literal",
+  "ok": true,
+  "remainingBudget": 9999986,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: [self.a] != [1]"
+  ],
+  "id": "lazy-list-ne-literal",
+  "ok": true,
+  "remainingBudget": 9999987,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date formatted string x: parsing time \"x\" as \"2006-01-02\": cannot parse \"x\" as \"2006\" evaluating rule: self.d > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-0",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date formatted string 2020-1-02: parsing time \"2020-1-02\" as \"2006-01-02\": cannot parse \"1-02\" as \"01\" evaluating rule: self.d > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-1",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date formatted string 2020-13-01: parsing time \"2020-13-01\": month out of range evaluating rule: self.d > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-2",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date formatted string 2020-02-30: parsing time \"2020-02-30\": day out of range evaluating rule: self.d > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-3",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date formatted string 2020-01-02x: parsing time \"2020-01-02x\": extra text: \"x\" evaluating rule: self.d > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-4",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-date-5",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date formatted string : parsing time \"\" as \"2006-01-02\": cannot parse \"\" as \"2006\" evaluating rule: self.d > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-6",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date-time formatted string 2020-01-02: parsing time \"2020-01-02\" as \"2006-01-02T15:04:05\": cannot parse \"\" as \"T\" evaluating rule: self.t > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-time-0",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-date-time-1",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-date-time-2",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date-time formatted string 2020-01-02T25:04:05: parsing time \"2020-01-02T25:04:05\": hour out of range evaluating rule: self.t > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-time-3",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-date-time-4",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-date-time-5",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date-time formatted string 2020-01-02T03:04:60Z: parsing time \"2020-01-02T03:04:60Z\": second out of range evaluating rule: self.t > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-time-6",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date-time formatted string 2020-01-02T03:04:05junk: parsing time \"2020-01-02T03:04:05junk\": extra text: \"junk\" evaluating rule: self.t > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-time-7",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid date-time formatted string 2020-02-30T03:04:05: parsing time \"2020-02-30T03:04:05\": day out of range evaluating rule: self.t > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-time-8",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.t > timestamp('2000-01-01T00:00:00Z')"
+  ],
+  "id": "lazy-date-time-9",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid byte formatted string !!!!: illegal base64 data at input byte 0 evaluating rule: size(self.y) > 0"
+  ],
+  "id": "lazy-byte-0",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid byte formatted string YQ: illegal base64 data at input byte 0 evaluating rule: size(self.y) > 0"
+  ],
+  "id": "lazy-byte-1",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid byte formatted string YQ=: illegal base64 data at input byte 3 evaluating rule: size(self.y) > 0"
+  ],
+  "id": "lazy-byte-2",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid byte formatted string YQ==x: illegal base64 data at input byte 4 evaluating rule: size(self.y) > 0"
+  ],
+  "id": "lazy-byte-3",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid byte formatted string Y=Q=: illegal base64 data at input byte 1 evaluating rule: size(self.y) > 0"
+  ],
+  "id": "lazy-byte-4",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-byte-5",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-byte-6",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: size(self.y) > 0"
+  ],
+  "id": "lazy-byte-7",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": Invalid byte formatted string YWJjZ: illegal base64 data at input byte 4 evaluating rule: size(self.y) > 0"
+  ],
+  "id": "lazy-byte-8",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-byte-9",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.l.isSorted()"
+  ],
+  "id": "lazy-lib-sorted-unsorted-first",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": 'no such overload: isSorted(list)': call arguments did not match a supported operator, function or macro signature for rule: self.l.isSorted()"
+  ],
+  "id": "lazy-lib-sorted-error-first",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l.isSorted()"
+  ],
+  "id": "lazy-lib-sorted-error-after-sorted",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-not-sorted",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l.sum() > 0"
+  ],
+  "id": "lazy-lib-sum",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": 'no such overload: min(list)': call arguments did not match a supported operator, function or macro signature for rule: self.l.min() > 0"
+  ],
+  "id": "lazy-lib-min",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l.max() > 0"
+  ],
+  "id": "lazy-lib-max",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-indexof-before",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-indexof-after",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-indexof-missing",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-lastindexof",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": join: invalid input: invalid data, expected string, got int64 evaluating rule: self.s.join() == 'a'"
+  ],
+  "id": "lazy-lib-join",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: [1, 2] == self.l"
+  ],
+  "id": "lazy-lib-literal-eq",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-literal-ne",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: [3, 2] == self.l"
+  ],
+  "id": "lazy-lib-literal-eq-false",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.l in [[1, 2]]"
+  ],
+  "id": "lazy-lib-literal-in",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-set-reordered",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.s != self.s2"
+  ],
+  "id": "lazy-lt-set-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.s == self.s2"
+  ],
+  "id": "lazy-lt-set-differs",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.s == self.s2"
+  ],
+  "id": "lazy-lt-set-size",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.s == self.s2"
+  ],
+  "id": "lazy-lt-set-invalid-self",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.s == self.s2"
+  ],
+  "id": "lazy-lt-set-invalid-other",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.s == self.s2"
+  ],
+  "id": "lazy-lt-set-invalid-both",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-set-invalid-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-set-literal",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: [2, 1] == self.s"
+  ],
+  "id": "lazy-lt-literal-set",
+  "ok": true,
+  "remainingBudget": 9999997,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-set-add",
+  "ok": true,
+  "remainingBudget": 9999992,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-set-add-size",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-set-add-literal",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.a == self.a2"
+  ],
+  "id": "lazy-lt-atomic-reordered",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-atomic-add-size",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.d == self.d2"
+  ],
+  "id": "lazy-lt-date-set",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-nested-list",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-nested-map",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-list-literal",
+  "ok": true,
+  "remainingBudget": 9999975,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-in",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-indexof",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-iter-var",
+  "ok": true,
+  "remainingBudget": 9999990,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-index",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-conditional",
+  "ok": true,
+  "remainingBudget": 9999992,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-oldself",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-reordered",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m != oldSelf.m"
+  ],
+  "id": "lazy-lt-map-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-differs",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-missing-key",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-invalid-self",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-invalid-old",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-invalid-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-add",
+  "ok": true,
+  "remainingBudget": 9999992,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-add-overwrite",
+  "ok": true,
+  "remainingBudget": 9999991,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-in",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-size",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-string-self-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-string-self-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-string-old-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-string-old-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-string-both-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-string-both-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-string-last-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-string-last-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-null-self-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-null-self-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-null-old-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-null-old-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-null-both-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-null-both-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-null-last-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-null-last-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-list-self-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-list-self-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-list-old-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-list-old-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-list-both-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-list-both-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: self.m == oldSelf.m"
+  ],
+  "id": "lazy-lt-map-element-list-last-eq",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-list-last-ne",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-add-self",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-map-element-add-old",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lt-nested-object",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": 'no such overload: sum(list)': call arguments did not match a supported operator, function or macro signature for rule: self.l.sum() > 0"
+  ],
+  "id": "lazy-lib-sum-first",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": 'no such overload: max(list)': call arguments did not match a supported operator, function or macro signature for rule: self.l.max() > 0"
+  ],
+  "id": "lazy-lib-max-first",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": 'no such overload: join(list)': call arguments did not match a supported operator, function or macro signature for rule: self.s.join() == 'a'"
+  ],
+  "id": "lazy-lib-join-first",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": 'no such overload: join(list, string)': call arguments did not match a supported operator, function or macro signature for rule: self.s.join(',') == 'a'"
+  ],
+  "id": "lazy-lib-join-first-separator",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-size-first",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-add-first",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-add-second",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-sets-contains-first",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-sets-contains-later",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: sets.contains(self.l, [3])"
+  ],
+  "id": "lazy-lib-sets-contains-missing",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: sets.equivalent(self.l, [1])"
+  ],
+  "id": "lazy-lib-sets-equivalent",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-sets-intersects",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: failed rule: sets.contains([1], self.l)"
+  ],
+  "id": "lazy-lib-sets-contains-right",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-optional-of",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-ip-canonical",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": join: invalid input: invalid data, expected string, got int64 evaluating rule: self.s.join(',') == 'a'"
+  ],
+  "id": "lazy-lib-join-separator",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.a in self.l"
+  ],
+  "id": "lazy-lib-needle-in-list",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: !(self.a in self.l)"
+  ],
+  "id": "lazy-lib-needle-not-in-list",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.a in self.e"
+  ],
+  "id": "lazy-lib-needle-in-empty",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.a in self.s"
+  ],
+  "id": "lazy-lib-needle-in-set",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.a in [1, 2]"
+  ],
+  "id": "lazy-lib-needle-in-literal",
+  "ok": true,
+  "remainingBudget": 9999998,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: string(self.a) in self.m"
+  ],
+  "id": "lazy-lib-needle-in-map",
+  "ok": true,
+  "remainingBudget": 9999994,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: dyn(self.a) in self.l"
+  ],
+  "id": "lazy-lib-needle-in-dyn",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.a in (self.l + self.e)"
+  ],
+  "id": "lazy-lib-needle-in-concat",
+  "ok": true,
+  "remainingBudget": 9999991,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: [self.a][0] in self.l"
+  ],
+  "id": "lazy-lib-needle-in-element",
+  "ok": true,
+  "remainingBudget": 9999983,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-needle-in-absorbed",
+  "ok": true,
+  "remainingBudget": 9999990,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: [self.a].exists(x, x in self.l)"
+  ],
+  "id": "lazy-lib-needle-in-var",
+  "ok": true,
+  "remainingBudget": 9999988,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l.indexOf(self.a) == -1"
+  ],
+  "id": "lazy-lib-needle-indexof",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l.lastIndexOf(self.a) == -1"
+  ],
+  "id": "lazy-lib-needle-lastindexof",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: sets.contains(self.l, [self.a])"
+  ],
+  "id": "lazy-lib-needle-sets-contains",
+  "ok": true,
+  "remainingBudget": 9999983,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: !sets.intersects([self.a], self.l)"
+  ],
+  "id": "lazy-lib-needle-sets-intersects",
+  "ok": true,
+  "remainingBudget": 9999982,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: [self.a][0] == 1"
+  ],
+  "id": "lazy-lib-attr-error-index",
+  "ok": true,
+  "remainingBudget": 9999986,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": division by zero evaluating rule: [1 / 0][0] == 1"
+  ],
+  "id": "lazy-lib-attr-error-index-div",
+  "ok": true,
+  "remainingBudget": 9999987,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:12: type 'int' does not support field selection\n | [self.a][0].x == 1\n | ...........^"
+  ],
+  "id": "lazy-lib-attr-error-select",
+  "ok": true,
+  "remainingBudget": 10000000,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": division by zero evaluating rule: {'x': 1 / 0}.x == 1"
+  ],
+  "id": "lazy-lib-attr-error-select-div",
+  "ok": true,
+  "remainingBudget": 9999967,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: has([dyn(self.a)][0].x)"
+  ],
+  "id": "lazy-lib-attr-error-has",
+  "ok": true,
+  "remainingBudget": 9999987,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: {'x': self.a}['x'] == 1"
+  ],
+  "id": "lazy-lib-attr-error-map-index",
+  "ok": true,
+  "remainingBudget": 9999966,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": division by zero evaluating rule: self.l[1 / 0] == 1"
+  ],
+  "id": "lazy-lib-attr-error-key-div",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": division by zero evaluating rule: [1, 2][1 / 0] == 1"
+  ],
+  "id": "lazy-lib-attr-error-literal-key-div",
+  "ok": true,
+  "remainingBudget": 9999996,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: [[self.a][0]][0] == 1"
+  ],
+  "id": "lazy-lib-attr-error-nested",
+  "ok": true,
+  "remainingBudget": 9999975,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: dyn(self.a)[0] == 1"
+  ],
+  "id": "lazy-lib-attr-error-call-base",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.l[self.a] == 1"
+  ],
+  "id": "lazy-lib-attr-error-attr-base",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.o[0][0] in self.l"
+  ],
+  "id": "lazy-lib-needle-item",
+  "ok": true,
+  "remainingBudget": 9999993,
+  "warnings": []
+ },
+ {
+  "errors": [
+   "root: Invalid value: \"object\": invalid data, expected int, got string evaluating rule: self.s.all(x, x in self.l)"
+  ],
+  "id": "lazy-lib-needle-comprehension",
+  "ok": true,
+  "remainingBudget": 9999983,
+  "warnings": []
+ },
+ {
+  "errors": [],
+  "id": "lazy-lib-indexof-error-item",
+  "ok": true,
+  "remainingBudget": 9999995,
+  "warnings": []
+ },
+ {
   "errors": [
    "root: Invalid value: failed rule: self.a < self.b"
   ],
@@ -792,7 +2429,7 @@
  },
  {
   "errors": [
-   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:10: found no matching overload for 'size' applied to 'selfType566325699.()'\n | self.size() > 5\n | .........^"
+   "root: Invalid value: \"object\": rule compile error: compilation failed: ERROR: <input>:1:10: found no matching overload for 'size' applied to 'selfType82573708.()'\n | self.size() > 5\n | .........^"
   ],
   "id": "fn-preserve",
   "ok": true,

@@ -513,8 +513,6 @@ impl<S: Storage + 'static> GarbageCollector<S> {
             ("ingresses", true),
             ("networkpolicies", true),
             ("verticalpodautoscalers", true),
-            ("volumesnapshots", true),
-            ("volumesnapshotcontents", false), // cluster-scoped
             ("resourceclaims", true),
             ("certificatesigningrequests", false), // cluster-scoped
             ("customresourcedefinitions", false),  // cluster-scoped

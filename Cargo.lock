@@ -3624,7 +3624,6 @@ dependencies = [
  "futures",
  "kubernetes-rs-client",
  "kubernetes-rs-common",
- "kubernetes-rs-controller-core",
  "kubernetes-rs-csi",
  "kubernetes-rs-storage",
  "kubernetes-rs-validation-base",

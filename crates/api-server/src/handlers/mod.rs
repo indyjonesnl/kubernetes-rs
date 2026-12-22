@@ -75,9 +75,6 @@ pub use kubernetes_rs_apiserver_handlers_admissionregistration::validating_admis
 pub use kubernetes_rs_apiserver_handlers_core::watch;
 pub use kubernetes_rs_apiserver_handlers_storage::volumeattachment;
 pub use kubernetes_rs_apiserver_handlers_storage::volumeattributesclass;
-pub use kubernetes_rs_apiserver_handlers_storage::volumesnapshot;
-pub use kubernetes_rs_apiserver_handlers_storage::volumesnapshotclass;
-pub use kubernetes_rs_apiserver_handlers_storage::volumesnapshotcontent;
 pub mod watch_resources;
 
 pub use crate::list_revision::{

@@ -50,7 +50,7 @@ pub mod registry {
         coordination, node, resource, scheduling,
     };
     pub use kubernetes_rs_apiserver_handlers_storage::registry::{
-        apiserverinternal, snapshot, storage, storagemigration,
+        apiserverinternal, storage, storagemigration,
     };
     pub use kubernetes_rs_apiserver_handlers_workloads::registry::{apps, autoscaling, batch};
     pub use kubernetes_rs_apiserver_registry::*;

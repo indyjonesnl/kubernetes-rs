@@ -10,7 +10,9 @@ use kubernetes_rs_common::resources::service_account::ObjectReference;
 use kubernetes_rs_common::resources::volume::*;
 use kubernetes_rs_common::resources::{Event, PersistentVolume, PersistentVolumeClaim, Secret};
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-use kubernetes_rs_controller_manager::controllers::csi_provisioner::CsiProvisioner;
+use kubernetes_rs_controller_manager::controllers::csi_provisioner::{
+    CsiProvisioner, VOLUME_SNAPSHOTS, VOLUME_SNAPSHOT_CONTENTS,
+};
 use kubernetes_rs_controller_manager::controllers::dynamic_provisioner::DynamicProvisionerController;
 use kubernetes_rs_csi::controller_client::CsiControllerClient;
 use kubernetes_rs_csi::proto::controller_server::{Controller, ControllerServer};
@@ -664,12 +666,12 @@ fn snapshot_content(driver: &str, handle: Option<&str>) -> VolumeSnapshotContent
 
 async fn put_snapshot(storage: &MemoryStorage, s: &VolumeSnapshot, c: &VolumeSnapshotContent) {
     storage
-        .create(&build_key("volumesnapshots", Some("ns1"), "snap"), s)
+        .create(&build_key(VOLUME_SNAPSHOTS, Some("ns1"), "snap"), s)
         .await
         .unwrap();
     storage
         .create(
-            &build_key("volumesnapshotcontents", None, "snapcontent-1"),
+            &build_key(VOLUME_SNAPSHOT_CONTENTS, None, "snapcontent-1"),
             c,
         )
         .await
@@ -678,7 +680,7 @@ async fn put_snapshot(storage: &MemoryStorage, s: &VolumeSnapshot, c: &VolumeSna
 
 async fn snapshot_finalizers(storage: &MemoryStorage) -> Vec<String> {
     let s: VolumeSnapshot = storage
-        .get(&build_key("volumesnapshots", Some("ns1"), "snap"))
+        .get(&build_key(VOLUME_SNAPSHOTS, Some("ns1"), "snap"))
         .await
         .unwrap();
     s.metadata.finalizers.unwrap_or_default()
@@ -785,6 +787,31 @@ async fn a_snapshot_is_protected_while_its_volume_is_not_yet_provisioned() {
         .contains(&SNAP_FINALIZER.to_string()));
 }
 
+/// The snapshot is a custom resource: adding the protection finalizer keeps
+/// the fields the typed `VolumeSnapshot` does not declare.
+#[tokio::test]
+async fn the_protection_finalizer_keeps_the_snapshots_other_fields() {
+    let mut fake = Fake::with_content_sources();
+    fake.create_code = Some(tonic::Code::Unavailable);
+    let (storage, p, _rec, _d) = env(fake, storage_class(None)).await;
+    put_snapshot(
+        &storage,
+        &snapshot(true, None),
+        &snapshot_content(DRIVER, Some("h")),
+    )
+    .await;
+    let key = build_key(VOLUME_SNAPSHOTS, Some("ns1"), "snap");
+    let mut stored: serde_json::Value = storage.get(&key).await.unwrap();
+    stored["status"]["volumeGroupSnapshotName"] = "group".into();
+    storage.update(&key, &stored).await.unwrap();
+
+    p.sync_claim(&snapshot_claim()).await.unwrap_err();
+
+    let stored: serde_json::Value = storage.get(&key).await.unwrap();
+    assert_eq!(stored["metadata"]["finalizers"][0], SNAP_FINALIZER);
+    assert_eq!(stored["status"]["volumeGroupSnapshotName"], "group");
+}
+
 /// `--prevent-volume-mode-conversion` (default on): a Block claim over a
 /// Filesystem snapshot needs the allow-volume-mode-change annotation.
 #[tokio::test]
@@ -813,7 +840,7 @@ async fn a_volume_mode_conversion_needs_the_snapshot_content_annotation() {
         );
     storage
         .update(
-            &build_key("volumesnapshotcontents", None, "snapcontent-1"),
+            &build_key(VOLUME_SNAPSHOT_CONTENTS, None, "snapcontent-1"),
             &content,
         )
         .await

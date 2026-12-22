@@ -4,10 +4,9 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "CSI storage controllers: external provisioner, attacher, resizer, snapshotter, capacity and topology, plus the PV/PVC/VA"
+description = "CSI storage controllers: external provisioner, attacher, resizer, capacity and topology, plus the PV/PVC/VA"
 
 [dependencies]
-kubernetes-rs-controller-core = { path = "../controller-core" }
 anyhow.workspace = true
 async-trait = { workspace = true }
 chrono.workspace = true

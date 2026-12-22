@@ -50,5 +50,3 @@ The test fails if a pinned entry changes or stops diverging.
   there is no synthetic-registry coverage of `installer.go` rules (a
   `rest.Storage` with custom verbs, `SingularNameProvider`, `GroupVersionKindProvider`
   and so on); the real registry exercises only the rules it happens to use.
-- The Go server is a bare kube-apiserver; the `snapshot.storage.k8s.io` group
-  Rust serves built in has no Go counterpart and is pinned as extra.

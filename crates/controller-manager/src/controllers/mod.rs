@@ -107,7 +107,6 @@ pub use kubernetes_rs_controller_support::controller_helpers::{
 pub use kubernetes_rs_controller_support::uid_precondition_double;
 pub mod vap_status;
 pub mod volume_data_source_validator;
-pub use kubernetes_rs_controller_csi::volume_snapshot;
 pub use kubernetes_rs_controller_pv::volume_expansion;
 pub mod vpa;
 // Shared with the api-server, which runs them in-process (as upstream does).

@@ -40,7 +40,6 @@ mod __parent {
         storageversiongc::StorageVersionGCController,
         ttl_after_finished::TTLAfterFinishedController,
         volume_expansion::VolumeExpansionController,
-        volume_snapshot::VolumeSnapshotController,
         vpa::VerticalPodAutoscalerController,
     };
     pub use kubernetes_rs_storage::api_storage::ApiStorage;

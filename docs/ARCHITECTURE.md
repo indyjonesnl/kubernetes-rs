@@ -5,7 +5,7 @@ server, scheduler, controller manager, kubelet, kube-proxy -- is written from
 scratch, implementing the real Kubernetes API surface, wire format, and
 behavioral semantics.
 
-**By the numbers:** 216,000+ lines of Rust across 10 crates. 31 controllers.
+**By the numbers:** 216,000+ lines of Rust across 10 crates. 30 controllers.
 76 API handler files. 307+ registered routes. 3,100+ tests. 91% conformance
 pass rate (415/441) across 160 rounds of testing against the official K8s e2e suite.
 
@@ -24,7 +24,7 @@ pass rate (415/441) across 160 rounds of testing against the official K8s e2e su
 |                                                                    |
 |  +---------------------------+     +----------------------------+  |
 |  |    API Server (HTTPS)     |<----| Controller Manager         |  |
-|  |                           |     |   31 reconciliation loops  |  |
+|  |                           |     |   30 reconciliation loops  |  |
 |  |  Axum + rustls            |     +----------------------------+  |
 |  |  75 handler files         |                                     |
 |  |  307 routes               |     +----------------------------+  |
@@ -74,7 +74,7 @@ kubernetes-rs/
     common/                # Shared types, 36 resource files in src/resources/
     api-server/            # Axum HTTPS API, 75 handler files, router.rs (2,135 lines)
     storage/               # Storage trait, etcd/SQLite/Redis (rhino) + in-memory backends
-    controller-manager/    # 31 controllers in src/controllers/
+    controller-manager/    # 30 controllers in src/controllers/
     scheduler/             # Filter/Score plugin architecture
     kubelet/               # Node agent, CRI runtime (containerd + crun), CNI framework
     kube-proxy/            # iptables service routing, host network mode
@@ -188,7 +188,7 @@ return HTTP 409 Conflict.
 
 ### controller-manager
 
-31 controllers, each running as a concurrent tokio task with its own
+30 controllers, each running as a concurrent tokio task with its own
 reconciliation loop.
 
 ```rust
@@ -216,22 +216,21 @@ pub struct FooController<S: Storage> {
 | 13 | Node | Manages node heartbeats, status, and conditions |
 | 14 | PV Binder | Binds PersistentVolumeClaims to matching PersistentVolumes |
 | 15 | Dynamic Provisioner | Creates PVs from StorageClass for unbound PVCs |
-| 16 | Volume Snapshot | Manages VolumeSnapshot creation and lifecycle |
-| 17 | Volume Expansion | Handles PVC resize when storage request increases |
-| 18 | Garbage Collector | Owner-reference-based cascade deletion (foreground and background) |
-| 19 | TTL Controller | Cleans up finished Jobs after TTL expiry |
-| 20 | Taint Eviction | Evicts pods from NoExecute-tainted nodes |
-| 21 | HPA | Horizontal scaling based on CPU/memory/custom metrics |
-| 22 | VPA | Vertical scaling with resource right-sizing recommendations |
-| 23 | PDB | Enforces PodDisruptionBudget during voluntary disruptions |
-| 24 | Events | Event lifecycle management and TTL-based cleanup |
-| 25 | ResourceQuota | Tracks and enforces namespace-level resource quotas |
-| 26 | ResourceClaim | Manages DRA (Dynamic Resource Allocation) claim lifecycle |
-| 27 | LoadBalancer | Assigns external IPs to LoadBalancer-type Services |
-| 28 | Ingress | Manages Ingress resource status |
-| 29 | Network Policy | Manages NetworkPolicy status |
-| 30 | CSR | Approves and signs CertificateSigningRequests |
-| 31 | CRD | Manages CustomResourceDefinition status and Established condition |
+| 16 | Volume Expansion | Handles PVC resize when storage request increases |
+| 17 | Garbage Collector | Owner-reference-based cascade deletion (foreground and background) |
+| 18 | TTL Controller | Cleans up finished Jobs after TTL expiry |
+| 19 | Taint Eviction | Evicts pods from NoExecute-tainted nodes |
+| 20 | HPA | Horizontal scaling based on CPU/memory/custom metrics |
+| 21 | VPA | Vertical scaling with resource right-sizing recommendations |
+| 22 | PDB | Enforces PodDisruptionBudget during voluntary disruptions |
+| 23 | Events | Event lifecycle management and TTL-based cleanup |
+| 24 | ResourceQuota | Tracks and enforces namespace-level resource quotas |
+| 25 | ResourceClaim | Manages DRA (Dynamic Resource Allocation) claim lifecycle |
+| 26 | LoadBalancer | Assigns external IPs to LoadBalancer-type Services |
+| 27 | Ingress | Manages Ingress resource status |
+| 28 | Network Policy | Manages NetworkPolicy status |
+| 29 | CSR | Approves and signs CertificateSigningRequests |
+| 30 | CRD | Manages CustomResourceDefinition status and Established condition |
 
 ### kubelet
 
@@ -352,7 +351,7 @@ The development cluster runs the following services:
 | etcd | bridge | Cluster state, port 2379 |
 | api-server | bridge | HTTPS on port 6443, TLS certs in `.kubernetes-rs/certs/` |
 | scheduler | bridge | Watches for unscheduled pods |
-| controller-manager | bridge | Runs all 31 controllers |
+| controller-manager | bridge | Runs all 30 controllers |
 | node-1 (kubelet) | bridge | First worker node |
 | node-2 (kubelet) | bridge | Second worker node |
 | kube-proxy | **host** | Needs CAP_NET_ADMIN for iptables |
@@ -415,7 +414,7 @@ All components use Tokio for async I/O:
 
 - **API server:** Each HTTPS request is a Tokio task. Concurrent request
   handling with shared state behind `Arc`.
-- **Controller manager:** Each of the 31 controllers runs as an independent
+- **Controller manager:** Each of the 30 controllers runs as an independent
   `tokio::spawn` task with its own reconciliation interval.
 - **Scheduler:** Periodic async loop reading unscheduled pods and writing
   binding decisions.

@@ -45,8 +45,6 @@ examples/
 - **test-pv-pvc.yaml** - PersistentVolume and PersistentVolumeClaim
 - **test-storageclass.yaml** - StorageClass definition
 - **test-dynamic-pvc.yaml** - Dynamic PVC provisioning
-- **volumesnapshot-example.yaml** - VolumeSnapshot creation
-- **test-snapshot-restore.yaml** - Restore from snapshot
 - **volume-expansion-example.yaml** - Volume expansion demo
 - **volume-expansion-resize.yaml** - Volume resize operation
 
@@ -168,19 +166,6 @@ kubectl apply -f examples/crd-example.yaml
 kubectl apply -f examples/rbac/serviceaccount.yaml
 kubectl apply -f examples/rbac/role.yaml
 kubectl apply -f examples/rbac/rolebinding.yaml
-```
-
-### Volume Snapshots
-
-```bash
-# Create PVC and pod
-kubectl apply -f examples/storage/test-dynamic-pvc.yaml
-
-# Create snapshot
-kubectl apply -f examples/storage/volumesnapshot-example.yaml
-
-# Restore from snapshot
-kubectl apply -f examples/storage/test-snapshot-restore.yaml
 ```
 
 ### Volume Expansion

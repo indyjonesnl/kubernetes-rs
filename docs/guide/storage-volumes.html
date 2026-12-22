@@ -777,6 +777,14 @@ EOF</code>
         Volume snapshots provide point-in-time copies of PersistentVolumes.
       </p>
 
+      <p>
+        As in Kubernetes, the snapshot API is not built into the cluster. Install the
+        <a href="https://github.com/kubernetes-csi/external-snapshotter">external-snapshotter</a>
+        CRDs and snapshot-controller, and run a CSI driver that ships the
+        <code>csi-snapshotter</code> sidecar. The built-in CSI provisioner restores a
+        PersistentVolumeClaim from a ready VolumeSnapshot.
+      </p>
+
       <h3>Resources</h3>
       <table>
         <thead>

@@ -1325,10 +1325,6 @@ pub fn build_router_with_lifecycle(
             get(handlers::discovery::get_storagemigration_v1beta1_resources),
         )
         .route(
-            "/apis/snapshot.storage.k8s.io/v1",
-            get(handlers::discovery::get_snapshot_v1_resources),
-        )
-        .route(
             "/apis/discovery.k8s.io/v1",
             get(handlers::discovery::get_discovery_v1_resources),
         )

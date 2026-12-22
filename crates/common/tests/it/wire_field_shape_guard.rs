@@ -629,20 +629,13 @@ fn every_field_of_a_status_condition_decodes_when_absent() {
 /// shape as `TokenReviewSpec.token`.
 ///
 /// `volume.rs`: the snapshot tail (#2011). `snapshot.storage.k8s.io` is not a
-/// Kubernetes API — `../kubernetes` has no validator for it, because the types
-/// are CRDs owned by `kubernetes-csi/external-snapshotter` and their *schema*
-/// is the contract. So the port in
-/// `crates/validation/src/volumesnapshot.rs` is of that repo's
-/// `client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml` and
-/// `…_volumesnapshotcontents.yaml`: the `required:` lists
-/// (`[source]`, and `[deletionPolicy, driver, source, volumeSnapshotRef]`) and
-/// the `x-kubernetes-validations` CEL rules, whose `message:` strings are
-/// reproduced verbatim. kubernetes-rs serves both types natively rather than
-/// through the CRD machinery, so nothing else applied the schema and a
-/// snapshot with no `spec.source` at all was written. `volumeSnapshotClassName`
-/// is an `Option` and not a defaulted `String` for the same reason
-/// `PodAffinityTerm.labelSelector` is: the CRD calls absent "use the default
-/// SnapshotClass" and rejects `""` outright, so the two cases differ.
+/// Kubernetes API: the types are CRDs owned by
+/// `kubernetes-csi/external-snapshotter`, served through the CRD machinery,
+/// which applies their schema. The structs here only decode the objects the CSI
+/// provisioner reads, so an absent field must not fail the decode.
+/// `volumeSnapshotClassName` is an `Option` and not a defaulted `String`
+/// because the CRD calls absent "use the default SnapshotClass" and rejects
+/// `""`, so the two cases differ.
 ///
 /// Not every pod field could be defaulted. `PodAffinityTerm.labelSelector` is a
 /// **pointer** upstream and stays an `Option` here, because

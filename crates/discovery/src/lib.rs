@@ -595,18 +595,6 @@ pub async fn get_api_groups(
                 version: "v1".to_string(),
             },
         },
-        // snapshot.storage.k8s.io API group
-        APIGroup {
-            name: "snapshot.storage.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "snapshot.storage.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "snapshot.storage.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
         // scheduling.k8s.io API group
         APIGroup {
             name: "scheduling.k8s.io".to_string(),
@@ -959,9 +947,7 @@ pub async fn get_api_groups(
 }
 
 /// One `APIGroup` per group name (`/apis` lists each group once): a CRD group
-/// that a built-in group already occupies (this server serves
-/// `snapshot.storage.k8s.io/v1` natively, while the external-snapshotter CRDs
-/// add `v1beta1`) is merged
+/// that a built-in group already occupies is merged
 /// into that entry instead of being listed twice. Versions are de-duplicated
 /// and sorted by `sortGroupDiscoveryByKubeAwareVersion`; the first is the
 /// preferred version (apiextensions-apiserver
@@ -1532,7 +1518,6 @@ fn raw_api_group_names() -> Vec<(&'static str, &'static str)> {
         ("networking.k8s.io", "v1"),
         ("rbac.authorization.k8s.io", "v1"),
         ("storage.k8s.io", "v1"),
-        ("snapshot.storage.k8s.io", "v1"),
         ("scheduling.k8s.io", "v1"),
         ("apiextensions.k8s.io", "v1"),
         ("admissionregistration.k8s.io", "v1"),
@@ -2559,32 +2544,6 @@ fn get_aggregated_resources_for_group_unfiltered(
             vec![],
             Some(vec!["ev"]),
         )],
-        "snapshot.storage.k8s.io" => vec![
-            res(
-                "volumesnapshots",
-                "volumesnapshot",
-                "VolumeSnapshot",
-                true,
-                all_verbs,
-                vec![sub("status", "VolumeSnapshot", status_verbs)],
-            ),
-            res(
-                "volumesnapshotclasses",
-                "volumesnapshotclass",
-                "VolumeSnapshotClass",
-                false,
-                all_verbs,
-                vec![],
-            ),
-            res(
-                "volumesnapshotcontents",
-                "volumesnapshotcontent",
-                "VolumeSnapshotContent",
-                false,
-                all_verbs,
-                vec![sub("status", "VolumeSnapshotContent", status_verbs)],
-            ),
-        ],
         // pkg/registry/resource/rest/storage_resource.go:117-130
         // (`v1alpha3Storage`): devicetaintrules + /status, cluster-scoped.
         "resource.k8s.io" if version == "v1alpha3" => {
@@ -3559,24 +3518,6 @@ pub async fn get_admissionregistration_v1beta1_resources() -> Response {
         Json(resource_list.with_storage_version_hashes()),
     )
         .into_response()
-}
-
-/// GET /apis/snapshot.storage.k8s.io/v1
-/// Returns the list of resources available in the snapshot.storage.k8s.io/v1 API
-pub async fn get_snapshot_v1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = typed_resources("snapshot.storage.k8s.io", "v1");
-
-    let resource_list = APIResourceList {
-        kind: "APIResourceList".to_string(),
-        api_version: "v1".to_string(),
-        group_version: "snapshot.storage.k8s.io/v1".to_string(),
-        resources,
-    };
-
-    (
-        StatusCode::OK,
-        Json(resource_list.with_storage_version_hashes()),
-    )
 }
 
 /// GET /apis/discovery.k8s.io/v1

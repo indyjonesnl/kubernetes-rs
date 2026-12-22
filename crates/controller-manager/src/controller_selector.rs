@@ -139,7 +139,6 @@ pub const INDEPENDENT_OF_CONTROLLERS_FLAG: &[&str] = &[
     "CSI capacity publisher",
     "CSI provisioner",
     "CSI attacher",
-    "Volume Snapshot controller",
     "Volume Data Source Validator",
     "StorageClass controller",
     "Events controller",

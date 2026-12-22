@@ -3,8 +3,8 @@
 mod csi_attacher;
 mod csi_capacity;
 mod csi_provisioner;
+mod csi_snapshot_finalizer;
 mod csi_topology;
 mod pv_protection;
 mod pvc_protection;
 mod vac_protection;
-mod volume_snapshot;

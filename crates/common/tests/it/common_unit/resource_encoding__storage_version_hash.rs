@@ -40,8 +40,7 @@ mod tests {
 
     // Groups outside kube-apiserver's storage factory are stamped from the
     // storage version their etcd options encode to: CRDs as v1beta1
-    // (apiextensions.go:56), APIServices as v1 (aggregator.go:94), snapshot
-    // CRDs as v1.
+    // (apiextensions.go:56), APIServices as v1 (aggregator.go:94).
     #[test]
     fn discovery_hash_external_groups_use_their_encode_version() {
         let c = config("1.35");
@@ -53,12 +52,6 @@ mod tests {
                 "v1beta1",
             ),
             ("apiregistration.k8s.io", "apiservices", "APIService", "v1"),
-            (
-                "snapshot.storage.k8s.io",
-                "volumesnapshots",
-                "VolumeSnapshot",
-                "v1",
-            ),
         ] {
             assert_eq!(
                 discovery_storage_version_hash(&c, &GroupResource::new(g, r), k, &|_| true),

@@ -63,7 +63,7 @@ pub mod sysctl;
 pub mod topology;
 pub mod userns;
 pub mod volume_manager;
-pub mod volume_plugins;
+pub use kubernetes_rs_kubelet_volume::volume_plugins;
 pub mod volumes;
 pub mod watchdog;
 

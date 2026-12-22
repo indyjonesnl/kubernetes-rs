@@ -5,7 +5,7 @@
 //! are here so far (#1970). The kubelet's inline mounting stays authoritative
 //! for the first mount and for unmounting.
 
-pub mod cache;
+pub use kubernetes_rs_kubelet_volume::volume_manager::cache;
 pub mod populator;
 pub mod reconciler;
 pub mod reconstruct;

@@ -21,6 +21,7 @@ redis = ["kubernetes-rs-storage/redis"]
 
 [dependencies]
 kubernetes-rs-kubelet-core = { path = "../kubelet-core" }
+kubernetes-rs-kubelet-volume = { path = "../kubelet-volume" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
 # Client certificate bootstrap (certificate/bootstrap.rs): key + CSR generation, cert expiry checks.
 rcgen = { workspace = true }
@@ -36,7 +37,6 @@ kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
 kubernetes-rs-client = { path = "../client" }
 kubernetes-rs-middleware = { path = "../middleware" } # user_from_client_cert_der / PeerCertificates (x509 authn)
 kubernetes-rs-cri = { path = "../cri" }
-kubernetes-rs-csi = { path = "../csi" }
 kubernetes-rs-streamproxy = { path = "../streamproxy" }
 thiserror.workspace = true
 uuid.workspace = true
@@ -48,7 +48,6 @@ sha2 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
 regex = "1.10"
-sha1 = "0.10"
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

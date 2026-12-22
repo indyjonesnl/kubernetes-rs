@@ -113,6 +113,7 @@ COPY kubernetes-rs/crates/dns/Cargo.toml                ./kubernetes-rs/crates/d
 COPY kubernetes-rs/crates/kubectl/Cargo.toml            ./kubernetes-rs/crates/kubectl/Cargo.toml
 COPY kubernetes-rs/crates/kubelet/Cargo.toml            ./kubernetes-rs/crates/kubelet/Cargo.toml
 COPY kubernetes-rs/crates/kubelet-core/Cargo.toml            ./kubernetes-rs/crates/kubelet-core/Cargo.toml
+COPY kubernetes-rs/crates/kubelet-volume/Cargo.toml            ./kubernetes-rs/crates/kubelet-volume/Cargo.toml
 COPY kubernetes-rs/crates/kube-proxy/Cargo.toml         ./kubernetes-rs/crates/kube-proxy/Cargo.toml
 COPY kubernetes-rs/crates/middleware/Cargo.toml         ./kubernetes-rs/crates/middleware/Cargo.toml
 COPY kubernetes-rs/crates/protobuf/Cargo.toml           ./kubernetes-rs/crates/protobuf/Cargo.toml
@@ -330,8 +331,10 @@ COPY kubernetes-rs/crates/kubectl/src              ./crates/kubectl/src
 COPY kubernetes-rs/crates/kubectl/tests            ./crates/kubectl/tests
 COPY kubernetes-rs/crates/kubelet/src              ./crates/kubelet/src
 COPY kubernetes-rs/crates/kubelet-core/src              ./crates/kubelet-core/src
+COPY kubernetes-rs/crates/kubelet-volume/src              ./crates/kubelet-volume/src
 COPY kubernetes-rs/crates/kubelet/tests            ./crates/kubelet/tests
 COPY kubernetes-rs/crates/kubelet-core/tests            ./crates/kubelet-core/tests
+COPY kubernetes-rs/crates/kubelet-volume/tests            ./crates/kubelet-volume/tests
 COPY kubernetes-rs/crates/kube-proxy/src           ./crates/kube-proxy/src
 COPY kubernetes-rs/crates/kube-proxy/tests         ./crates/kube-proxy/tests
 COPY kubernetes-rs/crates/middleware/src           ./crates/middleware/src

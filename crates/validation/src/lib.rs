@@ -28,6 +28,7 @@ pub mod endpointslice;
 pub mod events;
 pub mod flowcontrol_bootstrap;
 pub mod flowschema;
+pub mod go_pod_template;
 mod gojson;
 pub mod helpers_extra;
 pub mod hpa;

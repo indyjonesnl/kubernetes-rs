@@ -1,0 +1,5985 @@
+{
+ "cases": [
+  {
+   "id": "empty",
+   "internal": "{\"Spec\":{\"Volumes\":null,\"InitContainers\":null,\"Containers\":null,\"EphemeralContainers\":null,\"RestartPolicy\":\"\",\"TerminationGracePeriodSeconds\":null,\"ActiveDeadlineSeconds\":null,\"DNSPolicy\":\"\",\"NodeSelector\":null,\"ServiceAccountName\":\"\",\"AutomountServiceAccountToken\":null,\"NodeName\":\"\",\"SecurityContext\":{\"HostNetwork\":false,\"HostPID\":false,\"HostIPC\":false,\"ShareProcessNamespace\":null,\"HostUsers\":null,\"SELinuxOptions\":null,\"WindowsOptions\":null,\"RunAsUser\":null,\"RunAsGroup\":null,\"RunAsNonRoot\":null,\"SupplementalGroups\":null,\"SupplementalGroupsPolicy\":null,\"FSGroup\":null,\"FSGroupChangePolicy\":null,\"Sysctls\":null,\"SeccompProfile\":null,\"AppArmorProfile\":null,\"SELinuxChangePolicy\":null},\"ImagePullSecrets\":null,\"Hostname\":\"\",\"Subdomain\":\"\",\"SetHostnameAsFQDN\":null,\"Affinity\":null,\"SchedulerName\":\"\",\"Tolerations\":null,\"HostAliases\":null,\"PriorityClassName\":\"\",\"Priority\":null,\"PreemptionPolicy\":null,\"DNSConfig\":null,\"ReadinessGates\":null,\"RuntimeClassName\":null,\"Overhead\":null,\"EnableServiceLinks\":null,\"TopologySpreadConstraints\":null,\"OS\":null,\"SchedulingGates\":null,\"ResourceClaims\":null,\"Resources\":null,\"HostnameOverride\":null,\"WorkloadRef\":null}}",
+   "v1": "{\"metadata\":{},\"spec\":{\"containers\":null}}"
+  },
+  {
+   "id": "full",
+   "internal": "{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"generateName\":\"a\\u003cb\\u003e\\u0026c\",\"namespace\":\"a\\u003cb\\u003e\\u0026c\",\"selfLink\":\"a\\u003cb\\u003e\\u0026c\",\"uid\":\"a\\u003cb\\u003e\\u0026c\",\"resourceVersion\":\"a\\u003cb\\u003e\\u0026c\",\"generation\":7,\"creationTimestamp\":\"2020-01-02T03:04:05Z\",\"deletionTimestamp\":\"2020-01-02T03:04:05Z\",\"deletionGracePeriodSeconds\":7,\"labels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"annotations\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"ownerReferences\":[{\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"kind\":\"a\\u003cb\\u003e\\u0026c\",\"name\":\"a\\u003cb\\u003e\\u0026c\",\"uid\":\"a\\u003cb\\u003e\\u0026c\",\"controller\":true,\"blockOwnerDeletion\":true}],\"finalizers\":[\"a\\u003cb\\u003e\\u0026c\"],\"managedFields\":[{\"manager\":\"a\\u003cb\\u003e\\u0026c\",\"operation\":\"a\\u003cb\\u003e\\u0026c\",\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"time\":\"2020-01-02T03:04:05Z\",\"fieldsType\":\"a\\u003cb\\u003e\\u0026c\",\"fieldsV1\":{\"f:a\":{}},\"subresource\":\"a\\u003cb\\u003e\\u0026c\"}],\"Spec\":{\"Volumes\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"HostPath\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Type\":\"a\\u003cb\\u003e\\u0026c\"},\"EmptyDir\":{\"Medium\":\"a\\u003cb\\u003e\\u0026c\",\"SizeLimit\":\"2Gi\"},\"GCEPersistentDisk\":{\"PDName\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"Partition\":7,\"ReadOnly\":true},\"AWSElasticBlockStore\":{\"VolumeID\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"Partition\":7,\"ReadOnly\":true},\"GitRepo\":{\"Repository\":\"a\\u003cb\\u003e\\u0026c\",\"Revision\":\"a\\u003cb\\u003e\\u0026c\",\"Directory\":\"a\\u003cb\\u003e\\u0026c\"},\"Secret\":{\"SecretName\":\"a\\u003cb\\u003e\\u0026c\",\"Items\":[{\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Mode\":7}],\"DefaultMode\":7,\"Optional\":true},\"NFS\":{\"Server\":\"a\\u003cb\\u003e\\u0026c\",\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true},\"ISCSI\":{\"TargetPortal\":\"a\\u003cb\\u003e\\u0026c\",\"IQN\":\"a\\u003cb\\u003e\\u0026c\",\"Lun\":7,\"ISCSIInterface\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true,\"Portals\":[\"a\\u003cb\\u003e\\u0026c\"],\"DiscoveryCHAPAuth\":true,\"SessionCHAPAuth\":true,\"SecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\"},\"InitiatorName\":\"a\\u003cb\\u003e\\u0026c\"},\"Glusterfs\":{\"EndpointsName\":\"a\\u003cb\\u003e\\u0026c\",\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true},\"PersistentVolumeClaim\":{\"ClaimName\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true},\"RBD\":{\"CephMonitors\":[\"a\\u003cb\\u003e\\u0026c\"],\"RBDImage\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"RBDPool\":\"a\\u003cb\\u003e\\u0026c\",\"RadosUser\":\"a\\u003cb\\u003e\\u0026c\",\"Keyring\":\"a\\u003cb\\u003e\\u0026c\",\"SecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\"},\"ReadOnly\":true},\"Quobyte\":{\"Registry\":\"a\\u003cb\\u003e\\u0026c\",\"Volume\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true,\"User\":\"a\\u003cb\\u003e\\u0026c\",\"Group\":\"a\\u003cb\\u003e\\u0026c\",\"Tenant\":\"a\\u003cb\\u003e\\u0026c\"},\"FlexVolume\":{\"Driver\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"SecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\"},\"ReadOnly\":true,\"Options\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"}},\"Cinder\":{\"VolumeID\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true,\"SecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\"}},\"CephFS\":{\"Monitors\":[\"a\\u003cb\\u003e\\u0026c\"],\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"User\":\"a\\u003cb\\u003e\\u0026c\",\"SecretFile\":\"a\\u003cb\\u003e\\u0026c\",\"SecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\"},\"ReadOnly\":true},\"Flocker\":{\"DatasetName\":\"a\\u003cb\\u003e\\u0026c\",\"DatasetUUID\":\"a\\u003cb\\u003e\\u0026c\"},\"DownwardAPI\":{\"Items\":[{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"FieldRef\":{\"APIVersion\":\"a\\u003cb\\u003e\\u0026c\",\"FieldPath\":\"a\\u003cb\\u003e\\u0026c\"},\"ResourceFieldRef\":{\"ContainerName\":\"a\\u003cb\\u003e\\u0026c\",\"Resource\":\"a\\u003cb\\u003e\\u0026c\",\"Divisor\":\"2Gi\"},\"Mode\":7}],\"DefaultMode\":7},\"FC\":{\"TargetWWNs\":[\"a\\u003cb\\u003e\\u0026c\"],\"Lun\":7,\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true,\"WWIDs\":[\"a\\u003cb\\u003e\\u0026c\"]},\"AzureFile\":{\"SecretName\":\"a\\u003cb\\u003e\\u0026c\",\"ShareName\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true},\"ConfigMap\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Items\":[{\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Mode\":7}],\"DefaultMode\":7,\"Optional\":true},\"VsphereVolume\":{\"VolumePath\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"StoragePolicyName\":\"a\\u003cb\\u003e\\u0026c\",\"StoragePolicyID\":\"a\\u003cb\\u003e\\u0026c\"},\"AzureDisk\":{\"DiskName\":\"a\\u003cb\\u003e\\u0026c\",\"DataDiskURI\":\"a\\u003cb\\u003e\\u0026c\",\"CachingMode\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true,\"Kind\":\"a\\u003cb\\u003e\\u0026c\"},\"PhotonPersistentDisk\":{\"PdID\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\"},\"Projected\":{\"Sources\":[{\"Secret\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Items\":[{\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Mode\":7}],\"Optional\":true},\"DownwardAPI\":{\"Items\":[{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"FieldRef\":{\"APIVersion\":\"a\\u003cb\\u003e\\u0026c\",\"FieldPath\":\"a\\u003cb\\u003e\\u0026c\"},\"ResourceFieldRef\":{\"ContainerName\":\"a\\u003cb\\u003e\\u0026c\",\"Resource\":\"a\\u003cb\\u003e\\u0026c\",\"Divisor\":\"2Gi\"},\"Mode\":7}]},\"ConfigMap\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Items\":[{\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Mode\":7}],\"Optional\":true},\"ServiceAccountToken\":{\"Audience\":\"a\\u003cb\\u003e\\u0026c\",\"ExpirationSeconds\":7,\"Path\":\"a\\u003cb\\u003e\\u0026c\"},\"ClusterTrustBundle\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"SignerName\":\"a\\u003cb\\u003e\\u0026c\",\"LabelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"Optional\":true,\"Path\":\"a\\u003cb\\u003e\\u0026c\"},\"PodCertificate\":{\"SignerName\":\"a\\u003cb\\u003e\\u0026c\",\"KeyType\":\"a\\u003cb\\u003e\\u0026c\",\"MaxExpirationSeconds\":7,\"CredentialBundlePath\":\"a\\u003cb\\u003e\\u0026c\",\"KeyPath\":\"a\\u003cb\\u003e\\u0026c\",\"CertificateChainPath\":\"a\\u003cb\\u003e\\u0026c\",\"UserAnnotations\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"}}}],\"DefaultMode\":7},\"PortworxVolume\":{\"VolumeID\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true},\"ScaleIO\":{\"Gateway\":\"a\\u003cb\\u003e\\u0026c\",\"System\":\"a\\u003cb\\u003e\\u0026c\",\"SecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\"},\"SSLEnabled\":true,\"ProtectionDomain\":\"a\\u003cb\\u003e\\u0026c\",\"StoragePool\":\"a\\u003cb\\u003e\\u0026c\",\"StorageMode\":\"a\\u003cb\\u003e\\u0026c\",\"VolumeName\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true},\"StorageOS\":{\"VolumeName\":\"a\\u003cb\\u003e\\u0026c\",\"VolumeNamespace\":\"a\\u003cb\\u003e\\u0026c\",\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true,\"SecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\"}},\"CSI\":{\"Driver\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true,\"FSType\":\"a\\u003cb\\u003e\\u0026c\",\"VolumeAttributes\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"NodePublishSecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\"}},\"Ephemeral\":{\"VolumeClaimTemplate\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"generateName\":\"a\\u003cb\\u003e\\u0026c\",\"namespace\":\"a\\u003cb\\u003e\\u0026c\",\"selfLink\":\"a\\u003cb\\u003e\\u0026c\",\"uid\":\"a\\u003cb\\u003e\\u0026c\",\"resourceVersion\":\"a\\u003cb\\u003e\\u0026c\",\"generation\":7,\"creationTimestamp\":\"2020-01-02T03:04:05Z\",\"deletionTimestamp\":\"2020-01-02T03:04:05Z\",\"deletionGracePeriodSeconds\":7,\"labels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"annotations\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"ownerReferences\":[{\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"kind\":\"a\\u003cb\\u003e\\u0026c\",\"name\":\"a\\u003cb\\u003e\\u0026c\",\"uid\":\"a\\u003cb\\u003e\\u0026c\",\"controller\":true,\"blockOwnerDeletion\":true}],\"finalizers\":[\"a\\u003cb\\u003e\\u0026c\"],\"managedFields\":[{\"manager\":\"a\\u003cb\\u003e\\u0026c\",\"operation\":\"a\\u003cb\\u003e\\u0026c\",\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"time\":\"2020-01-02T03:04:05Z\",\"fieldsType\":\"a\\u003cb\\u003e\\u0026c\",\"fieldsV1\":{\"f:a\":{}},\"subresource\":\"a\\u003cb\\u003e\\u0026c\"}],\"Spec\":{\"AccessModes\":[\"a\\u003cb\\u003e\\u0026c\"],\"Selector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"Resources\":{\"Limits\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"Requests\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"}},\"VolumeName\":\"a\\u003cb\\u003e\\u0026c\",\"StorageClassName\":\"a\\u003cb\\u003e\\u0026c\",\"VolumeMode\":\"a\\u003cb\\u003e\\u0026c\",\"DataSource\":{\"APIGroup\":\"a\\u003cb\\u003e\\u0026c\",\"Kind\":\"a\\u003cb\\u003e\\u0026c\",\"Name\":\"a\\u003cb\\u003e\\u0026c\"},\"DataSourceRef\":{\"APIGroup\":\"a\\u003cb\\u003e\\u0026c\",\"Kind\":\"a\\u003cb\\u003e\\u0026c\",\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Namespace\":\"a\\u003cb\\u003e\\u0026c\"},\"VolumeAttributesClassName\":\"a\\u003cb\\u003e\\u0026c\"}}},\"Image\":{\"Reference\":\"a\\u003cb\\u003e\\u0026c\",\"PullPolicy\":\"a\\u003cb\\u003e\\u0026c\"}}],\"InitContainers\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Image\":\"a\\u003cb\\u003e\\u0026c\",\"Command\":[\"a\\u003cb\\u003e\\u0026c\"],\"Args\":[\"a\\u003cb\\u003e\\u0026c\"],\"WorkingDir\":\"a\\u003cb\\u003e\\u0026c\",\"Ports\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"HostPort\":7,\"ContainerPort\":7,\"Protocol\":\"a\\u003cb\\u003e\\u0026c\",\"HostIP\":\"a\\u003cb\\u003e\\u0026c\"}],\"EnvFrom\":[{\"Prefix\":\"a\\u003cb\\u003e\\u0026c\",\"ConfigMapRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true},\"SecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true}}],\"Env\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\",\"ValueFrom\":{\"FieldRef\":{\"APIVersion\":\"a\\u003cb\\u003e\\u0026c\",\"FieldPath\":\"a\\u003cb\\u003e\\u0026c\"},\"ResourceFieldRef\":{\"ContainerName\":\"a\\u003cb\\u003e\\u0026c\",\"Resource\":\"a\\u003cb\\u003e\\u0026c\",\"Divisor\":\"2Gi\"},\"ConfigMapKeyRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true},\"SecretKeyRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true},\"FileKeyRef\":{\"VolumeName\":\"a\\u003cb\\u003e\\u0026c\",\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true}}}],\"Resources\":{\"Limits\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"Requests\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"Claims\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Request\":\"a\\u003cb\\u003e\\u0026c\"}]},\"ResizePolicy\":[{\"ResourceName\":\"a\\u003cb\\u003e\\u0026c\",\"RestartPolicy\":\"a\\u003cb\\u003e\\u0026c\"}],\"RestartPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"RestartPolicyRules\":[{\"Action\":\"a\\u003cb\\u003e\\u0026c\",\"ExitCodes\":{\"Operator\":\"a\\u003cb\\u003e\\u0026c\",\"Values\":[7]}}],\"VolumeMounts\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true,\"RecursiveReadOnly\":\"a\\u003cb\\u003e\\u0026c\",\"MountPath\":\"a\\u003cb\\u003e\\u0026c\",\"SubPath\":\"a\\u003cb\\u003e\\u0026c\",\"MountPropagation\":\"a\\u003cb\\u003e\\u0026c\",\"SubPathExpr\":\"a\\u003cb\\u003e\\u0026c\"}],\"VolumeDevices\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"DevicePath\":\"a\\u003cb\\u003e\\u0026c\"}],\"LivenessProbe\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"GRPC\":{\"Port\":7,\"Service\":\"a\\u003cb\\u003e\\u0026c\"},\"InitialDelaySeconds\":7,\"TimeoutSeconds\":7,\"PeriodSeconds\":7,\"SuccessThreshold\":7,\"FailureThreshold\":7,\"TerminationGracePeriodSeconds\":7},\"ReadinessProbe\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"GRPC\":{\"Port\":7,\"Service\":\"a\\u003cb\\u003e\\u0026c\"},\"InitialDelaySeconds\":7,\"TimeoutSeconds\":7,\"PeriodSeconds\":7,\"SuccessThreshold\":7,\"FailureThreshold\":7,\"TerminationGracePeriodSeconds\":7},\"StartupProbe\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"GRPC\":{\"Port\":7,\"Service\":\"a\\u003cb\\u003e\\u0026c\"},\"InitialDelaySeconds\":7,\"TimeoutSeconds\":7,\"PeriodSeconds\":7,\"SuccessThreshold\":7,\"FailureThreshold\":7,\"TerminationGracePeriodSeconds\":7},\"Lifecycle\":{\"PostStart\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"Sleep\":{\"Seconds\":7}},\"PreStop\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"Sleep\":{\"Seconds\":7}},\"StopSignal\":\"a\\u003cb\\u003e\\u0026c\"},\"TerminationMessagePath\":\"a\\u003cb\\u003e\\u0026c\",\"TerminationMessagePolicy\":\"a\\u003cb\\u003e\\u0026c\",\"ImagePullPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"SecurityContext\":{\"Capabilities\":{\"Add\":[\"a\\u003cb\\u003e\\u0026c\"],\"Drop\":[\"a\\u003cb\\u003e\\u0026c\"]},\"Privileged\":true,\"SELinuxOptions\":{\"User\":\"a\\u003cb\\u003e\\u0026c\",\"Role\":\"a\\u003cb\\u003e\\u0026c\",\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"Level\":\"a\\u003cb\\u003e\\u0026c\"},\"WindowsOptions\":{\"GMSACredentialSpecName\":\"a\\u003cb\\u003e\\u0026c\",\"GMSACredentialSpec\":\"a\\u003cb\\u003e\\u0026c\",\"RunAsUserName\":\"a\\u003cb\\u003e\\u0026c\",\"HostProcess\":true},\"RunAsUser\":7,\"RunAsGroup\":7,\"RunAsNonRoot\":true,\"ReadOnlyRootFilesystem\":true,\"AllowPrivilegeEscalation\":true,\"ProcMount\":\"a\\u003cb\\u003e\\u0026c\",\"SeccompProfile\":{\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"LocalhostProfile\":\"a\\u003cb\\u003e\\u0026c\"},\"AppArmorProfile\":{\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"LocalhostProfile\":\"a\\u003cb\\u003e\\u0026c\"}},\"Stdin\":true,\"StdinOnce\":true,\"TTY\":true}],\"Containers\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Image\":\"a\\u003cb\\u003e\\u0026c\",\"Command\":[\"a\\u003cb\\u003e\\u0026c\"],\"Args\":[\"a\\u003cb\\u003e\\u0026c\"],\"WorkingDir\":\"a\\u003cb\\u003e\\u0026c\",\"Ports\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"HostPort\":7,\"ContainerPort\":7,\"Protocol\":\"a\\u003cb\\u003e\\u0026c\",\"HostIP\":\"a\\u003cb\\u003e\\u0026c\"}],\"EnvFrom\":[{\"Prefix\":\"a\\u003cb\\u003e\\u0026c\",\"ConfigMapRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true},\"SecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true}}],\"Env\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\",\"ValueFrom\":{\"FieldRef\":{\"APIVersion\":\"a\\u003cb\\u003e\\u0026c\",\"FieldPath\":\"a\\u003cb\\u003e\\u0026c\"},\"ResourceFieldRef\":{\"ContainerName\":\"a\\u003cb\\u003e\\u0026c\",\"Resource\":\"a\\u003cb\\u003e\\u0026c\",\"Divisor\":\"2Gi\"},\"ConfigMapKeyRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true},\"SecretKeyRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true},\"FileKeyRef\":{\"VolumeName\":\"a\\u003cb\\u003e\\u0026c\",\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true}}}],\"Resources\":{\"Limits\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"Requests\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"Claims\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Request\":\"a\\u003cb\\u003e\\u0026c\"}]},\"ResizePolicy\":[{\"ResourceName\":\"a\\u003cb\\u003e\\u0026c\",\"RestartPolicy\":\"a\\u003cb\\u003e\\u0026c\"}],\"RestartPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"RestartPolicyRules\":[{\"Action\":\"a\\u003cb\\u003e\\u0026c\",\"ExitCodes\":{\"Operator\":\"a\\u003cb\\u003e\\u0026c\",\"Values\":[7]}}],\"VolumeMounts\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true,\"RecursiveReadOnly\":\"a\\u003cb\\u003e\\u0026c\",\"MountPath\":\"a\\u003cb\\u003e\\u0026c\",\"SubPath\":\"a\\u003cb\\u003e\\u0026c\",\"MountPropagation\":\"a\\u003cb\\u003e\\u0026c\",\"SubPathExpr\":\"a\\u003cb\\u003e\\u0026c\"}],\"VolumeDevices\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"DevicePath\":\"a\\u003cb\\u003e\\u0026c\"}],\"LivenessProbe\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"GRPC\":{\"Port\":7,\"Service\":\"a\\u003cb\\u003e\\u0026c\"},\"InitialDelaySeconds\":7,\"TimeoutSeconds\":7,\"PeriodSeconds\":7,\"SuccessThreshold\":7,\"FailureThreshold\":7,\"TerminationGracePeriodSeconds\":7},\"ReadinessProbe\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"GRPC\":{\"Port\":7,\"Service\":\"a\\u003cb\\u003e\\u0026c\"},\"InitialDelaySeconds\":7,\"TimeoutSeconds\":7,\"PeriodSeconds\":7,\"SuccessThreshold\":7,\"FailureThreshold\":7,\"TerminationGracePeriodSeconds\":7},\"StartupProbe\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"GRPC\":{\"Port\":7,\"Service\":\"a\\u003cb\\u003e\\u0026c\"},\"InitialDelaySeconds\":7,\"TimeoutSeconds\":7,\"PeriodSeconds\":7,\"SuccessThreshold\":7,\"FailureThreshold\":7,\"TerminationGracePeriodSeconds\":7},\"Lifecycle\":{\"PostStart\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"Sleep\":{\"Seconds\":7}},\"PreStop\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"Sleep\":{\"Seconds\":7}},\"StopSignal\":\"a\\u003cb\\u003e\\u0026c\"},\"TerminationMessagePath\":\"a\\u003cb\\u003e\\u0026c\",\"TerminationMessagePolicy\":\"a\\u003cb\\u003e\\u0026c\",\"ImagePullPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"SecurityContext\":{\"Capabilities\":{\"Add\":[\"a\\u003cb\\u003e\\u0026c\"],\"Drop\":[\"a\\u003cb\\u003e\\u0026c\"]},\"Privileged\":true,\"SELinuxOptions\":{\"User\":\"a\\u003cb\\u003e\\u0026c\",\"Role\":\"a\\u003cb\\u003e\\u0026c\",\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"Level\":\"a\\u003cb\\u003e\\u0026c\"},\"WindowsOptions\":{\"GMSACredentialSpecName\":\"a\\u003cb\\u003e\\u0026c\",\"GMSACredentialSpec\":\"a\\u003cb\\u003e\\u0026c\",\"RunAsUserName\":\"a\\u003cb\\u003e\\u0026c\",\"HostProcess\":true},\"RunAsUser\":7,\"RunAsGroup\":7,\"RunAsNonRoot\":true,\"ReadOnlyRootFilesystem\":true,\"AllowPrivilegeEscalation\":true,\"ProcMount\":\"a\\u003cb\\u003e\\u0026c\",\"SeccompProfile\":{\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"LocalhostProfile\":\"a\\u003cb\\u003e\\u0026c\"},\"AppArmorProfile\":{\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"LocalhostProfile\":\"a\\u003cb\\u003e\\u0026c\"}},\"Stdin\":true,\"StdinOnce\":true,\"TTY\":true}],\"EphemeralContainers\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Image\":\"a\\u003cb\\u003e\\u0026c\",\"Command\":[\"a\\u003cb\\u003e\\u0026c\"],\"Args\":[\"a\\u003cb\\u003e\\u0026c\"],\"WorkingDir\":\"a\\u003cb\\u003e\\u0026c\",\"Ports\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"HostPort\":7,\"ContainerPort\":7,\"Protocol\":\"a\\u003cb\\u003e\\u0026c\",\"HostIP\":\"a\\u003cb\\u003e\\u0026c\"}],\"EnvFrom\":[{\"Prefix\":\"a\\u003cb\\u003e\\u0026c\",\"ConfigMapRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true},\"SecretRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true}}],\"Env\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\",\"ValueFrom\":{\"FieldRef\":{\"APIVersion\":\"a\\u003cb\\u003e\\u0026c\",\"FieldPath\":\"a\\u003cb\\u003e\\u0026c\"},\"ResourceFieldRef\":{\"ContainerName\":\"a\\u003cb\\u003e\\u0026c\",\"Resource\":\"a\\u003cb\\u003e\\u0026c\",\"Divisor\":\"2Gi\"},\"ConfigMapKeyRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true},\"SecretKeyRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true},\"FileKeyRef\":{\"VolumeName\":\"a\\u003cb\\u003e\\u0026c\",\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Optional\":true}}}],\"Resources\":{\"Limits\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"Requests\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"Claims\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Request\":\"a\\u003cb\\u003e\\u0026c\"}]},\"ResizePolicy\":[{\"ResourceName\":\"a\\u003cb\\u003e\\u0026c\",\"RestartPolicy\":\"a\\u003cb\\u003e\\u0026c\"}],\"RestartPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"RestartPolicyRules\":[{\"Action\":\"a\\u003cb\\u003e\\u0026c\",\"ExitCodes\":{\"Operator\":\"a\\u003cb\\u003e\\u0026c\",\"Values\":[7]}}],\"VolumeMounts\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"ReadOnly\":true,\"RecursiveReadOnly\":\"a\\u003cb\\u003e\\u0026c\",\"MountPath\":\"a\\u003cb\\u003e\\u0026c\",\"SubPath\":\"a\\u003cb\\u003e\\u0026c\",\"MountPropagation\":\"a\\u003cb\\u003e\\u0026c\",\"SubPathExpr\":\"a\\u003cb\\u003e\\u0026c\"}],\"VolumeDevices\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"DevicePath\":\"a\\u003cb\\u003e\\u0026c\"}],\"LivenessProbe\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"GRPC\":{\"Port\":7,\"Service\":\"a\\u003cb\\u003e\\u0026c\"},\"InitialDelaySeconds\":7,\"TimeoutSeconds\":7,\"PeriodSeconds\":7,\"SuccessThreshold\":7,\"FailureThreshold\":7,\"TerminationGracePeriodSeconds\":7},\"ReadinessProbe\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"GRPC\":{\"Port\":7,\"Service\":\"a\\u003cb\\u003e\\u0026c\"},\"InitialDelaySeconds\":7,\"TimeoutSeconds\":7,\"PeriodSeconds\":7,\"SuccessThreshold\":7,\"FailureThreshold\":7,\"TerminationGracePeriodSeconds\":7},\"StartupProbe\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"GRPC\":{\"Port\":7,\"Service\":\"a\\u003cb\\u003e\\u0026c\"},\"InitialDelaySeconds\":7,\"TimeoutSeconds\":7,\"PeriodSeconds\":7,\"SuccessThreshold\":7,\"FailureThreshold\":7,\"TerminationGracePeriodSeconds\":7},\"Lifecycle\":{\"PostStart\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"Sleep\":{\"Seconds\":7}},\"PreStop\":{\"Exec\":{\"Command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"HTTPGet\":{\"Path\":\"a\\u003cb\\u003e\\u0026c\",\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\",\"Scheme\":\"a\\u003cb\\u003e\\u0026c\",\"HTTPHeaders\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"TCPSocket\":{\"Port\":\"http\",\"Host\":\"a\\u003cb\\u003e\\u0026c\"},\"Sleep\":{\"Seconds\":7}},\"StopSignal\":\"a\\u003cb\\u003e\\u0026c\"},\"TerminationMessagePath\":\"a\\u003cb\\u003e\\u0026c\",\"TerminationMessagePolicy\":\"a\\u003cb\\u003e\\u0026c\",\"ImagePullPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"SecurityContext\":{\"Capabilities\":{\"Add\":[\"a\\u003cb\\u003e\\u0026c\"],\"Drop\":[\"a\\u003cb\\u003e\\u0026c\"]},\"Privileged\":true,\"SELinuxOptions\":{\"User\":\"a\\u003cb\\u003e\\u0026c\",\"Role\":\"a\\u003cb\\u003e\\u0026c\",\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"Level\":\"a\\u003cb\\u003e\\u0026c\"},\"WindowsOptions\":{\"GMSACredentialSpecName\":\"a\\u003cb\\u003e\\u0026c\",\"GMSACredentialSpec\":\"a\\u003cb\\u003e\\u0026c\",\"RunAsUserName\":\"a\\u003cb\\u003e\\u0026c\",\"HostProcess\":true},\"RunAsUser\":7,\"RunAsGroup\":7,\"RunAsNonRoot\":true,\"ReadOnlyRootFilesystem\":true,\"AllowPrivilegeEscalation\":true,\"ProcMount\":\"a\\u003cb\\u003e\\u0026c\",\"SeccompProfile\":{\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"LocalhostProfile\":\"a\\u003cb\\u003e\\u0026c\"},\"AppArmorProfile\":{\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"LocalhostProfile\":\"a\\u003cb\\u003e\\u0026c\"}},\"Stdin\":true,\"StdinOnce\":true,\"TTY\":true,\"TargetContainerName\":\"a\\u003cb\\u003e\\u0026c\"}],\"RestartPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"TerminationGracePeriodSeconds\":7,\"ActiveDeadlineSeconds\":7,\"DNSPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"NodeSelector\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"ServiceAccountName\":\"a\\u003cb\\u003e\\u0026c\",\"AutomountServiceAccountToken\":true,\"NodeName\":\"a\\u003cb\\u003e\\u0026c\",\"SecurityContext\":{\"HostNetwork\":true,\"HostPID\":true,\"HostIPC\":true,\"ShareProcessNamespace\":true,\"HostUsers\":true,\"SELinuxOptions\":{\"User\":\"a\\u003cb\\u003e\\u0026c\",\"Role\":\"a\\u003cb\\u003e\\u0026c\",\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"Level\":\"a\\u003cb\\u003e\\u0026c\"},\"WindowsOptions\":{\"GMSACredentialSpecName\":\"a\\u003cb\\u003e\\u0026c\",\"GMSACredentialSpec\":\"a\\u003cb\\u003e\\u0026c\",\"RunAsUserName\":\"a\\u003cb\\u003e\\u0026c\",\"HostProcess\":true},\"RunAsUser\":7,\"RunAsGroup\":7,\"RunAsNonRoot\":true,\"SupplementalGroups\":[7],\"SupplementalGroupsPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"FSGroup\":7,\"FSGroupChangePolicy\":\"a\\u003cb\\u003e\\u0026c\",\"Sysctls\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}],\"SeccompProfile\":{\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"LocalhostProfile\":\"a\\u003cb\\u003e\\u0026c\"},\"AppArmorProfile\":{\"Type\":\"a\\u003cb\\u003e\\u0026c\",\"LocalhostProfile\":\"a\\u003cb\\u003e\\u0026c\"},\"SELinuxChangePolicy\":\"a\\u003cb\\u003e\\u0026c\"},\"ImagePullSecrets\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\"}],\"Hostname\":\"a\\u003cb\\u003e\\u0026c\",\"Subdomain\":\"a\\u003cb\\u003e\\u0026c\",\"SetHostnameAsFQDN\":true,\"Affinity\":{\"NodeAffinity\":{\"RequiredDuringSchedulingIgnoredDuringExecution\":{\"NodeSelectorTerms\":[{\"MatchExpressions\":[{\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Operator\":\"a\\u003cb\\u003e\\u0026c\",\"Values\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"MatchFields\":[{\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Operator\":\"a\\u003cb\\u003e\\u0026c\",\"Values\":[\"a\\u003cb\\u003e\\u0026c\"]}]}]},\"PreferredDuringSchedulingIgnoredDuringExecution\":[{\"Weight\":7,\"Preference\":{\"MatchExpressions\":[{\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Operator\":\"a\\u003cb\\u003e\\u0026c\",\"Values\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"MatchFields\":[{\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Operator\":\"a\\u003cb\\u003e\\u0026c\",\"Values\":[\"a\\u003cb\\u003e\\u0026c\"]}]}}]},\"PodAffinity\":{\"RequiredDuringSchedulingIgnoredDuringExecution\":[{\"LabelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"Namespaces\":[\"a\\u003cb\\u003e\\u0026c\"],\"TopologyKey\":\"a\\u003cb\\u003e\\u0026c\",\"NamespaceSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"MatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"],\"MismatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"PreferredDuringSchedulingIgnoredDuringExecution\":[{\"Weight\":7,\"PodAffinityTerm\":{\"LabelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"Namespaces\":[\"a\\u003cb\\u003e\\u0026c\"],\"TopologyKey\":\"a\\u003cb\\u003e\\u0026c\",\"NamespaceSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"MatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"],\"MismatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"]}}]},\"PodAntiAffinity\":{\"RequiredDuringSchedulingIgnoredDuringExecution\":[{\"LabelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"Namespaces\":[\"a\\u003cb\\u003e\\u0026c\"],\"TopologyKey\":\"a\\u003cb\\u003e\\u0026c\",\"NamespaceSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"MatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"],\"MismatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"PreferredDuringSchedulingIgnoredDuringExecution\":[{\"Weight\":7,\"PodAffinityTerm\":{\"LabelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"Namespaces\":[\"a\\u003cb\\u003e\\u0026c\"],\"TopologyKey\":\"a\\u003cb\\u003e\\u0026c\",\"NamespaceSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"MatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"],\"MismatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"]}}]}},\"SchedulerName\":\"a\\u003cb\\u003e\\u0026c\",\"Tolerations\":[{\"Key\":\"a\\u003cb\\u003e\\u0026c\",\"Operator\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\",\"Effect\":\"a\\u003cb\\u003e\\u0026c\",\"TolerationSeconds\":7}],\"HostAliases\":[{\"IP\":\"a\\u003cb\\u003e\\u0026c\",\"Hostnames\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"PriorityClassName\":\"a\\u003cb\\u003e\\u0026c\",\"Priority\":7,\"PreemptionPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"DNSConfig\":{\"Nameservers\":[\"a\\u003cb\\u003e\\u0026c\"],\"Searches\":[\"a\\u003cb\\u003e\\u0026c\"],\"Options\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"ReadinessGates\":[{\"ConditionType\":\"a\\u003cb\\u003e\\u0026c\"}],\"RuntimeClassName\":\"a\\u003cb\\u003e\\u0026c\",\"Overhead\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"EnableServiceLinks\":true,\"TopologySpreadConstraints\":[{\"MaxSkew\":7,\"TopologyKey\":\"a\\u003cb\\u003e\\u0026c\",\"WhenUnsatisfiable\":\"a\\u003cb\\u003e\\u0026c\",\"LabelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"MinDomains\":7,\"NodeAffinityPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"NodeTaintsPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"MatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"OS\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\"},\"SchedulingGates\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\"}],\"ResourceClaims\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"ResourceClaimName\":\"a\\u003cb\\u003e\\u0026c\",\"ResourceClaimTemplateName\":\"a\\u003cb\\u003e\\u0026c\"}],\"Resources\":{\"Limits\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"Requests\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"Claims\":[{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"Request\":\"a\\u003cb\\u003e\\u0026c\"}]},\"HostnameOverride\":\"a\\u003cb\\u003e\\u0026c\",\"WorkloadRef\":{\"Name\":\"a\\u003cb\\u003e\\u0026c\",\"PodGroup\":\"a\\u003cb\\u003e\\u0026c\",\"PodGroupReplicaKey\":\"a\\u003cb\\u003e\\u0026c\"}}}",
+   "v1": "{\"metadata\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"generateName\":\"a\\u003cb\\u003e\\u0026c\",\"namespace\":\"a\\u003cb\\u003e\\u0026c\",\"selfLink\":\"a\\u003cb\\u003e\\u0026c\",\"uid\":\"a\\u003cb\\u003e\\u0026c\",\"resourceVersion\":\"a\\u003cb\\u003e\\u0026c\",\"generation\":7,\"creationTimestamp\":\"2020-01-02T03:04:05Z\",\"deletionTimestamp\":\"2020-01-02T03:04:05Z\",\"deletionGracePeriodSeconds\":7,\"labels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"annotations\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"ownerReferences\":[{\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"kind\":\"a\\u003cb\\u003e\\u0026c\",\"name\":\"a\\u003cb\\u003e\\u0026c\",\"uid\":\"a\\u003cb\\u003e\\u0026c\",\"controller\":true,\"blockOwnerDeletion\":true}],\"finalizers\":[\"a\\u003cb\\u003e\\u0026c\"],\"managedFields\":[{\"manager\":\"a\\u003cb\\u003e\\u0026c\",\"operation\":\"a\\u003cb\\u003e\\u0026c\",\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"time\":\"2020-01-02T03:04:05Z\",\"fieldsType\":\"a\\u003cb\\u003e\\u0026c\",\"fieldsV1\":{\"f:a\":{}},\"subresource\":\"a\\u003cb\\u003e\\u0026c\"}]},\"spec\":{\"volumes\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"hostPath\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"type\":\"a\\u003cb\\u003e\\u0026c\"},\"emptyDir\":{\"medium\":\"a\\u003cb\\u003e\\u0026c\",\"sizeLimit\":\"2Gi\"},\"gcePersistentDisk\":{\"pdName\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"partition\":7,\"readOnly\":true},\"awsElasticBlockStore\":{\"volumeID\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"partition\":7,\"readOnly\":true},\"gitRepo\":{\"repository\":\"a\\u003cb\\u003e\\u0026c\",\"revision\":\"a\\u003cb\\u003e\\u0026c\",\"directory\":\"a\\u003cb\\u003e\\u0026c\"},\"secret\":{\"secretName\":\"a\\u003cb\\u003e\\u0026c\",\"items\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"path\":\"a\\u003cb\\u003e\\u0026c\",\"mode\":7}],\"defaultMode\":7,\"optional\":true},\"nfs\":{\"server\":\"a\\u003cb\\u003e\\u0026c\",\"path\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true},\"iscsi\":{\"targetPortal\":\"a\\u003cb\\u003e\\u0026c\",\"iqn\":\"a\\u003cb\\u003e\\u0026c\",\"lun\":7,\"iscsiInterface\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true,\"portals\":[\"a\\u003cb\\u003e\\u0026c\"],\"chapAuthDiscovery\":true,\"chapAuthSession\":true,\"secretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\"},\"initiatorName\":\"a\\u003cb\\u003e\\u0026c\"},\"glusterfs\":{\"endpoints\":\"a\\u003cb\\u003e\\u0026c\",\"path\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true},\"persistentVolumeClaim\":{\"claimName\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true},\"rbd\":{\"monitors\":[\"a\\u003cb\\u003e\\u0026c\"],\"image\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"pool\":\"a\\u003cb\\u003e\\u0026c\",\"user\":\"a\\u003cb\\u003e\\u0026c\",\"keyring\":\"a\\u003cb\\u003e\\u0026c\",\"secretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\"},\"readOnly\":true},\"flexVolume\":{\"driver\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"secretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\"},\"readOnly\":true,\"options\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"}},\"cinder\":{\"volumeID\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true,\"secretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\"}},\"cephfs\":{\"monitors\":[\"a\\u003cb\\u003e\\u0026c\"],\"path\":\"a\\u003cb\\u003e\\u0026c\",\"user\":\"a\\u003cb\\u003e\\u0026c\",\"secretFile\":\"a\\u003cb\\u003e\\u0026c\",\"secretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\"},\"readOnly\":true},\"flocker\":{\"datasetName\":\"a\\u003cb\\u003e\\u0026c\",\"datasetUUID\":\"a\\u003cb\\u003e\\u0026c\"},\"downwardAPI\":{\"items\":[{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"fieldRef\":{\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"fieldPath\":\"a\\u003cb\\u003e\\u0026c\"},\"resourceFieldRef\":{\"containerName\":\"a\\u003cb\\u003e\\u0026c\",\"resource\":\"a\\u003cb\\u003e\\u0026c\",\"divisor\":\"2Gi\"},\"mode\":7}],\"defaultMode\":7},\"fc\":{\"targetWWNs\":[\"a\\u003cb\\u003e\\u0026c\"],\"lun\":7,\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true,\"wwids\":[\"a\\u003cb\\u003e\\u0026c\"]},\"azureFile\":{\"secretName\":\"a\\u003cb\\u003e\\u0026c\",\"shareName\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true},\"configMap\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"items\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"path\":\"a\\u003cb\\u003e\\u0026c\",\"mode\":7}],\"defaultMode\":7,\"optional\":true},\"vsphereVolume\":{\"volumePath\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"storagePolicyName\":\"a\\u003cb\\u003e\\u0026c\",\"storagePolicyID\":\"a\\u003cb\\u003e\\u0026c\"},\"quobyte\":{\"registry\":\"a\\u003cb\\u003e\\u0026c\",\"volume\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true,\"user\":\"a\\u003cb\\u003e\\u0026c\",\"group\":\"a\\u003cb\\u003e\\u0026c\",\"tenant\":\"a\\u003cb\\u003e\\u0026c\"},\"azureDisk\":{\"diskName\":\"a\\u003cb\\u003e\\u0026c\",\"diskURI\":\"a\\u003cb\\u003e\\u0026c\",\"cachingMode\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true,\"kind\":\"a\\u003cb\\u003e\\u0026c\"},\"photonPersistentDisk\":{\"pdID\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\"},\"projected\":{\"sources\":[{\"secret\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"items\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"path\":\"a\\u003cb\\u003e\\u0026c\",\"mode\":7}],\"optional\":true},\"downwardAPI\":{\"items\":[{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"fieldRef\":{\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"fieldPath\":\"a\\u003cb\\u003e\\u0026c\"},\"resourceFieldRef\":{\"containerName\":\"a\\u003cb\\u003e\\u0026c\",\"resource\":\"a\\u003cb\\u003e\\u0026c\",\"divisor\":\"2Gi\"},\"mode\":7}]},\"configMap\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"items\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"path\":\"a\\u003cb\\u003e\\u0026c\",\"mode\":7}],\"optional\":true},\"serviceAccountToken\":{\"audience\":\"a\\u003cb\\u003e\\u0026c\",\"expirationSeconds\":7,\"path\":\"a\\u003cb\\u003e\\u0026c\"},\"clusterTrustBundle\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"signerName\":\"a\\u003cb\\u003e\\u0026c\",\"labelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"optional\":true,\"path\":\"a\\u003cb\\u003e\\u0026c\"},\"podCertificate\":{\"signerName\":\"a\\u003cb\\u003e\\u0026c\",\"keyType\":\"a\\u003cb\\u003e\\u0026c\",\"maxExpirationSeconds\":7,\"credentialBundlePath\":\"a\\u003cb\\u003e\\u0026c\",\"keyPath\":\"a\\u003cb\\u003e\\u0026c\",\"certificateChainPath\":\"a\\u003cb\\u003e\\u0026c\",\"userAnnotations\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"}}}],\"defaultMode\":7},\"portworxVolume\":{\"volumeID\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true},\"scaleIO\":{\"gateway\":\"a\\u003cb\\u003e\\u0026c\",\"system\":\"a\\u003cb\\u003e\\u0026c\",\"secretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\"},\"sslEnabled\":true,\"protectionDomain\":\"a\\u003cb\\u003e\\u0026c\",\"storagePool\":\"a\\u003cb\\u003e\\u0026c\",\"storageMode\":\"a\\u003cb\\u003e\\u0026c\",\"volumeName\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true},\"storageos\":{\"volumeName\":\"a\\u003cb\\u003e\\u0026c\",\"volumeNamespace\":\"a\\u003cb\\u003e\\u0026c\",\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true,\"secretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\"}},\"csi\":{\"driver\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true,\"fsType\":\"a\\u003cb\\u003e\\u0026c\",\"volumeAttributes\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"nodePublishSecretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\"}},\"ephemeral\":{\"volumeClaimTemplate\":{\"metadata\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"generateName\":\"a\\u003cb\\u003e\\u0026c\",\"namespace\":\"a\\u003cb\\u003e\\u0026c\",\"selfLink\":\"a\\u003cb\\u003e\\u0026c\",\"uid\":\"a\\u003cb\\u003e\\u0026c\",\"resourceVersion\":\"a\\u003cb\\u003e\\u0026c\",\"generation\":7,\"creationTimestamp\":\"2020-01-02T03:04:05Z\",\"deletionTimestamp\":\"2020-01-02T03:04:05Z\",\"deletionGracePeriodSeconds\":7,\"labels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"annotations\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"ownerReferences\":[{\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"kind\":\"a\\u003cb\\u003e\\u0026c\",\"name\":\"a\\u003cb\\u003e\\u0026c\",\"uid\":\"a\\u003cb\\u003e\\u0026c\",\"controller\":true,\"blockOwnerDeletion\":true}],\"finalizers\":[\"a\\u003cb\\u003e\\u0026c\"],\"managedFields\":[{\"manager\":\"a\\u003cb\\u003e\\u0026c\",\"operation\":\"a\\u003cb\\u003e\\u0026c\",\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"time\":\"2020-01-02T03:04:05Z\",\"fieldsType\":\"a\\u003cb\\u003e\\u0026c\",\"fieldsV1\":{\"f:a\":{}},\"subresource\":\"a\\u003cb\\u003e\\u0026c\"}]},\"spec\":{\"accessModes\":[\"a\\u003cb\\u003e\\u0026c\"],\"selector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"resources\":{\"limits\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"requests\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"}},\"volumeName\":\"a\\u003cb\\u003e\\u0026c\",\"storageClassName\":\"a\\u003cb\\u003e\\u0026c\",\"volumeMode\":\"a\\u003cb\\u003e\\u0026c\",\"dataSource\":{\"apiGroup\":\"a\\u003cb\\u003e\\u0026c\",\"kind\":\"a\\u003cb\\u003e\\u0026c\",\"name\":\"a\\u003cb\\u003e\\u0026c\"},\"dataSourceRef\":{\"apiGroup\":\"a\\u003cb\\u003e\\u0026c\",\"kind\":\"a\\u003cb\\u003e\\u0026c\",\"name\":\"a\\u003cb\\u003e\\u0026c\",\"namespace\":\"a\\u003cb\\u003e\\u0026c\"},\"volumeAttributesClassName\":\"a\\u003cb\\u003e\\u0026c\"}}},\"image\":{\"reference\":\"a\\u003cb\\u003e\\u0026c\",\"pullPolicy\":\"a\\u003cb\\u003e\\u0026c\"}}],\"initContainers\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"image\":\"a\\u003cb\\u003e\\u0026c\",\"command\":[\"a\\u003cb\\u003e\\u0026c\"],\"args\":[\"a\\u003cb\\u003e\\u0026c\"],\"workingDir\":\"a\\u003cb\\u003e\\u0026c\",\"ports\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"hostPort\":7,\"containerPort\":7,\"protocol\":\"a\\u003cb\\u003e\\u0026c\",\"hostIP\":\"a\\u003cb\\u003e\\u0026c\"}],\"envFrom\":[{\"prefix\":\"a\\u003cb\\u003e\\u0026c\",\"configMapRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true},\"secretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true}}],\"env\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\",\"valueFrom\":{\"fieldRef\":{\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"fieldPath\":\"a\\u003cb\\u003e\\u0026c\"},\"resourceFieldRef\":{\"containerName\":\"a\\u003cb\\u003e\\u0026c\",\"resource\":\"a\\u003cb\\u003e\\u0026c\",\"divisor\":\"2Gi\"},\"configMapKeyRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"key\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true},\"secretKeyRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"key\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true},\"fileKeyRef\":{\"volumeName\":\"a\\u003cb\\u003e\\u0026c\",\"path\":\"a\\u003cb\\u003e\\u0026c\",\"key\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true}}}],\"resources\":{\"limits\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"requests\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"claims\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"request\":\"a\\u003cb\\u003e\\u0026c\"}]},\"resizePolicy\":[{\"resourceName\":\"a\\u003cb\\u003e\\u0026c\",\"restartPolicy\":\"a\\u003cb\\u003e\\u0026c\"}],\"restartPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"restartPolicyRules\":[{\"action\":\"a\\u003cb\\u003e\\u0026c\",\"exitCodes\":{\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[7]}}],\"volumeMounts\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true,\"recursiveReadOnly\":\"a\\u003cb\\u003e\\u0026c\",\"mountPath\":\"a\\u003cb\\u003e\\u0026c\",\"subPath\":\"a\\u003cb\\u003e\\u0026c\",\"mountPropagation\":\"a\\u003cb\\u003e\\u0026c\",\"subPathExpr\":\"a\\u003cb\\u003e\\u0026c\"}],\"volumeDevices\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"devicePath\":\"a\\u003cb\\u003e\\u0026c\"}],\"livenessProbe\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"grpc\":{\"port\":7,\"service\":\"a\\u003cb\\u003e\\u0026c\"},\"initialDelaySeconds\":7,\"timeoutSeconds\":7,\"periodSeconds\":7,\"successThreshold\":7,\"failureThreshold\":7,\"terminationGracePeriodSeconds\":7},\"readinessProbe\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"grpc\":{\"port\":7,\"service\":\"a\\u003cb\\u003e\\u0026c\"},\"initialDelaySeconds\":7,\"timeoutSeconds\":7,\"periodSeconds\":7,\"successThreshold\":7,\"failureThreshold\":7,\"terminationGracePeriodSeconds\":7},\"startupProbe\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"grpc\":{\"port\":7,\"service\":\"a\\u003cb\\u003e\\u0026c\"},\"initialDelaySeconds\":7,\"timeoutSeconds\":7,\"periodSeconds\":7,\"successThreshold\":7,\"failureThreshold\":7,\"terminationGracePeriodSeconds\":7},\"lifecycle\":{\"postStart\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"sleep\":{\"seconds\":7}},\"preStop\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"sleep\":{\"seconds\":7}},\"stopSignal\":\"a\\u003cb\\u003e\\u0026c\"},\"terminationMessagePath\":\"a\\u003cb\\u003e\\u0026c\",\"terminationMessagePolicy\":\"a\\u003cb\\u003e\\u0026c\",\"imagePullPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"securityContext\":{\"capabilities\":{\"add\":[\"a\\u003cb\\u003e\\u0026c\"],\"drop\":[\"a\\u003cb\\u003e\\u0026c\"]},\"privileged\":true,\"seLinuxOptions\":{\"user\":\"a\\u003cb\\u003e\\u0026c\",\"role\":\"a\\u003cb\\u003e\\u0026c\",\"type\":\"a\\u003cb\\u003e\\u0026c\",\"level\":\"a\\u003cb\\u003e\\u0026c\"},\"windowsOptions\":{\"gmsaCredentialSpecName\":\"a\\u003cb\\u003e\\u0026c\",\"gmsaCredentialSpec\":\"a\\u003cb\\u003e\\u0026c\",\"runAsUserName\":\"a\\u003cb\\u003e\\u0026c\",\"hostProcess\":true},\"runAsUser\":7,\"runAsGroup\":7,\"runAsNonRoot\":true,\"readOnlyRootFilesystem\":true,\"allowPrivilegeEscalation\":true,\"procMount\":\"a\\u003cb\\u003e\\u0026c\",\"seccompProfile\":{\"type\":\"a\\u003cb\\u003e\\u0026c\",\"localhostProfile\":\"a\\u003cb\\u003e\\u0026c\"},\"appArmorProfile\":{\"type\":\"a\\u003cb\\u003e\\u0026c\",\"localhostProfile\":\"a\\u003cb\\u003e\\u0026c\"}},\"stdin\":true,\"stdinOnce\":true,\"tty\":true}],\"containers\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"image\":\"a\\u003cb\\u003e\\u0026c\",\"command\":[\"a\\u003cb\\u003e\\u0026c\"],\"args\":[\"a\\u003cb\\u003e\\u0026c\"],\"workingDir\":\"a\\u003cb\\u003e\\u0026c\",\"ports\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"hostPort\":7,\"containerPort\":7,\"protocol\":\"a\\u003cb\\u003e\\u0026c\",\"hostIP\":\"a\\u003cb\\u003e\\u0026c\"}],\"envFrom\":[{\"prefix\":\"a\\u003cb\\u003e\\u0026c\",\"configMapRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true},\"secretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true}}],\"env\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\",\"valueFrom\":{\"fieldRef\":{\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"fieldPath\":\"a\\u003cb\\u003e\\u0026c\"},\"resourceFieldRef\":{\"containerName\":\"a\\u003cb\\u003e\\u0026c\",\"resource\":\"a\\u003cb\\u003e\\u0026c\",\"divisor\":\"2Gi\"},\"configMapKeyRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"key\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true},\"secretKeyRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"key\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true},\"fileKeyRef\":{\"volumeName\":\"a\\u003cb\\u003e\\u0026c\",\"path\":\"a\\u003cb\\u003e\\u0026c\",\"key\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true}}}],\"resources\":{\"limits\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"requests\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"claims\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"request\":\"a\\u003cb\\u003e\\u0026c\"}]},\"resizePolicy\":[{\"resourceName\":\"a\\u003cb\\u003e\\u0026c\",\"restartPolicy\":\"a\\u003cb\\u003e\\u0026c\"}],\"restartPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"restartPolicyRules\":[{\"action\":\"a\\u003cb\\u003e\\u0026c\",\"exitCodes\":{\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[7]}}],\"volumeMounts\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true,\"recursiveReadOnly\":\"a\\u003cb\\u003e\\u0026c\",\"mountPath\":\"a\\u003cb\\u003e\\u0026c\",\"subPath\":\"a\\u003cb\\u003e\\u0026c\",\"mountPropagation\":\"a\\u003cb\\u003e\\u0026c\",\"subPathExpr\":\"a\\u003cb\\u003e\\u0026c\"}],\"volumeDevices\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"devicePath\":\"a\\u003cb\\u003e\\u0026c\"}],\"livenessProbe\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"grpc\":{\"port\":7,\"service\":\"a\\u003cb\\u003e\\u0026c\"},\"initialDelaySeconds\":7,\"timeoutSeconds\":7,\"periodSeconds\":7,\"successThreshold\":7,\"failureThreshold\":7,\"terminationGracePeriodSeconds\":7},\"readinessProbe\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"grpc\":{\"port\":7,\"service\":\"a\\u003cb\\u003e\\u0026c\"},\"initialDelaySeconds\":7,\"timeoutSeconds\":7,\"periodSeconds\":7,\"successThreshold\":7,\"failureThreshold\":7,\"terminationGracePeriodSeconds\":7},\"startupProbe\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"grpc\":{\"port\":7,\"service\":\"a\\u003cb\\u003e\\u0026c\"},\"initialDelaySeconds\":7,\"timeoutSeconds\":7,\"periodSeconds\":7,\"successThreshold\":7,\"failureThreshold\":7,\"terminationGracePeriodSeconds\":7},\"lifecycle\":{\"postStart\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"sleep\":{\"seconds\":7}},\"preStop\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"sleep\":{\"seconds\":7}},\"stopSignal\":\"a\\u003cb\\u003e\\u0026c\"},\"terminationMessagePath\":\"a\\u003cb\\u003e\\u0026c\",\"terminationMessagePolicy\":\"a\\u003cb\\u003e\\u0026c\",\"imagePullPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"securityContext\":{\"capabilities\":{\"add\":[\"a\\u003cb\\u003e\\u0026c\"],\"drop\":[\"a\\u003cb\\u003e\\u0026c\"]},\"privileged\":true,\"seLinuxOptions\":{\"user\":\"a\\u003cb\\u003e\\u0026c\",\"role\":\"a\\u003cb\\u003e\\u0026c\",\"type\":\"a\\u003cb\\u003e\\u0026c\",\"level\":\"a\\u003cb\\u003e\\u0026c\"},\"windowsOptions\":{\"gmsaCredentialSpecName\":\"a\\u003cb\\u003e\\u0026c\",\"gmsaCredentialSpec\":\"a\\u003cb\\u003e\\u0026c\",\"runAsUserName\":\"a\\u003cb\\u003e\\u0026c\",\"hostProcess\":true},\"runAsUser\":7,\"runAsGroup\":7,\"runAsNonRoot\":true,\"readOnlyRootFilesystem\":true,\"allowPrivilegeEscalation\":true,\"procMount\":\"a\\u003cb\\u003e\\u0026c\",\"seccompProfile\":{\"type\":\"a\\u003cb\\u003e\\u0026c\",\"localhostProfile\":\"a\\u003cb\\u003e\\u0026c\"},\"appArmorProfile\":{\"type\":\"a\\u003cb\\u003e\\u0026c\",\"localhostProfile\":\"a\\u003cb\\u003e\\u0026c\"}},\"stdin\":true,\"stdinOnce\":true,\"tty\":true}],\"ephemeralContainers\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"image\":\"a\\u003cb\\u003e\\u0026c\",\"command\":[\"a\\u003cb\\u003e\\u0026c\"],\"args\":[\"a\\u003cb\\u003e\\u0026c\"],\"workingDir\":\"a\\u003cb\\u003e\\u0026c\",\"ports\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"hostPort\":7,\"containerPort\":7,\"protocol\":\"a\\u003cb\\u003e\\u0026c\",\"hostIP\":\"a\\u003cb\\u003e\\u0026c\"}],\"envFrom\":[{\"prefix\":\"a\\u003cb\\u003e\\u0026c\",\"configMapRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true},\"secretRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true}}],\"env\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\",\"valueFrom\":{\"fieldRef\":{\"apiVersion\":\"a\\u003cb\\u003e\\u0026c\",\"fieldPath\":\"a\\u003cb\\u003e\\u0026c\"},\"resourceFieldRef\":{\"containerName\":\"a\\u003cb\\u003e\\u0026c\",\"resource\":\"a\\u003cb\\u003e\\u0026c\",\"divisor\":\"2Gi\"},\"configMapKeyRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"key\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true},\"secretKeyRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"key\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true},\"fileKeyRef\":{\"volumeName\":\"a\\u003cb\\u003e\\u0026c\",\"path\":\"a\\u003cb\\u003e\\u0026c\",\"key\":\"a\\u003cb\\u003e\\u0026c\",\"optional\":true}}}],\"resources\":{\"limits\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"requests\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"claims\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"request\":\"a\\u003cb\\u003e\\u0026c\"}]},\"resizePolicy\":[{\"resourceName\":\"a\\u003cb\\u003e\\u0026c\",\"restartPolicy\":\"a\\u003cb\\u003e\\u0026c\"}],\"restartPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"restartPolicyRules\":[{\"action\":\"a\\u003cb\\u003e\\u0026c\",\"exitCodes\":{\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[7]}}],\"volumeMounts\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"readOnly\":true,\"recursiveReadOnly\":\"a\\u003cb\\u003e\\u0026c\",\"mountPath\":\"a\\u003cb\\u003e\\u0026c\",\"subPath\":\"a\\u003cb\\u003e\\u0026c\",\"mountPropagation\":\"a\\u003cb\\u003e\\u0026c\",\"subPathExpr\":\"a\\u003cb\\u003e\\u0026c\"}],\"volumeDevices\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"devicePath\":\"a\\u003cb\\u003e\\u0026c\"}],\"livenessProbe\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"grpc\":{\"port\":7,\"service\":\"a\\u003cb\\u003e\\u0026c\"},\"initialDelaySeconds\":7,\"timeoutSeconds\":7,\"periodSeconds\":7,\"successThreshold\":7,\"failureThreshold\":7,\"terminationGracePeriodSeconds\":7},\"readinessProbe\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"grpc\":{\"port\":7,\"service\":\"a\\u003cb\\u003e\\u0026c\"},\"initialDelaySeconds\":7,\"timeoutSeconds\":7,\"periodSeconds\":7,\"successThreshold\":7,\"failureThreshold\":7,\"terminationGracePeriodSeconds\":7},\"startupProbe\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"grpc\":{\"port\":7,\"service\":\"a\\u003cb\\u003e\\u0026c\"},\"initialDelaySeconds\":7,\"timeoutSeconds\":7,\"periodSeconds\":7,\"successThreshold\":7,\"failureThreshold\":7,\"terminationGracePeriodSeconds\":7},\"lifecycle\":{\"postStart\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"sleep\":{\"seconds\":7}},\"preStop\":{\"exec\":{\"command\":[\"a\\u003cb\\u003e\\u0026c\"]},\"httpGet\":{\"path\":\"a\\u003cb\\u003e\\u0026c\",\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\",\"scheme\":\"a\\u003cb\\u003e\\u0026c\",\"httpHeaders\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"tcpSocket\":{\"port\":\"http\",\"host\":\"a\\u003cb\\u003e\\u0026c\"},\"sleep\":{\"seconds\":7}},\"stopSignal\":\"a\\u003cb\\u003e\\u0026c\"},\"terminationMessagePath\":\"a\\u003cb\\u003e\\u0026c\",\"terminationMessagePolicy\":\"a\\u003cb\\u003e\\u0026c\",\"imagePullPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"securityContext\":{\"capabilities\":{\"add\":[\"a\\u003cb\\u003e\\u0026c\"],\"drop\":[\"a\\u003cb\\u003e\\u0026c\"]},\"privileged\":true,\"seLinuxOptions\":{\"user\":\"a\\u003cb\\u003e\\u0026c\",\"role\":\"a\\u003cb\\u003e\\u0026c\",\"type\":\"a\\u003cb\\u003e\\u0026c\",\"level\":\"a\\u003cb\\u003e\\u0026c\"},\"windowsOptions\":{\"gmsaCredentialSpecName\":\"a\\u003cb\\u003e\\u0026c\",\"gmsaCredentialSpec\":\"a\\u003cb\\u003e\\u0026c\",\"runAsUserName\":\"a\\u003cb\\u003e\\u0026c\",\"hostProcess\":true},\"runAsUser\":7,\"runAsGroup\":7,\"runAsNonRoot\":true,\"readOnlyRootFilesystem\":true,\"allowPrivilegeEscalation\":true,\"procMount\":\"a\\u003cb\\u003e\\u0026c\",\"seccompProfile\":{\"type\":\"a\\u003cb\\u003e\\u0026c\",\"localhostProfile\":\"a\\u003cb\\u003e\\u0026c\"},\"appArmorProfile\":{\"type\":\"a\\u003cb\\u003e\\u0026c\",\"localhostProfile\":\"a\\u003cb\\u003e\\u0026c\"}},\"stdin\":true,\"stdinOnce\":true,\"tty\":true,\"targetContainerName\":\"a\\u003cb\\u003e\\u0026c\"}],\"restartPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"terminationGracePeriodSeconds\":7,\"activeDeadlineSeconds\":7,\"dnsPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"nodeSelector\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"serviceAccountName\":\"a\\u003cb\\u003e\\u0026c\",\"serviceAccount\":\"a\\u003cb\\u003e\\u0026c\",\"automountServiceAccountToken\":true,\"nodeName\":\"a\\u003cb\\u003e\\u0026c\",\"hostNetwork\":true,\"hostPID\":true,\"hostIPC\":true,\"shareProcessNamespace\":true,\"securityContext\":{\"seLinuxOptions\":{\"user\":\"a\\u003cb\\u003e\\u0026c\",\"role\":\"a\\u003cb\\u003e\\u0026c\",\"type\":\"a\\u003cb\\u003e\\u0026c\",\"level\":\"a\\u003cb\\u003e\\u0026c\"},\"windowsOptions\":{\"gmsaCredentialSpecName\":\"a\\u003cb\\u003e\\u0026c\",\"gmsaCredentialSpec\":\"a\\u003cb\\u003e\\u0026c\",\"runAsUserName\":\"a\\u003cb\\u003e\\u0026c\",\"hostProcess\":true},\"runAsUser\":7,\"runAsGroup\":7,\"runAsNonRoot\":true,\"supplementalGroups\":[7],\"supplementalGroupsPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"fsGroup\":7,\"sysctls\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}],\"fsGroupChangePolicy\":\"a\\u003cb\\u003e\\u0026c\",\"seccompProfile\":{\"type\":\"a\\u003cb\\u003e\\u0026c\",\"localhostProfile\":\"a\\u003cb\\u003e\\u0026c\"},\"appArmorProfile\":{\"type\":\"a\\u003cb\\u003e\\u0026c\",\"localhostProfile\":\"a\\u003cb\\u003e\\u0026c\"},\"seLinuxChangePolicy\":\"a\\u003cb\\u003e\\u0026c\"},\"imagePullSecrets\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\"}],\"hostname\":\"a\\u003cb\\u003e\\u0026c\",\"subdomain\":\"a\\u003cb\\u003e\\u0026c\",\"affinity\":{\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"matchFields\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]}]},\"preferredDuringSchedulingIgnoredDuringExecution\":[{\"weight\":7,\"preference\":{\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"matchFields\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]}}]},\"podAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":[{\"labelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"namespaces\":[\"a\\u003cb\\u003e\\u0026c\"],\"topologyKey\":\"a\\u003cb\\u003e\\u0026c\",\"namespaceSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"matchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"],\"mismatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"preferredDuringSchedulingIgnoredDuringExecution\":[{\"weight\":7,\"podAffinityTerm\":{\"labelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"namespaces\":[\"a\\u003cb\\u003e\\u0026c\"],\"topologyKey\":\"a\\u003cb\\u003e\\u0026c\",\"namespaceSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"matchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"],\"mismatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"]}}]},\"podAntiAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":[{\"labelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"namespaces\":[\"a\\u003cb\\u003e\\u0026c\"],\"topologyKey\":\"a\\u003cb\\u003e\\u0026c\",\"namespaceSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"matchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"],\"mismatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"preferredDuringSchedulingIgnoredDuringExecution\":[{\"weight\":7,\"podAffinityTerm\":{\"labelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"namespaces\":[\"a\\u003cb\\u003e\\u0026c\"],\"topologyKey\":\"a\\u003cb\\u003e\\u0026c\",\"namespaceSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"matchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"],\"mismatchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"]}}]}},\"schedulerName\":\"a\\u003cb\\u003e\\u0026c\",\"tolerations\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\",\"effect\":\"a\\u003cb\\u003e\\u0026c\",\"tolerationSeconds\":7}],\"hostAliases\":[{\"ip\":\"a\\u003cb\\u003e\\u0026c\",\"hostnames\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"priorityClassName\":\"a\\u003cb\\u003e\\u0026c\",\"priority\":7,\"dnsConfig\":{\"nameservers\":[\"a\\u003cb\\u003e\\u0026c\"],\"searches\":[\"a\\u003cb\\u003e\\u0026c\"],\"options\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"value\":\"a\\u003cb\\u003e\\u0026c\"}]},\"readinessGates\":[{\"conditionType\":\"a\\u003cb\\u003e\\u0026c\"}],\"runtimeClassName\":\"a\\u003cb\\u003e\\u0026c\",\"enableServiceLinks\":true,\"preemptionPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"overhead\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"topologySpreadConstraints\":[{\"maxSkew\":7,\"topologyKey\":\"a\\u003cb\\u003e\\u0026c\",\"whenUnsatisfiable\":\"a\\u003cb\\u003e\\u0026c\",\"labelSelector\":{\"matchLabels\":{\"a\\u003cb\\u003e\\u0026c\":\"a\\u003cb\\u003e\\u0026c\"},\"matchExpressions\":[{\"key\":\"a\\u003cb\\u003e\\u0026c\",\"operator\":\"a\\u003cb\\u003e\\u0026c\",\"values\":[\"a\\u003cb\\u003e\\u0026c\"]}]},\"minDomains\":7,\"nodeAffinityPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"nodeTaintsPolicy\":\"a\\u003cb\\u003e\\u0026c\",\"matchLabelKeys\":[\"a\\u003cb\\u003e\\u0026c\"]}],\"setHostnameAsFQDN\":true,\"os\":{\"name\":\"a\\u003cb\\u003e\\u0026c\"},\"hostUsers\":true,\"schedulingGates\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\"}],\"resourceClaims\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"resourceClaimName\":\"a\\u003cb\\u003e\\u0026c\",\"resourceClaimTemplateName\":\"a\\u003cb\\u003e\\u0026c\"}],\"resources\":{\"limits\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"requests\":{\"a\\u003cb\\u003e\\u0026c\":\"2Gi\"},\"claims\":[{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"request\":\"a\\u003cb\\u003e\\u0026c\"}]},\"hostnameOverride\":\"a\\u003cb\\u003e\\u0026c\",\"workloadRef\":{\"name\":\"a\\u003cb\\u003e\\u0026c\",\"podGroup\":\"a\\u003cb\\u003e\\u0026c\",\"podGroupReplicaKey\":\"a\\u003cb\\u003e\\u0026c\"}}}"
+  },
+  {
+   "id": "zeros",
+   "internal": "{\"deletionGracePeriodSeconds\":0,\"Spec\":{\"Volumes\":null,\"InitContainers\":null,\"Containers\":[],\"EphemeralContainers\":null,\"RestartPolicy\":\"\",\"TerminationGracePeriodSeconds\":0,\"ActiveDeadlineSeconds\":0,\"DNSPolicy\":\"\",\"NodeSelector\":null,\"ServiceAccountName\":\"\",\"AutomountServiceAccountToken\":false,\"NodeName\":\"\",\"SecurityContext\":{\"HostNetwork\":false,\"HostPID\":false,\"HostIPC\":false,\"ShareProcessNamespace\":false,\"HostUsers\":false,\"SELinuxOptions\":{\"User\":\"\",\"Role\":\"\",\"Type\":\"\",\"Level\":\"\"},\"WindowsOptions\":{\"GMSACredentialSpecName\":\"\",\"GMSACredentialSpec\":\"\",\"RunAsUserName\":\"\",\"HostProcess\":false},\"RunAsUser\":0,\"RunAsGroup\":0,\"RunAsNonRoot\":false,\"SupplementalGroups\":null,\"SupplementalGroupsPolicy\":\"\",\"FSGroup\":0,\"FSGroupChangePolicy\":\"\",\"Sysctls\":null,\"SeccompProfile\":{\"Type\":\"\",\"LocalhostProfile\":\"\"},\"AppArmorProfile\":{\"Type\":\"\",\"LocalhostProfile\":\"\"},\"SELinuxChangePolicy\":\"\"},\"ImagePullSecrets\":null,\"Hostname\":\"\",\"Subdomain\":\"\",\"SetHostnameAsFQDN\":false,\"Affinity\":{\"NodeAffinity\":{\"RequiredDuringSchedulingIgnoredDuringExecution\":{\"NodeSelectorTerms\":[]},\"PreferredDuringSchedulingIgnoredDuringExecution\":null},\"PodAffinity\":{\"RequiredDuringSchedulingIgnoredDuringExecution\":null,\"PreferredDuringSchedulingIgnoredDuringExecution\":null},\"PodAntiAffinity\":{\"RequiredDuringSchedulingIgnoredDuringExecution\":null,\"PreferredDuringSchedulingIgnoredDuringExecution\":null}},\"SchedulerName\":\"\",\"Tolerations\":null,\"HostAliases\":null,\"PriorityClassName\":\"\",\"Priority\":0,\"PreemptionPolicy\":\"\",\"DNSConfig\":{\"Nameservers\":null,\"Searches\":null,\"Options\":null},\"ReadinessGates\":null,\"RuntimeClassName\":\"\",\"Overhead\":null,\"EnableServiceLinks\":false,\"TopologySpreadConstraints\":null,\"OS\":{\"Name\":\"\"},\"SchedulingGates\":null,\"ResourceClaims\":null,\"Resources\":{\"Limits\":null,\"Requests\":null,\"Claims\":null},\"HostnameOverride\":\"\",\"WorkloadRef\":{\"Name\":\"\",\"PodGroup\":\"\",\"PodGroupReplicaKey\":\"\"}}}",
+   "v1": "{\"metadata\":{\"deletionTimestamp\":null,\"deletionGracePeriodSeconds\":0},\"spec\":{\"containers\":[],\"terminationGracePeriodSeconds\":0,\"activeDeadlineSeconds\":0,\"automountServiceAccountToken\":false,\"shareProcessNamespace\":false,\"securityContext\":{\"seLinuxOptions\":{},\"windowsOptions\":{\"gmsaCredentialSpecName\":\"\",\"gmsaCredentialSpec\":\"\",\"runAsUserName\":\"\",\"hostProcess\":false},\"runAsUser\":0,\"runAsGroup\":0,\"runAsNonRoot\":false,\"supplementalGroupsPolicy\":\"\",\"fsGroup\":0,\"fsGroupChangePolicy\":\"\",\"seccompProfile\":{\"type\":\"\",\"localhostProfile\":\"\"},\"appArmorProfile\":{\"type\":\"\",\"localhostProfile\":\"\"},\"seLinuxChangePolicy\":\"\"},\"affinity\":{\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[]}},\"podAffinity\":{},\"podAntiAffinity\":{}},\"priority\":0,\"dnsConfig\":{},\"runtimeClassName\":\"\",\"enableServiceLinks\":false,\"preemptionPolicy\":\"\",\"setHostnameAsFQDN\":false,\"os\":{\"name\":\"\"},\"hostUsers\":false,\"resources\":{},\"hostnameOverride\":\"\",\"workloadRef\":{\"name\":\"\",\"podGroup\":\"\"}}}"
+  },
+  {
+   "id": "service-account-alias",
+   "internal": "{\"Spec\":{\"Volumes\":null,\"InitContainers\":null,\"Containers\":null,\"EphemeralContainers\":null,\"RestartPolicy\":\"\",\"TerminationGracePeriodSeconds\":null,\"ActiveDeadlineSeconds\":null,\"DNSPolicy\":\"\",\"NodeSelector\":null,\"ServiceAccountName\":\"old\",\"AutomountServiceAccountToken\":null,\"NodeName\":\"\",\"SecurityContext\":{\"HostNetwork\":false,\"HostPID\":false,\"HostIPC\":false,\"ShareProcessNamespace\":null,\"HostUsers\":null,\"SELinuxOptions\":null,\"WindowsOptions\":null,\"RunAsUser\":null,\"RunAsGroup\":null,\"RunAsNonRoot\":null,\"SupplementalGroups\":null,\"SupplementalGroupsPolicy\":null,\"FSGroup\":null,\"FSGroupChangePolicy\":null,\"Sysctls\":null,\"SeccompProfile\":null,\"AppArmorProfile\":null,\"SELinuxChangePolicy\":null},\"ImagePullSecrets\":null,\"Hostname\":\"\",\"Subdomain\":\"\",\"SetHostnameAsFQDN\":null,\"Affinity\":null,\"SchedulerName\":\"\",\"Tolerations\":null,\"HostAliases\":null,\"PriorityClassName\":\"\",\"Priority\":null,\"PreemptionPolicy\":null,\"DNSConfig\":null,\"ReadinessGates\":null,\"RuntimeClassName\":null,\"Overhead\":null,\"EnableServiceLinks\":null,\"TopologySpreadConstraints\":null,\"OS\":null,\"SchedulingGates\":null,\"ResourceClaims\":null,\"Resources\":null,\"HostnameOverride\":null,\"WorkloadRef\":null}}",
+   "v1": "{\"metadata\":{},\"spec\":{\"containers\":null,\"serviceAccount\":\"old\"}}"
+  },
+  {
+   "id": "service-account-both",
+   "internal": "{\"Spec\":{\"Volumes\":null,\"InitContainers\":null,\"Containers\":null,\"EphemeralContainers\":null,\"RestartPolicy\":\"\",\"TerminationGracePeriodSeconds\":null,\"ActiveDeadlineSeconds\":null,\"DNSPolicy\":\"\",\"NodeSelector\":null,\"ServiceAccountName\":\"new\",\"AutomountServiceAccountToken\":null,\"NodeName\":\"\",\"SecurityContext\":{\"HostNetwork\":false,\"HostPID\":false,\"HostIPC\":false,\"ShareProcessNamespace\":null,\"HostUsers\":null,\"SELinuxOptions\":null,\"WindowsOptions\":null,\"RunAsUser\":null,\"RunAsGroup\":null,\"RunAsNonRoot\":null,\"SupplementalGroups\":null,\"SupplementalGroupsPolicy\":null,\"FSGroup\":null,\"FSGroupChangePolicy\":null,\"Sysctls\":null,\"SeccompProfile\":null,\"AppArmorProfile\":null,\"SELinuxChangePolicy\":null},\"ImagePullSecrets\":null,\"Hostname\":\"\",\"Subdomain\":\"\",\"SetHostnameAsFQDN\":null,\"Affinity\":null,\"SchedulerName\":\"\",\"Tolerations\":null,\"HostAliases\":null,\"PriorityClassName\":\"\",\"Priority\":null,\"PreemptionPolicy\":null,\"DNSConfig\":null,\"ReadinessGates\":null,\"RuntimeClassName\":null,\"Overhead\":null,\"EnableServiceLinks\":null,\"TopologySpreadConstraints\":null,\"OS\":null,\"SchedulingGates\":null,\"ResourceClaims\":null,\"Resources\":null,\"HostnameOverride\":null,\"WorkloadRef\":null}}",
+   "v1": "{\"metadata\":{},\"spec\":{\"containers\":null,\"serviceAccountName\":\"new\",\"serviceAccount\":\"old\"}}"
+  },
+  {
+   "id": "service-account-empty-name",
+   "internal": "{\"Spec\":{\"Volumes\":null,\"InitContainers\":null,\"Containers\":null,\"EphemeralContainers\":null,\"RestartPolicy\":\"\",\"TerminationGracePeriodSeconds\":null,\"ActiveDeadlineSeconds\":null,\"DNSPolicy\":\"\",\"NodeSelector\":null,\"ServiceAccountName\":\"old\",\"AutomountServiceAccountToken\":null,\"NodeName\":\"\",\"SecurityContext\":{\"HostNetwork\":false,\"HostPID\":false,\"HostIPC\":false,\"ShareProcessNamespace\":null,\"HostUsers\":null,\"SELinuxOptions\":null,\"WindowsOptions\":null,\"RunAsUser\":null,\"RunAsGroup\":null,\"RunAsNonRoot\":null,\"SupplementalGroups\":null,\"SupplementalGroupsPolicy\":null,\"FSGroup\":null,\"FSGroupChangePolicy\":null,\"Sysctls\":null,\"SeccompProfile\":null,\"AppArmorProfile\":null,\"SELinuxChangePolicy\":null},\"ImagePullSecrets\":null,\"Hostname\":\"\",\"Subdomain\":\"\",\"SetHostnameAsFQDN\":null,\"Affinity\":null,\"SchedulerName\":\"\",\"Tolerations\":null,\"HostAliases\":null,\"PriorityClassName\":\"\",\"Priority\":null,\"PreemptionPolicy\":null,\"DNSConfig\":null,\"ReadinessGates\":null,\"RuntimeClassName\":null,\"Overhead\":null,\"EnableServiceLinks\":null,\"TopologySpreadConstraints\":null,\"OS\":null,\"SchedulingGates\":null,\"ResourceClaims\":null,\"Resources\":null,\"HostnameOverride\":null,\"WorkloadRef\":null}}",
+   "v1": "{\"spec\":{\"containers\":null,\"serviceAccountName\":\"\",\"serviceAccount\":\"old\"}}"
+  },
+  {
+   "id": "quantity-formats",
+   "internal": "{\"Spec\":{\"Volumes\":null,\"InitContainers\":null,\"Containers\":[{\"Name\":\"c\",\"Image\":\"\",\"Command\":null,\"Args\":null,\"WorkingDir\":\"\",\"Ports\":null,\"EnvFrom\":null,\"Env\":null,\"Resources\":{\"Limits\":null,\"Requests\":{\"cpu\":\"1\",\"ephemeral-storage\":\"512Mi\",\"memory\":\"1Gi\"},\"Claims\":null},\"ResizePolicy\":null,\"RestartPolicy\":null,\"RestartPolicyRules\":null,\"VolumeMounts\":null,\"VolumeDevices\":null,\"LivenessProbe\":null,\"ReadinessProbe\":null,\"StartupProbe\":null,\"Lifecycle\":null,\"TerminationMessagePath\":\"\",\"TerminationMessagePolicy\":\"\",\"ImagePullPolicy\":\"\",\"SecurityContext\":null,\"Stdin\":false,\"StdinOnce\":false,\"TTY\":false}],\"EphemeralContainers\":null,\"RestartPolicy\":\"\",\"TerminationGracePeriodSeconds\":null,\"ActiveDeadlineSeconds\":null,\"DNSPolicy\":\"\",\"NodeSelector\":null,\"ServiceAccountName\":\"\",\"AutomountServiceAccountToken\":null,\"NodeName\":\"\",\"SecurityContext\":{\"HostNetwork\":false,\"HostPID\":false,\"HostIPC\":false,\"ShareProcessNamespace\":null,\"HostUsers\":null,\"SELinuxOptions\":null,\"WindowsOptions\":null,\"RunAsUser\":null,\"RunAsGroup\":null,\"RunAsNonRoot\":null,\"SupplementalGroups\":null,\"SupplementalGroupsPolicy\":null,\"FSGroup\":null,\"FSGroupChangePolicy\":null,\"Sysctls\":null,\"SeccompProfile\":null,\"AppArmorProfile\":null,\"SELinuxChangePolicy\":null},\"ImagePullSecrets\":null,\"Hostname\":\"\",\"Subdomain\":\"\",\"SetHostnameAsFQDN\":null,\"Affinity\":null,\"SchedulerName\":\"\",\"Tolerations\":null,\"HostAliases\":null,\"PriorityClassName\":\"\",\"Priority\":null,\"PreemptionPolicy\":null,\"DNSConfig\":null,\"ReadinessGates\":null,\"RuntimeClassName\":null,\"Overhead\":null,\"EnableServiceLinks\":null,\"TopologySpreadConstraints\":null,\"OS\":null,\"SchedulingGates\":null,\"ResourceClaims\":null,\"Resources\":null,\"HostnameOverride\":null,\"WorkloadRef\":null}}",
+   "v1": "{\"spec\":{\"containers\":[{\"name\":\"c\",\"resources\":{\"requests\":{\"cpu\":\"1000m\",\"memory\":\"1024Mi\",\"ephemeral-storage\":\"0.5Gi\"}}}]}}"
+  },
+  {
+   "id": "zero-creation-timestamp",
+   "internal": "{\"deletionTimestamp\":null,\"Spec\":{\"Volumes\":null,\"InitContainers\":null,\"Containers\":null,\"EphemeralContainers\":null,\"RestartPolicy\":\"\",\"TerminationGracePeriodSeconds\":null,\"ActiveDeadlineSeconds\":null,\"DNSPolicy\":\"\",\"NodeSelector\":null,\"ServiceAccountName\":\"\",\"AutomountServiceAccountToken\":null,\"NodeName\":\"\",\"SecurityContext\":{\"HostNetwork\":false,\"HostPID\":false,\"HostIPC\":false,\"ShareProcessNamespace\":null,\"HostUsers\":null,\"SELinuxOptions\":null,\"WindowsOptions\":null,\"RunAsUser\":null,\"RunAsGroup\":null,\"RunAsNonRoot\":null,\"SupplementalGroups\":null,\"SupplementalGroupsPolicy\":null,\"FSGroup\":null,\"FSGroupChangePolicy\":null,\"Sysctls\":null,\"SeccompProfile\":null,\"AppArmorProfile\":null,\"SELinuxChangePolicy\":null},\"ImagePullSecrets\":null,\"Hostname\":\"\",\"Subdomain\":\"\",\"SetHostnameAsFQDN\":null,\"Affinity\":null,\"SchedulerName\":\"\",\"Tolerations\":null,\"HostAliases\":null,\"PriorityClassName\":\"\",\"Priority\":null,\"PreemptionPolicy\":null,\"DNSConfig\":null,\"ReadinessGates\":null,\"RuntimeClassName\":null,\"Overhead\":null,\"EnableServiceLinks\":null,\"TopologySpreadConstraints\":null,\"OS\":null,\"SchedulingGates\":null,\"ResourceClaims\":null,\"Resources\":null,\"HostnameOverride\":null,\"WorkloadRef\":null}}",
+   "v1": "{\"metadata\":{\"creationTimestamp\":\"0001-01-01T00:00:00Z\",\"deletionTimestamp\":\"0001-01-01T00:00:00Z\"},\"spec\":{\"containers\":null}}"
+  },
+  {
+   "id": "offset-creation-timestamp",
+   "internal": "{\"creationTimestamp\":\"2020-01-02T03:04:05Z\",\"Spec\":{\"Volumes\":null,\"InitContainers\":null,\"Containers\":null,\"EphemeralContainers\":null,\"RestartPolicy\":\"\",\"TerminationGracePeriodSeconds\":null,\"ActiveDeadlineSeconds\":null,\"DNSPolicy\":\"\",\"NodeSelector\":null,\"ServiceAccountName\":\"\",\"AutomountServiceAccountToken\":null,\"NodeName\":\"\",\"SecurityContext\":{\"HostNetwork\":false,\"HostPID\":false,\"HostIPC\":false,\"ShareProcessNamespace\":null,\"HostUsers\":null,\"SELinuxOptions\":null,\"WindowsOptions\":null,\"RunAsUser\":null,\"RunAsGroup\":null,\"RunAsNonRoot\":null,\"SupplementalGroups\":null,\"SupplementalGroupsPolicy\":null,\"FSGroup\":null,\"FSGroupChangePolicy\":null,\"Sysctls\":null,\"SeccompProfile\":null,\"AppArmorProfile\":null,\"SELinuxChangePolicy\":null},\"ImagePullSecrets\":null,\"Hostname\":\"\",\"Subdomain\":\"\",\"SetHostnameAsFQDN\":null,\"Affinity\":null,\"SchedulerName\":\"\",\"Tolerations\":null,\"HostAliases\":null,\"PriorityClassName\":\"\",\"Priority\":null,\"PreemptionPolicy\":null,\"DNSConfig\":null,\"ReadinessGates\":null,\"RuntimeClassName\":null,\"Overhead\":null,\"EnableServiceLinks\":null,\"TopologySpreadConstraints\":null,\"OS\":null,\"SchedulingGates\":null,\"ResourceClaims\":null,\"Resources\":null,\"HostnameOverride\":null,\"WorkloadRef\":null}}",
+   "v1": "{\"metadata\":{\"creationTimestamp\":\"2020-01-02T04:04:05+01:00\"},\"spec\":{\"containers\":null}}"
+  },
+  {
+   "id": "fractional-first-second",
+   "internal": "{\"creationTimestamp\":\"0001-01-01T00:00:00Z\",\"Spec\":{\"Volumes\":null,\"InitContainers\":null,\"Containers\":null,\"EphemeralContainers\":null,\"RestartPolicy\":\"\",\"TerminationGracePeriodSeconds\":null,\"ActiveDeadlineSeconds\":null,\"DNSPolicy\":\"\",\"NodeSelector\":null,\"ServiceAccountName\":\"\",\"AutomountServiceAccountToken\":null,\"NodeName\":\"\",\"SecurityContext\":{\"HostNetwork\":false,\"HostPID\":false,\"HostIPC\":false,\"ShareProcessNamespace\":null,\"HostUsers\":null,\"SELinuxOptions\":null,\"WindowsOptions\":null,\"RunAsUser\":null,\"RunAsGroup\":null,\"RunAsNonRoot\":null,\"SupplementalGroups\":null,\"SupplementalGroupsPolicy\":null,\"FSGroup\":null,\"FSGroupChangePolicy\":null,\"Sysctls\":null,\"SeccompProfile\":null,\"AppArmorProfile\":null,\"SELinuxChangePolicy\":null},\"ImagePullSecrets\":null,\"Hostname\":\"\",\"Subdomain\":\"\",\"SetHostnameAsFQDN\":null,\"Affinity\":null,\"SchedulerName\":\"\",\"Tolerations\":null,\"HostAliases\":null,\"PriorityClassName\":\"\",\"Priority\":null,\"PreemptionPolicy\":null,\"DNSConfig\":null,\"ReadinessGates\":null,\"RuntimeClassName\":null,\"Overhead\":null,\"EnableServiceLinks\":null,\"TopologySpreadConstraints\":null,\"OS\":null,\"SchedulingGates\":null,\"ResourceClaims\":null,\"Resources\":null,\"HostnameOverride\":null,\"WorkloadRef\":null}}",
+   "v1": "{\"metadata\":{\"creationTimestamp\":\"0001-01-01T00:00:00.500Z\"},\"spec\":{\"containers\":null}}"
+  }
+ ],
+ "schema": {
+  "root": "core.PodTemplateSpec",
+  "types": {
+   "core.AWSElasticBlockStoreVolumeSource": [
+    {
+     "f": [
+      "volumeID"
+     ],
+     "k": "VolumeID",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "partition"
+     ],
+     "k": "Partition",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.Affinity": [
+    {
+     "f": [
+      "nodeAffinity"
+     ],
+     "k": "NodeAffinity",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.NodeAffinity"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "podAffinity"
+     ],
+     "k": "PodAffinity",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodAffinity"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "podAntiAffinity"
+     ],
+     "k": "PodAntiAffinity",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodAntiAffinity"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.AppArmorProfile": [
+    {
+     "f": [
+      "type"
+     ],
+     "k": "Type",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "localhostProfile"
+     ],
+     "k": "LocalhostProfile",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.AzureDiskVolumeSource": [
+    {
+     "f": [
+      "diskName"
+     ],
+     "k": "DiskName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "diskURI"
+     ],
+     "k": "DataDiskURI",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "cachingMode"
+     ],
+     "k": "CachingMode",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "kind"
+     ],
+     "k": "Kind",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.AzureFileVolumeSource": [
+    {
+     "f": [
+      "secretName"
+     ],
+     "k": "SecretName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "shareName"
+     ],
+     "k": "ShareName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.CSIVolumeSource": [
+    {
+     "f": [
+      "driver"
+     ],
+     "k": "Driver",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "volumeAttributes"
+     ],
+     "k": "VolumeAttributes",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "map"
+     }
+    },
+    {
+     "f": [
+      "nodePublishSecretRef"
+     ],
+     "k": "NodePublishSecretRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LocalObjectReference"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.Capabilities": [
+    {
+     "f": [
+      "add"
+     ],
+     "k": "Add",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "drop"
+     ],
+     "k": "Drop",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.CephFSVolumeSource": [
+    {
+     "f": [
+      "monitors"
+     ],
+     "k": "Monitors",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "path"
+     ],
+     "k": "Path",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "user"
+     ],
+     "k": "User",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "secretFile"
+     ],
+     "k": "SecretFile",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "secretRef"
+     ],
+     "k": "SecretRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LocalObjectReference"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.CinderVolumeSource": [
+    {
+     "f": [
+      "volumeID"
+     ],
+     "k": "VolumeID",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "secretRef"
+     ],
+     "k": "SecretRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LocalObjectReference"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ClusterTrustBundleProjection": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "signerName"
+     ],
+     "k": "SignerName",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "labelSelector"
+     ],
+     "k": "LabelSelector",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "v1.LabelSelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "optional"
+     ],
+     "k": "Optional",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "path"
+     ],
+     "k": "Path",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.ConfigMapEnvSource": [
+    {
+     "f": [],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "core.LocalObjectReference"
+     }
+    },
+    {
+     "f": [
+      "optional"
+     ],
+     "k": "Optional",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ConfigMapKeySelector": [
+    {
+     "f": [],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "core.LocalObjectReference"
+     }
+    },
+    {
+     "f": [
+      "key"
+     ],
+     "k": "Key",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "optional"
+     ],
+     "k": "Optional",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ConfigMapProjection": [
+    {
+     "f": [],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "core.LocalObjectReference"
+     }
+    },
+    {
+     "f": [
+      "items"
+     ],
+     "k": "Items",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.KeyToPath"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "optional"
+     ],
+     "k": "Optional",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ConfigMapVolumeSource": [
+    {
+     "f": [],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "core.LocalObjectReference"
+     }
+    },
+    {
+     "f": [
+      "items"
+     ],
+     "k": "Items",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.KeyToPath"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "defaultMode"
+     ],
+     "k": "DefaultMode",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "optional"
+     ],
+     "k": "Optional",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.Container": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "image"
+     ],
+     "k": "Image",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "command"
+     ],
+     "k": "Command",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "args"
+     ],
+     "k": "Args",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "workingDir"
+     ],
+     "k": "WorkingDir",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "ports"
+     ],
+     "k": "Ports",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ContainerPort"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "envFrom"
+     ],
+     "k": "EnvFrom",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.EnvFromSource"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "env"
+     ],
+     "k": "Env",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.EnvVar"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "resources"
+     ],
+     "k": "Resources",
+     "t": {
+      "kind": "struct",
+      "name": "core.ResourceRequirements"
+     }
+    },
+    {
+     "f": [
+      "resizePolicy"
+     ],
+     "k": "ResizePolicy",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ContainerResizePolicy"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "restartPolicy"
+     ],
+     "k": "RestartPolicy",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "restartPolicyRules"
+     ],
+     "k": "RestartPolicyRules",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ContainerRestartRule"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "volumeMounts"
+     ],
+     "k": "VolumeMounts",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.VolumeMount"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "volumeDevices"
+     ],
+     "k": "VolumeDevices",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.VolumeDevice"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "livenessProbe"
+     ],
+     "k": "LivenessProbe",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Probe"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "readinessProbe"
+     ],
+     "k": "ReadinessProbe",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Probe"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "startupProbe"
+     ],
+     "k": "StartupProbe",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Probe"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "lifecycle"
+     ],
+     "k": "Lifecycle",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Lifecycle"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "terminationMessagePath"
+     ],
+     "k": "TerminationMessagePath",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "terminationMessagePolicy"
+     ],
+     "k": "TerminationMessagePolicy",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "imagePullPolicy"
+     ],
+     "k": "ImagePullPolicy",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "securityContext"
+     ],
+     "k": "SecurityContext",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SecurityContext"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "stdin"
+     ],
+     "k": "Stdin",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "stdinOnce"
+     ],
+     "k": "StdinOnce",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "tty"
+     ],
+     "k": "TTY",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.ContainerPort": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "hostPort"
+     ],
+     "k": "HostPort",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "containerPort"
+     ],
+     "k": "ContainerPort",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "protocol"
+     ],
+     "k": "Protocol",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "hostIP"
+     ],
+     "k": "HostIP",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.ContainerResizePolicy": [
+    {
+     "f": [
+      "resourceName"
+     ],
+     "k": "ResourceName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "restartPolicy"
+     ],
+     "k": "RestartPolicy",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.ContainerRestartRule": [
+    {
+     "f": [
+      "action"
+     ],
+     "k": "Action",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "exitCodes"
+     ],
+     "k": "ExitCodes",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ContainerRestartRuleOnExitCodes"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ContainerRestartRuleOnExitCodes": [
+    {
+     "f": [
+      "operator"
+     ],
+     "k": "Operator",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "values"
+     ],
+     "k": "Values",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.DownwardAPIProjection": [
+    {
+     "f": [
+      "items"
+     ],
+     "k": "Items",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.DownwardAPIVolumeFile"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.DownwardAPIVolumeFile": [
+    {
+     "f": [
+      "path"
+     ],
+     "k": "Path",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fieldRef"
+     ],
+     "k": "FieldRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ObjectFieldSelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "resourceFieldRef"
+     ],
+     "k": "ResourceFieldRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ResourceFieldSelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "mode"
+     ],
+     "k": "Mode",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.DownwardAPIVolumeSource": [
+    {
+     "f": [
+      "items"
+     ],
+     "k": "Items",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.DownwardAPIVolumeFile"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "defaultMode"
+     ],
+     "k": "DefaultMode",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.EmptyDirVolumeSource": [
+    {
+     "f": [
+      "medium"
+     ],
+     "k": "Medium",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "sizeLimit"
+     ],
+     "k": "SizeLimit",
+     "t": {
+      "elem": {
+       "kind": "raw",
+       "name": "resource.Quantity",
+       "zero": "0"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.EnvFromSource": [
+    {
+     "f": [
+      "prefix"
+     ],
+     "k": "Prefix",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "configMapRef"
+     ],
+     "k": "ConfigMapRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ConfigMapEnvSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "secretRef"
+     ],
+     "k": "SecretRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SecretEnvSource"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.EnvVar": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "value"
+     ],
+     "k": "Value",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "valueFrom"
+     ],
+     "k": "ValueFrom",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.EnvVarSource"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.EnvVarSource": [
+    {
+     "f": [
+      "fieldRef"
+     ],
+     "k": "FieldRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ObjectFieldSelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "resourceFieldRef"
+     ],
+     "k": "ResourceFieldRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ResourceFieldSelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "configMapKeyRef"
+     ],
+     "k": "ConfigMapKeyRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ConfigMapKeySelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "secretKeyRef"
+     ],
+     "k": "SecretKeyRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SecretKeySelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "fileKeyRef"
+     ],
+     "k": "FileKeyRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.FileKeySelector"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.EphemeralContainer": [
+    {
+     "f": [],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "core.EphemeralContainerCommon"
+     }
+    },
+    {
+     "f": [
+      "targetContainerName"
+     ],
+     "k": "TargetContainerName",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.EphemeralContainerCommon": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "image"
+     ],
+     "k": "Image",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "command"
+     ],
+     "k": "Command",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "args"
+     ],
+     "k": "Args",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "workingDir"
+     ],
+     "k": "WorkingDir",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "ports"
+     ],
+     "k": "Ports",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ContainerPort"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "envFrom"
+     ],
+     "k": "EnvFrom",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.EnvFromSource"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "env"
+     ],
+     "k": "Env",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.EnvVar"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "resources"
+     ],
+     "k": "Resources",
+     "t": {
+      "kind": "struct",
+      "name": "core.ResourceRequirements"
+     }
+    },
+    {
+     "f": [
+      "resizePolicy"
+     ],
+     "k": "ResizePolicy",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ContainerResizePolicy"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "restartPolicy"
+     ],
+     "k": "RestartPolicy",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "restartPolicyRules"
+     ],
+     "k": "RestartPolicyRules",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ContainerRestartRule"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "volumeMounts"
+     ],
+     "k": "VolumeMounts",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.VolumeMount"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "volumeDevices"
+     ],
+     "k": "VolumeDevices",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.VolumeDevice"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "livenessProbe"
+     ],
+     "k": "LivenessProbe",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Probe"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "readinessProbe"
+     ],
+     "k": "ReadinessProbe",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Probe"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "startupProbe"
+     ],
+     "k": "StartupProbe",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Probe"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "lifecycle"
+     ],
+     "k": "Lifecycle",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Lifecycle"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "terminationMessagePath"
+     ],
+     "k": "TerminationMessagePath",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "terminationMessagePolicy"
+     ],
+     "k": "TerminationMessagePolicy",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "imagePullPolicy"
+     ],
+     "k": "ImagePullPolicy",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "securityContext"
+     ],
+     "k": "SecurityContext",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SecurityContext"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "stdin"
+     ],
+     "k": "Stdin",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "stdinOnce"
+     ],
+     "k": "StdinOnce",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "tty"
+     ],
+     "k": "TTY",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.EphemeralVolumeSource": [
+    {
+     "f": [
+      "volumeClaimTemplate"
+     ],
+     "k": "VolumeClaimTemplate",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PersistentVolumeClaimTemplate"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ExecAction": [
+    {
+     "f": [
+      "command"
+     ],
+     "k": "Command",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.FCVolumeSource": [
+    {
+     "f": [
+      "targetWWNs"
+     ],
+     "k": "TargetWWNs",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "lun"
+     ],
+     "k": "Lun",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "wwids"
+     ],
+     "k": "WWIDs",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.FileKeySelector": [
+    {
+     "f": [
+      "volumeName"
+     ],
+     "k": "VolumeName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "path"
+     ],
+     "k": "Path",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "key"
+     ],
+     "k": "Key",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "optional"
+     ],
+     "k": "Optional",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.FlexVolumeSource": [
+    {
+     "f": [
+      "driver"
+     ],
+     "k": "Driver",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "secretRef"
+     ],
+     "k": "SecretRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LocalObjectReference"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "options"
+     ],
+     "k": "Options",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "map"
+     }
+    }
+   ],
+   "core.FlockerVolumeSource": [
+    {
+     "f": [
+      "datasetName"
+     ],
+     "k": "DatasetName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "datasetUUID"
+     ],
+     "k": "DatasetUUID",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.GCEPersistentDiskVolumeSource": [
+    {
+     "f": [
+      "pdName"
+     ],
+     "k": "PDName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "partition"
+     ],
+     "k": "Partition",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.GRPCAction": [
+    {
+     "f": [
+      "port"
+     ],
+     "k": "Port",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "service"
+     ],
+     "k": "Service",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.GitRepoVolumeSource": [
+    {
+     "f": [
+      "repository"
+     ],
+     "k": "Repository",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "revision"
+     ],
+     "k": "Revision",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "directory"
+     ],
+     "k": "Directory",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.GlusterfsVolumeSource": [
+    {
+     "f": [
+      "endpoints"
+     ],
+     "k": "EndpointsName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "path"
+     ],
+     "k": "Path",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.HTTPGetAction": [
+    {
+     "f": [
+      "path"
+     ],
+     "k": "Path",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "port"
+     ],
+     "k": "Port",
+     "t": {
+      "kind": "raw",
+      "name": "intstr.IntOrString",
+      "zero": 0
+     }
+    },
+    {
+     "f": [
+      "host"
+     ],
+     "k": "Host",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "scheme"
+     ],
+     "k": "Scheme",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "httpHeaders"
+     ],
+     "k": "HTTPHeaders",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.HTTPHeader"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.HTTPHeader": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "value"
+     ],
+     "k": "Value",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.HostAlias": [
+    {
+     "f": [
+      "ip"
+     ],
+     "k": "IP",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "hostnames"
+     ],
+     "k": "Hostnames",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.HostPathVolumeSource": [
+    {
+     "f": [
+      "path"
+     ],
+     "k": "Path",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "type"
+     ],
+     "k": "Type",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ISCSIVolumeSource": [
+    {
+     "f": [
+      "targetPortal"
+     ],
+     "k": "TargetPortal",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "iqn"
+     ],
+     "k": "IQN",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "lun"
+     ],
+     "k": "Lun",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "iscsiInterface"
+     ],
+     "k": "ISCSIInterface",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "portals"
+     ],
+     "k": "Portals",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "chapAuthDiscovery"
+     ],
+     "k": "DiscoveryCHAPAuth",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "chapAuthSession"
+     ],
+     "k": "SessionCHAPAuth",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "secretRef"
+     ],
+     "k": "SecretRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LocalObjectReference"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "initiatorName"
+     ],
+     "k": "InitiatorName",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ImageVolumeSource": [
+    {
+     "f": [
+      "reference"
+     ],
+     "k": "Reference",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "pullPolicy"
+     ],
+     "k": "PullPolicy",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.KeyToPath": [
+    {
+     "f": [
+      "key"
+     ],
+     "k": "Key",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "path"
+     ],
+     "k": "Path",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "mode"
+     ],
+     "k": "Mode",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.Lifecycle": [
+    {
+     "f": [
+      "postStart"
+     ],
+     "k": "PostStart",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LifecycleHandler"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "preStop"
+     ],
+     "k": "PreStop",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LifecycleHandler"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "stopSignal"
+     ],
+     "k": "StopSignal",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.LifecycleHandler": [
+    {
+     "f": [
+      "exec"
+     ],
+     "k": "Exec",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ExecAction"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "httpGet"
+     ],
+     "k": "HTTPGet",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.HTTPGetAction"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "tcpSocket"
+     ],
+     "k": "TCPSocket",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.TCPSocketAction"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "sleep"
+     ],
+     "k": "Sleep",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SleepAction"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.LocalObjectReference": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.NFSVolumeSource": [
+    {
+     "f": [
+      "server"
+     ],
+     "k": "Server",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "path"
+     ],
+     "k": "Path",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.NodeAffinity": [
+    {
+     "f": [
+      "requiredDuringSchedulingIgnoredDuringExecution"
+     ],
+     "k": "RequiredDuringSchedulingIgnoredDuringExecution",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.NodeSelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "preferredDuringSchedulingIgnoredDuringExecution"
+     ],
+     "k": "PreferredDuringSchedulingIgnoredDuringExecution",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PreferredSchedulingTerm"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.NodeSelector": [
+    {
+     "f": [
+      "nodeSelectorTerms"
+     ],
+     "k": "NodeSelectorTerms",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.NodeSelectorTerm"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.NodeSelectorRequirement": [
+    {
+     "f": [
+      "key"
+     ],
+     "k": "Key",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "operator"
+     ],
+     "k": "Operator",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "values"
+     ],
+     "k": "Values",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.NodeSelectorTerm": [
+    {
+     "f": [
+      "matchExpressions"
+     ],
+     "k": "MatchExpressions",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.NodeSelectorRequirement"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "matchFields"
+     ],
+     "k": "MatchFields",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.NodeSelectorRequirement"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.ObjectFieldSelector": [
+    {
+     "f": [
+      "apiVersion"
+     ],
+     "k": "APIVersion",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fieldPath"
+     ],
+     "k": "FieldPath",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.PersistentVolumeClaimSpec": [
+    {
+     "f": [
+      "accessModes"
+     ],
+     "k": "AccessModes",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "selector"
+     ],
+     "k": "Selector",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "v1.LabelSelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "resources"
+     ],
+     "k": "Resources",
+     "t": {
+      "kind": "struct",
+      "name": "core.VolumeResourceRequirements"
+     }
+    },
+    {
+     "f": [
+      "volumeName"
+     ],
+     "k": "VolumeName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "storageClassName"
+     ],
+     "k": "StorageClassName",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "volumeMode"
+     ],
+     "k": "VolumeMode",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "dataSource"
+     ],
+     "k": "DataSource",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.TypedLocalObjectReference"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "dataSourceRef"
+     ],
+     "k": "DataSourceRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.TypedObjectReference"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "volumeAttributesClassName"
+     ],
+     "k": "VolumeAttributesClassName",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.PersistentVolumeClaimTemplate": [
+    {
+     "f": [
+      "metadata"
+     ],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "v1.ObjectMeta"
+     }
+    },
+    {
+     "f": [
+      "spec"
+     ],
+     "k": "Spec",
+     "t": {
+      "kind": "struct",
+      "name": "core.PersistentVolumeClaimSpec"
+     }
+    }
+   ],
+   "core.PersistentVolumeClaimVolumeSource": [
+    {
+     "f": [
+      "claimName"
+     ],
+     "k": "ClaimName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.PhotonPersistentDiskVolumeSource": [
+    {
+     "f": [
+      "pdID"
+     ],
+     "k": "PdID",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.PodAffinity": [
+    {
+     "f": [
+      "requiredDuringSchedulingIgnoredDuringExecution"
+     ],
+     "k": "RequiredDuringSchedulingIgnoredDuringExecution",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodAffinityTerm"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "preferredDuringSchedulingIgnoredDuringExecution"
+     ],
+     "k": "PreferredDuringSchedulingIgnoredDuringExecution",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.WeightedPodAffinityTerm"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.PodAffinityTerm": [
+    {
+     "f": [
+      "labelSelector"
+     ],
+     "k": "LabelSelector",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "v1.LabelSelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "namespaces"
+     ],
+     "k": "Namespaces",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "topologyKey"
+     ],
+     "k": "TopologyKey",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "namespaceSelector"
+     ],
+     "k": "NamespaceSelector",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "v1.LabelSelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "matchLabelKeys"
+     ],
+     "k": "MatchLabelKeys",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "mismatchLabelKeys"
+     ],
+     "k": "MismatchLabelKeys",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.PodAntiAffinity": [
+    {
+     "f": [
+      "requiredDuringSchedulingIgnoredDuringExecution"
+     ],
+     "k": "RequiredDuringSchedulingIgnoredDuringExecution",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodAffinityTerm"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "preferredDuringSchedulingIgnoredDuringExecution"
+     ],
+     "k": "PreferredDuringSchedulingIgnoredDuringExecution",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.WeightedPodAffinityTerm"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.PodCertificateProjection": [
+    {
+     "f": [
+      "signerName"
+     ],
+     "k": "SignerName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "keyType"
+     ],
+     "k": "KeyType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "maxExpirationSeconds"
+     ],
+     "k": "MaxExpirationSeconds",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "credentialBundlePath"
+     ],
+     "k": "CredentialBundlePath",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "keyPath"
+     ],
+     "k": "KeyPath",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "certificateChainPath"
+     ],
+     "k": "CertificateChainPath",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "userAnnotations"
+     ],
+     "k": "UserAnnotations",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "map"
+     }
+    }
+   ],
+   "core.PodDNSConfig": [
+    {
+     "f": [
+      "nameservers"
+     ],
+     "k": "Nameservers",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "searches"
+     ],
+     "k": "Searches",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "options"
+     ],
+     "k": "Options",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodDNSConfigOption"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.PodDNSConfigOption": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "value"
+     ],
+     "k": "Value",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.PodOS": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.PodReadinessGate": [
+    {
+     "f": [
+      "conditionType"
+     ],
+     "k": "ConditionType",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.PodResourceClaim": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "resourceClaimName"
+     ],
+     "k": "ResourceClaimName",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "resourceClaimTemplateName"
+     ],
+     "k": "ResourceClaimTemplateName",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.PodSchedulingGate": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.PodSecurityContext": [
+    {
+     "f": [
+      "^hostNetwork"
+     ],
+     "k": "HostNetwork",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "^hostPID"
+     ],
+     "k": "HostPID",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "^hostIPC"
+     ],
+     "k": "HostIPC",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "^shareProcessNamespace"
+     ],
+     "k": "ShareProcessNamespace",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "^hostUsers"
+     ],
+     "k": "HostUsers",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "seLinuxOptions"
+     ],
+     "k": "SELinuxOptions",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SELinuxOptions"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "windowsOptions"
+     ],
+     "k": "WindowsOptions",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.WindowsSecurityContextOptions"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "runAsUser"
+     ],
+     "k": "RunAsUser",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "runAsGroup"
+     ],
+     "k": "RunAsGroup",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "runAsNonRoot"
+     ],
+     "k": "RunAsNonRoot",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "supplementalGroups"
+     ],
+     "k": "SupplementalGroups",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "supplementalGroupsPolicy"
+     ],
+     "k": "SupplementalGroupsPolicy",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "fsGroup"
+     ],
+     "k": "FSGroup",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "fsGroupChangePolicy"
+     ],
+     "k": "FSGroupChangePolicy",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "sysctls"
+     ],
+     "k": "Sysctls",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Sysctl"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "seccompProfile"
+     ],
+     "k": "SeccompProfile",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SeccompProfile"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "appArmorProfile"
+     ],
+     "k": "AppArmorProfile",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.AppArmorProfile"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "seLinuxChangePolicy"
+     ],
+     "k": "SELinuxChangePolicy",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.PodSpec": [
+    {
+     "f": [
+      "volumes"
+     ],
+     "k": "Volumes",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Volume"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "initContainers"
+     ],
+     "k": "InitContainers",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Container"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "containers"
+     ],
+     "k": "Containers",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Container"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "ephemeralContainers"
+     ],
+     "k": "EphemeralContainers",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.EphemeralContainer"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "restartPolicy"
+     ],
+     "k": "RestartPolicy",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "terminationGracePeriodSeconds"
+     ],
+     "k": "TerminationGracePeriodSeconds",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "activeDeadlineSeconds"
+     ],
+     "k": "ActiveDeadlineSeconds",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "dnsPolicy"
+     ],
+     "k": "DNSPolicy",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "nodeSelector"
+     ],
+     "k": "NodeSelector",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "map"
+     }
+    },
+    {
+     "f": [
+      "serviceAccountName",
+      "serviceAccount"
+     ],
+     "k": "ServiceAccountName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "automountServiceAccountToken"
+     ],
+     "k": "AutomountServiceAccountToken",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "nodeName"
+     ],
+     "k": "NodeName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "a": true,
+     "f": [
+      "securityContext"
+     ],
+     "k": "SecurityContext",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodSecurityContext"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "imagePullSecrets"
+     ],
+     "k": "ImagePullSecrets",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LocalObjectReference"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "hostname"
+     ],
+     "k": "Hostname",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "subdomain"
+     ],
+     "k": "Subdomain",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "setHostnameAsFQDN"
+     ],
+     "k": "SetHostnameAsFQDN",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "affinity"
+     ],
+     "k": "Affinity",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Affinity"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "schedulerName"
+     ],
+     "k": "SchedulerName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "tolerations"
+     ],
+     "k": "Tolerations",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Toleration"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "hostAliases"
+     ],
+     "k": "HostAliases",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.HostAlias"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "priorityClassName"
+     ],
+     "k": "PriorityClassName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "priority"
+     ],
+     "k": "Priority",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "preemptionPolicy"
+     ],
+     "k": "PreemptionPolicy",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "dnsConfig"
+     ],
+     "k": "DNSConfig",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodDNSConfig"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "readinessGates"
+     ],
+     "k": "ReadinessGates",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodReadinessGate"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "runtimeClassName"
+     ],
+     "k": "RuntimeClassName",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "overhead"
+     ],
+     "k": "Overhead",
+     "t": {
+      "elem": {
+       "kind": "raw",
+       "name": "resource.Quantity",
+       "zero": "0"
+      },
+      "kind": "map"
+     }
+    },
+    {
+     "f": [
+      "enableServiceLinks"
+     ],
+     "k": "EnableServiceLinks",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "topologySpreadConstraints"
+     ],
+     "k": "TopologySpreadConstraints",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.TopologySpreadConstraint"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "os"
+     ],
+     "k": "OS",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodOS"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "schedulingGates"
+     ],
+     "k": "SchedulingGates",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodSchedulingGate"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "resourceClaims"
+     ],
+     "k": "ResourceClaims",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodResourceClaim"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "resources"
+     ],
+     "k": "Resources",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ResourceRequirements"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "hostnameOverride"
+     ],
+     "k": "HostnameOverride",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "workloadRef"
+     ],
+     "k": "WorkloadRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.WorkloadReference"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.PodTemplateSpec": [
+    {
+     "f": [
+      "metadata"
+     ],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "v1.ObjectMeta"
+     }
+    },
+    {
+     "f": [
+      "spec"
+     ],
+     "k": "Spec",
+     "t": {
+      "kind": "struct",
+      "name": "core.PodSpec"
+     }
+    }
+   ],
+   "core.PortworxVolumeSource": [
+    {
+     "f": [
+      "volumeID"
+     ],
+     "k": "VolumeID",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.PreferredSchedulingTerm": [
+    {
+     "f": [
+      "weight"
+     ],
+     "k": "Weight",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "preference"
+     ],
+     "k": "Preference",
+     "t": {
+      "kind": "struct",
+      "name": "core.NodeSelectorTerm"
+     }
+    }
+   ],
+   "core.Probe": [
+    {
+     "f": [],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "core.ProbeHandler"
+     }
+    },
+    {
+     "f": [
+      "initialDelaySeconds"
+     ],
+     "k": "InitialDelaySeconds",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "timeoutSeconds"
+     ],
+     "k": "TimeoutSeconds",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "periodSeconds"
+     ],
+     "k": "PeriodSeconds",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "successThreshold"
+     ],
+     "k": "SuccessThreshold",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "failureThreshold"
+     ],
+     "k": "FailureThreshold",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "terminationGracePeriodSeconds"
+     ],
+     "k": "TerminationGracePeriodSeconds",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ProbeHandler": [
+    {
+     "f": [
+      "exec"
+     ],
+     "k": "Exec",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ExecAction"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "httpGet"
+     ],
+     "k": "HTTPGet",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.HTTPGetAction"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "tcpSocket"
+     ],
+     "k": "TCPSocket",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.TCPSocketAction"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "grpc"
+     ],
+     "k": "GRPC",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.GRPCAction"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ProjectedVolumeSource": [
+    {
+     "f": [
+      "sources"
+     ],
+     "k": "Sources",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.VolumeProjection"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "defaultMode"
+     ],
+     "k": "DefaultMode",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.QuobyteVolumeSource": [
+    {
+     "f": [
+      "registry"
+     ],
+     "k": "Registry",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "volume"
+     ],
+     "k": "Volume",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "user"
+     ],
+     "k": "User",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "group"
+     ],
+     "k": "Group",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "tenant"
+     ],
+     "k": "Tenant",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.RBDVolumeSource": [
+    {
+     "f": [
+      "monitors"
+     ],
+     "k": "CephMonitors",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "image"
+     ],
+     "k": "RBDImage",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "pool"
+     ],
+     "k": "RBDPool",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "user"
+     ],
+     "k": "RadosUser",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "keyring"
+     ],
+     "k": "Keyring",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "secretRef"
+     ],
+     "k": "SecretRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LocalObjectReference"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.ResourceClaim": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "request"
+     ],
+     "k": "Request",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.ResourceFieldSelector": [
+    {
+     "f": [
+      "containerName"
+     ],
+     "k": "ContainerName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "resource"
+     ],
+     "k": "Resource",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "divisor"
+     ],
+     "k": "Divisor",
+     "t": {
+      "kind": "raw",
+      "name": "resource.Quantity",
+      "zero": "0"
+     }
+    }
+   ],
+   "core.ResourceRequirements": [
+    {
+     "f": [
+      "limits"
+     ],
+     "k": "Limits",
+     "t": {
+      "elem": {
+       "kind": "raw",
+       "name": "resource.Quantity",
+       "zero": "0"
+      },
+      "kind": "map"
+     }
+    },
+    {
+     "f": [
+      "requests"
+     ],
+     "k": "Requests",
+     "t": {
+      "elem": {
+       "kind": "raw",
+       "name": "resource.Quantity",
+       "zero": "0"
+      },
+      "kind": "map"
+     }
+    },
+    {
+     "f": [
+      "claims"
+     ],
+     "k": "Claims",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ResourceClaim"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.SELinuxOptions": [
+    {
+     "f": [
+      "user"
+     ],
+     "k": "User",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "role"
+     ],
+     "k": "Role",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "type"
+     ],
+     "k": "Type",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "level"
+     ],
+     "k": "Level",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.ScaleIOVolumeSource": [
+    {
+     "f": [
+      "gateway"
+     ],
+     "k": "Gateway",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "system"
+     ],
+     "k": "System",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "secretRef"
+     ],
+     "k": "SecretRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LocalObjectReference"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "sslEnabled"
+     ],
+     "k": "SSLEnabled",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "protectionDomain"
+     ],
+     "k": "ProtectionDomain",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "storagePool"
+     ],
+     "k": "StoragePool",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "storageMode"
+     ],
+     "k": "StorageMode",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "volumeName"
+     ],
+     "k": "VolumeName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    }
+   ],
+   "core.SeccompProfile": [
+    {
+     "f": [
+      "type"
+     ],
+     "k": "Type",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "localhostProfile"
+     ],
+     "k": "LocalhostProfile",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.SecretEnvSource": [
+    {
+     "f": [],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "core.LocalObjectReference"
+     }
+    },
+    {
+     "f": [
+      "optional"
+     ],
+     "k": "Optional",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.SecretKeySelector": [
+    {
+     "f": [],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "core.LocalObjectReference"
+     }
+    },
+    {
+     "f": [
+      "key"
+     ],
+     "k": "Key",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "optional"
+     ],
+     "k": "Optional",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.SecretProjection": [
+    {
+     "f": [],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "core.LocalObjectReference"
+     }
+    },
+    {
+     "f": [
+      "items"
+     ],
+     "k": "Items",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.KeyToPath"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "optional"
+     ],
+     "k": "Optional",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.SecretVolumeSource": [
+    {
+     "f": [
+      "secretName"
+     ],
+     "k": "SecretName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "items"
+     ],
+     "k": "Items",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.KeyToPath"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "defaultMode"
+     ],
+     "k": "DefaultMode",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "optional"
+     ],
+     "k": "Optional",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.SecurityContext": [
+    {
+     "f": [
+      "capabilities"
+     ],
+     "k": "Capabilities",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.Capabilities"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "privileged"
+     ],
+     "k": "Privileged",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "seLinuxOptions"
+     ],
+     "k": "SELinuxOptions",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SELinuxOptions"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "windowsOptions"
+     ],
+     "k": "WindowsOptions",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.WindowsSecurityContextOptions"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "runAsUser"
+     ],
+     "k": "RunAsUser",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "runAsGroup"
+     ],
+     "k": "RunAsGroup",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "runAsNonRoot"
+     ],
+     "k": "RunAsNonRoot",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "readOnlyRootFilesystem"
+     ],
+     "k": "ReadOnlyRootFilesystem",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "allowPrivilegeEscalation"
+     ],
+     "k": "AllowPrivilegeEscalation",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "procMount"
+     ],
+     "k": "ProcMount",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "seccompProfile"
+     ],
+     "k": "SeccompProfile",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SeccompProfile"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "appArmorProfile"
+     ],
+     "k": "AppArmorProfile",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.AppArmorProfile"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.ServiceAccountTokenProjection": [
+    {
+     "f": [
+      "audience"
+     ],
+     "k": "Audience",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "expirationSeconds"
+     ],
+     "k": "ExpirationSeconds",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "path"
+     ],
+     "k": "Path",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.SleepAction": [
+    {
+     "f": [
+      "seconds"
+     ],
+     "k": "Seconds",
+     "t": {
+      "kind": "int"
+     }
+    }
+   ],
+   "core.StorageOSVolumeSource": [
+    {
+     "f": [
+      "volumeName"
+     ],
+     "k": "VolumeName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "volumeNamespace"
+     ],
+     "k": "VolumeNamespace",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "secretRef"
+     ],
+     "k": "SecretRef",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.LocalObjectReference"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.Sysctl": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "value"
+     ],
+     "k": "Value",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.TCPSocketAction": [
+    {
+     "f": [
+      "port"
+     ],
+     "k": "Port",
+     "t": {
+      "kind": "raw",
+      "name": "intstr.IntOrString",
+      "zero": 0
+     }
+    },
+    {
+     "f": [
+      "host"
+     ],
+     "k": "Host",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.Toleration": [
+    {
+     "f": [
+      "key"
+     ],
+     "k": "Key",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "operator"
+     ],
+     "k": "Operator",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "value"
+     ],
+     "k": "Value",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "effect"
+     ],
+     "k": "Effect",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "tolerationSeconds"
+     ],
+     "k": "TolerationSeconds",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.TopologySpreadConstraint": [
+    {
+     "f": [
+      "maxSkew"
+     ],
+     "k": "MaxSkew",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "topologyKey"
+     ],
+     "k": "TopologyKey",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "whenUnsatisfiable"
+     ],
+     "k": "WhenUnsatisfiable",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "labelSelector"
+     ],
+     "k": "LabelSelector",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "v1.LabelSelector"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "minDomains"
+     ],
+     "k": "MinDomains",
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "nodeAffinityPolicy"
+     ],
+     "k": "NodeAffinityPolicy",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "nodeTaintsPolicy"
+     ],
+     "k": "NodeTaintsPolicy",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "matchLabelKeys"
+     ],
+     "k": "MatchLabelKeys",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "core.TypedLocalObjectReference": [
+    {
+     "f": [
+      "apiGroup"
+     ],
+     "k": "APIGroup",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "kind"
+     ],
+     "k": "Kind",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.TypedObjectReference": [
+    {
+     "f": [
+      "apiGroup"
+     ],
+     "k": "APIGroup",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "kind"
+     ],
+     "k": "Kind",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "namespace"
+     ],
+     "k": "Namespace",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.Volume": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [],
+     "k": "",
+     "t": {
+      "kind": "struct",
+      "name": "core.VolumeSource"
+     }
+    }
+   ],
+   "core.VolumeDevice": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "devicePath"
+     ],
+     "k": "DevicePath",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.VolumeMount": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "readOnly"
+     ],
+     "k": "ReadOnly",
+     "t": {
+      "kind": "bool"
+     }
+    },
+    {
+     "f": [
+      "recursiveReadOnly"
+     ],
+     "k": "RecursiveReadOnly",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "mountPath"
+     ],
+     "k": "MountPath",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "subPath"
+     ],
+     "k": "SubPath",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "mountPropagation"
+     ],
+     "k": "MountPropagation",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "subPathExpr"
+     ],
+     "k": "SubPathExpr",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.VolumeProjection": [
+    {
+     "f": [
+      "secret"
+     ],
+     "k": "Secret",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SecretProjection"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "downwardAPI"
+     ],
+     "k": "DownwardAPI",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.DownwardAPIProjection"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "configMap"
+     ],
+     "k": "ConfigMap",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ConfigMapProjection"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "serviceAccountToken"
+     ],
+     "k": "ServiceAccountToken",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ServiceAccountTokenProjection"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "clusterTrustBundle"
+     ],
+     "k": "ClusterTrustBundle",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ClusterTrustBundleProjection"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "podCertificate"
+     ],
+     "k": "PodCertificate",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PodCertificateProjection"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.VolumeResourceRequirements": [
+    {
+     "f": [
+      "limits"
+     ],
+     "k": "Limits",
+     "t": {
+      "elem": {
+       "kind": "raw",
+       "name": "resource.Quantity",
+       "zero": "0"
+      },
+      "kind": "map"
+     }
+    },
+    {
+     "f": [
+      "requests"
+     ],
+     "k": "Requests",
+     "t": {
+      "elem": {
+       "kind": "raw",
+       "name": "resource.Quantity",
+       "zero": "0"
+      },
+      "kind": "map"
+     }
+    }
+   ],
+   "core.VolumeSource": [
+    {
+     "f": [
+      "hostPath"
+     ],
+     "k": "HostPath",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.HostPathVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "emptyDir"
+     ],
+     "k": "EmptyDir",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.EmptyDirVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "gcePersistentDisk"
+     ],
+     "k": "GCEPersistentDisk",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.GCEPersistentDiskVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "awsElasticBlockStore"
+     ],
+     "k": "AWSElasticBlockStore",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.AWSElasticBlockStoreVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "gitRepo"
+     ],
+     "k": "GitRepo",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.GitRepoVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "secret"
+     ],
+     "k": "Secret",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.SecretVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "nfs"
+     ],
+     "k": "NFS",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.NFSVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "iscsi"
+     ],
+     "k": "ISCSI",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ISCSIVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "glusterfs"
+     ],
+     "k": "Glusterfs",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.GlusterfsVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "persistentVolumeClaim"
+     ],
+     "k": "PersistentVolumeClaim",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PersistentVolumeClaimVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "rbd"
+     ],
+     "k": "RBD",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.RBDVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "quobyte"
+     ],
+     "k": "Quobyte",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.QuobyteVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "flexVolume"
+     ],
+     "k": "FlexVolume",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.FlexVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "cinder"
+     ],
+     "k": "Cinder",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.CinderVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "cephfs"
+     ],
+     "k": "CephFS",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.CephFSVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "flocker"
+     ],
+     "k": "Flocker",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.FlockerVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "downwardAPI"
+     ],
+     "k": "DownwardAPI",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.DownwardAPIVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "fc"
+     ],
+     "k": "FC",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.FCVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "azureFile"
+     ],
+     "k": "AzureFile",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.AzureFileVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "configMap"
+     ],
+     "k": "ConfigMap",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ConfigMapVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "vsphereVolume"
+     ],
+     "k": "VsphereVolume",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.VsphereVirtualDiskVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "azureDisk"
+     ],
+     "k": "AzureDisk",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.AzureDiskVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "photonPersistentDisk"
+     ],
+     "k": "PhotonPersistentDisk",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PhotonPersistentDiskVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "projected"
+     ],
+     "k": "Projected",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ProjectedVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "portworxVolume"
+     ],
+     "k": "PortworxVolume",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.PortworxVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "scaleIO"
+     ],
+     "k": "ScaleIO",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ScaleIOVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "storageos"
+     ],
+     "k": "StorageOS",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.StorageOSVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "csi"
+     ],
+     "k": "CSI",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.CSIVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "ephemeral"
+     ],
+     "k": "Ephemeral",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.EphemeralVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "image"
+     ],
+     "k": "Image",
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "core.ImageVolumeSource"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.VsphereVirtualDiskVolumeSource": [
+    {
+     "f": [
+      "volumePath"
+     ],
+     "k": "VolumePath",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fsType"
+     ],
+     "k": "FSType",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "storagePolicyName"
+     ],
+     "k": "StoragePolicyName",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "storagePolicyID"
+     ],
+     "k": "StoragePolicyID",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "core.WeightedPodAffinityTerm": [
+    {
+     "f": [
+      "weight"
+     ],
+     "k": "Weight",
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "podAffinityTerm"
+     ],
+     "k": "PodAffinityTerm",
+     "t": {
+      "kind": "struct",
+      "name": "core.PodAffinityTerm"
+     }
+    }
+   ],
+   "core.WindowsSecurityContextOptions": [
+    {
+     "f": [
+      "gmsaCredentialSpecName"
+     ],
+     "k": "GMSACredentialSpecName",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "gmsaCredentialSpec"
+     ],
+     "k": "GMSACredentialSpec",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "runAsUserName"
+     ],
+     "k": "RunAsUserName",
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "hostProcess"
+     ],
+     "k": "HostProcess",
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ],
+   "core.WorkloadReference": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "Name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "podGroup"
+     ],
+     "k": "PodGroup",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "podGroupReplicaKey"
+     ],
+     "k": "PodGroupReplicaKey",
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "v1.LabelSelector": [
+    {
+     "f": [
+      "matchLabels"
+     ],
+     "k": "matchLabels",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "map"
+     }
+    },
+    {
+     "f": [
+      "matchExpressions"
+     ],
+     "k": "matchExpressions",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "v1.LabelSelectorRequirement"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "v1.LabelSelectorRequirement": [
+    {
+     "f": [
+      "key"
+     ],
+     "k": "key",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "operator"
+     ],
+     "k": "operator",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "values"
+     ],
+     "k": "values",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "v1.ManagedFieldsEntry": [
+    {
+     "f": [
+      "manager"
+     ],
+     "k": "manager",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "operation"
+     ],
+     "k": "operation",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "apiVersion"
+     ],
+     "k": "apiVersion",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "time"
+     ],
+     "k": "time",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "raw",
+       "name": "v1.Time",
+       "zero": null
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "fieldsType"
+     ],
+     "k": "fieldsType",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "fieldsV1"
+     ],
+     "k": "fieldsV1",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "raw",
+       "name": "v1.FieldsV1",
+       "zero": null
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "subresource"
+     ],
+     "k": "subresource",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    }
+   ],
+   "v1.ObjectMeta": [
+    {
+     "f": [
+      "name"
+     ],
+     "k": "name",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "generateName"
+     ],
+     "k": "generateName",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "namespace"
+     ],
+     "k": "namespace",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "selfLink"
+     ],
+     "k": "selfLink",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "uid"
+     ],
+     "k": "uid",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "resourceVersion"
+     ],
+     "k": "resourceVersion",
+     "o": true,
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "generation"
+     ],
+     "k": "generation",
+     "o": true,
+     "t": {
+      "kind": "int"
+     }
+    },
+    {
+     "f": [
+      "creationTimestamp"
+     ],
+     "k": "creationTimestamp",
+     "o": true,
+     "t": {
+      "kind": "raw",
+      "name": "v1.Time",
+      "zero": null
+     },
+     "z": true
+    },
+    {
+     "f": [
+      "deletionTimestamp"
+     ],
+     "k": "deletionTimestamp",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "raw",
+       "name": "v1.Time",
+       "zero": null
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "deletionGracePeriodSeconds"
+     ],
+     "k": "deletionGracePeriodSeconds",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "int"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "labels"
+     ],
+     "k": "labels",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "map"
+     }
+    },
+    {
+     "f": [
+      "annotations"
+     ],
+     "k": "annotations",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "map"
+     }
+    },
+    {
+     "f": [
+      "ownerReferences"
+     ],
+     "k": "ownerReferences",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "v1.OwnerReference"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "finalizers"
+     ],
+     "k": "finalizers",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "string"
+      },
+      "kind": "list"
+     }
+    },
+    {
+     "f": [
+      "managedFields"
+     ],
+     "k": "managedFields",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "struct",
+       "name": "v1.ManagedFieldsEntry"
+      },
+      "kind": "list"
+     }
+    }
+   ],
+   "v1.OwnerReference": [
+    {
+     "f": [
+      "apiVersion"
+     ],
+     "k": "apiVersion",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "kind"
+     ],
+     "k": "kind",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "name"
+     ],
+     "k": "name",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "uid"
+     ],
+     "k": "uid",
+     "t": {
+      "kind": "string"
+     }
+    },
+    {
+     "f": [
+      "controller"
+     ],
+     "k": "controller",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    },
+    {
+     "f": [
+      "blockOwnerDeletion"
+     ],
+     "k": "blockOwnerDeletion",
+     "o": true,
+     "t": {
+      "elem": {
+       "kind": "bool"
+      },
+      "kind": "ptr"
+     }
+    }
+   ]
+  }
+ }
+}

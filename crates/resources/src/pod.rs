@@ -59,7 +59,11 @@ impl Pod {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PodSpec {
-    #[serde(default)]
+    // `containers: null` decodes as none upstream and then fails validation.
+    #[serde(
+        default,
+        deserialize_with = "kubernetes_rs_types::serde_helpers::null_default"
+    )]
     pub containers: Vec<Container>,
 
     /// Init containers run before app containers and must complete successfully

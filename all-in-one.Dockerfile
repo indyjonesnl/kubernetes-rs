@@ -111,6 +111,7 @@ COPY kubernetes-rs/crates/discovery/Cargo.toml          ./kubernetes-rs/crates/d
 COPY kubernetes-rs/crates/dns/Cargo.toml                ./kubernetes-rs/crates/dns/Cargo.toml
 COPY kubernetes-rs/crates/kubectl/Cargo.toml            ./kubernetes-rs/crates/kubectl/Cargo.toml
 COPY kubernetes-rs/crates/kubelet/Cargo.toml            ./kubernetes-rs/crates/kubelet/Cargo.toml
+COPY kubernetes-rs/crates/kubelet-core/Cargo.toml            ./kubernetes-rs/crates/kubelet-core/Cargo.toml
 COPY kubernetes-rs/crates/kube-proxy/Cargo.toml         ./kubernetes-rs/crates/kube-proxy/Cargo.toml
 COPY kubernetes-rs/crates/middleware/Cargo.toml         ./kubernetes-rs/crates/middleware/Cargo.toml
 COPY kubernetes-rs/crates/protobuf/Cargo.toml           ./kubernetes-rs/crates/protobuf/Cargo.toml
@@ -172,7 +173,7 @@ COPY kubernetes-rs/crates/kubelet/proto        ./kubernetes-rs/crates/kubelet/pr
 #                 kube-proxy, scheduler
 RUN set -eux; \
     cd /build/kubernetes-rs; \
-    for c in client common validation-base validation-meta types resources validation cel controller-core controller-support controller-ephemeral controller-pdb controller-hpa controller-pv controller-csi controller-batch controller-apps controller-endpoints controller-node controller-lifecycle controller-certs storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-registry-core apiserver-registry-apiextensions apiserver-service-alloc apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-core-network apiserver-handlers-core-config apiserver-handlers-core-capacity apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-bootstrap apiserver-handlers-openapi apiserver-aggregator apiserver-handlers-ops apiserver-handlers-apiextensions apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support; do \
+    for c in client common validation-base validation-meta types resources validation cel controller-core controller-support controller-ephemeral controller-pdb controller-hpa controller-pv controller-csi controller-batch controller-apps controller-endpoints controller-node controller-lifecycle controller-certs storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-registry-core apiserver-registry-apiextensions apiserver-service-alloc apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-core-network apiserver-handlers-core-config apiserver-handlers-core-capacity apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-bootstrap apiserver-handlers-openapi apiserver-aggregator apiserver-handlers-ops apiserver-handlers-apiextensions apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support kubelet-core; do \
         mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
     done; \
     for c in kubectl kubernetes-rs; do \
@@ -325,7 +326,9 @@ COPY kubernetes-rs/crates/dns/src                  ./crates/dns/src
 COPY kubernetes-rs/crates/kubectl/src              ./crates/kubectl/src
 COPY kubernetes-rs/crates/kubectl/tests            ./crates/kubectl/tests
 COPY kubernetes-rs/crates/kubelet/src              ./crates/kubelet/src
+COPY kubernetes-rs/crates/kubelet-core/src              ./crates/kubelet-core/src
 COPY kubernetes-rs/crates/kubelet/tests            ./crates/kubelet/tests
+COPY kubernetes-rs/crates/kubelet-core/tests            ./crates/kubelet-core/tests
 COPY kubernetes-rs/crates/kube-proxy/src           ./crates/kube-proxy/src
 COPY kubernetes-rs/crates/kube-proxy/tests         ./crates/kube-proxy/tests
 COPY kubernetes-rs/crates/middleware/src           ./crates/middleware/src

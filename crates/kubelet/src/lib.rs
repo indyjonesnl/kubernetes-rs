@@ -1,11 +1,8 @@
 pub mod allocation;
-pub mod atomic_writer;
 pub mod certificate;
 pub mod cgroup_name;
 #[doc(hidden)]
 pub mod cli;
-pub mod clustertrustbundle;
-pub mod cm_helpers;
 pub mod config;
 pub mod container_log_manager;
 pub mod container_statuses;
@@ -15,17 +12,11 @@ pub mod credentialprovider_plugin;
 pub mod cri_runtime;
 pub mod cri_stats_provider;
 pub mod devicemanager;
-pub mod downward_api;
 pub mod dra;
 pub mod dra_plugin;
-pub mod events;
 pub mod eviction;
 pub mod eviction_notifier;
 pub mod flowcontrol;
-#[cfg(target_os = "linux")]
-pub mod fsquota;
-pub mod go_selinux;
-pub mod go_selinux_label;
 pub mod healthz;
 pub mod host_port;
 pub mod image_gc;
@@ -35,7 +26,6 @@ pub mod kubelet;
 pub mod labels;
 pub mod lifecycle;
 pub mod lifecycle_predicate;
-pub mod machine_info;
 pub mod node_ip;
 pub mod node_log_query;
 pub mod node_status;
@@ -43,18 +33,14 @@ pub mod nodeshutdown;
 pub mod oom_watcher;
 pub mod pluginmanager;
 pub mod pod_conditions;
-pub mod pod_dirs;
 pub mod pod_phase;
 pub mod pod_status;
-pub mod podcertificate;
 pub mod podresources;
 pub mod poll;
 pub mod preemption;
 pub mod qos_policy;
-pub mod removeall;
 pub mod reservation;
 pub mod resize_action;
-pub mod runtime;
 pub mod runtime_state;
 pub mod server;
 pub mod server_auth;
@@ -62,7 +48,6 @@ pub mod server_cri_metrics;
 pub mod server_debug;
 pub mod server_logs;
 pub mod server_machine_metrics;
-pub mod server_metrics;
 pub mod server_metrics_endpoints;
 pub mod server_resource_metrics;
 pub mod server_stats;
@@ -75,14 +60,22 @@ pub mod swap_util;
 pub mod sync_locks;
 pub mod sync_loop_monitor;
 pub mod sysctl;
-pub mod token_manager;
 pub mod topology;
 pub mod userns;
 pub mod volume_manager;
-pub mod volume_ownership;
 pub mod volume_plugins;
 pub mod volumes;
 pub mod watchdog;
+
+// The leaf modules live in `kubernetes-rs-kubelet-core`; re-exported so
+// `kubelet::<module>` keeps resolving.
+#[cfg(target_os = "linux")]
+pub use kubernetes_rs_kubelet_core::fsquota;
+pub use kubernetes_rs_kubelet_core::{
+    atomic_writer, clustertrustbundle, cm_helpers, downward_api, events, go_selinux,
+    go_selinux_label, machine_info, pod_dirs, podcertificate, removeall, runtime, server_metrics,
+    token_manager, volume_ownership,
+};
 
 pub use kubelet::PodWorkerState;
 

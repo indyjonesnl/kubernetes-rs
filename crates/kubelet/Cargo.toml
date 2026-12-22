@@ -20,6 +20,7 @@ sqlite = ["kubernetes-rs-storage/sqlite"]
 redis = ["kubernetes-rs-storage/redis"]
 
 [dependencies]
+kubernetes-rs-kubelet-core = { path = "../kubelet-core" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
 # Client certificate bootstrap (certificate/bootstrap.rs): key + CSR generation, cert expiry checks.
 rcgen = { workspace = true }
@@ -79,15 +80,8 @@ tower = { workspace = true }
 tokio-util = "0.7"
 hyper.workspace = true
 inotify = "0.11"
-# PodCertificateManager key generation + proof-of-possession
-# (pkg/kubelet/podcertificate/podcertificatemanager.go generateKeyAndProof):
-# ED25519 / ECDSA P-256,384,521 / RSA-PSS, PKCS#8 private keys, PKIX public keys.
 p256 = "0.13"
-p384 = "0.13"
-p521 = "0.13"
 rsa = { version = "0.9", features = ["sha2"] }
-ed25519-dalek = { version = "2", features = ["pkcs8", "rand_core"] }
-rand_core = { version = "0.6", features = ["getrandom"] }
 rand = "0.9"
 # Node log query (`/logs/?query=`): query parsing, gzip, streamed body.
 url = "2.5"

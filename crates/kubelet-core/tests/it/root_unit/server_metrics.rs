@@ -9,7 +9,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_kubelet::server_metrics::*;
+    use kubernetes_rs_kubelet_core::server_metrics::*;
 
     /// The histogram is served by the kubelet's `/metrics` body with
     /// upstream's name, help and `metric_source` label.

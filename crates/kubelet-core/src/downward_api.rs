@@ -10,8 +10,8 @@
 //! Kubernetes exposes the downward API through two surfaces — container **env
 //! vars** and downwardAPI/projected **volume files** — and upstream funnels both
 //! into one pair of helpers, so a given selector renders identically either way.
-//! Both kubelet surfaces here do the same: [`crate::cri_runtime::translate`]
-//! (env) and [`crate::volumes::VolumeManager`] (files) are thin adapters over
+//! Both kubelet surfaces here do the same: `kubelet::cri_runtime::translate`
+//! (env) and `kubelet::volumes::VolumeManager` (files) are thin adapters over
 //! [`resolve_pod_field`], [`resolve_container_resource`] and
 //! [`resolve_container_resource_in`].
 //!
@@ -151,8 +151,8 @@ pub fn resolve_pod_field(pod: &Pod, field_path: &str) -> Result<String, Downward
 /// - **downwardAPI / projected volumes** — `pkg/volume/downwardapi/downwardapi.go:266`
 ///   calls this function directly.
 ///
-/// Both kubelet call sites in this crate ([`crate::cri_runtime::translate`] for
-/// env vars, [`crate::volumes::VolumeManager`] for volume files) go through here
+/// Both kubelet call sites in this crate (`kubelet::cri_runtime::translate` for
+/// env vars, `kubelet::volumes::VolumeManager` for volume files) go through here
 /// so the same `resourceFieldRef` cannot render two different values depending
 /// on which one the pod happened to use.
 ///

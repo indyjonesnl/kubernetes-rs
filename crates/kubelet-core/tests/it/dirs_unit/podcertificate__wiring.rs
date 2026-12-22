@@ -4,7 +4,7 @@
 mod __parent {
     pub use kubernetes_rs_common::feature_gates::{self, Feature};
     pub use kubernetes_rs_common::resources::Pod;
-    pub use kubernetes_rs_kubelet::podcertificate::{
+    pub use kubernetes_rs_kubelet_core::podcertificate::{
         IssuingManager, Manager, NoOpManager, PodManager, RealClock,
     };
     pub use kubernetes_rs_storage::{EventRecorder, Storage};
@@ -28,10 +28,10 @@ mod tests {
     use kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest;
     use kubernetes_rs_common::resources::{Node, PodSpec, ServiceAccount, Volume};
     use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    use kubernetes_rs_kubelet::events::SharedEventRecorder;
-    use kubernetes_rs_kubelet::podcertificate::tokio_util_cancel::Token;
-    use kubernetes_rs_kubelet::podcertificate::wiring::*;
-    use kubernetes_rs_kubelet::podcertificate::{MetricReport, SignerAndState};
+    use kubernetes_rs_kubelet_core::events::SharedEventRecorder;
+    use kubernetes_rs_kubelet_core::podcertificate::tokio_util_cancel::Token;
+    use kubernetes_rs_kubelet_core::podcertificate::wiring::*;
+    use kubernetes_rs_kubelet_core::podcertificate::{MetricReport, SignerAndState};
     use kubernetes_rs_storage::{build_key, build_prefix, EventRecorder, Storage, StorageBackend};
     use prometheus::core::Collector;
     use std::sync::Mutex;

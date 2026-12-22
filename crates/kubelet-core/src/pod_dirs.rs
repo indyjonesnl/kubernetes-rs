@@ -23,7 +23,7 @@
 //!
 //! There is deliberately no name fallback. Pods admitted through the api-server
 //! get their UID at `BeforeCreate`, and static pods get one from the config hash
-//! (`pkg/kubelet/config/common.go:61-73`, mirrored in [`crate::static_pods`]),
+//! (`pkg/kubelet/config/common.go:61-73`, mirrored in `kubelet::static_pods`),
 //! so a real pod always has one.
 
 use std::path::{Path, PathBuf};
@@ -144,7 +144,7 @@ pub fn get_pod_volume_dir(
 ///
 /// The error case carries the safety property: upstream returns `(true, err)`
 /// on a failed stat, callers propagate the error, and
-/// [`crate::volumes::VolumeManager::pod_volumes_exist`] turns any error into
+/// `kubelet::volumes::VolumeManager::pod_volumes_exist` turns any error into
 /// "volumes might still exist" so cleanup is **skipped**. Never collapse this
 /// into a bare bool — swallowing the error flips the default from "leave it
 /// alone" to "delete it".

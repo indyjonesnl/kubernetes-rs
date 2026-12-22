@@ -3794,50 +3794,6 @@ impl CriContainerRuntime {
         Ok(out)
     }
 
-    /// Per-container CPU/memory usage for the given pods, keyed by pod name.
-    /// Each entry is `(container_name, cpu_nano_cores, working_set_bytes)`.
-    pub async fn collect_pod_metrics(
-        &self,
-        pods: &[&Pod],
-    ) -> std::collections::HashMap<String, Vec<(String, u64, u64)>> {
-        let mut out: std::collections::HashMap<String, Vec<(String, u64, u64)>> =
-            std::collections::HashMap::new();
-        let mut cri = self.cri.clone();
-
-        for pod in pods {
-            let pod_name = &pod.metadata.name;
-            let Ok(Some(sandbox_id)) = self.sandbox_id_for_pod(pod).await else {
-                continue;
-            };
-            let filter = v1::ContainerStatsFilter {
-                pod_sandbox_id: sandbox_id,
-                ..Default::default()
-            };
-            let Ok(stats) = cri.list_container_stats(Some(filter)).await else {
-                continue;
-            };
-            let mut per_pod = Vec::new();
-            for s in stats {
-                let name = s
-                    .attributes
-                    .as_ref()
-                    .and_then(|a| a.metadata.as_ref().map(|m| m.name.clone()))
-                    .unwrap_or_default();
-                let cpu = s
-                    .cpu
-                    .and_then(|c| c.usage_nano_cores.map(|v| v.value))
-                    .unwrap_or(0);
-                let mem = s
-                    .memory
-                    .and_then(|m| m.working_set_bytes.map(|v| v.value))
-                    .unwrap_or(0);
-                per_pod.push((name, cpu, mem));
-            }
-            out.insert(pod_name.clone(), per_pod);
-        }
-        out
-    }
-
     /// Whether any container named `container_name` exists on the runtime,
     /// regardless of state.
     /// Whether a container with the given name exists for the given pod, in any
@@ -3882,21 +3838,6 @@ impl CriContainerRuntime {
             .await
             .map(|cs| cs.iter().any(|c| c.state == exited))
             .unwrap_or(false)
-    }
-
-    /// Total CPU (nano-cores) and memory (working-set bytes) across the given
-    /// pods — the node-level rollup the kubelet reports.
-    pub async fn collect_node_metrics(&self, pods: &[&Pod]) -> (u64, u64) {
-        let per_pod = self.collect_pod_metrics(pods).await;
-        let mut cpu = 0u64;
-        let mut mem = 0u64;
-        for containers in per_pod.values() {
-            for (_, c, m) in containers {
-                cpu += *c;
-                mem += *m;
-            }
-        }
-        (cpu, mem)
     }
 
     /// `containerGC.GarbageCollect` (`pkg/kubelet/kuberuntime/kuberuntime_gc.go:411-430`):

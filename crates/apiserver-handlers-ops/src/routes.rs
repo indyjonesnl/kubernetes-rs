@@ -48,25 +48,4 @@ pub fn routes() -> Router<Arc<ApiServerState>> {
                 .put(crate::flowcontrol::update_flow_schema_status)
                 .patch(crate::flowcontrol::patch_flow_schema_status),
         )
-        // Metrics API - metrics.k8s.io/v1beta1
-        .route(
-            "/apis/metrics.k8s.io/v1beta1/nodes/:name",
-            get(crate::metrics::get_node_metrics),
-        )
-        .route(
-            "/apis/metrics.k8s.io/v1beta1/nodes",
-            get(crate::metrics::list_node_metrics),
-        )
-        .route(
-            "/apis/metrics.k8s.io/v1beta1/namespaces/:namespace/pods/:name",
-            get(crate::metrics::get_pod_metrics),
-        )
-        .route(
-            "/apis/metrics.k8s.io/v1beta1/namespaces/:namespace/pods",
-            get(crate::metrics::list_pod_metrics),
-        )
-        .route(
-            "/apis/metrics.k8s.io/v1beta1/pods",
-            get(crate::metrics::list_all_pod_metrics),
-        )
 }

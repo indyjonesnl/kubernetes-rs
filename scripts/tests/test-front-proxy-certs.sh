@@ -38,6 +38,15 @@ while IFS= read -r f; do
   else
     bad "$f starts the api-server without --requestheader-*"
   fi
+  # The aggregator presents this pair to an APIService backend (metrics-server);
+  # without it every proxied request arrives as system:anonymous (kubeadm
+  # manifests.go: --proxy-client-cert-file / --proxy-client-key-file).
+  if grep -q 'proxy-client-cert-file' "$REPO_ROOT/$f" \
+     && grep -q 'proxy-client-key-file' "$REPO_ROOT/$f"; then
+    ok "$f passes --proxy-client-*"
+  else
+    bad "$f starts the api-server without --proxy-client-cert-file/--proxy-client-key-file"
+  fi
   # The listener builds its client-cert verifier from --client-ca-file plus
   # --requestheader-client-ca-file. With only the latter it trusts the
   # front-proxy CA alone and rejects every cluster-CA client cert (kubelet:

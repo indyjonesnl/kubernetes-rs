@@ -3342,10 +3342,6 @@ impl Kubelet {
             self.status_report_state.lock().unwrap().last_report = Some(std::time::Instant::now());
         }
 
-        // Collect and publish node + per-pod metrics to storage
-        self.publish_node_metrics().await;
-        self.publish_pod_metrics().await;
-
         // If eviction is needed, trigger pod eviction
         if !active_signals.is_empty() {
             if let Err(e) = self.handle_eviction(&active_signals).await {
@@ -3354,108 +3350,6 @@ impl Kubelet {
         }
 
         Ok(())
-    }
-
-    /// Collect container metrics from the runtime and write NodeMetrics to storage.
-    /// The api-server reads these to serve the metrics.k8s.io API.
-    async fn publish_node_metrics(&self) {
-        use kubernetes_rs_common::resources::NodeMetrics;
-        use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-        use std::collections::BTreeMap;
-
-        // The node's pods, from the pod manager (`podManager.GetPods()`, which
-        // is what the stats provider reads, `kubelet.go` `stats.Provider`):
-        // not a cluster-wide LIST + filter each pass.
-        let pod_manager_pods = crate::podcertificate::PodManager::get_pods(&*self.pod_cache);
-        let node_pods: Vec<&Pod> = pod_manager_pods.iter().map(|p| &**p).collect();
-
-        let (cpu_millicores, memory_bytes) = self.runtime.collect_node_metrics(&node_pods).await;
-        let memory_mi = memory_bytes / (1024 * 1024);
-
-        let mut usage = BTreeMap::new();
-        usage.insert("cpu".to_string(), format!("{}m", cpu_millicores));
-        usage.insert("memory".to_string(), format!("{}Mi", memory_mi));
-
-        let metrics = NodeMetrics {
-            type_meta: TypeMeta {
-                api_version: "metrics.k8s.io/v1beta1".to_string(),
-                kind: "NodeMetrics".to_string(),
-            },
-            metadata: ObjectMeta {
-                creation_timestamp: Some(chrono::Utc::now()),
-                ..ObjectMeta::new(self.node_name.clone())
-            },
-            timestamp: chrono::Utc::now(),
-            window: "30s".to_string(),
-            usage,
-        };
-
-        let metrics_key = format!("/registry/metrics.k8s.io/nodes/{}", self.node_name);
-        upsert_metrics(self.storage.as_ref(), &metrics_key, metrics, |m| {
-            &mut m.metadata
-        })
-        .await;
-    }
-
-    /// Collect per-pod container usage from the runtime and write `PodMetrics`
-    /// to storage. The api-server reads these to serve real
-    /// `metrics.k8s.io` pod metrics (replacing synthetic usage=requests), which
-    /// in turn lets the HPA controller compute true resource utilization.
-    async fn publish_pod_metrics(&self) {
-        use kubernetes_rs_common::resources::{ContainerMetrics, PodMetrics};
-        use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-        use std::collections::BTreeMap;
-
-        // Pods assigned to this node, from the pod manager (see
-        // `publish_node_metrics`).
-        let pod_manager_pods = crate::podcertificate::PodManager::get_pods(&*self.pod_cache);
-        let node_pods: Vec<&Pod> = pod_manager_pods.iter().map(|p| &**p).collect();
-        if node_pods.is_empty() {
-            return;
-        }
-
-        let per_pod = self.runtime.collect_pod_metrics(&node_pods).await;
-
-        for pod in node_pods {
-            let name = &pod.metadata.name;
-            let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
-            let readings = match per_pod.get(name) {
-                Some(r) if !r.is_empty() => r,
-                // No live stats (e.g. pod not yet running) — skip; the handler
-                // falls back to request-based estimates for absent metrics.
-                _ => continue,
-            };
-
-            let containers: Vec<ContainerMetrics> = readings
-                .iter()
-                .map(|(cname, cpu_milli, mem_bytes)| {
-                    let mut usage = BTreeMap::new();
-                    usage.insert("cpu".to_string(), format!("{cpu_milli}m"));
-                    usage.insert("memory".to_string(), format!("{mem_bytes}"));
-                    ContainerMetrics {
-                        name: cname.clone(),
-                        usage,
-                    }
-                })
-                .collect();
-
-            let metrics = PodMetrics {
-                type_meta: TypeMeta {
-                    api_version: "metrics.k8s.io/v1beta1".to_string(),
-                    kind: "PodMetrics".to_string(),
-                },
-                metadata: ObjectMeta {
-                    creation_timestamp: Some(chrono::Utc::now()),
-                    ..ObjectMeta::new(name.clone()).with_namespace(namespace)
-                },
-                timestamp: chrono::Utc::now(),
-                window: "30s".to_string(),
-                containers,
-            };
-
-            let key = format!("/registry/metrics.k8s.io/pods/{namespace}/{name}");
-            upsert_metrics(self.storage.as_ref(), &key, metrics, |m| &mut m.metadata).await;
-        }
     }
 
     async fn sync_loop(self: &Arc<Self>) -> Result<()> {
@@ -8042,44 +7936,6 @@ impl Kubelet {
 }
 
 pub use crate::managed_hosts::build_managed_hosts_content;
-
-/// Create-or-update a metrics.k8s.io object the kubelet publishes.
-///
-/// Upstream never PUTs metrics objects (metrics-server serves them from
-/// memory), so there is nothing to port; the stored-object rule that does apply
-/// is `defaultUpdatedObjectInfo.Preconditions`
-/// (staging/src/k8s.io/apiserver/pkg/registry/rest/update.go:188-203): a
-/// non-empty `metadata.uid` on a PUT becomes a UID precondition. The object is
-/// rebuilt every tick with `ObjectMeta::new` (random UID), so on update it
-/// adopts the stored uid/creationTimestamp/resourceVersion, as controllers do
-/// by updating a `DeepCopy()` of the stored object (#2725).
-pub async fn upsert_metrics<S, T>(
-    storage: &S,
-    key: &str,
-    mut metrics: T,
-    meta: impl Fn(&mut T) -> &mut kubernetes_rs_common::types::ObjectMeta,
-) where
-    S: Storage,
-    T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
-{
-    match storage.get::<T>(key).await {
-        Ok(mut existing) => {
-            let stored = meta(&mut existing).clone();
-            let m = meta(&mut metrics);
-            m.uid = stored.uid;
-            m.creation_timestamp = stored.creation_timestamp;
-            m.resource_version = stored.resource_version;
-            if let Err(e) = storage.update(key, &metrics).await {
-                debug!("Failed to update metrics {key}: {e}");
-            }
-        }
-        Err(_) => {
-            if let Err(e) = storage.create(key, &metrics).await {
-                debug!("Failed to create metrics {key}: {e}");
-            }
-        }
-    }
-}
 
 /// The default labels `initialNode` sets (kubelet_node_status.go:304-313;
 /// `v1.LabelHostname` plus os/arch and the deprecated beta os/arch).

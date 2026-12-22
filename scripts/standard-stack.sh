@@ -320,6 +320,7 @@ cmd_up() {
     --enable-admission-plugins NodeRestriction \
     --tls --tls-cert-file "$CERT_DIR/api-server.crt" --tls-key-file "$CERT_DIR/api-server.key" \
     --client-ca-file "$CERT_DIR/ca.crt" \
+    --proxy-client-cert-file "$CERT_DIR/front-proxy-client.crt" --proxy-client-key-file "$CERT_DIR/front-proxy-client.key" \
     --requestheader-client-ca-file "$CERT_DIR/front-proxy-ca.crt" --requestheader-allowed-names front-proxy-client \
     --requestheader-username-headers X-Remote-User --requestheader-group-headers X-Remote-Group \
     --requestheader-extra-headers-prefix X-Remote-Extra- \

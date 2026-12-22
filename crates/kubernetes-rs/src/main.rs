@@ -384,6 +384,15 @@ struct Args {
     #[command(flatten)]
     request_header:
         kubernetes_rs_api_server::request_header_authentication::RequestHeaderAuthenticationArgs,
+
+    /// `--proxy-client-cert-file` (controlplane options.go:174): the client
+    /// certificate the aggregator presents to APIService backends.
+    #[arg(long)]
+    proxy_client_cert_file: Option<String>,
+
+    /// `--proxy-client-key-file`: its key.
+    #[arg(long)]
+    proxy_client_key_file: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -628,6 +637,11 @@ async fn async_main() -> Result<()> {
         request_header: args.request_header.clone(),
         ..Default::default()
     };
+    // kube-aggregator apiserver.go:297-307: a bad pair stops startup.
+    kubernetes_rs_api_server::handlers::aggregator::install_proxy_client_certs(
+        args.proxy_client_cert_file.as_deref(),
+        args.proxy_client_key_file.as_deref(),
+    )?;
     let prepared_tls = kubernetes_rs_api_server::prepare_tls_for_config(&api_config)?;
     let cm_ca_pem = prepared_tls
         .as_ref()

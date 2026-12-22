@@ -758,42 +758,6 @@ pub async fn get_api_groups(
                 version: "v1".to_string(),
             },
         },
-        // metrics.k8s.io API group
-        APIGroup {
-            name: "metrics.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "metrics.k8s.io/v1beta1".to_string(),
-                version: "v1beta1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "metrics.k8s.io/v1beta1".to_string(),
-                version: "v1beta1".to_string(),
-            },
-        },
-        // custom.metrics.k8s.io API group
-        APIGroup {
-            name: "custom.metrics.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "custom.metrics.k8s.io/v1beta2".to_string(),
-                version: "v1beta2".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "custom.metrics.k8s.io/v1beta2".to_string(),
-                version: "v1beta2".to_string(),
-            },
-        },
-        // external.metrics.k8s.io API group
-        APIGroup {
-            name: "external.metrics.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "external.metrics.k8s.io/v1beta1".to_string(),
-                version: "v1beta1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "external.metrics.k8s.io/v1beta1".to_string(),
-                version: "v1beta1".to_string(),
-            },
-        },
         // resource.k8s.io API group
         APIGroup {
             name: "resource.k8s.io".to_string(),
@@ -1581,9 +1545,6 @@ fn raw_api_group_names() -> Vec<(&'static str, &'static str)> {
         ("authorization.k8s.io", "v1"),
         ("autoscaling", "v2"),
         ("policy", "v1"),
-        ("metrics.k8s.io", "v1beta1"),
-        ("custom.metrics.k8s.io", "v1beta2"),
-        ("external.metrics.k8s.io", "v1beta1"),
         ("resource.k8s.io", "v1"),
         ("events.k8s.io", "v1"),
         ("apiregistration.k8s.io", "v1"),
@@ -2624,19 +2585,6 @@ fn get_aggregated_resources_for_group_unfiltered(
                 vec![sub("status", "VolumeSnapshotContent", status_verbs)],
             ),
         ],
-        "metrics.k8s.io" => vec![
-            res(
-                "nodes",
-                "node",
-                "NodeMetrics",
-                false,
-                &["get", "list"],
-                vec![],
-            ),
-            res("pods", "pod", "PodMetrics", true, &["get", "list"], vec![]),
-        ],
-        "custom.metrics.k8s.io" => vec![],
-        "external.metrics.k8s.io" => vec![],
         // pkg/registry/resource/rest/storage_resource.go:117-130
         // (`v1alpha3Storage`): devicetaintrules + /status, cluster-scoped.
         "resource.k8s.io" if version == "v1alpha3" => {
@@ -3703,84 +3651,6 @@ pub async fn get_authorization_v1_resources() -> (StatusCode, Json<APIResourceLi
     )
 }
 
-/// GET /apis/metrics.k8s.io/v1beta1
-/// Returns the list of resources available in the metrics.k8s.io/v1beta1 API
-pub async fn get_metrics_v1beta1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = typed_resources("metrics.k8s.io", "v1beta1");
-
-    let resource_list = APIResourceList {
-        kind: "APIResourceList".to_string(),
-        api_version: "v1".to_string(),
-        group_version: "metrics.k8s.io/v1beta1".to_string(),
-        resources,
-    };
-
-    (
-        StatusCode::OK,
-        Json(resource_list.with_storage_version_hashes()),
-    )
-}
-
-/// GET /apis/custom.metrics.k8s.io/v1beta2
-/// Returns the list of resources available in the custom.metrics.k8s.io/v1beta2 API
-pub async fn get_custom_metrics_v1beta2_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![APIResource {
-        name: "*".to_string(),
-        singular_name: "".to_string(),
-        namespaced: true,
-        kind: "MetricValueList".to_string(),
-        verbs: ["get"].iter().map(|s| s.to_string()).collect(),
-        short_names: None,
-        categories: None,
-        storage_version_hash: None,
-        group: None,
-        version: None,
-    }];
-
-    let resource_list = APIResourceList {
-        kind: "APIResourceList".to_string(),
-        api_version: "v1beta2".to_string(),
-        group_version: "custom.metrics.k8s.io/v1beta2".to_string(),
-        resources,
-    };
-
-    (
-        StatusCode::OK,
-        Json(resource_list.with_storage_version_hashes()),
-    )
-}
-
-/// GET /apis/external.metrics.k8s.io/v1beta1
-/// Returns the list of resources available in the external.metrics.k8s.io/v1beta1 API.
-/// External metric names are dynamic, so a single wildcard resource is advertised
-/// (matching the upstream external metrics adapter convention).
-pub async fn get_external_metrics_v1beta1_resources() -> (StatusCode, Json<APIResourceList>) {
-    let resources = vec![APIResource {
-        name: "*".to_string(),
-        singular_name: "".to_string(),
-        namespaced: true,
-        kind: "ExternalMetricValueList".to_string(),
-        verbs: ["get"].iter().map(|s| s.to_string()).collect(),
-        short_names: None,
-        categories: None,
-        storage_version_hash: None,
-        group: None,
-        version: None,
-    }];
-
-    let resource_list = APIResourceList {
-        kind: "APIResourceList".to_string(),
-        api_version: "v1beta1".to_string(),
-        group_version: "external.metrics.k8s.io/v1beta1".to_string(),
-        resources,
-    };
-
-    (
-        StatusCode::OK,
-        Json(resource_list.with_storage_version_hashes()),
-    )
-}
-
 /// GET /apis/resource.k8s.io/v1
 /// Returns the list of resources available in the resource.k8s.io/v1 API
 pub async fn get_resource_v1_resources() -> (StatusCode, Json<APIResourceList>) {
@@ -4752,14 +4622,12 @@ mod tests {
         // Verify every group in get_api_group_names returns non-empty (or at least valid) resources
         for (group, version) in get_api_group_names() {
             let resources = get_aggregated_resources_for_group(group, version);
-            if group != "custom.metrics.k8s.io" && group != "external.metrics.k8s.io" {
-                assert!(
-                    !resources.is_empty(),
-                    "Group '{}' version '{}' should have resources",
-                    group,
-                    version
-                );
-            }
+            assert!(
+                !resources.is_empty(),
+                "Group '{}' version '{}' should have resources",
+                group,
+                version
+            );
             // Verify no flat subresources (no slashes in resource names)
             for resource in &resources {
                 let name = resource["resource"].as_str().unwrap_or("");

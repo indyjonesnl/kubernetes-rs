@@ -1,6 +1,5 @@
 use kubernetes_rs_admission_webhook::AdmissionWebhookManager;
 use kubernetes_rs_apiserver_admission::policy_plugin::MutatingPolicyPlugin;
-use kubernetes_rs_apiserver_core::prometheus_client::PrometheusClient;
 use kubernetes_rs_apiserver_core::watch_cache::WatchCache;
 use kubernetes_rs_apiserver_service_alloc::alloc::ClusterIpAllocators;
 use kubernetes_rs_apiserver_service_alloc::allocator::{storage::Etcd, AllocationBitmap};
@@ -68,7 +67,6 @@ pub struct ApiServerState {
     pub webhook_manager: Arc<AdmissionWebhookManager<StorageBackend>>,
     pub watch_cache: Arc<WatchCache>,
     pub ca_cert_pem: Option<String>,
-    pub prometheus_client: Option<Arc<PrometheusClient>>,
     /// `--event-ttl` in seconds: how long an Event lives after its last write
     /// (`ControlPlane.EventTTL`, pkg/controlplane/apiserver/config.go:75).
     pub event_ttl: u64,
@@ -80,10 +78,9 @@ pub struct ApiServerState {
     /// controllers' workqueue is one (`apiserver-handlers-apiextensions` reads
     /// it back with [`Self::extension`]). See [`crate::extensions`].
     pub extensions: crate::extensions::Extensions,
-    /// The custom.metrics provider's RESTMapper: one per process, with the
+    /// The RESTMapper over the served resources: one per process, with the
     /// periodic `Reset` of the kube-controller-manager's mapper (#3595).
-    pub custom_metrics_mapper:
-        Arc<kubernetes_rs_apiserver_core::served_rest_mapper::ServedRestMapper>,
+    pub served_rest_mapper: Arc<kubernetes_rs_apiserver_core::served_rest_mapper::ServedRestMapper>,
 }
 
 /// `newServiceIPAllocators`' NodePort half (storage_core.go:484-495): one
@@ -145,13 +142,11 @@ impl ApiServerState {
         kubernetes_rs_common::authz_filter_metrics::register_metrics();
         kubernetes_rs_middleware::authentication_metrics::register_metrics();
 
-        let custom_metrics_mapper =
+        let served_rest_mapper =
             kubernetes_rs_apiserver_core::served_rest_mapper::new_served_rest_mapper(
                 storage.clone(),
             );
-        kubernetes_rs_apiserver_core::served_rest_mapper::spawn_periodic_reset(
-            &custom_metrics_mapper,
-        );
+        kubernetes_rs_apiserver_core::served_rest_mapper::spawn_periodic_reset(&served_rest_mapper);
 
         Self {
             storage,
@@ -188,11 +183,10 @@ impl ApiServerState {
             webhook_manager,
             watch_cache,
             ca_cert_pem: None,
-            prometheus_client: None,
             event_ttl: kubernetes_rs_storage::event_recorder::DEFAULT_EVENT_TTL_SECONDS,
             mutating_admission_policy: None,
             extensions: Default::default(),
-            custom_metrics_mapper,
+            served_rest_mapper,
         }
     }
 
@@ -318,15 +312,6 @@ impl ApiServerState {
     /// Set the CA certificate PEM for distribution to service accounts
     pub fn with_ca_cert(mut self, ca_cert_pem: Option<String>) -> Self {
         self.ca_cert_pem = ca_cert_pem;
-        self
-    }
-
-    /// Set the Prometheus client for custom metrics
-    pub fn with_prometheus_client(
-        mut self,
-        prometheus_client: Option<Arc<PrometheusClient>>,
-    ) -> Self {
-        self.prometheus_client = prometheus_client;
         self
     }
 }

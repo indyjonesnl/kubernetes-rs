@@ -5,10 +5,7 @@ pub use kubernetes_rs_apiserver_handlers_admissionregistration::admission_webhoo
 pub use kubernetes_rs_apiserver_handlers_admissionregistration::mutating_admission_policy;
 pub use kubernetes_rs_apiserver_handlers_apiextensions::apiservice;
 pub use kubernetes_rs_apiserver_handlers_apiextensions::crd;
-pub use kubernetes_rs_apiserver_handlers_apiextensions::custom_metrics;
 pub use kubernetes_rs_apiserver_handlers_apiextensions::custom_resource;
-pub use kubernetes_rs_apiserver_handlers_apiextensions::external_metrics;
-pub use kubernetes_rs_apiserver_handlers_apiextensions::metric_selectors;
 pub use kubernetes_rs_apiserver_handlers_apiextensions::ratcheting;
 pub use kubernetes_rs_apiserver_handlers_auth::authentication;
 pub use kubernetes_rs_apiserver_handlers_auth::authorization;
@@ -41,7 +38,6 @@ pub use kubernetes_rs_apiserver_handlers_core_pod::proxy;
 pub use kubernetes_rs_apiserver_handlers_openapi::openapi;
 pub use kubernetes_rs_apiserver_handlers_ops::flowcontrol;
 pub use kubernetes_rs_apiserver_handlers_ops::health;
-pub use kubernetes_rs_apiserver_handlers_ops::metrics;
 pub use kubernetes_rs_apiserver_handlers_sched_net::deviceclass;
 pub use kubernetes_rs_apiserver_handlers_sched_net::devicetaintrule;
 pub use kubernetes_rs_apiserver_handlers_sched_net::ingress;

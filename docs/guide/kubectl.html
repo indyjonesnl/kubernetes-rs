@@ -521,6 +521,11 @@ kubectl debug node/<span class="value">node-1</span> <span class="flag">-it</spa
 
       <h3 id="top">top</h3>
       <p>Show resource usage (CPU/memory) for nodes and pods.</p>
+      <p>
+        <code>kubectl top</code> reads <code>metrics.k8s.io</code>, which, as in Kubernetes, is not built in:
+        install <a href="https://github.com/kubernetes-sigs/metrics-server">metrics-server</a> first.
+      </p>
+
       <pre>
         <div class="code-header">
           <span class="code-dot red"></span>

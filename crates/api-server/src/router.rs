@@ -1357,18 +1357,6 @@ pub fn build_router_with_lifecycle(
             get(handlers::discovery::get_authorization_v1_resources),
         )
         .route(
-            "/apis/metrics.k8s.io/v1beta1",
-            get(handlers::discovery::get_metrics_v1beta1_resources),
-        )
-        .route(
-            "/apis/custom.metrics.k8s.io/v1beta2",
-            get(handlers::discovery::get_custom_metrics_v1beta2_resources),
-        )
-        .route(
-            "/apis/external.metrics.k8s.io/v1beta1",
-            get(handlers::discovery::get_external_metrics_v1beta1_resources),
-        )
-        .route(
             "/apis/resource.k8s.io/v1",
             get(handlers::discovery::get_resource_v1_resources),
         )

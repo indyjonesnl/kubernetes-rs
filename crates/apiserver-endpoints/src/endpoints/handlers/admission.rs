@@ -1071,7 +1071,7 @@ impl Admission<'_> {
         };
         let plugin = OwnerReferencesPermissionEnforcement::new(
             self.state.authorizer.clone(),
-            self.state.custom_metrics_mapper.clone(),
+            self.state.served_rest_mapper.clone(),
         );
         let attributes = Attributes {
             user: self.user,

@@ -475,6 +475,7 @@ vs_node_net_agent_docker_args() {
     --kubeconfig /app/admin.conf \
     --insecure-skip-tls-verify \
     --configure-node-network \
+    --conntrack-max-per-core 0 \
     --pod-cidr "${VS_CLUSTER_CIDR:-10.244.0.0/16}"
 }
 
@@ -573,6 +574,21 @@ vs_swap_join_worker() {
   local kc="$VS_WORKDIR/node-admin.conf"
   docker exec "$cp" cat /etc/kubernetes/admin.conf >"$kc"
 
+  # Keep the kube-proxy and kindnet DaemonSets off the swapped node; the
+  # node-network agent below is its proxy and CNI config writer. With kindnet there
+  # too, the node had two CNI configs (10-kindnet.conflist sorts first and takes
+  # over mid-run) with separate host-local stores over the same pod CIDR, so two
+  # pods got one address and the first lost its connectivity (#5835).
+  # Set before the kubelet starts, so neither pod is ever scheduled there.
+  # Run kubectl INSIDE the control-plane container: the exported node-admin.conf
+  # points at the kind-internal address, which this host cannot resolve.
+  local ds
+  for ds in kube-proxy kindnet; do
+    docker exec "$cp" kubectl -n kube-system patch daemonset "$ds" --type=json \
+      -p "[{\"op\":\"add\",\"path\":\"/spec/template/spec/affinity\",\"value\":{\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"kubernetes.io/hostname\",\"operator\":\"NotIn\",\"values\":[\"$node_name\"]}]}]}}}}]" \
+      >/dev/null || vs_die "could not keep the $ds DaemonSet off '$node_name'" "$VS_EX_NOTUP"
+  done
+
   vs_log "starting kubernetes-rs kubelet node '$node_name' ($image) in API mode"
   # Run the kubelet in the CRI container's network namespace, not its own
   # `kind` netns. The bridge CNI creates the pod bridge (10.244.0.0/24) inside
@@ -646,25 +662,7 @@ vs_swap_join_worker() {
     vs_die "swapped kubelet did not stay up" "$VS_EX_NOTUP"
   fi
 
-  # Scope kube-proxy OFF the swapped node. This harness isolates the *kubelet*;
-  # kube-proxy is a separate component and currently crash-loops on the
-  # kubernetes-rs node from a spurious config-watch wakeup specific to the CRI
-  # ConfigMap mount (#1652), which would otherwise wedge the e2e "all system
-  # pods ready" gate and prevent ANY NodeConformance spec from running. Exclude
-  # it via nodeAffinity (before it schedules) and drop any pod already placed
-  # there. NodeConformance specs are node-level and do not exercise kube-proxy.
-  # Run kubectl INSIDE the control-plane container: the exported node-admin.conf
-  # ($kc) points at the kind-internal address (https://<cp>:6443), which is not
-  # resolvable from the host where this harness runs. `docker exec "$cp"` uses
-  # the in-container admin.conf where that hostname resolves.
-  docker exec "$cp" kubectl -n kube-system patch daemonset kube-proxy --type=json \
-    -p "[{\"op\":\"add\",\"path\":\"/spec/template/spec/affinity\",\"value\":{\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"kubernetes.io/hostname\",\"operator\":\"NotIn\",\"values\":[\"$node_name\"]}]}]}}}}]" \
-    >/dev/null 2>&1 || true
-  docker exec "$cp" kubectl -n kube-system delete pod -l k8s-app=kube-proxy \
-    --field-selector "spec.nodeName=$node_name" --force --grace-period=0 \
-    >/dev/null 2>&1 || true
-
-  vs_log "node '$node_name' launched; kube-proxy scoped off it (#1652); readiness checked separately"
+  vs_log "node '$node_name' launched; readiness checked separately"
 }
 
 # vs_apply_swap — dispatch on VS_SWAP.
@@ -718,37 +716,19 @@ vs_guard_cluster() {
 # Test-pod pinning (join-worker only)
 # ---------------------------------------------------------------------------
 
-# vs_hold_swapped_node <kubeconfig> <swapped-node>
-# Cordon the swapped node BEFORE hydrophone deploys its conformance pod, so the
-# pod cannot land there. The runner reaches the api-server through 10.96.0.1:443,
-# which the swapped node cannot route (kube-proxy is scoped off it, #1652). The
-# race was real: in run 50562977714 the pod was placed on the swapped node, every
-# one of the 191 specs failed with "dial tcp 10.96.0.1:443: i/o timeout" (4 passed),
-# while the run of 2026-11-28 placed it on the vanilla worker and passed.
-# vs_pin_tests_to_swapped_node lifts the cordon once the pod is placed.
-vs_hold_swapped_node() {
-  local kubeconfig="$1" node="$2"
-  KUBECONFIG="$kubeconfig" kubectl cordon "$node" >/dev/null 2>&1 \
-    || vs_warn "could not cordon '$node' before the runner starts; the conformance pod may land on it"
-}
-
 # vs_pin_tests_to_swapped_node <kubeconfig> <swapped-node>
 # Make every node EXCEPT the swapped one unschedulable, so the scoped subset
 # actually exercises the module under test.
 #
 # The join-worker leg adds the swapped node to a cluster that still has a
-# schedulable vanilla worker, and the only scheduling constraint in this harness
-# pushes kube-proxy OFF the swapped node (#1652) — nothing pulled test pods ONTO
-# it. So specs landed wherever the scheduler put them: 8 of 8 focused specs
-# passed locally while `kubectl exec` against a pinned pod was broken outright,
-# and the swapped kubelet logged zero exec_proxy lines for the entire suite. The
-# pass rate measured upstream code as much as ours (#1710).
+# schedulable vanilla worker, and nothing pulls test pods ONTO it. Specs landed
+# wherever the scheduler put them: 8 of 8 focused specs passed locally while
+# `kubectl exec` against a pinned pod was broken outright, and the swapped kubelet
+# logged zero exec_proxy lines for the entire suite (#1710).
 #
-# Ordering matters. Hydrophone's own conformance pod must stay on a node with
-# kube-proxy (it reaches the api-server via 10.96.0.1:443, which the swapped node
-# deliberately cannot route), so we wait until that pod has a nodeName and only
-# then cordon. `kubectl cordon` never moves already-placed pods, and DaemonSets
-# tolerate unschedulable, so kindnet/kube-proxy stay put. Ginkgo then spends
+# Hydrophone's conformance pod is left where the scheduler put it, so we wait
+# until it has a nodeName and only then cordon. `kubectl cordon` never moves
+# already-placed pods, and DaemonSets tolerate unschedulable. Ginkgo then spends
 # minutes on framework startup before creating its first test pod, leaving a wide
 # margin before pinning takes effect.
 #
@@ -767,13 +747,9 @@ vs_pin_tests_to_swapped_node() {
     sleep 2
   done
   if [ -z "$placed" ]; then
-    KUBECONFIG="$kubeconfig" kubectl uncordon "$keep" >/dev/null 2>&1 || true
     vs_warn "conformance pod never got a node; leaving every node schedulable (tests may not run on $keep)"
     return 0
   fi
-  # The runner is placed (on a node with kube-proxy, because $keep was held
-  # unschedulable): let tests run on the swapped node from here on.
-  KUBECONFIG="$kubeconfig" kubectl uncordon "$keep" >/dev/null 2>&1 || true
   # Newline-separated, NOT the space-separated `{.items[*].metadata.name}`: the
   # driver sets IFS=$'\n\t', so a space-separated list would arrive as one word
   # and `kubectl cordon "<all three names>"` would simply fail.

@@ -37,3 +37,7 @@ kubernetes-rs-apiserver-admission = { path = "../apiserver-admission" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 tokio.workspace = true
 url = "2.5.8"
+
+[dev-dependencies]
+async-trait.workspace = true
+prometheus.workspace = true

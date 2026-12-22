@@ -70,6 +70,7 @@ axum-support = ["axum"]
 clap-support = ["clap"]
 
 [dev-dependencies]
+tokio-rustls = { workspace = true }
 tempfile = "3.27.0"
 proptest = "1"
 serial_test = { workspace = true }

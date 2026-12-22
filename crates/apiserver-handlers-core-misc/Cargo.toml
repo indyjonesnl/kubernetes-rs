@@ -17,3 +17,13 @@ kubernetes-rs-apiserver-handlers-core-config = { path = "../apiserver-handlers-c
 kubernetes-rs-apiserver-handlers-core-capacity = { path = "../apiserver-handlers-core-capacity" }
 kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
 axum = { workspace = true }
+
+[dev-dependencies]
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
+kubernetes-rs-apiserver-registry-core = { path = "../apiserver-registry-core" }
+kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-middleware = { path = "../middleware" }
+kubernetes-rs-storage = { path = "../storage" }
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -40,4 +40,6 @@ tracing.workspace = true
 url = "2.5.8"
 
 [dev-dependencies]
+tokio-rustls = { workspace = true }
+uuid.workspace = true
 rcgen.workspace = true

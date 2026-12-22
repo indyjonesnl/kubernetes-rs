@@ -2794,6 +2794,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "serial_test",
  "tokio",
  "tracing",
  "x509-parser",
@@ -2828,9 +2829,11 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "tokio-rustls",
  "tower 0.4.13",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2878,6 +2881,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "inotify",
+ "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-registry",
  "kubernetes-rs-cel",
  "kubernetes-rs-client",
@@ -2891,7 +2895,9 @@ dependencies = [
  "kubernetes-rs-validation-base",
  "prometheus",
  "prometheus-http-query",
+ "prost 0.13.5",
  "rand 0.9.4",
+ "rcgen",
  "reqwest",
  "rustls",
  "rustls-native-certs",
@@ -2915,15 +2921,19 @@ name = "kubernetes-rs-apiserver-defaults"
 version = "0.1.0"
 dependencies = [
  "cel",
+ "chrono",
  "kubernetes-rs-cel",
  "kubernetes-rs-common",
  "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
  "serde",
  "serde_ignored",
  "serde_json",
+ "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2932,6 +2942,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum 0.7.9",
+ "base64",
  "bytes",
  "futures",
  "kubernetes-rs-admission-webhook",
@@ -2945,8 +2956,11 @@ dependencies = [
  "kubernetes-rs-storage",
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
+ "prometheus",
+ "rcgen",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
 ]
 
@@ -2955,6 +2969,7 @@ name = "kubernetes-rs-apiserver-handlers-admissionregistration"
 version = "0.1.0"
 dependencies = [
  "axum 0.7.9",
+ "chrono",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-endpoints",
@@ -2968,6 +2983,7 @@ dependencies = [
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
  "serde_json",
+ "tokio",
  "tracing",
 ]
 
@@ -2975,8 +2991,11 @@ dependencies = [
 name = "kubernetes-rs-apiserver-handlers-apiextensions"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum 0.7.9",
  "chrono",
+ "kubernetes-rs-admission-webhook",
+ "kubernetes-rs-apiserver-admission",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-endpoints",
@@ -3022,6 +3041,7 @@ name = "kubernetes-rs-apiserver-handlers-core"
 version = "0.1.0"
 dependencies = [
  "axum 0.7.9",
+ "chrono",
  "futures",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
@@ -3029,6 +3049,7 @@ dependencies = [
  "kubernetes-rs-apiserver-plumbing",
  "kubernetes-rs-apiserver-registry",
  "kubernetes-rs-common",
+ "kubernetes-rs-controller-manager",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
  "serde",
@@ -3079,10 +3100,18 @@ name = "kubernetes-rs-apiserver-handlers-core-misc"
 version = "0.1.0"
 dependencies = [
  "axum 0.7.9",
+ "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-endpoints",
  "kubernetes-rs-apiserver-handlers-core-capacity",
  "kubernetes-rs-apiserver-handlers-core-config",
  "kubernetes-rs-apiserver-handlers-core-network",
+ "kubernetes-rs-apiserver-registry-core",
+ "kubernetes-rs-common",
+ "kubernetes-rs-middleware",
+ "kubernetes-rs-storage",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3110,6 +3139,7 @@ name = "kubernetes-rs-apiserver-handlers-core-pod"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum 0.7.9",
  "futures",
  "http-body-util",
@@ -3129,6 +3159,7 @@ dependencies = [
  "kubernetes-rs-storage",
  "kubernetes-rs-streamproxy",
  "kubernetes-rs-validation",
+ "prometheus",
  "reqwest",
  "serde",
  "serde_json",
@@ -3164,6 +3195,7 @@ name = "kubernetes-rs-apiserver-handlers-ops"
 version = "0.1.0"
 dependencies = [
  "axum 0.7.9",
+ "chrono",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-endpoints",
@@ -3175,6 +3207,7 @@ dependencies = [
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
  "serde_json",
+ "tokio",
  "tracing",
  "url",
 ]
@@ -3197,6 +3230,7 @@ dependencies = [
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
  "serde_json",
+ "serial_test",
  "tracing",
 ]
 
@@ -3218,6 +3252,7 @@ dependencies = [
  "kubernetes-rs-validation-base",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
 ]
 
@@ -3227,6 +3262,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum 0.7.9",
+ "chrono",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-endpoints",
@@ -3239,6 +3275,8 @@ dependencies = [
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
  "serde_json",
+ "serial_test",
+ "tokio",
  "tracing",
 ]
 
@@ -3267,6 +3305,7 @@ dependencies = [
  "kubernetes-rs-discovery",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
+ "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
  "openapiv3",
  "pem",
@@ -3283,9 +3322,13 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "tokio-rustls",
+ "tokio-stream",
  "tower 0.4.13",
+ "tower-http",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3333,6 +3376,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "serial_test",
  "tokio",
  "tracing",
  "uuid",
@@ -3344,6 +3388,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "futures",
+ "ipnet",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-registry",
  "kubernetes-rs-apiserver-service-alloc",
@@ -3352,7 +3398,9 @@ dependencies = [
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
  "rand 0.9.4",
+ "rcgen",
  "serde_json",
+ "serial_test",
  "tokio",
  "tracing",
  "uuid",
@@ -3490,6 +3538,7 @@ dependencies = [
  "thiserror 1.0.69",
  "time",
  "tokio",
+ "tokio-rustls",
  "tower 0.4.13",
  "tracing",
  "tracing-subscriber",

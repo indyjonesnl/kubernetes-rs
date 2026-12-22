@@ -1,0 +1,11 @@
+mod authorization_config_test;
+mod authorization_match_conditions_test;
+mod authorization_reload_test;
+mod authorization_webhook_metrics_test;
+mod authorization_webhook_test;
+mod handlers_unit;
+mod node_graph_populator_test;
+mod proto_encoder_wire_format_test;
+mod protobuf_test;
+mod request_scope_gvk_test;
+mod root_unit;

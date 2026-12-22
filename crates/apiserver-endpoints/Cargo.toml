@@ -30,3 +30,9 @@ tracing.workspace = true
 axum = { workspace = true, features = ["ws"] }
 futures.workspace = true
 bytes = "1.5"
+
+[dev-dependencies]
+base64 = "0.22"
+prometheus.workspace = true
+rcgen.workspace = true
+tokio.workspace = true

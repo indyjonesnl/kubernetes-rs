@@ -36,4 +36,4 @@ mismatches).
 
 `merge.go` (`MergeSpecs`, `MergeSpecsV3`) and the openapi/openapiv3 controllers
 are ported in `crates/api-server/src/crd_openapi.rs` and unit-tested in
-`tests/it/crd_openapi_merge_test.rs`; `handlers/openapi.rs` serves their output.
+`crates/apiserver-handlers-openapi/tests/it/crd_openapi_merge_test.rs`; `handlers/openapi.rs` serves their output.

@@ -21,3 +21,9 @@ serde_json.workspace = true
 serde_ignored = "0.1"
 tracing.workspace = true
 cel.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+kubernetes-rs-storage = { path = "../storage" }
+tokio.workspace = true
+uuid.workspace = true

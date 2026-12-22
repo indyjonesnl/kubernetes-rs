@@ -27,3 +27,7 @@ tracing.workspace = true
 axum = { workspace = true, features = ["ws"] }
 futures.workspace = true
 tokio-stream = "0.1"
+
+[dev-dependencies]
+chrono.workspace = true
+kubernetes-rs-controller-manager = { path = "../controller-manager" }

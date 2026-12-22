@@ -61,4 +61,7 @@ rustls-native-certs = "0.8"
 sha2 = "0.10"
 
 [dev-dependencies]
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
+prost.workspace = true
+rcgen.workspace = true
 serial_test = { workspace = true }

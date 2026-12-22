@@ -45,8 +45,14 @@ mod storage_value_cbc;
 mod storage_value_transformer;
 mod wire_field_shape_guard;
 
+mod auth_integration_test;
+mod dra_test;
 mod field_selector_escape;
 mod oracle_authznode;
 mod oracle_selectable_fields;
 mod oracle_selectors;
+mod service_test;
+mod tls_min_version;
+mod volume_integration_test;
 mod wait_backoff;
+mod watch_event_proto_envelope_test;

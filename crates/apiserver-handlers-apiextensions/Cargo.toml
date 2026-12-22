@@ -30,3 +30,8 @@ chrono.workspace = true
 kubernetes-rs-discovery = { path = "../discovery" }
 tokio.workspace = true
 url = "2.5.8"
+
+[dev-dependencies]
+async-trait.workspace = true
+kubernetes-rs-admission-webhook = { path = "../admission-webhook" }
+kubernetes-rs-apiserver-admission = { path = "../apiserver-admission" }

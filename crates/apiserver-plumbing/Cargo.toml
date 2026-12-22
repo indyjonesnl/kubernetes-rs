@@ -53,5 +53,10 @@ prost-types = "0.13"
 prost-build = "0.13"
 
 [dev-dependencies]
+kubernetes-rs-validation = { path = "../validation" }
+tokio-rustls = { workspace = true }
+tokio-stream = "0.1"
+tower-http.workspace = true
+uuid.workspace = true
 serial_test = { workspace = true }
 tempfile = "3"

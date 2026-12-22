@@ -801,7 +801,16 @@ fn validate_pod_template_update(
     } else {
         // If the job isn't suspended, then we cannot allow any mutation of
         // the template.
-        validate_immutable_field(template, &old_template, &template_path)
+        let new = serde_json::to_value(template).unwrap_or_default();
+        let old = serde_json::to_value(&old_template).unwrap_or_default();
+        if crate::go_pod_template::semantically_equal(&new, &old) {
+            return Vec::new();
+        }
+        vec![Error::invalid(
+            &template_path,
+            BadValue::Marshaled(crate::go_pod_template::go_json(&new)),
+            "field is immutable",
+        )]
     }
 }
 

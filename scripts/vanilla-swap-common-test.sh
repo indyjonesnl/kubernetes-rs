@@ -471,8 +471,7 @@ fi
 # swapped kubelet logged zero exec_proxy lines for the whole suite (#1710).
 #
 # Fix: once hydrophone's conformance pod is SCHEDULED (cordon does not move
-# placed pods, and that pod must stay on a node with kube-proxy to reach
-# 10.96.0.1), make every other node unschedulable.
+# placed pods), make every other node unschedulable.
 PIN_BIN="$TMP/pin-bin"; mkdir -p "$PIN_BIN"
 PIN_CALLS="$TMP/pin-calls.txt"
 # The real kubectl EXITS NON-ZERO while the conformance pod does not exist yet,
@@ -514,11 +513,6 @@ if grep -q "^kubectl cordon kubernetes-rs-node" "$PIN_CALLS"; then
 else
   ok "leaves the swapped node schedulable"
 fi
-if grep -q "^kubectl uncordon kubernetes-rs-node" "$PIN_CALLS"; then
-  ok "lifts the hold on the swapped node once the runner is placed"
-else
-  bad "must uncordon the swapped node once the conformance pod is placed"
-fi
 if grep -q "get pod e2e-conformance-test" "$PIN_CALLS"; then
   ok "waits for the conformance pod to be placed before cordoning"
 else
@@ -548,29 +542,22 @@ if grep -q "^kubectl cordon" "$PIN_CALLS"; then
 else
   ok "no cordon when the conformance pod never scheduled"
 fi
-if grep -q "^kubectl uncordon kubernetes-rs-node" "$PIN_CALLS"; then
-  ok "releases the held swapped node when the conformance pod never scheduled"
+# The node-network agent is the swapped node's only CNI config writer and proxy.
+# kindnet writing 10-kindnet.conflist as well gave the node two host-local stores
+# over one pod CIDR: the hydrophone pod and a later test pod both got .2, and every
+# spec failed on "dial tcp 10.96.0.1:443: i/o timeout" (run 51099862740, #5835).
+# Scoped off BEFORE the kubelet starts, so neither pod is ever scheduled there.
+scope_at="$(grep -n 'for ds in kube-proxy kindnet' <<<"$JOIN_WORKER" | head -1 | cut -d: -f1)"
+start_at="$(grep -n 'docker start "$node_container"' <<<"$JOIN_WORKER" | head -1 | cut -d: -f1)"
+if [ -n "$scope_at" ] && [ -n "$start_at" ] && [ "$scope_at" -lt "$start_at" ]; then
+  ok "kube-proxy and kindnet are scoped off the swapped node before it joins"
 else
-  bad "must uncordon the swapped node when the conformance pod never scheduled"
+  bad "join-worker must scope kube-proxy AND kindnet off the swapped node before starting its kubelet"
 fi
-
-# vs_hold_swapped_node cordons exactly the swapped node, before the runner exists.
-: >"$PIN_CALLS"
-PIN_CALLS="$PIN_CALLS" PATH="$PIN_BIN:$PATH" bash -c "
-  set -euo pipefail
-  source '$SCRIPT_DIR/vanilla-swap-common.sh'
-  vs_hold_swapped_node /dev/null kubernetes-rs-node
-" >/dev/null 2>&1
-if [ "$(grep -c '^kubectl' "$PIN_CALLS")" = "1" ] && grep -q "^kubectl cordon kubernetes-rs-node" "$PIN_CALLS"; then
-  ok "hold cordons only the swapped node"
-else
-  bad "vs_hold_swapped_node must run exactly 'kubectl cordon <swapped-node>': $(cat "$PIN_CALLS")"
-fi
-if grep -n "vs_hold_swapped_node" "$SCRIPT_DIR/vanilla-swap-run.sh" | head -1 | grep -q .; then
-  ok "driver holds the swapped node before starting the runner"
-else
-  bad "driver must call vs_hold_swapped_node"
-fi
+case "$(vs_node_net_agent_docker_args c n img)" in
+  *$'--conntrack-max-per-core\n0'*) ok "node-net agent leaves nf_conntrack_max alone, as kind does" ;;
+  *) bad "node-net agent must pass --conntrack-max-per-core 0 (kind's kube-proxy config)" ;;
+esac
 
 # Only the join-worker leg needs this: a static-pod or daemonset module is
 # cluster-wide, so every spec already exercises it.

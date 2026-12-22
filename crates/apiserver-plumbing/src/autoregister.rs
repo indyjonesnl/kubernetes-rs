@@ -495,84 +495,21 @@ pub struct APIServicePriority {
     pub version: i32,
 }
 
-/// `DefaultGenericAPIServicePriorities` (aggregator.go:317-352), as
-/// `(group, version, group priority, version priority)`.
-pub const DEFAULT_GENERIC_API_SERVICE_PRIORITIES: &[(&str, &str, i32, i32)] = &[
-    ("", "v1", 18000, 1),
-    ("events.k8s.io", "v1", 17750, 15),
-    ("events.k8s.io", "v1beta1", 17750, 5),
-    ("authentication.k8s.io", "v1", 17700, 15),
-    ("authentication.k8s.io", "v1beta1", 17700, 9),
-    ("authentication.k8s.io", "v1alpha1", 17700, 1),
-    ("authorization.k8s.io", "v1", 17600, 15),
-    ("certificates.k8s.io", "v1", 17300, 15),
-    ("certificates.k8s.io", "v1beta1", 17300, 9),
-    ("certificates.k8s.io", "v1alpha1", 17300, 1),
-    ("rbac.authorization.k8s.io", "v1", 17000, 15),
-    ("apiextensions.k8s.io", "v1", 16700, 15),
-    ("admissionregistration.k8s.io", "v1", 16700, 15),
-    ("admissionregistration.k8s.io", "v1beta1", 16700, 12),
-    ("admissionregistration.k8s.io", "v1alpha1", 16700, 9),
-    ("coordination.k8s.io", "v1", 16500, 15),
-    ("coordination.k8s.io", "v1beta1", 16500, 13),
-    ("coordination.k8s.io", "v1alpha2", 16500, 12),
-    ("discovery.k8s.io", "v1", 16200, 15),
-    ("discovery.k8s.io", "v1beta1", 16200, 12),
-    ("flowcontrol.apiserver.k8s.io", "v1", 16100, 21),
-    ("flowcontrol.apiserver.k8s.io", "v1beta3", 16100, 18),
-    ("flowcontrol.apiserver.k8s.io", "v1beta2", 16100, 15),
-    ("flowcontrol.apiserver.k8s.io", "v1beta1", 16100, 12),
-    ("flowcontrol.apiserver.k8s.io", "v1alpha1", 16100, 9),
-    ("internal.apiserver.k8s.io", "v1alpha1", 16000, 9),
-    ("resource.k8s.io", "v1alpha3", 15900, 9),
-    ("storagemigration.k8s.io", "v1beta1", 15800, 9),
-];
-
-/// The kube-apiserver's own `apiVersionPriorities` overlay
-/// (`cmd/kube-apiserver/app/aggregator.go:31-60`, `merge(DefaultGeneric...,
-/// {...})`): the groups served by the kube-apiserver rather than the generic
-/// control plane. Entries here win over [`DEFAULT_GENERIC_API_SERVICE_PRIORITIES`].
-pub const KUBE_APISERVER_API_VERSION_PRIORITIES: &[(&str, &str, i32, i32)] = &[
-    ("", "v1", 18000, 1),
-    ("apps", "v1", 17800, 15),
-    ("autoscaling", "v1", 17500, 15),
-    ("autoscaling", "v2", 17500, 30),
-    ("autoscaling", "v2beta1", 17500, 9),
-    ("autoscaling", "v2beta2", 17500, 1),
-    ("batch", "v1", 17400, 15),
-    ("batch", "v1beta1", 17400, 9),
-    ("batch", "v2alpha1", 17400, 9),
-    ("networking.k8s.io", "v1", 17200, 15),
-    ("networking.k8s.io", "v1beta1", 17200, 9),
-    ("policy", "v1", 17100, 15),
-    ("policy", "v1beta1", 17100, 9),
-    ("storage.k8s.io", "v1", 16800, 15),
-    ("storage.k8s.io", "v1beta1", 16800, 9),
-    ("storage.k8s.io", "v1alpha1", 16800, 1),
-    ("scheduling.k8s.io", "v1", 16600, 15),
-    ("scheduling.k8s.io", "v1alpha1", 16600, 1),
-    ("node.k8s.io", "v1", 16300, 15),
-    ("node.k8s.io", "v1alpha1", 16300, 1),
-    ("node.k8s.io", "v1beta1", 16300, 9),
-    ("resource.k8s.io", "v1", 16200, 21),
-    ("resource.k8s.io", "v1beta2", 16200, 15),
-    ("resource.k8s.io", "v1beta1", 16200, 9),
-    ("resource.k8s.io", "v1alpha3", 16200, 1),
-];
+pub use kubernetes_rs_discovery::group_priority::{
+    DEFAULT_GENERIC_API_SERVICE_PRIORITIES, KUBE_APISERVER_API_VERSION_PRIORITIES,
+};
 
 /// `makeAPIService` (aggregator.go:~262-281): `None` for a group-version
 /// without a priority, so a CRD's group-version is never pinned in the list.
 pub fn make_api_service(group: &str, version: &str) -> Option<APIService> {
-    let (_, _, group_priority, version_priority) = KUBE_APISERVER_API_VERSION_PRIORITIES
-        .iter()
-        .chain(DEFAULT_GENERIC_API_SERVICE_PRIORITIES.iter())
-        .find(|(g, v, _, _)| *g == group && *v == version)?;
+    let (group_priority, version_priority) =
+        kubernetes_rs_discovery::group_priority::built_in(group, version)?;
     let mut s = APIService::default();
     s.metadata.name = format!("{version}.{group}");
     s.spec.group = group.to_string();
     s.spec.version = version.to_string();
-    s.spec.group_priority_minimum = *group_priority;
-    s.spec.version_priority = *version_priority;
+    s.spec.group_priority_minimum = group_priority;
+    s.spec.version_priority = version_priority;
     Some(s)
 }
 

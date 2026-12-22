@@ -23,6 +23,12 @@ on:
         type: choice
         options: [kubernetes-rs, k3s]
         default: kubernetes-rs
+      stack:
+        description: "Datastore under cluster=kubernetes-rs: own = rhino (the default stack), upstream = etcd. Both use CoreDNS and local-path-provisioner. Only 'own' publishes a badge. Ignored for cluster=k3s."
+        required: false
+        type: choice
+        options: [own, upstream]
+        default: own
       parallel:
         description: "Ginkgo procs override. Empty = this target's default from ci/conformance/targets.json."
         required: false
@@ -32,7 +38,7 @@ on:
 # THIS target on THIS cluster on THIS ref, without cancelling other targets' runs
 # (independence: FR-003) or the same target's run on the other cluster.
 concurrency:
-  group: conformance-sig-apps-${{ github.event.inputs.cluster || 'kubernetes-rs' }}-${{ github.ref }}
+  group: conformance-sig-apps-${{ github.event.inputs.cluster || 'kubernetes-rs' }}-${{ github.event.inputs.stack || 'own' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -46,6 +52,7 @@ jobs:
       focus: ${{ github.event.inputs.focus || '' }}
       cluster: ${{ github.event.inputs.cluster || 'kubernetes-rs' }}
       parallel: ${{ github.event.inputs.parallel || '' }}
+      compose-file: ${{ github.event.inputs.stack == 'upstream' && 'compose.upstream.yml' || 'compose.sqlite.yml' }}
       # Forwarded verbatim. 'local' means "build this ref from source"; the
       # engine turns it into the empty tag the bring-up action wants, in a
       # shell step. Do NOT try to map it here: a `${{ }}` expression cannot

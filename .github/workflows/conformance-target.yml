@@ -22,7 +22,7 @@ on:
         required: true
         type: string
       compose-file:
-        description: "Compose stack to bring up (default: the rhino/SQLite stack)."
+        description: "Compose stack to bring up: compose.sqlite.yml (rhino, default) or compose.upstream.yml (etcd)."
         required: false
         type: string
         default: compose.sqlite.yml
@@ -68,7 +68,7 @@ on:
         required: true
         type: string
       compose-file:
-        description: "Compose stack to bring up (default: the rhino/SQLite stack)."
+        description: "Compose stack to bring up: compose.sqlite.yml (rhino, default) or compose.upstream.yml (etcd)."
         required: false
         type: string
         default: compose.sqlite.yml
@@ -223,7 +223,7 @@ jobs:
         # 33417910655 on fix/1831-put-should-delete-during-update pushed 93/95
         # over the sig-api-machinery badge (#1835). A branch run still produces
         # counts and artifacts — it just may not publish.
-        if: ${{ always() && steps.run.outcome == 'success' && inputs.publish-badge && inputs.focus == '' && inputs.cluster == 'kubernetes-rs' && github.ref == 'refs/heads/main' }}
+        if: ${{ always() && steps.run.outcome == 'success' && inputs.publish-badge && inputs.focus == '' && inputs.cluster == 'kubernetes-rs' && inputs.compose-file == 'compose.sqlite.yml' && github.ref == 'refs/heads/main' }}
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -236,7 +236,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: conformance-${{ inputs.target }}${{ inputs.cluster == 'k3s' && '-k3s' || '' }}${{ inputs.focus != '' && '-focused' || '' }}
+          name: conformance-${{ inputs.target }}${{ inputs.cluster == 'k3s' && '-k3s' || '' }}${{ inputs.compose-file == 'compose.upstream.yml' && '-upstream' || '' }}${{ inputs.focus != '' && '-focused' || '' }}
           path: target-out/${{ inputs.target }}/
           retention-days: 14
 

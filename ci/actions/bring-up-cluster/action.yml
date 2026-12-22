@@ -179,7 +179,8 @@ runs:
         if [ -n "$IMAGE_TAG" ]; then
           export KUBERNETES_RS_IMAGE_TAG="$IMAGE_TAG"
           # compose.ghcr.yml pins prebuilt image refs per service and is only
-          # valid for the default stack. Callers on another stack
+          # valid for the default stack and compose.upstream.yml, which is
+          # built on it. Callers on another stack
           # pass an empty image-tag, which skips this branch entirely and
           # builds from source — which is what you want anyway when the point
           # of the run is to exercise this ref's storage code.

@@ -67,6 +67,8 @@ on:
       - 'scripts/tests/test-ghcr-overlays.sh'
       - 'scripts/tests/test-node-conformance-stack-guards.sh'
       - 'compose.node-conformance.yml'
+      - 'compose.upstream.yml'
+      - 'compose.etcd.override.yml'
       - 'scripts/tests/test-addon-images.sh'
       - 'deploy/addons/**'
       - 'ci/mirror/addon-images.txt'

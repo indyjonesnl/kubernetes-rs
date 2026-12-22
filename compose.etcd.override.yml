@@ -1,0 +1,62 @@
+# Override for compose.sqlite.yml, loaded through compose.upstream.yml: swaps
+# rhino for etcd. etcd also answers to the name `rhino`, so every
+# `http://rhino:2379` flag in compose.sqlite.yml and the static pods works
+# unchanged and there is no second copy of the stack to keep in step.
+services:
+  rhino:
+    # Never started. The service stays defined so that compose.ghcr.yml can
+    # still set its image.
+    profiles: ["rhino"]
+
+  etcd:
+    # The version kubeadm ships for Kubernetes 1.35 (DefaultEtcdVersion,
+    # cmd/kubeadm/app/constants/constants.go).
+    image: registry.k8s.io/etcd:3.6.6-0
+    container_name: kubernetes-rs-etcd
+    restart: unless-stopped
+    command:
+      - /usr/local/bin/etcd
+      - --name=etcd
+      - --data-dir=/var/lib/etcd
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://rhino:2379
+    ports:
+      - "2379:2379"
+    volumes:
+      - etcd-data:/var/lib/etcd
+    networks:
+      kubernetes-rs-net:
+        aliases:
+          - rhino
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api-server:
+    depends_on: !override
+      etcd:
+        condition: service_healthy
+
+  kubelet:
+    depends_on: !override
+      api-server:
+        condition: service_started
+      containerd:
+        condition: service_started
+      etcd:
+        condition: service_started
+
+  kubelet2:
+    depends_on: !override
+      api-server:
+        condition: service_started
+      containerd2:
+        condition: service_started
+      etcd:
+        condition: service_started
+
+volumes:
+  etcd-data:
+    name: kubernetes-rs-etcd-data

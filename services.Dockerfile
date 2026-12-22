@@ -155,54 +155,14 @@ WORKDIR /app
 # survives across ordinary source edits).
 COPY Cargo.toml Cargo.lock* ./
 
-# CRATE-ENUMERATION (1/3): one COPY per crate's Cargo.toml.
-# Must mirror `[workspace] members` in Cargo.toml.
-# Crates: api-server, common, controller-manager, dns,
-#         kubectl, kubelet, kube-proxy, kubernetes-rs, scheduler,
-#         storage
-COPY crates/admission-webhook/Cargo.toml  crates/admission-webhook/Cargo.toml
-COPY crates/api-server/Cargo.toml         crates/api-server/Cargo.toml
-COPY crates/client/Cargo.toml             crates/client/Cargo.toml
-COPY crates/common/Cargo.toml             crates/common/Cargo.toml
-COPY crates/validation-base/Cargo.toml             crates/validation-base/Cargo.toml
-COPY crates/validation-meta/Cargo.toml             crates/validation-meta/Cargo.toml
-COPY crates/logging/Cargo.toml             crates/logging/Cargo.toml
-COPY crates/types/Cargo.toml             crates/types/Cargo.toml
-COPY crates/resources/Cargo.toml             crates/resources/Cargo.toml
-COPY crates/validation/Cargo.toml             crates/validation/Cargo.toml
-COPY crates/cel/Cargo.toml             crates/cel/Cargo.toml
-COPY crates/controller-manager/Cargo.toml crates/controller-manager/Cargo.toml
-COPY crates/controller-core/Cargo.toml   crates/controller-core/Cargo.toml
-COPY crates/controller-support/Cargo.toml   crates/controller-support/Cargo.toml
-COPY crates/controller-ephemeral/Cargo.toml   crates/controller-ephemeral/Cargo.toml
-COPY crates/controller-pdb/Cargo.toml   crates/controller-pdb/Cargo.toml
-COPY crates/controller-hpa/Cargo.toml   crates/controller-hpa/Cargo.toml
-COPY crates/controller-pv/Cargo.toml   crates/controller-pv/Cargo.toml
-COPY crates/controller-csi/Cargo.toml   crates/controller-csi/Cargo.toml
-COPY crates/controller-batch/Cargo.toml   crates/controller-batch/Cargo.toml
-COPY crates/controller-apps/Cargo.toml   crates/controller-apps/Cargo.toml
-COPY crates/controller-endpoints/Cargo.toml   crates/controller-endpoints/Cargo.toml
-COPY crates/controller-node/Cargo.toml   crates/controller-node/Cargo.toml
-COPY crates/controller-lifecycle/Cargo.toml   crates/controller-lifecycle/Cargo.toml
-COPY crates/controller-certs/Cargo.toml   crates/controller-certs/Cargo.toml
-COPY crates/cri/Cargo.toml                crates/cri/Cargo.toml
-COPY crates/discovery/Cargo.toml          crates/discovery/Cargo.toml
-COPY crates/dns/Cargo.toml                crates/dns/Cargo.toml
-COPY crates/kubectl/Cargo.toml            crates/kubectl/Cargo.toml
-COPY crates/kubelet/Cargo.toml            crates/kubelet/Cargo.toml
-COPY crates/kubelet-core/Cargo.toml            crates/kubelet-core/Cargo.toml
-COPY crates/kubelet-volume/Cargo.toml            crates/kubelet-volume/Cargo.toml
-COPY crates/kubelet-runtime/Cargo.toml            crates/kubelet-runtime/Cargo.toml
-COPY crates/kube-proxy/Cargo.toml         crates/kube-proxy/Cargo.toml
-COPY crates/middleware/Cargo.toml         crates/middleware/Cargo.toml
-COPY crates/protobuf/Cargo.toml           crates/protobuf/Cargo.toml
-COPY crates/kubernetes-rs/Cargo.toml        crates/kubernetes-rs/Cargo.toml
-COPY crates/scheduler/Cargo.toml          crates/scheduler/Cargo.toml
-COPY crates/storage/Cargo.toml            crates/storage/Cargo.toml
-COPY crates/streamproxy/Cargo.toml        crates/streamproxy/Cargo.toml
-COPY crates/cel-checker/Cargo.toml        crates/cel-checker/Cargo.toml
+# CRATE-ENUMERATION (1/3): each crate's Cargo.toml, plus build.rs and its protos.
+# BEGIN generated: crate manifests (scripts/gen-dockerfile-crates.py)
+COPY crates/api-server/Cargo.toml crates/api-server/Cargo.toml
 COPY crates/apiserver-defaults/Cargo.toml crates/apiserver-defaults/Cargo.toml
+COPY crates/apiserver-core/Cargo.toml crates/apiserver-core/Cargo.toml
 COPY crates/apiserver-plumbing/Cargo.toml crates/apiserver-plumbing/Cargo.toml
+COPY crates/apiserver-plumbing/build.rs crates/apiserver-plumbing/build.rs
+COPY crates/apiserver-plumbing/proto crates/apiserver-plumbing/proto
 COPY crates/apiserver-admission/Cargo.toml crates/apiserver-admission/Cargo.toml
 COPY crates/apiserver-endpoints/Cargo.toml crates/apiserver-endpoints/Cargo.toml
 COPY crates/apiserver-handlers-core/Cargo.toml crates/apiserver-handlers-core/Cargo.toml
@@ -221,62 +181,146 @@ COPY crates/apiserver-handlers-auth/Cargo.toml crates/apiserver-handlers-auth/Ca
 COPY crates/apiserver-handlers-storage/Cargo.toml crates/apiserver-handlers-storage/Cargo.toml
 COPY crates/apiserver-handlers-core-pod/Cargo.toml crates/apiserver-handlers-core-pod/Cargo.toml
 COPY crates/apiserver-handlers-workloads/Cargo.toml crates/apiserver-handlers-workloads/Cargo.toml
-COPY crates/apiserver-core/Cargo.toml crates/apiserver-core/Cargo.toml
 COPY crates/apiserver-registry/Cargo.toml crates/apiserver-registry/Cargo.toml
 COPY crates/apiserver-registry-core/Cargo.toml crates/apiserver-registry-core/Cargo.toml
 COPY crates/apiserver-registry-apiextensions/Cargo.toml crates/apiserver-registry-apiextensions/Cargo.toml
 COPY crates/apiserver-service-alloc/Cargo.toml crates/apiserver-service-alloc/Cargo.toml
-COPY crates/csi/Cargo.toml        crates/csi/Cargo.toml
-COPY crates/test_support/Cargo.toml       crates/test_support/Cargo.toml
+COPY crates/middleware/Cargo.toml crates/middleware/Cargo.toml
+COPY crates/discovery/Cargo.toml crates/discovery/Cargo.toml
+COPY crates/scheduler/Cargo.toml crates/scheduler/Cargo.toml
+COPY crates/controller-core/Cargo.toml crates/controller-core/Cargo.toml
+COPY crates/logging/Cargo.toml crates/logging/Cargo.toml
+COPY crates/controller-support/Cargo.toml crates/controller-support/Cargo.toml
+COPY crates/controller-ephemeral/Cargo.toml crates/controller-ephemeral/Cargo.toml
+COPY crates/controller-pdb/Cargo.toml crates/controller-pdb/Cargo.toml
+COPY crates/controller-hpa/Cargo.toml crates/controller-hpa/Cargo.toml
+COPY crates/controller-pv/Cargo.toml crates/controller-pv/Cargo.toml
+COPY crates/controller-csi/Cargo.toml crates/controller-csi/Cargo.toml
+COPY crates/controller-batch/Cargo.toml crates/controller-batch/Cargo.toml
+COPY crates/controller-apps/Cargo.toml crates/controller-apps/Cargo.toml
+COPY crates/controller-endpoints/Cargo.toml crates/controller-endpoints/Cargo.toml
+COPY crates/controller-node/Cargo.toml crates/controller-node/Cargo.toml
+COPY crates/controller-lifecycle/Cargo.toml crates/controller-lifecycle/Cargo.toml
+COPY crates/controller-certs/Cargo.toml crates/controller-certs/Cargo.toml
+COPY crates/controller-manager/Cargo.toml crates/controller-manager/Cargo.toml
+COPY crates/kubelet/Cargo.toml crates/kubelet/Cargo.toml
+COPY crates/kubelet/build.rs crates/kubelet/build.rs
+COPY crates/kubelet/proto crates/kubelet/proto
+COPY crates/kubelet-core/Cargo.toml crates/kubelet-core/Cargo.toml
+COPY crates/kubelet-volume/Cargo.toml crates/kubelet-volume/Cargo.toml
+COPY crates/kubelet-runtime/Cargo.toml crates/kubelet-runtime/Cargo.toml
+COPY crates/cri/Cargo.toml crates/cri/Cargo.toml
+COPY crates/cri/build.rs crates/cri/build.rs
+COPY crates/cri/proto crates/cri/proto
+COPY crates/kube-proxy/Cargo.toml crates/kube-proxy/Cargo.toml
+COPY crates/kubectl/Cargo.toml crates/kubectl/Cargo.toml
+COPY crates/common/Cargo.toml crates/common/Cargo.toml
+COPY crates/common/build.rs crates/common/build.rs
+COPY crates/validation-base/Cargo.toml crates/validation-base/Cargo.toml
+COPY crates/validation-meta/Cargo.toml crates/validation-meta/Cargo.toml
+COPY crates/types/Cargo.toml crates/types/Cargo.toml
+COPY crates/resources/Cargo.toml crates/resources/Cargo.toml
+COPY crates/validation/Cargo.toml crates/validation/Cargo.toml
+COPY crates/cel/Cargo.toml crates/cel/Cargo.toml
+COPY crates/protobuf/Cargo.toml crates/protobuf/Cargo.toml
+COPY crates/admission-webhook/Cargo.toml crates/admission-webhook/Cargo.toml
+COPY crates/storage/Cargo.toml crates/storage/Cargo.toml
+COPY crates/client/Cargo.toml crates/client/Cargo.toml
+COPY crates/dns/Cargo.toml crates/dns/Cargo.toml
+COPY crates/kubernetes-rs/Cargo.toml crates/kubernetes-rs/Cargo.toml
+COPY crates/test_support/Cargo.toml crates/test_support/Cargo.toml
+COPY crates/streamproxy/Cargo.toml crates/streamproxy/Cargo.toml
+COPY crates/csi/Cargo.toml crates/csi/Cargo.toml
+COPY crates/csi/build.rs crates/csi/build.rs
+COPY crates/csi/proto crates/csi/proto
+COPY crates/cel-checker/Cargo.toml crates/cel-checker/Cargo.toml
+# END generated: crate manifests
 
-# build.rs scripts + proto/ files belong with the manifests because
-# they participate in dependency resolution / codegen during the
-# Pass-1 build. common/build.rs stamps the version/SHA; apiserver-plumbing/build.rs
-# compiles protos.
-COPY crates/common/build.rs     crates/common/build.rs
-COPY crates/apiserver-plumbing/build.rs crates/apiserver-plumbing/build.rs
-COPY crates/apiserver-plumbing/proto    crates/apiserver-plumbing/proto
-# crates/cri/build.rs runs tonic-build over the vendored CRI proto at compile
-# time, so the proto must be present from Pass-1.
-COPY crates/cri/build.rs        crates/cri/build.rs
-COPY crates/cri/proto           crates/cri/proto
-# kubelet/build.rs runs tonic-build over the CSI v1 proto (#2313); without both
-# in Pass-1 the generated `proto` module is empty and kubelet fails to compile.
-COPY crates/csi/build.rs     crates/csi/build.rs
-COPY crates/csi/proto        crates/csi/proto
-COPY crates/kubelet/build.rs     crates/kubelet/build.rs
-COPY crates/kubelet/proto        crates/kubelet/proto
-
-# CRATE-ENUMERATION (2/3): dummy lib.rs / main.rs per crate. Lib vs
-# bin choice MUST match each Cargo.toml's [lib] + [[bin]] entries.
-#   - lib only:   common, controller-core, storage, cri, test_support
-#   - bin only:   kubernetes-rs
-#   - lib + bin:  api-server, controller-manager, dns, kubectl, kubelet,
-#                 kube-proxy, scheduler
-# `echo "fn main(){}"` in every main.rs; empty lib.rs is fine.
+# CRATE-ENUMERATION (2/3): dummy sources for every crate, bench targets included.
+# BEGIN generated: crate stubs (scripts/gen-dockerfile-crates.py)
 RUN set -eux; \
-    for c in client common validation-base validation-meta logging types resources validation cel controller-core controller-support controller-ephemeral controller-pdb controller-hpa controller-pv controller-csi controller-batch controller-apps controller-endpoints controller-node controller-lifecycle controller-certs storage protobuf middleware admission-webhook discovery cri streamproxy cel-checker apiserver-defaults apiserver-registry apiserver-registry-core apiserver-registry-apiextensions apiserver-service-alloc apiserver-core apiserver-plumbing apiserver-admission apiserver-endpoints apiserver-handlers-core apiserver-handlers-core-pod apiserver-handlers-core-misc apiserver-handlers-core-network apiserver-handlers-core-config apiserver-handlers-core-capacity apiserver-handlers-storage apiserver-handlers-admissionregistration apiserver-bootstrap apiserver-handlers-openapi apiserver-aggregator apiserver-handlers-ops apiserver-handlers-apiextensions apiserver-handlers-sched-net apiserver-handlers-auth apiserver-handlers-workloads csi test_support kubelet-core; do \
-        mkdir -p crates/$c/src && : > crates/$c/src/lib.rs; \
-    done; \
-    for c in kubernetes-rs; do \
-        mkdir -p crates/$c/src && echo "fn main(){}" > crates/$c/src/main.rs; \
-    done; \
-    for c in api-server controller-manager dns kubectl kubelet kube-proxy scheduler; do \
-        mkdir -p crates/$c/src && \
-        : > crates/$c/src/lib.rs && \
-        echo "fn main(){}" > crates/$c/src/main.rs; \
-    done
-
-# Dummy bench files for crates that declare [[bench]] in Cargo.toml.
-# Cargo fails to parse the manifest if the referenced bench file is
-# missing — the Pass-1 dummy-source trick above doesn't create benches,
-# so any `[[bench]] name = "..."` entry would break the dep-only build
-# without an explicit dummy here. Keep this list in sync with every
-# crate's [[bench]] declarations.
-RUN mkdir -p crates/common/benches \
- && echo "fn main(){}" > crates/common/benches/regex_cache.rs \
- && mkdir -p crates/storage/benches \
- && echo "fn main(){}" > crates/storage/benches/watch_latency.rs
+    for f in \
+        crates/api-server/src/lib.rs \
+        crates/apiserver-defaults/src/lib.rs \
+        crates/apiserver-core/src/lib.rs \
+        crates/apiserver-plumbing/src/lib.rs \
+        crates/apiserver-admission/src/lib.rs \
+        crates/apiserver-endpoints/src/lib.rs \
+        crates/apiserver-handlers-core/src/lib.rs \
+        crates/apiserver-handlers-admissionregistration/src/lib.rs \
+        crates/apiserver-handlers-core-misc/src/lib.rs \
+        crates/apiserver-handlers-core-network/src/lib.rs \
+        crates/apiserver-handlers-core-config/src/lib.rs \
+        crates/apiserver-handlers-core-capacity/src/lib.rs \
+        crates/apiserver-handlers-openapi/src/lib.rs \
+        crates/apiserver-bootstrap/src/lib.rs \
+        crates/apiserver-handlers-ops/src/lib.rs \
+        crates/apiserver-aggregator/src/lib.rs \
+        crates/apiserver-handlers-apiextensions/src/lib.rs \
+        crates/apiserver-handlers-sched-net/src/lib.rs \
+        crates/apiserver-handlers-auth/src/lib.rs \
+        crates/apiserver-handlers-storage/src/lib.rs \
+        crates/apiserver-handlers-core-pod/src/lib.rs \
+        crates/apiserver-handlers-workloads/src/lib.rs \
+        crates/apiserver-registry/src/lib.rs \
+        crates/apiserver-registry-core/src/lib.rs \
+        crates/apiserver-registry-apiextensions/src/lib.rs \
+        crates/apiserver-service-alloc/src/lib.rs \
+        crates/middleware/src/lib.rs \
+        crates/discovery/src/lib.rs \
+        crates/scheduler/src/lib.rs \
+        crates/controller-core/src/lib.rs \
+        crates/logging/src/lib.rs \
+        crates/controller-support/src/lib.rs \
+        crates/controller-ephemeral/src/lib.rs \
+        crates/controller-pdb/src/lib.rs \
+        crates/controller-hpa/src/lib.rs \
+        crates/controller-pv/src/lib.rs \
+        crates/controller-csi/src/lib.rs \
+        crates/controller-batch/src/lib.rs \
+        crates/controller-apps/src/lib.rs \
+        crates/controller-endpoints/src/lib.rs \
+        crates/controller-node/src/lib.rs \
+        crates/controller-lifecycle/src/lib.rs \
+        crates/controller-certs/src/lib.rs \
+        crates/controller-manager/src/lib.rs \
+        crates/kubelet/src/lib.rs \
+        crates/kubelet-core/src/lib.rs \
+        crates/kubelet-volume/src/lib.rs \
+        crates/kubelet-runtime/src/lib.rs \
+        crates/cri/src/lib.rs \
+        crates/kube-proxy/src/lib.rs \
+        crates/kubectl/src/lib.rs \
+        crates/common/src/lib.rs \
+        crates/validation-base/src/lib.rs \
+        crates/validation-meta/src/lib.rs \
+        crates/types/src/lib.rs \
+        crates/resources/src/lib.rs \
+        crates/validation/src/lib.rs \
+        crates/cel/src/lib.rs \
+        crates/protobuf/src/lib.rs \
+        crates/admission-webhook/src/lib.rs \
+        crates/storage/src/lib.rs \
+        crates/client/src/lib.rs \
+        crates/dns/src/lib.rs \
+        crates/test_support/src/lib.rs \
+        crates/streamproxy/src/lib.rs \
+        crates/csi/src/lib.rs \
+        crates/cel-checker/src/lib.rs \
+    ; do mkdir -p "$(dirname "$f")" && : > "$f"; done; \
+    for f in \
+        crates/api-server/src/main.rs \
+        crates/scheduler/src/main.rs \
+        crates/controller-manager/src/main.rs \
+        crates/kubelet/src/main.rs \
+        crates/kube-proxy/src/main.rs \
+        crates/kubectl/src/main.rs \
+        crates/common/benches/regex_cache.rs \
+        crates/storage/benches/watch_latency.rs \
+        crates/dns/src/main.rs \
+        crates/kubernetes-rs/src/main.rs \
+    ; do mkdir -p "$(dirname "$f")" && echo "fn main(){}" > "$f"; done
+# END generated: crate stubs
 
 ARG CARGO_FEATURES=""
 
@@ -304,19 +348,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         --bin kubernetes-rs-dns \
         --bin kubectl \
  && cargo clean --profile release-fast \
-        -p kubernetes-rs-admission-webhook \
+# BEGIN generated: crate cleanup (scripts/gen-dockerfile-crates.py)
         -p kubernetes-rs-api-server \
-        -p kubernetes-rs-client \
-        -p kubernetes-rs-common \
-        -p kubernetes-rs-validation-base \
-        -p kubernetes-rs-validation-meta \
-        -p kubernetes-rs-logging \
-        -p kubernetes-rs-types \
-        -p kubernetes-rs-resources \
-        -p kubernetes-rs-validation \
-        -p kubernetes-rs-cel \
-        -p kubernetes-rs-cel-checker \
         -p kubernetes-rs-apiserver-defaults \
+        -p kubernetes-rs-apiserver-core \
         -p kubernetes-rs-apiserver-plumbing \
         -p kubernetes-rs-apiserver-admission \
         -p kubernetes-rs-apiserver-endpoints \
@@ -336,25 +371,53 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-apiserver-handlers-storage \
         -p kubernetes-rs-apiserver-handlers-core-pod \
         -p kubernetes-rs-apiserver-handlers-workloads \
-        -p kubernetes-rs-apiserver-core \
         -p kubernetes-rs-apiserver-registry \
         -p kubernetes-rs-apiserver-registry-core \
         -p kubernetes-rs-apiserver-registry-apiextensions \
         -p kubernetes-rs-apiserver-service-alloc \
-        -p kubernetes-rs-cri \
         -p kubernetes-rs-middleware \
-        -p kubernetes-rs-protobuf \
-        -p kubernetes-rs-controller-manager \
         -p kubernetes-rs-discovery \
-        -p kubernetes-rs-dns \
-        -p kubernetes-rs-kubectl \
-        -p kubernetes-rs-kubelet \
-        -p kubernetes-rs-kube-proxy \
-        -p kubernetes-rs \
         -p kubernetes-rs-scheduler \
+        -p kubernetes-rs-controller-core \
+        -p kubernetes-rs-logging \
+        -p kubernetes-rs-controller-support \
+        -p kubernetes-rs-controller-ephemeral \
+        -p kubernetes-rs-controller-pdb \
+        -p kubernetes-rs-controller-hpa \
+        -p kubernetes-rs-controller-pv \
+        -p kubernetes-rs-controller-csi \
+        -p kubernetes-rs-controller-batch \
+        -p kubernetes-rs-controller-apps \
+        -p kubernetes-rs-controller-endpoints \
+        -p kubernetes-rs-controller-node \
+        -p kubernetes-rs-controller-lifecycle \
+        -p kubernetes-rs-controller-certs \
+        -p kubernetes-rs-controller-manager \
+        -p kubernetes-rs-kubelet \
+        -p kubernetes-rs-kubelet-core \
+        -p kubernetes-rs-kubelet-volume \
+        -p kubernetes-rs-kubelet-runtime \
+        -p kubernetes-rs-cri \
+        -p kubernetes-rs-kube-proxy \
+        -p kubernetes-rs-kubectl \
+        -p kubernetes-rs-common \
+        -p kubernetes-rs-validation-base \
+        -p kubernetes-rs-validation-meta \
+        -p kubernetes-rs-types \
+        -p kubernetes-rs-resources \
+        -p kubernetes-rs-validation \
+        -p kubernetes-rs-cel \
+        -p kubernetes-rs-protobuf \
+        -p kubernetes-rs-admission-webhook \
         -p kubernetes-rs-storage \
+        -p kubernetes-rs-client \
+        -p kubernetes-rs-dns \
+        -p kubernetes-rs \
+        -p kubernetes-rs-test-support \
         -p kubernetes-rs-streamproxy \
         -p kubernetes-rs-csi \
+        -p kubernetes-rs-cel-checker \
+# END generated: crate cleanup
  && { [ "$USE_SCCACHE" = "1" ] && sccache --show-stats || true; } \
  && rm -rf /app/target-deps \
  && cp -a target /app/target-deps
@@ -368,90 +431,137 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # untouched. Tests/ aren't strictly required for the release build
 # but are kept so future `cargo test` inside this image works
 # without an extra COPY pass.
-COPY crates/admission-webhook/src    crates/admission-webhook/src
-COPY crates/api-server/src           crates/api-server/src
+# BEGIN generated: crate sources (scripts/gen-dockerfile-crates.py)
+COPY crates/api-server/src ./crates/api-server/src
+COPY crates/apiserver-defaults/src ./crates/apiserver-defaults/src
+COPY crates/apiserver-core/src ./crates/apiserver-core/src
+COPY crates/apiserver-plumbing/src ./crates/apiserver-plumbing/src
+COPY crates/apiserver-admission/src ./crates/apiserver-admission/src
+COPY crates/apiserver-endpoints/src ./crates/apiserver-endpoints/src
+COPY crates/apiserver-handlers-core/src ./crates/apiserver-handlers-core/src
+COPY crates/apiserver-handlers-admissionregistration/src ./crates/apiserver-handlers-admissionregistration/src
+COPY crates/apiserver-handlers-core-misc/src ./crates/apiserver-handlers-core-misc/src
+COPY crates/apiserver-handlers-core-network/src ./crates/apiserver-handlers-core-network/src
+COPY crates/apiserver-handlers-core-config/src ./crates/apiserver-handlers-core-config/src
+COPY crates/apiserver-handlers-core-capacity/src ./crates/apiserver-handlers-core-capacity/src
+COPY crates/apiserver-handlers-openapi/src ./crates/apiserver-handlers-openapi/src
+COPY crates/apiserver-bootstrap/src ./crates/apiserver-bootstrap/src
+COPY crates/apiserver-handlers-ops/src ./crates/apiserver-handlers-ops/src
+COPY crates/apiserver-aggregator/src ./crates/apiserver-aggregator/src
+COPY crates/apiserver-handlers-apiextensions/src ./crates/apiserver-handlers-apiextensions/src
+COPY crates/apiserver-handlers-sched-net/src ./crates/apiserver-handlers-sched-net/src
+COPY crates/apiserver-handlers-auth/src ./crates/apiserver-handlers-auth/src
+COPY crates/apiserver-handlers-storage/src ./crates/apiserver-handlers-storage/src
+COPY crates/apiserver-handlers-core-pod/src ./crates/apiserver-handlers-core-pod/src
+COPY crates/apiserver-handlers-workloads/src ./crates/apiserver-handlers-workloads/src
+COPY crates/apiserver-registry/src ./crates/apiserver-registry/src
+COPY crates/apiserver-registry-core/src ./crates/apiserver-registry-core/src
+COPY crates/apiserver-registry-apiextensions/src ./crates/apiserver-registry-apiextensions/src
+COPY crates/apiserver-service-alloc/src ./crates/apiserver-service-alloc/src
+COPY crates/middleware/src ./crates/middleware/src
+COPY crates/discovery/src ./crates/discovery/src
+COPY crates/scheduler/src ./crates/scheduler/src
+COPY crates/controller-core/src ./crates/controller-core/src
+COPY crates/logging/src ./crates/logging/src
+COPY crates/controller-support/src ./crates/controller-support/src
+COPY crates/controller-ephemeral/src ./crates/controller-ephemeral/src
+COPY crates/controller-pdb/src ./crates/controller-pdb/src
+COPY crates/controller-hpa/src ./crates/controller-hpa/src
+COPY crates/controller-pv/src ./crates/controller-pv/src
+COPY crates/controller-csi/src ./crates/controller-csi/src
+COPY crates/controller-batch/src ./crates/controller-batch/src
+COPY crates/controller-apps/src ./crates/controller-apps/src
+COPY crates/controller-endpoints/src ./crates/controller-endpoints/src
+COPY crates/controller-node/src ./crates/controller-node/src
+COPY crates/controller-lifecycle/src ./crates/controller-lifecycle/src
+COPY crates/controller-certs/src ./crates/controller-certs/src
+COPY crates/controller-manager/src ./crates/controller-manager/src
+COPY crates/kubelet/src ./crates/kubelet/src
+COPY crates/kubelet-core/src ./crates/kubelet-core/src
+COPY crates/kubelet-volume/src ./crates/kubelet-volume/src
+COPY crates/kubelet-runtime/src ./crates/kubelet-runtime/src
+COPY crates/cri/src ./crates/cri/src
+COPY crates/kube-proxy/src ./crates/kube-proxy/src
+COPY crates/kubectl/src ./crates/kubectl/src
+COPY crates/common/src ./crates/common/src
+COPY crates/validation-base/src ./crates/validation-base/src
+COPY crates/validation-meta/src ./crates/validation-meta/src
+COPY crates/types/src ./crates/types/src
+COPY crates/resources/src ./crates/resources/src
+COPY crates/validation/src ./crates/validation/src
+COPY crates/cel/src ./crates/cel/src
+COPY crates/protobuf/src ./crates/protobuf/src
+COPY crates/admission-webhook/src ./crates/admission-webhook/src
+COPY crates/storage/src ./crates/storage/src
+COPY crates/client/src ./crates/client/src
+COPY crates/dns/src ./crates/dns/src
+COPY crates/kubernetes-rs/src ./crates/kubernetes-rs/src
+COPY crates/test_support/src ./crates/test_support/src
+COPY crates/streamproxy/src ./crates/streamproxy/src
+COPY crates/csi/src ./crates/csi/src
+COPY crates/cel-checker/src ./crates/cel-checker/src
+COPY crates/api-server/tests ./crates/api-server/tests
+COPY crates/apiserver-defaults/tests ./crates/apiserver-defaults/tests
+COPY crates/apiserver-core/tests ./crates/apiserver-core/tests
+COPY crates/apiserver-plumbing/tests ./crates/apiserver-plumbing/tests
+COPY crates/apiserver-admission/tests ./crates/apiserver-admission/tests
+COPY crates/apiserver-endpoints/tests ./crates/apiserver-endpoints/tests
+COPY crates/apiserver-handlers-core/tests ./crates/apiserver-handlers-core/tests
+COPY crates/apiserver-handlers-admissionregistration/tests ./crates/apiserver-handlers-admissionregistration/tests
+COPY crates/apiserver-handlers-core-misc/tests ./crates/apiserver-handlers-core-misc/tests
+COPY crates/apiserver-handlers-openapi/tests ./crates/apiserver-handlers-openapi/tests
+COPY crates/apiserver-handlers-ops/tests ./crates/apiserver-handlers-ops/tests
+COPY crates/apiserver-aggregator/tests ./crates/apiserver-aggregator/tests
+COPY crates/apiserver-handlers-apiextensions/tests ./crates/apiserver-handlers-apiextensions/tests
+COPY crates/apiserver-handlers-sched-net/tests ./crates/apiserver-handlers-sched-net/tests
+COPY crates/apiserver-handlers-auth/tests ./crates/apiserver-handlers-auth/tests
+COPY crates/apiserver-handlers-storage/tests ./crates/apiserver-handlers-storage/tests
+COPY crates/apiserver-handlers-core-pod/tests ./crates/apiserver-handlers-core-pod/tests
+COPY crates/apiserver-handlers-workloads/tests ./crates/apiserver-handlers-workloads/tests
+COPY crates/apiserver-registry/tests ./crates/apiserver-registry/tests
+COPY crates/apiserver-registry-core/tests ./crates/apiserver-registry-core/tests
+COPY crates/apiserver-registry-apiextensions/tests ./crates/apiserver-registry-apiextensions/tests
+COPY crates/middleware/tests ./crates/middleware/tests
+COPY crates/discovery/tests ./crates/discovery/tests
+COPY crates/scheduler/tests ./crates/scheduler/tests
+COPY crates/controller-core/tests ./crates/controller-core/tests
+COPY crates/logging/tests ./crates/logging/tests
+COPY crates/controller-support/tests ./crates/controller-support/tests
+COPY crates/controller-ephemeral/tests ./crates/controller-ephemeral/tests
+COPY crates/controller-pdb/tests ./crates/controller-pdb/tests
+COPY crates/controller-hpa/tests ./crates/controller-hpa/tests
+COPY crates/controller-pv/tests ./crates/controller-pv/tests
+COPY crates/controller-csi/tests ./crates/controller-csi/tests
+COPY crates/controller-batch/tests ./crates/controller-batch/tests
+COPY crates/controller-apps/tests ./crates/controller-apps/tests
+COPY crates/controller-endpoints/tests ./crates/controller-endpoints/tests
+COPY crates/controller-node/tests ./crates/controller-node/tests
+COPY crates/controller-lifecycle/tests ./crates/controller-lifecycle/tests
+COPY crates/controller-certs/tests ./crates/controller-certs/tests
+COPY crates/controller-manager/tests ./crates/controller-manager/tests
+COPY crates/kubelet/tests ./crates/kubelet/tests
+COPY crates/kubelet-core/tests ./crates/kubelet-core/tests
+COPY crates/kubelet-volume/tests ./crates/kubelet-volume/tests
+COPY crates/kubelet-runtime/tests ./crates/kubelet-runtime/tests
+COPY crates/cri/tests ./crates/cri/tests
+COPY crates/kube-proxy/tests ./crates/kube-proxy/tests
+COPY crates/kubectl/tests ./crates/kubectl/tests
+COPY crates/common/tests ./crates/common/tests
+COPY crates/validation-meta/tests ./crates/validation-meta/tests
+COPY crates/types/tests ./crates/types/tests
+COPY crates/validation/tests ./crates/validation/tests
+COPY crates/cel/tests ./crates/cel/tests
+COPY crates/protobuf/tests ./crates/protobuf/tests
+COPY crates/admission-webhook/tests ./crates/admission-webhook/tests
+COPY crates/storage/tests ./crates/storage/tests
+COPY crates/client/tests ./crates/client/tests
+COPY crates/dns/tests ./crates/dns/tests
+COPY crates/kubernetes-rs/tests ./crates/kubernetes-rs/tests
+COPY crates/test_support/tests ./crates/test_support/tests
+COPY crates/streamproxy/tests ./crates/streamproxy/tests
+COPY crates/cel-checker/tests ./crates/cel-checker/tests
+# END generated: crate sources
 COPY crates/api-server/openapi       crates/api-server/openapi
-COPY crates/api-server/tests         crates/api-server/tests
-COPY crates/middleware/src           crates/middleware/src
-COPY crates/protobuf/src             crates/protobuf/src
-COPY crates/client/src               crates/client/src
-COPY crates/common/src               crates/common/src
-COPY crates/validation-base/src               crates/validation-base/src
-COPY crates/validation-meta/src               crates/validation-meta/src
-COPY crates/logging/src               crates/logging/src
-COPY crates/types/src               crates/types/src
-COPY crates/resources/src               crates/resources/src
-COPY crates/validation/src               crates/validation/src
-COPY crates/cel/src               crates/cel/src
-COPY crates/cel-checker/src               crates/cel-checker/src
-COPY crates/apiserver-defaults/src        crates/apiserver-defaults/src
-COPY crates/apiserver-plumbing/src        crates/apiserver-plumbing/src
-COPY crates/apiserver-admission/src        crates/apiserver-admission/src
-COPY crates/apiserver-endpoints/src        crates/apiserver-endpoints/src
-COPY crates/apiserver-handlers-core/src        crates/apiserver-handlers-core/src
-COPY crates/apiserver-handlers-admissionregistration/src        crates/apiserver-handlers-admissionregistration/src
-COPY crates/apiserver-handlers-core-misc/src        crates/apiserver-handlers-core-misc/src
-COPY crates/apiserver-handlers-core-network/src        crates/apiserver-handlers-core-network/src
-COPY crates/apiserver-handlers-core-config/src        crates/apiserver-handlers-core-config/src
-COPY crates/apiserver-handlers-core-capacity/src        crates/apiserver-handlers-core-capacity/src
-COPY crates/apiserver-handlers-openapi/src        crates/apiserver-handlers-openapi/src
-COPY crates/apiserver-bootstrap/src        crates/apiserver-bootstrap/src
-COPY crates/apiserver-handlers-ops/src        crates/apiserver-handlers-ops/src
-COPY crates/apiserver-aggregator/src        crates/apiserver-aggregator/src
-COPY crates/apiserver-handlers-apiextensions/src        crates/apiserver-handlers-apiextensions/src
-COPY crates/apiserver-handlers-sched-net/src        crates/apiserver-handlers-sched-net/src
-COPY crates/apiserver-handlers-auth/src        crates/apiserver-handlers-auth/src
-COPY crates/apiserver-handlers-storage/src        crates/apiserver-handlers-storage/src
-COPY crates/apiserver-handlers-core-pod/src        crates/apiserver-handlers-core-pod/src
-COPY crates/apiserver-handlers-workloads/src        crates/apiserver-handlers-workloads/src
-COPY crates/apiserver-core/src        crates/apiserver-core/src
-COPY crates/apiserver-registry/src        crates/apiserver-registry/src
-COPY crates/apiserver-registry-core/src   crates/apiserver-registry-core/src
-COPY crates/apiserver-registry-apiextensions/src   crates/apiserver-registry-apiextensions/src
-COPY crates/apiserver-service-alloc/src   crates/apiserver-service-alloc/src
-COPY crates/common/tests             crates/common/tests
-COPY crates/controller-core/src      crates/controller-core/src
-COPY crates/controller-support/src      crates/controller-support/src
-COPY crates/controller-ephemeral/src      crates/controller-ephemeral/src
-COPY crates/controller-pdb/src      crates/controller-pdb/src
-COPY crates/controller-hpa/src      crates/controller-hpa/src
-COPY crates/controller-pv/src      crates/controller-pv/src
-COPY crates/controller-csi/src      crates/controller-csi/src
-COPY crates/controller-batch/src      crates/controller-batch/src
-COPY crates/controller-apps/src      crates/controller-apps/src
-COPY crates/controller-endpoints/src      crates/controller-endpoints/src
-COPY crates/controller-node/src      crates/controller-node/src
-COPY crates/controller-lifecycle/src      crates/controller-lifecycle/src
-COPY crates/controller-certs/src      crates/controller-certs/src
-COPY crates/controller-manager/src   crates/controller-manager/src
-COPY crates/controller-manager/tests crates/controller-manager/tests
-COPY crates/cri/src                  crates/cri/src
-COPY crates/discovery/src            crates/discovery/src
-COPY crates/dns/src                  crates/dns/src
-COPY crates/kubectl/src              crates/kubectl/src
-COPY crates/kubectl/tests            crates/kubectl/tests
-COPY crates/kubelet/src              crates/kubelet/src
-COPY crates/kubelet-core/src              crates/kubelet-core/src
-COPY crates/kubelet-volume/src              crates/kubelet-volume/src
-COPY crates/kubelet-runtime/src              crates/kubelet-runtime/src
-COPY crates/kubelet/tests            crates/kubelet/tests
-COPY crates/kubelet-core/tests            crates/kubelet-core/tests
-COPY crates/kubelet-volume/tests            crates/kubelet-volume/tests
-COPY crates/kubelet-runtime/tests            crates/kubelet-runtime/tests
-COPY crates/kube-proxy/src           crates/kube-proxy/src
-COPY crates/kube-proxy/tests         crates/kube-proxy/tests
-COPY crates/kubernetes-rs/src          crates/kubernetes-rs/src
-COPY crates/scheduler/src            crates/scheduler/src
-COPY crates/scheduler/tests          crates/scheduler/tests
-COPY crates/storage/src              crates/storage/src
-COPY crates/streamproxy/src          crates/streamproxy/src
-COPY crates/csi/src          crates/csi/src
-# test_support: the in-process api-server test harness. A workspace member, so
-# its manifest is required for `cargo` to resolve the workspace even though the
-# release bins don't depend on it (dev-dependency); src is copied so in-image
-# `cargo test` works (#1202 added the crate; the build broke until it was
-# enumerated here — keep in sync with the [workspace] members list).
-COPY crates/test_support/src         crates/test_support/src
 
 # Rebuild with real sources. Pass 1 already wiped the dummy workspace
 # artefacts via `cargo clean -p`, so cargo compiles every workspace

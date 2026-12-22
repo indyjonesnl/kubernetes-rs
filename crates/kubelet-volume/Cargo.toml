@@ -1,0 +1,43 @@
+[package]
+name = "kubernetes-rs-kubelet-volume"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Volume plugins and volume-manager state caches of the kubernetes-rs kubelet"
+
+[lib]
+name = "kubernetes_rs_kubelet_volume"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-trait = { workspace = true }
+chrono.workspace = true
+futures.workspace = true
+hyper-util = { version = "0.1", features = ["client", "tokio"] }
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-csi = { path = "../csi" }
+kubernetes-rs-kubelet-core = { path = "../kubelet-core" }
+kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
+libc = "0.2"
+prometheus.workspace = true
+regex = "1.10"
+rustix = { version = "1", features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.10"
+sha2 = "0.10"
+tempfile = "3"
+thiserror.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tower = { workspace = true }
+tracing.workspace = true
+
+[dev-dependencies]
+pem.workspace = true
+# Fake CSI driver gRPC server over a unix socket (tests/it/csi_fake.rs).
+tokio-stream = { version = "0.1", features = ["net"] }
+serial_test = { workspace = true }
+tokio = { version = "1", features = ["test-util"] }

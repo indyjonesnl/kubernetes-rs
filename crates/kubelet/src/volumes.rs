@@ -8,9 +8,7 @@
 //! identical to when this code lived inline in `runtime.rs`.
 
 use anyhow::{Context, Result};
-use kubernetes_rs_common::resources::{
-    ConfigMap, KeyToPath, PersistentVolume, PersistentVolumeClaim, Pod,
-};
+use kubernetes_rs_common::resources::{PersistentVolume, PersistentVolumeClaim, Pod};
 use kubernetes_rs_storage::{build_key, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,89 +17,9 @@ use tracing::{debug, info, warn};
 // Free helpers that stay in `runtime.rs` (they are not runtime-specific but are
 // shared with non-volume code paths there). Imported so the moved bodies keep
 // calling them by their bare names, verbatim.
-use crate::atomic_writer::FileProjection;
 use crate::volume_plugins::VolumePlugin;
 
-/// Build the projection payload (relative user-visible path -> bytes) for a
-/// ConfigMap volume, honoring `items` (specific keys → mapped paths) or, when
-/// absent, every key from `data` + `binaryData`. This is the SINGLE source of
-/// truth for what a ConfigMap volume should contain, shared by the initial
-/// mount and every re-projection so they all feed the same bytes to the
-/// AtomicWriter (and therefore no-op identically when unchanged).
-pub fn build_configmap_payload(
-    configmap: &ConfigMap,
-    items: Option<&Vec<KeyToPath>>,
-    _configmap_name: &str,
-    is_optional: bool,
-    default_mode: u32,
-) -> Result<std::collections::BTreeMap<String, FileProjection>> {
-    let mut payload: std::collections::BTreeMap<String, FileProjection> =
-        std::collections::BTreeMap::new();
-    // `if len(mappings) == 0` (`pkg/volume/configmap/configmap.go:207`): an
-    // empty `items` list projects every key, same as an absent one.
-    if let Some(items) = items.filter(|i| !i.is_empty()) {
-        for item in items {
-            // `items[].mode` wins over the volume `defaultMode` for this key
-            // alone — upstream carries it per file in `FileProjection.Mode`
-            // (`pkg/volume/util/atomic_writer.go:64-68`), which is what the
-            // "with mappings and Item mode set" Conformance spec asserts.
-            let mode = item.mode.map(|m| m as u32).unwrap_or(default_mode);
-            if let Some(v) = configmap.data.as_ref().and_then(|d| d.get(&item.key)) {
-                payload.insert(
-                    item.path.clone(),
-                    FileProjection {
-                        fs_user: None,
-                        data: v.clone().into_bytes(),
-                        mode,
-                    },
-                );
-            } else if let Some(v) = configmap
-                .binary_data
-                .as_ref()
-                .and_then(|d| d.get(&item.key))
-            {
-                payload.insert(
-                    item.path.clone(),
-                    FileProjection {
-                        fs_user: None,
-                        data: v.clone(),
-                        mode,
-                    },
-                );
-            } else if !is_optional {
-                // `MakePayload` (`configmap.go:222-229`): a mapped key absent
-                // from data and binaryData fails the mount unless optional.
-                anyhow::bail!("configmap references non-existent config key: {}", item.key);
-            }
-        }
-    } else {
-        if let Some(data) = &configmap.data {
-            for (k, v) in data {
-                payload.insert(
-                    k.clone(),
-                    FileProjection {
-                        fs_user: None,
-                        data: v.clone().into_bytes(),
-                        mode: default_mode,
-                    },
-                );
-            }
-        }
-        if let Some(bin) = &configmap.binary_data {
-            for (k, v) in bin {
-                payload.insert(
-                    k.clone(),
-                    FileProjection {
-                        fs_user: None,
-                        data: v.clone(),
-                        mode: default_mode,
-                    },
-                );
-            }
-        }
-    }
-    Ok(payload)
-}
+pub use crate::volume_plugins::config_map::build_configmap_payload;
 
 /// PV annotation carrying a supplemental GID granted to pods that mount the
 /// volume. Upstream `pkg/volume/util/util.go` `VolumeGidAnnotationKey`.

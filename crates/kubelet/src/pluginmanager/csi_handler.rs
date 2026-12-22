@@ -24,17 +24,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// `newCsiDriverClient` (`csi_client.go:153-176`): a client for the endpoint a
-/// registered driver reported, looked up by name in the store.
-pub fn csi_driver_client_for(
-    drivers: &DriversStore,
-    driver_name: &str,
-) -> Result<CsiDriverClient, String> {
-    let driver = drivers.get(driver_name).ok_or_else(|| {
-        format!("driver name {driver_name} not found in the list of registered CSI drivers")
-    })?;
-    Ok(CsiDriverClient::with_endpoint(driver_name, driver.endpoint))
-}
+pub use crate::volume_plugins::csi_client::csi_driver_client_for;
 
 /// The one method of `csiNodeUpdater` the handler calls
 /// (`csiNodeUpdaterVar.syncDriverUpdater`).

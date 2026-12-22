@@ -465,18 +465,7 @@ pub fn is_volume_wait_anyhow(err: &anyhow::Error) -> bool {
             .is_some()
 }
 
-/// Marker attached by the volume code (as the error or as `.context`) when a
-/// volume source is not ready yet; its text is the user-visible message.
-#[derive(Debug)]
-pub struct VolumeWaitError(pub String);
-
-impl std::fmt::Display for VolumeWaitError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for VolumeWaitError {}
+pub use crate::volume_plugins::plugin::VolumeWaitError;
 
 pub fn container_reason_from_error_message(err_msg: &str) -> Option<&'static str> {
     if err_msg.starts_with("CreateContainerConfigError:") {

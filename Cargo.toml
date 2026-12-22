@@ -47,6 +47,7 @@ members = [
     "crates/controller-manager",
     "crates/kubelet",
     "crates/kubelet-core",
+    "crates/kubelet-volume",
     "crates/cri",
     "crates/kube-proxy",
     "crates/kubectl",

@@ -785,3 +785,37 @@ mod attach_detach_flag_tests {
         }
     }
 }
+
+mod enable_garbage_collector_flag_tests {
+    use super::*;
+
+    /// `--enable-garbage-collector`
+    /// (cmd/kube-controller-manager/app/options/garbagecollectorcontroller.go:37),
+    /// default true (pkg/controller/garbagecollector/config/v1alpha1/defaults.go:34).
+    #[test]
+    fn enable_garbage_collector_defaults_on_and_can_be_turned_off() {
+        let parse = |flag: Option<&str>| {
+            let argv = std::iter::once("controller-manager").chain(flag);
+            Args::try_parse_from(argv)
+                .unwrap()
+                .garbage_collector_enabled()
+        };
+        assert!(parse(None));
+        assert!(parse(Some("--enable-garbage-collector")));
+        assert!(parse(Some("--enable-garbage-collector=true")));
+        assert!(!parse(Some("--enable-garbage-collector=false")));
+    }
+
+    /// Startup fails only for an enabled migrator without the collector
+    /// (app/storageversionmigrator.go:47-49).
+    #[test]
+    fn the_storage_version_migrator_with_enable_garbage_collector_false() {
+        let check = check_storage_version_migrator_requirements;
+        assert_eq!(
+            check(true, false).unwrap_err().to_string(),
+            "storage version migrator requires garbage collector"
+        );
+        assert!(check(false, false).is_ok());
+        assert!(check(true, true).is_ok());
+    }
+}

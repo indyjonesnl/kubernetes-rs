@@ -29,6 +29,9 @@ services:
       - "/data/db/kubernetes-rs.db"
       - "--tls"
       - "--enable-aggregator-routing=true"
+      # kubeadm passes --allow-privileged=true; upstream default is false
+      # (options.go:107) and rejects privileged containers.
+      - "--allow-privileged=true"
       - "--tls-cert-file"
       - "/etc/kubernetes/pki/api-server.crt"
       - "--tls-key-file"

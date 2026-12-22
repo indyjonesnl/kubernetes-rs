@@ -1149,6 +1149,16 @@ impl Storage for EtcdStorage {
         key: &str,
         preconditions: &crate::Preconditions,
     ) -> Result<()> {
+        self.delete_returning_revision(key, preconditions)
+            .await
+            .map(drop)
+    }
+
+    async fn delete_returning_revision(
+        &self,
+        key: &str,
+        preconditions: &crate::Preconditions,
+    ) -> Result<Option<i64>> {
         let key = self.etcd_key(key);
         let key = key.as_ref();
         crate::metrics::timed("delete", key, async {
@@ -1180,7 +1190,7 @@ impl Storage for EtcdStorage {
                     debug!("Deleted resource at key: {} (preconditions held)", key);
                     let rev = resp.header().map(|h| h.revision()).unwrap_or(0);
                     self.sizes.delete_key(key, rev);
-                    return Ok(());
+                    return Ok(Some(rev));
                 }
             }
 

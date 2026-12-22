@@ -757,6 +757,73 @@ mod tests {
     }
 
     /// Delete admission sees the stored object and can refuse.
+    /// Rewrites the object during the first delete validation, so the guarded
+    /// delete loses to that write.
+    struct WriteDuringValidation {
+        storage: Arc<MemoryStorage>,
+        /// `(data.node, resourceVersion)` of each object validated.
+        seen: std::sync::Mutex<Vec<(String, u64)>>,
+    }
+    #[async_trait]
+    impl ValidateObject<ConfigMap> for WriteDuringValidation {
+        async fn validate(&self, _: &RequestContext, obj: &ConfigMap) -> Result<()> {
+            let node = obj.data.as_ref().and_then(|d| d.get("node")).cloned();
+            let rv = obj.metadata.resource_version.as_deref().unwrap();
+            let first = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push((node.unwrap_or_default(), rv.parse().unwrap()));
+                seen.len() == 1
+            };
+            if first {
+                let key = "/registry/configmaps/test/foo";
+                self.storage
+                    .update(key, &with_node(obj.clone(), "moved"))
+                    .await?;
+            }
+            Ok(())
+        }
+    }
+
+    /// `conditionalDelete` (etcd3/store.go:379-449): a write between the read
+    /// and the delete makes it re-read and validate again, and the returned
+    /// object carries the delete's revision.
+    #[tokio::test]
+    async fn delete_revalidates_after_a_concurrent_write() {
+        let storage = Arc::new(MemoryStorage::new());
+        let mut registry = Store::new(
+            storage.clone(),
+            GroupResource::new("", "configmaps"),
+            Arc::new(TestStrategy::default()),
+        );
+        registry.return_deleted_object = true;
+        registry
+            .create(&ctx(), cm("foo"), None, &Default::default())
+            .await
+            .unwrap();
+
+        let validation = WriteDuringValidation {
+            storage: storage.clone(),
+            seen: Default::default(),
+        };
+        let (deleted, _) = registry
+            .delete(&ctx(), "foo", Some(&validation), zero_delete_options())
+            .await
+            .unwrap();
+
+        let seen = validation.seen.lock().unwrap().clone();
+        let nodes: Vec<&str> = seen.iter().map(|(node, _)| node.as_str()).collect();
+        assert_eq!(nodes, ["machine", "moved"]);
+        let Deleted::Object(deleted) = deleted else {
+            panic!("the store returns the deleted object");
+        };
+        assert_eq!(deleted.data.unwrap()["node"], "moved");
+        // The delete is the write after the concurrent update.
+        assert_eq!(
+            deleted.metadata.resource_version,
+            Some((seen[1].1 + 1).to_string())
+        );
+    }
+
     #[tokio::test]
     async fn delete_admission_can_refuse() {
         let registry = store(TestStrategy::default());

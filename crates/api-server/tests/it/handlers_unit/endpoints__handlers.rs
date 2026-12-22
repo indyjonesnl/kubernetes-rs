@@ -147,6 +147,22 @@ mod tests {
             decode_delete_options(&q(&[("dryRun", "Maybe")]), b""),
             Err(Error::Status(_))
         ));
+        // `propagationPolicy` is a string upstream: an unknown value decodes
+        // and `ValidateDeleteOptions` rejects it, from the query or the body.
+        for (params, body) in [
+            (q(&[("propagationPolicy", "Sideways")]), &b""[..]),
+            (q(&[]), br#"{"propagationPolicy":"Sideways"}"#),
+        ] {
+            let err = decode_delete_options(&params, body).unwrap_err();
+            let Error::Status(status) = err else {
+                panic!("expected a NewInvalid Status, got {err:?}");
+            };
+            assert_eq!(status.code, Some(422));
+            assert_eq!(
+                status.message.as_deref(),
+                Some("DeleteOptions.meta.k8s.io \"\" is invalid: propagationPolicy: Unsupported value: \"Sideways\": supported values: \"Foreground\", \"Background\", \"Orphan\", \"nil\"")
+            );
+        }
     }
 
     fn list_option_errors(pairs: &[(&str, &str)]) -> Vec<String> {

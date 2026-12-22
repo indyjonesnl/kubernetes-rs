@@ -223,9 +223,7 @@ fn build_object(spec: &Value) -> ConfigMap {
 
 /// The options the handler would decode from the request body. Every field is
 /// absent unless the step names it (`zero_delete_options`). A body the typed
-/// `DeleteOptions` cannot decode (an unknown `propagationPolicy`, which Go
-/// carries as a plain string and rejects in `ValidateDeleteOptions`) is an
-/// error here.
+/// `DeleteOptions` cannot decode is an error here.
 fn build_delete_options(o: &Value, dry_run: bool) -> std::result::Result<DeleteOptions, String> {
     let body = if o.is_null() { json!({}) } else { o.clone() };
     let mut opts: DeleteOptions = serde_json::from_value(body).map_err(|e| e.to_string())?;

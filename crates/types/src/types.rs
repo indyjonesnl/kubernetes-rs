@@ -709,8 +709,12 @@ impl OwnerReference {
     }
 }
 
-/// Deletion propagation policy
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+/// Deletion propagation policy.
+///
+/// `metav1.DeletionPropagation` is a string type upstream, so any value
+/// decodes; `ValidateDeleteOptions` rejects the ones it does not know.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "String", into = "String")]
 pub enum DeletionPropagation {
     /// Orphan dependents (default for some resources)
     Orphan,
@@ -718,6 +722,37 @@ pub enum DeletionPropagation {
     Foreground,
     /// Background deletion - delete owner first, let GC clean up dependents
     Background,
+    /// A value that is none of the above, kept for validation to report.
+    Unknown(String),
+}
+
+impl DeletionPropagation {
+    /// The wire string.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Orphan => "Orphan",
+            Self::Foreground => "Foreground",
+            Self::Background => "Background",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+
+impl From<String> for DeletionPropagation {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "Orphan" => Self::Orphan,
+            "Foreground" => Self::Foreground,
+            "Background" => Self::Background,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+
+impl From<DeletionPropagation> for String {
+    fn from(policy: DeletionPropagation) -> Self {
+        policy.as_str().to_string()
+    }
 }
 
 /// ListMeta describes metadata for list objects

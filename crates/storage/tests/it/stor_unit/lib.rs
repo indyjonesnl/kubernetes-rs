@@ -485,6 +485,7 @@ pub mod preconditions_suite {
         let _ = s.delete(KEY).await;
         matching_resource_version_deletes_and_stale_conflicts(&*s).await;
         both_preconditions_must_hold(&*s).await;
+        returns_the_delete_revision(&*s).await;
         missing_key_is_not_found(&*s).await;
         empty_preconditions_delete_unconditionally(&*s).await;
         racing_uid_change_never_deletes_the_new_object(s.clone()).await;
@@ -492,6 +493,20 @@ pub mod preconditions_suite {
         patch_with_preconditions(&*s).await;
         racing_recreate_never_patches_the_new_object(s.clone()).await;
         let _ = s.delete(KEY).await;
+    }
+
+    /// `conditionalDelete` returns the object at the delete's revision
+    /// (`etcd3/store.go:451-452`), which is past the last write's.
+    async fn returns_the_delete_revision<S: Storage>(s: &S) {
+        let _ = s.delete(KEY).await;
+        let written: i64 = rv_of(&seed(s).await).parse().unwrap();
+        let deleted = s
+            .delete_returning_revision(KEY, &Preconditions::default())
+            .await
+            .unwrap()
+            .expect("a direct backend reports the revision");
+        assert!(deleted > written, "{deleted} <= {written}");
+        assert!(!exists(s).await);
     }
 
     /// `GuaranteedUpdate` with `Preconditions` (`etcd3/store.go:463`, `:500-517`)

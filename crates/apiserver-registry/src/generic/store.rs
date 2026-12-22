@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
 use kubernetes_rs_common::types::{ObjectMeta, StatusDetails};
 use kubernetes_rs_common::{Error, Result};
-use kubernetes_rs_storage::{build_key, Storage};
+use kubernetes_rs_storage::{build_key, Preconditions as StoragePreconditions, Storage};
 use kubernetes_rs_validation::objectmeta::is_valid_path_segment_name;
 use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 use tracing::debug;
@@ -832,13 +832,13 @@ impl<T: Object, S: Storage> Store<T, S> {
     }
 
     /// `Storage.Delete` with preconditions and a validation callback
-    /// (`etcd3/store.go` `conditionalDelete`, and `DryRunnableStorage.Delete`,
-    /// dryrun.go:49-60).
+    /// (`etcd3/store.go` `conditionalDelete` :361-460, and
+    /// `DryRunnableStorage.Delete`, dryrun.go:49-60).
     ///
-    /// The [`Storage`] trait has no guarded delete, so the check and the
-    /// delete are two calls; a write landing between them is deleted along
-    /// with the object. Upstream closes that gap with a revision-guarded
-    /// delete.
+    /// The delete is guarded by the UID and resourceVersion just read; when a
+    /// writer moves them, the object is read, checked and validated again. The
+    /// returned object carries the revision of the delete
+    /// (`decoder.Decode(origState.data, out, txnResp.Revision)`).
     async fn storage_delete(
         &self,
         key: &str,
@@ -848,17 +848,34 @@ impl<T: Object, S: Storage> Store<T, S> {
         delete_validation: Option<&dyn ValidateObject<T>>,
         dry_run: bool,
     ) -> Result<T> {
-        let current: T = self.decoded(self.read(key).await?);
-        if let Err(failure) = Self::check_preconditions(preconditions, Some(&current)) {
-            return Err(self.conflict(name, Self::storage_error_text(key, &failure)));
+        loop {
+            let mut current: T = self.decoded(self.read(key).await?);
+            if let Err(failure) = Self::check_preconditions(preconditions, Some(&current)) {
+                return Err(self.conflict(name, Self::storage_error_text(key, &failure)));
+            }
+            if let Some(v) = delete_validation {
+                v.validate(ctx, &current).await?;
+            }
+            if dry_run {
+                return Ok(current);
+            }
+            let meta = current.metadata();
+            let guard = StoragePreconditions {
+                uid: (!meta.uid.is_empty()).then(|| meta.uid.clone()),
+                resource_version: meta.resource_version.clone(),
+            };
+            match self.storage.delete_returning_revision(key, &guard).await {
+                Ok(revision) => {
+                    if let Some(revision) = revision {
+                        current.metadata_mut().resource_version = Some(revision.to_string());
+                    }
+                    return Ok(current);
+                }
+                // The guard lost to a writer.
+                Err(Error::Conflict(_)) => {}
+                Err(e) => return Err(e),
+            }
         }
-        if let Some(v) = delete_validation {
-            v.validate(ctx, &current).await?;
-        }
-        if !dry_run {
-            self.storage.delete(key).await?;
-        }
-        Ok(current)
     }
 
     // -- Get ---------------------------------------------------------------
@@ -1734,7 +1751,8 @@ fn should_orphan_dependents(
     match options.propagation_policy {
         Some(DeletionPropagation::Orphan) => return true,
         Some(DeletionPropagation::Background | DeletionPropagation::Foreground) => return false,
-        None => {}
+        // Upstream's switch has no default case (store.go:901-908).
+        Some(DeletionPropagation::Unknown(_)) | None => {}
     }
     // A finalizer already on the object overrides the default.
     for f in finalizers {
@@ -1763,7 +1781,7 @@ fn should_delete_dependents(
     match options.propagation_policy {
         Some(DeletionPropagation::Foreground) => return true,
         Some(DeletionPropagation::Background | DeletionPropagation::Orphan) => return false,
-        None => {}
+        Some(DeletionPropagation::Unknown(_)) | None => {}
     }
     for f in finalizers {
         match f.as_str() {

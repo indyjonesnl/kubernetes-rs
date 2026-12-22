@@ -65,23 +65,7 @@ namespace scoping errors, client-supplied resourceVersion on create, and
   Rust printed the plural resource. Ported in `before_delete` (`rest.rs`).
 
 ## Known divergences (pinned, `known-divergences.json`)
-All 58 pinned steps are in error rendering or a storage-revision detail; the
-`rust` field is the exact Rust output and the test fails if it changes.
-- 42 steps: `Conflict` `Status.details` is scraped from the message in
-  `common::error` (name = the message tail, no `kind`); upstream `NewConflict`
-  sets `{kind, name}`. Owned by the errors oracle (#4800 / #4798); follow-up #5089.
-- 12 steps: `InternalError` carries no `details.causes`; upstream
-  `NewInternalError` has `[{message}]`. Same owner; follow-up #5090.
-- 1 step: generateName `AlreadyExists`. `check_generated_name_error` builds the
-  `NewGenerateNameConflict` text, but `common::error::resource_error_status`
-  re-renders every `AlreadyExists` as `<resource> "<name>" already exists`,
-  dropping the suffix and `details.retryAfterSeconds=1` (#5091).
-- 2 steps: an unknown `DeleteOptions.propagationPolicy` is rejected by serde at
-  decode (typed enum) where upstream's string reaches `ValidateDeleteOptions`
-  and answers `422 Invalid` (#5092).
-- 1 step: `Delete` with `returnDeletedObject` returns the last stored
-  resourceVersion; upstream returns the object at the delete revision (etcd3
-  `conditionalDelete`). Storage-layer behaviour (#5093).
+None.
 
 ## Not covered by this oracle
 - `List`, `Watch`, `WatchList`, continue tokens (#4968), `Get`/`List`

@@ -898,6 +898,29 @@ mod tests {
         (format!("http://{addr}"), seen)
     }
 
+    /// The revision of a delete is the one on the object the api-server
+    /// answers with; a `Status` answer has none.
+    #[tokio::test]
+    async fn delete_reports_the_revision_the_server_answers_with() {
+        for (body, want) in [
+            (
+                r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"a","resourceVersion":"42"}}"#,
+                Some(42),
+            ),
+            (
+                r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#,
+                None,
+            ),
+        ] {
+            let (base, _) = spawn_fixed_server("200 OK", body).await;
+            let revision = pod_storage(&base)
+                .delete_returning_revision("/registry/pods/default/a", &Default::default())
+                .await
+                .unwrap();
+            assert_eq!(revision, want);
+        }
+    }
+
     /// `current_revision` was a constant 0: a caller resuming from it would
     /// start at the beginning of time. It must be the api-server's list
     /// `resourceVersion` (`reflector.go:677`).

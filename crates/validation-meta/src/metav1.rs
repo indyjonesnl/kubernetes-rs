@@ -365,25 +365,19 @@ fn is_valid_condition_reason(value: &str) -> Vec<String> {
 pub fn validate_delete_options(options: &DeleteOptions) -> ErrorList {
     let mut errs = Vec::new();
 
-    if let (Some(_), Some(policy)) = (options.orphan_dependents, options.propagation_policy) {
-        // Upstream renders the propagationPolicy enum as `&str` via Go's
-        // `*metav1.DeletionPropagation` pointer; we render the Rust enum name
-        // (matches "Background"/"Foreground"/"Orphan") which is what JSON
-        // serialises to.
+    if let (Some(_), Some(policy)) = (options.orphan_dependents, &options.propagation_policy) {
         errs.push(Error::invalid(
             &Path::new("propagationPolicy"),
-            propagation_policy_name(policy),
+            policy.as_str(),
             "orphanDependents and deletionPropagation cannot be both set",
         ));
     }
-    if let Some(policy) = options.propagation_policy {
-        match policy {
-            DeletionPropagation::Foreground
-            | DeletionPropagation::Background
-            | DeletionPropagation::Orphan => {}
-        }
-        // No NotSupported branch needed — the Rust enum is exhaustive over the
-        // three allowed values; an invalid policy can't be constructed.
+    if let Some(DeletionPropagation::Unknown(value)) = &options.propagation_policy {
+        errs.push(Error::not_supported(
+            &Path::new("propagationPolicy"),
+            value.as_str(),
+            &["Foreground", "Background", "Orphan", "nil"],
+        ));
     }
 
     errs.extend(validate_dry_run(
@@ -395,15 +389,6 @@ pub fn validate_delete_options(options: &DeleteOptions) -> ErrorList {
         options,
     ));
     errs
-}
-
-fn propagation_policy_name(p: DeletionPropagation) -> String {
-    match p {
-        DeletionPropagation::Background => "Background",
-        DeletionPropagation::Foreground => "Foreground",
-        DeletionPropagation::Orphan => "Orphan",
-    }
-    .to_string()
 }
 
 /// Upstream `ValidateIgnoreStoreReadError`.

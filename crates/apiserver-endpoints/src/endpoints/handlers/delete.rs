@@ -35,11 +35,7 @@ pub fn decode_delete_options(
                 .map(|v| v.parse::<i64>())
                 .transpose()
                 .map_err(|e| bad_request(&e))?,
-            propagation_policy: params
-                .get("propagationPolicy")
-                .map(|v| serde_json::from_value(serde_json::Value::String(v.clone())))
-                .transpose()
-                .map_err(|e| bad_request(&e))?,
+            propagation_policy: params.get("propagationPolicy").cloned().map(Into::into),
             orphan_dependents: params
                 .get("orphanDependents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),

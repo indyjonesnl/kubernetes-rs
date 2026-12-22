@@ -341,6 +341,20 @@ pub trait Storage: Send + Sync {
         self.delete(key).await
     }
 
+    /// [`Storage::delete_with_preconditions`] that also reports the revision of
+    /// the delete, which upstream's `Storage.Delete` stamps on the object it
+    /// returns (`etcd3/store.go:451-452`). `None` when the backend has no
+    /// revision to report (a test double, or an api-server answering with a
+    /// `Status`).
+    async fn delete_returning_revision(
+        &self,
+        key: &str,
+        preconditions: &Preconditions,
+    ) -> Result<Option<i64>> {
+        self.delete_with_preconditions(key, preconditions).await?;
+        Ok(None)
+    }
+
     /// `Delete` with `metav1.DeleteOptions{PropagationPolicy: Foreground,
     /// Preconditions}`, as a client sends it (e.g.
     /// `pkg/controller/ttlafterfinished/ttlafterfinished_controller.go:processJob`,
@@ -1265,6 +1279,14 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         (**self).delete_with_preconditions(key, preconditions).await
     }
 
+    async fn delete_returning_revision(
+        &self,
+        key: &str,
+        preconditions: &Preconditions,
+    ) -> Result<Option<i64>> {
+        (**self).delete_returning_revision(key, preconditions).await
+    }
+
     async fn delete_foreground_with_preconditions(
         &self,
         key: &str,
@@ -2139,6 +2161,37 @@ impl Storage for StorageBackend {
                 #[cfg(feature = "api-client")]
                 StorageBackend::Api(s) => {
                     Storage::delete_with_preconditions(s, key, preconditions).await
+                }
+            }
+        })
+        .await
+    }
+
+    async fn delete_returning_revision(
+        &self,
+        key: &str,
+        preconditions: &Preconditions,
+    ) -> Result<Option<i64>> {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
+        cancellable(async {
+            match self {
+                StorageBackend::Etcd(s) => {
+                    Storage::delete_returning_revision(s, key, preconditions).await
+                }
+                #[cfg(feature = "sqlite")]
+                StorageBackend::Sqlite(s) => {
+                    Storage::delete_returning_revision(s, key, preconditions).await
+                }
+                #[cfg(feature = "redis")]
+                StorageBackend::Redis(s) => {
+                    Storage::delete_returning_revision(s, key, preconditions).await
+                }
+                StorageBackend::Memory(s) => {
+                    Storage::delete_returning_revision(s.as_ref(), key, preconditions).await
+                }
+                #[cfg(feature = "api-client")]
+                StorageBackend::Api(s) => {
+                    Storage::delete_returning_revision(s, key, preconditions).await
                 }
             }
         })

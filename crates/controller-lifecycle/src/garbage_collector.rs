@@ -765,7 +765,7 @@ impl<S: Storage + 'static> GarbageCollector<S> {
                 // Remove the orphan finalizer from the resource
                 self.remove_finalizer(resource, "orphan").await?;
             }
-            DeletionPropagation::Background => {
+            DeletionPropagation::Background | DeletionPropagation::Unknown(_) => {
                 // In background deletion, we delete the owner and let GC clean up dependents
                 // via the orphan detection in the next scan
             }

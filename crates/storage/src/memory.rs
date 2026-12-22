@@ -240,7 +240,7 @@ impl Default for MemoryStorage {
 }
 
 impl MemoryStorage {
-    fn delete_inner(&self, key: &str, preconditions: Option<&crate::Preconditions>) -> Result<()> {
+    fn delete_inner(&self, key: &str, preconditions: Option<&crate::Preconditions>) -> Result<i64> {
         let mut data = self.data.write().unwrap();
         if let Some(pre) = preconditions {
             let current = data
@@ -287,7 +287,7 @@ impl MemoryStorage {
             Some(undo_value),
         );
 
-        Ok(())
+        Ok(rev)
     }
 }
 
@@ -522,7 +522,7 @@ impl Storage for MemoryStorage {
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
-        self.delete_inner(key, None)
+        self.delete_inner(key, None).map(drop)
     }
 
     /// `conditionalDelete` (`etcd3/store.go:361-453`): the precondition check
@@ -534,7 +534,15 @@ impl Storage for MemoryStorage {
         key: &str,
         preconditions: &crate::Preconditions,
     ) -> Result<()> {
-        self.delete_inner(key, Some(preconditions))
+        self.delete_inner(key, Some(preconditions)).map(drop)
+    }
+
+    async fn delete_returning_revision(
+        &self,
+        key: &str,
+        preconditions: &crate::Preconditions,
+    ) -> Result<Option<i64>> {
+        self.delete_inner(key, Some(preconditions)).map(Some)
     }
 
     async fn list<T>(&self, prefix: &str) -> Result<Vec<T>>

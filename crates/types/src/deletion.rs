@@ -160,6 +160,7 @@ pub fn process_deletion(
     // Add finalizers based on propagation policy
     let propagation = options
         .propagation_policy
+        .clone()
         .unwrap_or(DeletionPropagation::Background);
 
     match propagation {
@@ -169,7 +170,7 @@ pub fn process_deletion(
         DeletionPropagation::Orphan => {
             add_finalizer(metadata, "orphan")?;
         }
-        DeletionPropagation::Background => {
+        DeletionPropagation::Background | DeletionPropagation::Unknown(_) => {
             // No additional finalizer needed
         }
     }

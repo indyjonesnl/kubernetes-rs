@@ -264,13 +264,14 @@ impl<B: Backend> RhinoStorage<B> {
         self.bus = Some(bus);
     }
 
-    /// Delete `key` iff its `mod_revision == expected_rev` (0 = any). `None`
-    /// on success; `Some(current kv)` when the guard lost to a writer.
+    /// Delete `key` iff its `mod_revision == expected_rev` (0 = any). The
+    /// inner `Ok` is the revision of the delete; `Err(current kv)` means the
+    /// guard lost to a writer.
     async fn delete_at(
         &self,
         key: &str,
         expected_rev: i64,
-    ) -> Result<Option<rhino::backend::KeyValue>> {
+    ) -> Result<std::result::Result<i64, rhino::backend::KeyValue>> {
         let (del_rev, prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
             self.backend.delete(key, expected_rev)
         })
@@ -279,7 +280,7 @@ impl<B: Backend> RhinoStorage<B> {
 
         if !succeeded && expected_rev != 0 {
             if let Some(kv) = prev_kv.clone() {
-                return Ok(Some(kv));
+                return Ok(Err(kv));
             }
         }
 
@@ -328,7 +329,7 @@ impl<B: Backend> RhinoStorage<B> {
                 None => self.publish(WatchEvent::Deleted(key.to_string(), String::new())),
             }
         }
-        Ok(None)
+        Ok(Ok(del_rev))
     }
 
     /// Publish a watch event to the bus when one is attached; no-op otherwise.
@@ -598,10 +599,10 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
 
     async fn delete(&self, key: &str) -> Result<()> {
         match self.delete_at(key, 0).await? {
-            None => Ok(()),
+            Ok(_) => Ok(()),
             // Revision 0 is unconditional, so the backend never reports a
             // moved key; keep the arm total rather than unreachable.
-            Some(_) => Err(Error::Conflict(
+            Err(_) => Err(Error::Conflict(
                 "resource was modified concurrently".to_string(),
             )),
         }
@@ -618,6 +619,16 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
         key: &str,
         preconditions: &crate::Preconditions,
     ) -> Result<()> {
+        self.delete_returning_revision(key, preconditions)
+            .await
+            .map(drop)
+    }
+
+    async fn delete_returning_revision(
+        &self,
+        key: &str,
+        preconditions: &crate::Preconditions,
+    ) -> Result<Option<i64>> {
         let (_rev, kv) = retry_busy(RetryPolicy::default(), || {
             self.backend.get(key, "", 1, 0, false)
         })
@@ -631,8 +642,8 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
                     .map_err(Error::Serialization)?;
             preconditions.check(key, &obj)?;
             match self.delete_at(key, current.mod_revision).await? {
-                None => return Ok(()),
-                Some(moved) => current = moved,
+                Ok(revision) => return Ok(Some(revision)),
+                Err(moved) => current = moved,
             }
         }
         Err(Error::Conflict(format!(

@@ -841,15 +841,31 @@ impl Storage for ApiStorage {
         key: &str,
         preconditions: &crate::Preconditions,
     ) -> Result<()> {
+        self.delete_returning_revision(key, preconditions)
+            .await
+            .map(drop)
+    }
+
+    /// The revision is the `resourceVersion` of the deleted object the
+    /// api-server answers with. A `Status` answer carries none.
+    async fn delete_returning_revision(
+        &self,
+        key: &str,
+        preconditions: &crate::Preconditions,
+    ) -> Result<Option<i64>> {
         let path = self.object_path(key).await?;
         let body = preconditions.to_delete_options();
-        let status = self
+        let (status, deleted) = self
             .client
-            .delete_with_options(&path, &force_delete_query(), Some(&body))
+            .delete_with_options_value(&path, &force_delete_query(), Some(&body))
             .await
             .map_err(|e| Error::Storage(format!("{e:#}")))?;
         match status.as_u16() {
-            s if (200..300).contains(&s) => Ok(()),
+            s if (200..300).contains(&s) => Ok(deleted
+                .as_ref()
+                .and_then(|v| v.pointer("/metadata/resourceVersion"))
+                .and_then(|v| v.as_str())
+                .and_then(|v| v.parse().ok())),
             404 => Err(Error::NotFound(format!("{key} not found"))),
             409 => Err(Error::Conflict(format!(
                 "delete {key} failed its preconditions: HTTP 409"

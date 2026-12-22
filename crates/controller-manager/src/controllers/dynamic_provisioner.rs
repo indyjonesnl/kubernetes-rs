@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use kubernetes_rs_common::csi_migration::{update_migration_annotations, PluginManager};
 use kubernetes_rs_common::resources::service_account::ObjectReference;
 use kubernetes_rs_common::resources::{
     EventSource, EventType, PersistentVolumeClaim, StorageClass,
@@ -57,8 +58,7 @@ impl<S: Storage + 'static> DynamicProvisionerController<S> {
     /// `setClaimProvisioner` (`pv_controller_base.go:638-661`): "Add
     /// provisioner annotation so external provisioners know when to start",
     /// then report `ExternalProvisioning` and wait for the external
-    /// provisioner. CSI migration (`IsMigrationEnabledForPlugin`) is not
-    /// modelled: no in-tree plugin is migrated here.
+    /// provisioner, which for a CSI-migrated plugin is its CSI driver.
     async fn provision_claim_external(
         &self,
         pvc: &PersistentVolumeClaim,
@@ -78,6 +78,29 @@ impl<S: Storage + 'static> DynamicProvisionerController<S> {
             component: "persistentvolume-controller".to_string(),
             host: None,
         };
+        // pv_controller.go:1830-1841: "update the provisioner name to use the
+        // migrated CSI plugin name".
+        let manager = PluginManager::new();
+        let csi_name;
+        let provisioner = if manager.is_migration_enabled_for_plugin(provisioner) {
+            match manager
+                .translator
+                .get_csi_name_from_in_tree_name(provisioner)
+            {
+                Ok(name) => {
+                    csi_name = name;
+                    csi_name.as_str()
+                }
+                Err(e) => {
+                    let msg =
+                        format!("error getting CSI name for In tree plugin {provisioner}: {e}");
+                    self.record_provisioning_failed(pvc, &msg).await;
+                    return Ok(());
+                }
+            }
+        } else {
+            provisioner
+        };
         let already_set = pvc
             .metadata
             .annotations
@@ -95,6 +118,7 @@ impl<S: Storage + 'static> DynamicProvisionerController<S> {
                 "volume.kubernetes.io/storage-provisioner".to_string(),
                 provisioner.to_string(),
             );
+            update_migration_annotations(&manager, ann, true);
             let key = build_key(
                 "persistentvolumeclaims",
                 Some(namespace),
@@ -300,11 +324,13 @@ impl<S: Storage + 'static> DynamicProvisionerController<S> {
             .await
             .with_context(|| format!("StorageClass {} not found", storage_class_name))?;
 
-        // `findProvisionablePlugin` (pv_controller.go:1941-1947): there is no
-        // in-tree provisioner, so a class outside `kubernetes.io/` belongs to
-        // an external one ("External provisioner is requested, do not report
-        // error").
-        if !storage_class.provisioner.starts_with("kubernetes.io/") {
+        // `findProvisionablePlugin` (pv_controller.go:1936-1947): a CSI-migrated
+        // plugin does "not depend on in-tree plugin", and there is no in-tree
+        // provisioner, so a class outside `kubernetes.io/` belongs to an external
+        // one ("External provisioner is requested, do not report error").
+        if PluginManager::new().is_migration_enabled_for_plugin(&storage_class.provisioner)
+            || !storage_class.provisioner.starts_with("kubernetes.io/")
+        {
             return self
                 .provision_claim_external(pvc, &storage_class.provisioner)
                 .await;

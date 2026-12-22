@@ -59,10 +59,10 @@ mod tests {
         let gce = "kubernetes.io/gce-pd";
         assert_eq!(migration_supported_on_node(&pm, gce, None), Ok(true));
         assert_eq!(migration_supported_on_node(&pm, "", None), Ok(false));
-        // Portworx migration enabled but not complete: the CSINode decides.
+        // Portworx migration is enabled by default (`CSIMigrationPortworx` is
+        // GA and locked on) but not complete: the CSINode decides.
         let px = "kubernetes.io/portworx-volume";
-        let mut pm = PluginManager::new();
-        pm.csi_migration_portworx = true;
+        assert!(pm.csi_migration_portworx);
         assert!(migration_supported_on_node(&pm, px, None).is_err());
         assert_eq!(
             migration_supported_on_node(&pm, px, Some(&csi_node(None))),

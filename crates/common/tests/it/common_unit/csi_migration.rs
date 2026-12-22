@@ -88,4 +88,52 @@ mod tests {
             .unwrap_err()
             .starts_with("failed to translate in-tree pv to CSI: could not find"));
     }
+
+    /// `TestAnnealMigrationAnnotations` (`pv_controller_test.go`): the
+    /// provisioner annotation, its value, and the `migrated-to` before and after.
+    #[test]
+    fn update_migration_annotations_matches_upstream() {
+        const GCE: &str = "kubernetes.io/gce-pd";
+        const DRIVER: &str = "pd.csi.storage.gke.io";
+        const RBD: &str = "kubernetes.io/rbd";
+        let claim_key = "volume.kubernetes.io/storage-provisioner";
+        let beta_key = "volume.beta.kubernetes.io/storage-provisioner";
+        let volume_key = "pv.kubernetes.io/provisioned-by";
+        let pm = PluginManager::new();
+        for (key, claim) in [(claim_key, true), (beta_key, true), (volume_key, false)] {
+            for (provisioner, before, after) in [
+                (GCE, None, Some(DRIVER)),
+                (RBD, None, None),
+                (RBD, Some("rbd.csi.ceph.com"), None),
+                ("non-migrated-plugin", None, None),
+            ] {
+                let map = |migrated: Option<&str>| {
+                    let mut m = std::collections::HashMap::new();
+                    m.insert(key.to_string(), provisioner.to_string());
+                    if let Some(d) = migrated {
+                        m.insert(ANN_MIGRATED_TO.to_string(), d.to_string());
+                    }
+                    m
+                };
+                let mut annotations = map(before);
+                let changed = update_migration_annotations(&pm, &mut annotations, claim);
+                assert_eq!(annotations, map(after), "{key} {provisioner}");
+                assert_eq!(changed, before != after, "{key} {provisioner}");
+            }
+        }
+        // Upstream removes only a non-empty `migrated-to`
+        // (`migratedToDriver != ""`).
+        let mut annotations = std::collections::HashMap::from([
+            (claim_key.to_string(), RBD.to_string()),
+            (ANN_MIGRATED_TO.to_string(), String::new()),
+        ]);
+        assert!(!update_migration_annotations(&pm, &mut annotations, true));
+        assert!(annotations.contains_key(ANN_MIGRATED_TO));
+        // No provisioner annotation: nothing is known, nothing changes.
+        for claim in [true, false] {
+            let mut empty = std::collections::HashMap::new();
+            assert!(!update_migration_annotations(&pm, &mut empty, claim));
+            assert!(empty.is_empty());
+        }
+    }
 }

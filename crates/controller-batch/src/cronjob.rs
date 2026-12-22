@@ -22,162 +22,27 @@ pub fn job_name_for(cronjob_name: &str, scheduled_time: chrono::DateTime<chrono:
 /// requeue to absorb NTP skew.
 const NEXT_SCHEDULE_DELTA: chrono::Duration = chrono::Duration::milliseconds(100);
 
-/// robfig/cron's `Schedule`: either a parsed crontab spec or the
-/// `ConstantDelaySchedule` of an `@every` descriptor
-/// (vendor/github.com/robfig/cron/v3/constantdelay.go:3-26).
-#[derive(Debug, Clone)]
-pub enum Schedule {
-    Cron(Box<cron::Schedule>),
-    /// Whole seconds, at least 1 (`Every`, constantdelay.go:13-21).
-    Every(chrono::Duration),
-}
-
-impl Schedule {
-    /// `Every(duration)`: delays under a second round up to one second and
-    /// sub-second parts are truncated (constantdelay.go:13-21).
-    fn every(nanos: i64) -> Self {
-        let nanos = nanos.max(1_000_000_000);
-        Schedule::Every(chrono::Duration::seconds(nanos / 1_000_000_000))
-    }
-
-    /// `Next(t)`: the first slot strictly after `t`, in `tz`. For `@every` it
-    /// is `t + delay - t.Nanosecond()` (constantdelay.go:24-26).
-    pub fn next(
-        &self,
-        tz: chrono_tz::Tz,
-        t: chrono::DateTime<chrono::Utc>,
-    ) -> Option<chrono::DateTime<chrono::Utc>> {
-        match self {
-            Schedule::Cron(s) => s
-                .after(&t.with_timezone(&tz))
-                .next()
-                .map(|n| n.with_timezone(&chrono::Utc)),
-            Schedule::Every(delay) => {
-                use chrono::Timelike;
-                Some(t + *delay - chrono::Duration::nanoseconds(t.nanosecond() as i64))
-            }
-        }
-    }
-}
-
-/// Parse a Kubernetes schedule (5 fields or an `@descriptor`) into the `cron`
-/// crate's 7-field form. The error is the parser's message, which
+/// `cron.Schedule` and `cron.ParseStandard` with its panic recovery: the same
+/// port validation uses. The error is the parser's message, which
 /// `UnparseableSchedule` / `InvalidSchedule` events carry.
-pub fn parse_standard_schedule(schedule: &str) -> Result<Schedule, String> {
-    // `@every <duration>` (robfig/cron v3 parser.go:424-431): a
-    // ConstantDelaySchedule, which the 7-field `cron` crate cannot express.
-    if let Some(d) = schedule.strip_prefix("@every ") {
-        let nanos = kubernetes_rs_common::go_duration::parse_go_duration(d)
-            .map_err(|e| format!("failed to parse duration {schedule}: {e}"))?;
-        return Ok(Schedule::every(nanos));
-    }
-    // Handle special schedules (Kubernetes 5-field format)
-    let cron_schedule = match schedule {
-        "@yearly" | "@annually" => "0 0 1 1 *",
-        "@monthly" => "0 0 1 * *",
-        "@weekly" => "0 0 * * 0",
-        "@daily" | "@midnight" => "0 0 * * *",
-        "@hourly" => "0 * * * *",
-        other => other,
-    };
+pub use kubernetes_rs_common::robfig_cron::{
+    parse_standard as parse_standard_schedule, Schedule, Zone,
+};
 
-    // Kubernetes supports `?` in cron expressions (Quartz-style "no specific value").
-    // Replace with `*` since the `cron` crate doesn't support `?`.
-    let cron_schedule = cron_schedule.replace('?', "*");
-
-    // The `cron` crate expects 7 fields (sec min hour dom month dow year),
-    // but Kubernetes uses 5 fields (min hour dom month dow).
-    // Convert by prepending "0" for seconds and appending "*" for year.
-    let cron_schedule = numeric_dow_to_names(&cron_schedule)?;
-    let field_count = cron_schedule.split_whitespace().count();
-    let cron_schedule = if field_count == 5 {
-        format!("0 {} *", cron_schedule)
-    } else if field_count == 6 {
-        format!("0 {}", cron_schedule)
-    } else {
-        cron_schedule.to_string()
-    };
-    cron::Schedule::try_from(cron_schedule.as_str())
-        .map(|s| Schedule::Cron(Box::new(s)))
-        .map_err(|e| e.to_string())
-}
-
-/// robfig/cron numbers the day of week 0-6 from Sunday, and 7 is NOT accepted:
-/// vendor/github.com/robfig/cron/v3/spec.go:40 `dow = bounds{0, 6, names}`, so
-/// `getRange` (parser.go:252-322) rejects an end above 6 (parser.go:307) and a
-/// start beyond the end (parser.go:310) -- the `n-7` and `n-0` edges. The
-/// `cron` crate numbers the day 1-7 from Sunday, so a numeric `4` (Thursday
-/// upstream) would mean Wednesday. Validate the numeric days per `getRange`
-/// (same messages), then rewrite them to names, which both crates agree on.
-/// `N/step` means `N-6/step` (parser.go:291-293).
-fn numeric_dow_to_names(schedule: &str) -> Result<String, String> {
-    const NAMES: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-    const MAX: u32 = 6;
-    let mut fields: Vec<String> = schedule.split_whitespace().map(str::to_string).collect();
-    let dow_idx = match fields.len() {
-        5 => 4,
-        6 => 5,
-        _ => return Ok(schedule.to_string()),
-    };
-    // parseIntOrName (parser.go:326-331): a number or a day name.
-    let value = |x: &str| -> Option<u32> {
-        x.parse::<u32>().ok().or_else(|| {
-            NAMES
-                .iter()
-                .position(|n| n.eq_ignore_ascii_case(x))
-                .map(|i| i as u32)
+/// The zone `Next` sees. `formatSchedule` (cronjob_controllerv2.go:766-783)
+/// leaves a schedule containing "TZ" alone, so `spec.timeZone` is ignored and
+/// an inline `TZ=` (held by the parsed schedule) wins; otherwise a loadable
+/// `spec.timeZone` applies, and without one the schedule is read in
+/// `time.Local`.
+fn schedule_zone(schedule: &str, time_zone: Option<&str>) -> Zone {
+    time_zone
+        .filter(|_| !schedule.contains("TZ"))
+        // `time.LoadLocation("")` is UTC.
+        .and_then(|n| match n {
+            "" => Some(chrono_tz::UTC),
+            _ => n.parse().ok(),
         })
-    };
-    let mut rewritten: Vec<String> = Vec::new();
-    for item in fields[dow_idx].split(',') {
-        let parts: Vec<&str> = item.split('/').collect();
-        if parts.len() > 2 {
-            return Err(format!("too many slashes: {item}"));
-        }
-        let low_high: Vec<&str> = parts[0].split('-').collect();
-        if low_high[0] == "*" || low_high.len() > 2 {
-            // `*` needs no bounds check; a stray hyphen is left to the parser.
-            rewritten.push(item.to_string());
-            continue;
-        }
-        let step = parts.get(1).copied();
-        let Some(start) = value(low_high[0]) else {
-            rewritten.push(item.to_string());
-            continue;
-        };
-        let end = match (low_high.get(1), step) {
-            (Some(h), _) => match value(h) {
-                Some(e) => e,
-                None => {
-                    rewritten.push(item.to_string());
-                    continue;
-                }
-            },
-            (None, Some(_)) => MAX,
-            (None, None) => start,
-        };
-        if end > MAX {
-            return Err(format!(
-                "end of range ({end}) above maximum ({MAX}): {item}"
-            ));
-        }
-        if start > end {
-            return Err(format!(
-                "beginning of range ({start}) beyond end of range ({end}): {item}"
-            ));
-        }
-        let range = if low_high.len() == 1 && step.is_none() {
-            NAMES[start as usize].to_string()
-        } else {
-            format!("{}-{}", NAMES[start as usize], NAMES[end as usize])
-        };
-        rewritten.push(match step {
-            Some(s) => format!("{range}/{s}"),
-            None => range,
-        });
-    }
-    fields[dow_idx] = rewritten.join(",");
-    Ok(fields.join(" "))
+        .map_or(Zone::Local, Zone::Named)
 }
 
 /// `missedSchedulesType` (pkg/controller/cronjob/utils.go:83-89).
@@ -199,7 +64,7 @@ type MostRecent = (
 /// `tz`; `None` is Go's zero time (a schedule that never fires).
 fn schedule_next(
     schedule: &Schedule,
-    tz: chrono_tz::Tz,
+    tz: impl Into<Zone> + Copy,
     t: chrono::DateTime<chrono::Utc>,
 ) -> Option<chrono::DateTime<chrono::Utc>> {
     schedule.next(tz, t)
@@ -214,7 +79,7 @@ pub fn most_recent_schedule_time(
     cj: &CronJob,
     now: chrono::DateTime<chrono::Utc>,
     schedule: &Schedule,
-    tz: chrono_tz::Tz,
+    tz: impl Into<Zone> + Copy,
     include_sds: bool,
 ) -> Result<MostRecent, String> {
     // :101-104. A CronJob without a creationTimestamp never reaches the
@@ -278,28 +143,6 @@ pub fn most_recent_schedule_time(
     Ok((earliest, most_recent, missed))
 }
 
-/// The inline `TZ=`/`CRON_TZ=` prefix handling of robfig/cron/v3
-/// `Parser.Parse` (vendor/github.com/robfig/cron/v3/parser.go:95-103): returns
-/// the schedule without the prefix and the zone it names. The error is the
-/// parser's message (a missing space, or `provided bad location`).
-fn split_inline_tz(schedule: &str) -> Result<(&str, Option<chrono_tz::Tz>), String> {
-    if !(schedule.starts_with("TZ=") || schedule.starts_with("CRON_TZ=")) {
-        return Ok((schedule, None));
-    }
-    let Some(i) = schedule.find(' ') else {
-        return Err("no space after TZ prefix".to_string());
-    };
-    let eq = schedule.find('=').unwrap_or(0);
-    let name = &schedule[eq + 1..i];
-    match name.parse::<chrono_tz::Tz>() {
-        Ok(t) => Ok((schedule[i..].trim(), Some(t))),
-        // robfig/cron parser.go:100.
-        Err(_) => Err(format!(
-            "provided bad location {name}: unknown time zone {name}"
-        )),
-    }
-}
-
 /// `metav1.GetControllerOf` reduced to what `resolveControllerRef`
 /// (cronjob_controllerv2.go:240-256) reads: (kind, name, uid).
 type ControllerRef = (String, String, String);
@@ -338,7 +181,7 @@ pub enum CronJobEnqueue {
 /// delay until the next schedule slot, plus `NEXT_SCHEDULE_DELTA`.
 pub fn next_schedule_duration(
     schedule: &Schedule,
-    tz: chrono_tz::Tz,
+    tz: impl Into<Zone> + Copy,
     cj: &CronJob,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Option<Duration> {
@@ -361,7 +204,7 @@ pub fn next_schedule_time(
     cj: &CronJob,
     now: chrono::DateTime<chrono::Utc>,
     schedule: &Schedule,
-    tz: chrono_tz::Tz,
+    tz: impl Into<Zone> + Copy,
 ) -> Result<(Option<chrono::DateTime<chrono::Utc>>, MissedSchedules), String> {
     let (_, most_recent, missed) = most_recent_schedule_time(cj, now, schedule, tz, true)?;
     match most_recent {
@@ -561,9 +404,7 @@ impl<S: Storage + 'static> CronJobController<S> {
         // :399 formatSchedule (:766-784): a schedule containing "TZ" is used
         // as-is; else a loadable spec.timeZone is applied; an unloadable one is
         // ignored (UTC).
-        let parsed = split_inline_tz(&cj.spec.schedule)
-            .and_then(|(sched, inline)| parse_standard_schedule(sched).map(|p| (p, inline)));
-        let (sched, inline) = match parsed {
+        let sched = match parse_standard_schedule(&cj.spec.schedule) {
             Ok(v) => v,
             Err(err) => {
                 // :400-405: log, record UnParseableCronJobSchedule, enqueue nothing.
@@ -580,13 +421,7 @@ impl<S: Storage + 'static> CronJobController<S> {
                 return CronJobEnqueue::Nothing;
             }
         };
-        let tz = inline.unwrap_or_else(|| {
-            cj.spec
-                .time_zone
-                .as_deref()
-                .and_then(|n| n.parse::<chrono_tz::Tz>().ok())
-                .unwrap_or(chrono_tz::UTC)
-        });
+        let tz = schedule_zone(&cj.spec.schedule, cj.spec.time_zone.as_deref());
         // :408-410. Upstream dereferences the result; with no next slot there
         // is nothing to wait for.
         match next_schedule_duration(&sched, tz, &cj, now) {
@@ -1143,7 +978,7 @@ impl<S: Storage + 'static> CronJobController<S> {
         &self,
         schedule: &str,
         cronjob: &CronJob,
-    ) -> Result<Option<(Schedule, chrono_tz::Tz)>> {
+    ) -> Result<Option<(Schedule, Zone)>> {
         // syncCronJob checks spec.timeZone before anything else and records an
         // UnknownTimeZone event (cronjob_controllerv2.go:507-513).
         if let Some(name) = cronjob.spec.time_zone.as_deref() {
@@ -1173,54 +1008,17 @@ impl<S: Storage + 'static> CronJobController<S> {
             .await;
         }
 
-        // Inline `TZ=`/`CRON_TZ=` prefix: robfig/cron/v3 `Parser.Parse`
-        // (vendor/github.com/robfig/cron/v3/parser.go:95-103) strips it and
-        // schedules in that zone. formatSchedule
-        // (pkg/controller/cronjob/cronjob_controllerv2.go:766-773) returns such
-        // a schedule untouched, so the inline zone wins over spec.timeZone. A
-        // bad zone or a missing space is an unparseable schedule: skip, as
-        // syncCronJob does (cronjob_controllerv2.go:519-526).
-        let (schedule, inline_tz) = match split_inline_tz(schedule) {
-            Ok(v) => v,
+        let schedule_parsed = match parse_standard_schedule(schedule) {
+            Ok(s) => s,
             Err(e) => {
-                warn!("Unparseable schedule '{}': {}", schedule, e);
+                warn!("Failed to parse cron schedule '{}': {}", schedule, e);
                 self.record_unparseable(cronjob, schedule, &e).await;
                 return Ok(None);
             }
         };
 
-        let schedule_parsed = match parse_standard_schedule(schedule) {
-            Ok(s) => s,
-            Err(e) => {
-                warn!("Failed to parse cron schedule '{}': {}", schedule, e);
-                self.record_unparseable(cronjob, schedule, &e.to_string())
-                    .await;
-                return Ok(None);
-            }
-        };
-
-        // Resolve spec.timeZone. The `cron` crate interprets a schedule in the
-        // timezone of the DateTime passed to `after()`, so we localise the
-        // reference times below to this zone — equivalent to upstream prefixing
-        // the schedule with `TZ=<zone>` (formatSchedule in
-        // pkg/controller/cronjob/cronjob_controllerv2.go). An unset/empty zone
-        // means UTC; an INVALID zone means "do not schedule" — matching
-        // upstream, which records an UnknownTimeZone event and returns without
-        // starting a job.
-        let tz: chrono_tz::Tz = match cronjob.spec.time_zone.as_deref() {
-            _ if inline_tz.is_some() => inline_tz.unwrap(),
-            None | Some("") => chrono_tz::UTC,
-            Some(name) => match name.parse::<chrono_tz::Tz>() {
-                Ok(t) => t,
-                Err(_) => {
-                    warn!(
-                        "CronJob {}: invalid timeZone {:?}; not scheduling",
-                        cronjob.metadata.name, name
-                    );
-                    return Ok(None);
-                }
-            },
-        };
+        // An invalid spec.timeZone already returned above.
+        let tz = schedule_zone(schedule, cronjob.spec.time_zone.as_deref());
         Ok(Some((schedule_parsed, tz)))
     }
 

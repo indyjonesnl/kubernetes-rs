@@ -75,7 +75,7 @@ mod tests {
             "New York local midnight has passed → must fire"
         );
 
-        let utc = mk(serde_json::Value::Null);
+        let utc = mk(serde_json::json!("UTC"));
         assert!(
             !ctrl.should_run_now("0 0 * * *", now, &utc).await.unwrap(),
             "UTC next midnight is tomorrow → must NOT fire"
@@ -304,7 +304,9 @@ mod tests {
         let now = chrono::DateTime::parse_from_rfc3339("2025-01-15T06:02:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        let cj = cj_fixture(serde_json::json!({}));
+        // The expectations are UTC wall times; without a zone the schedule
+        // would be read in the machine's local zone.
+        let cj = cj_fixture(serde_json::json!({"timeZone": "UTC"}));
         let due = ctrl
             .scheduled_run_time("0 6 * * *", now, &cj)
             .await
@@ -1432,6 +1434,60 @@ mod tests {
                 "{ok}"
             );
         }
+    }
+
+    /// The controller parses with the same `cron.ParseStandard` port as
+    /// validation: six fields are rejected, a missing space after `TZ=` is
+    /// the recovered Go panic (pkg/util/parsers/parsers.go:59-69), and a day
+    /// of week written `4` is Thursday.
+    #[test]
+    fn schedule_parsing_is_parse_standard() {
+        let err = |s: &str| {
+            kubernetes_rs_controller_batch::cronjob::parse_standard_schedule(s).unwrap_err()
+        };
+        assert_eq!(
+            err("0 * * * * *"),
+            "expected exactly 5 fields, found 6: [0 * * * * *]"
+        );
+        assert_eq!(
+            err("TZ=UTC"),
+            "invalid schedule format: runtime error: slice bounds out of range [:-1]"
+        );
+        // 2016-05-19 is a Thursday, so the next `4` is a week later.
+        assert_eq!(
+            std_schedule("0 0 * * 4").next(chrono_tz::UTC, at(chrono::Duration::zero())),
+            Some(at(chrono::Duration::days(7) - chrono::Duration::hours(10)))
+        );
+    }
+
+    /// Without `spec.timeZone`, and for `TZ=Local`, robfig reads the schedule
+    /// in `time.Local` (spec.go:66-77), not UTC. Trivially true where the local
+    /// zone is UTC; run with `TZ` set to see it matter.
+    #[tokio::test]
+    async fn schedules_without_a_zone_run_in_the_process_local_zone() {
+        use chrono::Timelike;
+        use kubernetes_rs_controller_batch::cronjob::CronJobController;
+        let controller = CronJobController::new(std::sync::Arc::new(Mem::new()));
+        let now = at(chrono::Duration::hours(48));
+        for schedule in ["0 9 * * *", "TZ=Local 0 9 * * *"] {
+            let due = controller
+                .scheduled_run_time(schedule, now, &cj_at(schedule, None))
+                .await
+                .unwrap()
+                .unwrap();
+            let local = due.with_timezone(&chrono::Local);
+            assert_eq!((local.hour(), local.minute()), (9, 0), "{schedule}");
+        }
+        // A present but empty zone is `TZ= ...`, which is UTC
+        // (formatSchedule, `time.LoadLocation("")`).
+        let mut cj = cj_at("0 9 * * *", None);
+        cj.spec.time_zone = Some(String::new());
+        let due = controller
+            .scheduled_run_time("0 9 * * *", now, &cj)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((due.hour(), due.minute()), (9, 0), "empty timeZone");
     }
 
     // ---- NamespaceTerminatingCause on create (#2398) --------------------

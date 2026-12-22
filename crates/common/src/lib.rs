@@ -50,6 +50,7 @@ pub mod qos;
 pub mod query;
 pub mod quota;
 pub mod resource_encoding;
+pub mod robfig_cron;
 pub mod sa_keys;
 pub mod schema_validation;
 pub mod self_signed;

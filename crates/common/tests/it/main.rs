@@ -51,6 +51,7 @@ mod field_selector_escape;
 mod oracle_authznode;
 mod oracle_selectable_fields;
 mod oracle_selectors;
+mod robfig_cron;
 mod service_test;
 mod tls_min_version;
 mod volume_integration_test;

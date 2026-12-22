@@ -33,37 +33,8 @@ static VALID_TZ_CHARS: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^[A-Za-z\.\-_0-9+]{1,14}$").unwrap());
 
 /// Parse a schedule as `cron.ParseStandard` does (see [`crate::robfig_cron`]).
-///
-/// A leading `TZ=<zone>` / `CRON_TZ=<zone>` is stripped and its zone resolved
-/// first, as `robfig/cron/v3` `Parser.Parse` does (parser.go:95-103), so a
-/// grandfathered inline-TZ schedule parses. With no space after the prefix
-/// upstream's slice panics, which `ParseCronScheduleWithPanicRecovery`
-/// (pkg/util/parsers/parsers.go:59-69) turns into an error.
 pub fn parse_schedule(schedule: &str) -> Result<(), String> {
-    let mut spec = schedule;
-    if spec.starts_with("TZ=") || spec.starts_with("CRON_TZ=") {
-        let Some(i) = spec.find(' ') else {
-            // `spec[eq+1 : i]` with `i = strings.Index(spec, " ") = -1`: Go's
-            // runtime panics with the high bound alone (verified against the
-            // vendored robfig/cron v3 for TZ=, TZ=UTC and CRON_TZ=<zone>).
-            return Err(
-                "invalid schedule format: runtime error: slice bounds out of range [:-1]"
-                    .to_string(),
-            );
-        };
-        let eq = spec.find('=').unwrap_or(0);
-        let loc = &spec[eq + 1..i];
-        // `time.LoadLocation`: "" and "UTC" are UTC, "Local" is the local zone.
-        if !(loc.is_empty() || loc == "Local" || loc.parse::<chrono_tz::Tz>().is_ok()) {
-            return Err(format!(
-                "provided bad location {loc}: unknown time zone {loc}"
-            ));
-        }
-        spec = spec[i..].trim();
-    }
-    // `cron.ParseStandard` (robfig/cron v3 parser.go:95-150), a faithful port:
-    // the 6-field form is rejected and the messages match.
-    crate::robfig_cron::parse_standard_body(spec)
+    crate::robfig_cron::parse_standard(schedule).map(|_| ())
 }
 
 /// Port of upstream `validateScheduleFormat` (validation.go:833-848). An

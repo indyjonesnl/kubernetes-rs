@@ -42,3 +42,6 @@ etcd-data/
 
 *.db*
 .kubeconform-bin/
+
+# Standard-stack single node (scripts/standard-stack.sh)
+.standard-stack/

@@ -1,7 +1,7 @@
 # v5 workload-swap image: kubernetes-rs-kube-proxy as the in-cluster kube-proxy
 # DaemonSet replacement.
 #
-# Like Dockerfile.dns, this only packages the pre-built static-musl binary;
+# This only packages the pre-built static-musl binary;
 # run-variant.sh pushes it to a local insecure registry that containerd-rs pulls
 # over HTTP (containerd-rs has no local-image load path).
 #

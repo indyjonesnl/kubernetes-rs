@@ -157,6 +157,11 @@ struct Args {
     #[arg(long, default_value = "./data/volumes")]
     volume_dir: String,
 
+    /// Resolver configuration file that pods' DNS settings are based on
+    /// (kubelet `--resolv-conf`).
+    #[arg(long, default_value = "/etc/resolv.conf")]
+    resolv_conf: String,
+
     /// Cluster DNS IP
     #[arg(long, default_value = "10.96.0.10")]
     cluster_dns: String,
@@ -337,18 +342,6 @@ struct Args {
     /// Disable kube-proxy (useful when iptables is not available)
     #[arg(long)]
     disable_proxy: bool,
-
-    /// Disable the in-process DNS server (fall back to the standalone
-    /// kubernetes-rs-dns container, or to the CoreDNS Pod from
-    /// bootstrap-cluster.yaml when USE_KUBERNETES_RS_DNS=0).
-    #[arg(long)]
-    disable_dns: bool,
-
-    /// Bind address for the in-process DNS server (UDP+TCP). Pods reach
-    /// it via the kube-dns Service ClusterIP; kube-proxy DNATs to this
-    /// address. Default binds all interfaces inside the container.
-    #[arg(long, default_value = "0.0.0.0:53")]
-    dns_bind: String,
 
     /// Kubernetes service host override for pods (e.g. "api-server" in containerized deployments).
     /// Falls back to KUBERNETES_SERVICE_HOST_OVERRIDE env var if not set.
@@ -780,6 +773,7 @@ async fn async_main() -> Result<()> {
         volume_dir: args.volume_dir,
         cluster_dns: args.cluster_dns,
         cluster_domain: "cluster.local".to_string(),
+        resolv_conf: args.resolv_conf,
         network: args.network,
         sync_interval: args.kubelet_sync_interval,
         metrics_port: 10250,
@@ -830,37 +824,6 @@ async fn async_main() -> Result<()> {
         });
     } else {
         info!("Kube-proxy disabled");
-    }
-
-    // --- DNS ---
-    if !args.disable_dns {
-        let dns_bind: std::net::SocketAddr = args
-            .dns_bind
-            .parse()
-            .map_err(|e| anyhow::anyhow!("invalid --dns-bind {:?}: {}", args.dns_bind, e))?;
-        let dns_config = kubernetes_rs_dns::DnsConfig {
-            udp_bind: dns_bind,
-            tcp_bind: dns_bind,
-            ..kubernetes_rs_dns::DnsConfig::default()
-        };
-        // DNS reaches cluster state through the embedded api-server over
-        // loopback rather than the StorageBackend directly (see the loopback
-        // client note above the scheduler block, #1128).
-        let dns_client = Arc::new(
-            kubernetes_rs_client::http::ApiClient::new(&loopback_url, args.tls, None)?
-                // `rest.SetKubernetesDefaults`: the component's default User-Agent.
-                .with_default_user_agent(
-                    kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-                ),
-        );
-        info!("DNS reading cluster state from embedded api-server at {loopback_url}");
-        tokio::spawn(async move {
-            if let Err(e) = kubernetes_rs_dns::run_with_api(dns_client, dns_config).await {
-                error!("DNS server error: {}", e);
-            }
-        });
-    } else {
-        info!("In-process DNS disabled");
     }
 
     info!("All components started");

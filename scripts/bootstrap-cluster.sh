@@ -528,16 +528,6 @@ else
     print_warning "Continuing with bootstrap, but pods may not have valid tokens"
 fi
 
-# Step 3: Drop the retired self-written cluster DNS. Earlier bootstraps ran a
-# `kubernetes-rs-dns` Deployment behind the kube-dns Service; the multi-container stacks
-# now run upstream CoreDNS exactly as k3s ships it (Step 5), so a leftover
-# kubernetes-rs-dns pod would sit behind the same k8s-app=kube-dns selector and answer
-# for it. Absent on a fresh cluster, hence the swallowed failure (the kubernetes-rs
-# kubectl built in this workspace rejects --ignore-not-found).
-print_step "Removing any retired kubernetes-rs-dns Deployment (if present)..."
-$KUBECTL $KUBECTL_FLAGS delete deployment kubernetes-rs-dns -n kube-system 2>/dev/null \
-    && echo "  Deleted kubernetes-rs-dns Deployment" || echo "  No kubernetes-rs-dns Deployment to delete"
-
 # Step 4: Apply bootstrap cluster resources
 # bootstrap-cluster.yaml carries namespaces, the kubernetes + kube-dns
 # Services, and PriorityClasses. The CoreDNS backend behind the kube-dns
@@ -581,21 +571,12 @@ if grep -q '\${DOCKER_GATEWAY}' "$PROJECT_ROOT/compose.all-in-one.yml" 2>/dev/nu
     echo "  .env file written: $PROJECT_ROOT/.env"
 fi
 
-# Step 5: Wire the kube-dns Service to its backend.
-#
-# The backend depends on the stack:
-#   - All-in-one stack (`kubernetes-rs` container on the bridge): the DNS
-#     server is an in-process task inside that container, so the script
-#     creates a hand-written EndpointSlice pointing `kube-dns` at the
-#     container's bridge IP (kube-proxy then DNATs 10.96.0.10:53 to it).
-#   - Multi-container stacks: the script applies upstream CoreDNS exactly as
-#     k3s ships it (deploy/addons/coredns.yaml, a verbatim copy of k3s
-#     manifests/coredns.yaml): a `coredns` kube-system Deployment running
-#     rancher/mirrored-coredns-coredns. The endpoints controller populates the
-#     kube-dns Service from the pod via the Service selector.
-# Either way bootstrap-cluster.yaml only creates the kube-dns Service,
-# whose ClusterIP 10.96.0.10 every Pod's /etc/resolv.conf references via
-# kubelet's --cluster-dns flag, and which we keep stable.
+# Step 5: Wire the kube-dns Service to its backend: upstream CoreDNS exactly as
+# k3s ships it (deploy/addons/coredns.yaml, a verbatim copy of k3s
+# manifests/coredns.yaml). The endpoints controller populates the kube-dns
+# Service from the pod via the Service selector. bootstrap-cluster.yaml only
+# creates the Service, whose ClusterIP 10.96.0.10 every Pod's /etc/resolv.conf
+# references via kubelet's --cluster-dns flag, and which we keep stable.
 
 # Some single-node stacks intentionally ship no in-cluster DNS backend (e.g.
 # compose.node-conformance.yml — the [NodeConformance] suite has no
@@ -609,149 +590,85 @@ if [ "${SKIP_DNS_WIRING:-0}" = "1" ]; then
 else
     # The kube-dns Service stays (created in Step 4) so the ClusterIP is stable.
 
-    # All-in-one stack detection: the `kubernetes-rs` container runs the DNS
-    # server as an in-process task binding 0.0.0.0:53 — there is no dns pod
-    # image on that stack, so kube-dns is wired manually to the container IP.
-    # The compose files pin the network name to `kubernetes-rs-network`.
-    DNS_NETWORK="kubernetes-rs-network"
-    # The all-in-one container joins the bundled containerd container's network
-    # namespace (network_mode: service:containerd), so it has no network
-    # settings of its own: its address is the containerd container's.
-    AIO_DNS_IP=""
-    if $CONTAINER_RT inspect kubernetes-rs >/dev/null 2>&1; then
-        for aio_net_container in kubernetes-rs kubernetes-rs-containerd; do
-            AIO_DNS_IP=$($CONTAINER_RT inspect "$aio_net_container" \
-                --format "{{(index .NetworkSettings.Networks \"$DNS_NETWORK\").IPAddress}}" \
-                2>/dev/null || true)
-            if [ -n "$AIO_DNS_IP" ] && [ "$AIO_DNS_IP" != "<no value>" ]; then
-                break
-            fi
-            AIO_DNS_IP=""
-        done
+    # A previous bootstrap may have wired kube-dns by hand to a compose
+    # container IP; drop that slice, the endpoints controller owns the Service.
+    $KUBECTL $KUBECTL_FLAGS delete endpointslice kube-dns-kubernetes-rs -n kube-system 2>/dev/null \
+        && echo "  Deleted stale kube-dns-kubernetes-rs EndpointSlice" || true
+
+    print_step "Applying CoreDNS (deploy/addons/coredns.yaml, from k3s manifests/coredns.yaml)..."
+    coredns_manifest="$PROJECT_ROOT/deploy/addons/coredns.yaml"
+    if [ ! -f "$coredns_manifest" ]; then
+        print_error "$coredns_manifest not found"
+        exit 1
     fi
 
-    if [ -n "$AIO_DNS_IP" ] && [ "$AIO_DNS_IP" != "<no value>" ]; then
-        print_step "Wiring kube-dns Service to the all-in-one kubernetes-rs container..."
-        echo "  Found kubernetes-rs at $AIO_DNS_IP"
+    # The addon pods run inside containerd too (same store problem as the
+    # static pods): side-load every upstream addon image under the exact
+    # name the k3s manifests request (ci/mirror/addon-images.txt).
+    import_addon_images
 
-        # Wire up the EndpointSlice that backs the kube-dns Service.
-        # Without this kube-proxy has nothing to DNAT 10.96.0.10:53 to.
-        # The slice carries the standard `kubernetes.io/service-name`
-        # label so kube-proxy + the EndpointSlice controller treat it
-        # as belonging to kube-dns; the non-controller `managed-by` value
-        # keeps the endpointslice controller from pruning it. `addressType:
-        # IPv4` matches the bridge IPs; dual-stack support is a follow-up.
-        cat <<EOF | $KUBECTL $KUBECTL_FLAGS apply -f -
-apiVersion: discovery.k8s.io/v1
-kind: EndpointSlice
-metadata:
-  name: kube-dns-kubernetes-rs
-  namespace: kube-system
-  labels:
-    kubernetes.io/service-name: kube-dns
-    endpointslice.kubernetes.io/managed-by: bootstrap-cluster.sh
-addressType: IPv4
-ports:
-  - name: dns
-    port: 53
-    protocol: UDP
-  - name: dns-tcp
-    port: 53
-    protocol: TCP
-endpoints:
-  - addresses:
-      - "$AIO_DNS_IP"
-    conditions:
-      ready: true
-      serving: true
-      terminating: false
-EOF
-        print_success "kubernetes-rs wired up at $AIO_DNS_IP for kube-dns Service"
-    else
-        # Multi-container stack: upstream CoreDNS runs as the kube-system
-        # `coredns` Deployment, reading cluster state from the api-server.
-        # The endpoints controller wires the kube-dns Service to the pod via
-        # the k8s-app=kube-dns selector.
-        print_step "Applying CoreDNS (deploy/addons/coredns.yaml, from k3s manifests/coredns.yaml)..."
-        coredns_manifest="$PROJECT_ROOT/deploy/addons/coredns.yaml"
-        if [ ! -f "$coredns_manifest" ]; then
-            print_error "$coredns_manifest not found"
-            exit 1
+    template_k3s_manifest "$coredns_manifest" | $KUBECTL $KUBECTL_FLAGS apply -f -
+
+    # The Corefile's `hosts /etc/coredns/NodeHosts` block and the
+    # Deployment's configMap items both require a NodeHosts key. k3s fills
+    # it from a node controller (pkg/node/controller.go updateHosts: one
+    # "<InternalIP> <nodeName>" line per node, sorted by IP); a one-shot
+    # equivalent here, re-run on every bootstrap.
+    node_hosts="$($KUBECTL $KUBECTL_FLAGS get nodes \
+        -o jsonpath='{range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address} {.metadata.name}{"\n"}{end}' \
+        2>/dev/null | awk 'NF == 2' | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n || true)"
+    node_hosts_json="$(printf '%s' "$node_hosts" | awk 'BEGIN{ORS="\\n"} {print}')"
+    $KUBECTL $KUBECTL_FLAGS patch configmap coredns -n kube-system --type merge \
+        -p "{\"data\":{\"NodeHosts\":\"${node_hosts_json}\"}}" \
+        && echo "  Set coredns NodeHosts ($(printf '%s' "$node_hosts" | grep -c . || true) node entries)"
+
+    print_step "Waiting for the coredns Deployment to be ready..."
+    MAX_WAIT=90
+    for i in $(seq 1 $MAX_WAIT); do
+        DNS_READY=$($KUBECTL $KUBECTL_FLAGS get deployment coredns -n kube-system -o jsonpath='{.status.readyReplicas}' 2>/dev/null || echo "")
+
+        if [ "$DNS_READY" == "1" ]; then
+            print_success "coredns Deployment is ready!"
+            break
         fi
 
-        # A previous bootstrap may have wired kube-dns manually to a (now
-        # stale) compose-container IP — drop that slice; the endpoints
-        # controller owns the Service's endpoints from here on.
-        $KUBECTL $KUBECTL_FLAGS delete endpointslice kube-dns-kubernetes-rs -n kube-system 2>/dev/null \
-            && echo "  Deleted stale kube-dns-kubernetes-rs EndpointSlice" || true
-
-        # The addon pods run inside containerd too (same store problem as the
-        # static pods): side-load every upstream addon image under the exact
-        # name the k3s manifests request (ci/mirror/addon-images.txt).
-        import_addon_images
-
-        template_k3s_manifest "$coredns_manifest" | $KUBECTL $KUBECTL_FLAGS apply -f -
-
-        # The Corefile's `hosts /etc/coredns/NodeHosts` block and the
-        # Deployment's configMap items both require a NodeHosts key. k3s fills
-        # it from a node controller (pkg/node/controller.go updateHosts: one
-        # "<InternalIP> <nodeName>" line per node, sorted by IP); a one-shot
-        # equivalent here, re-run on every bootstrap.
-        node_hosts="$($KUBECTL $KUBECTL_FLAGS get nodes \
-            -o jsonpath='{range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address} {.metadata.name}{"\n"}{end}' \
-            2>/dev/null | awk 'NF == 2' | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n || true)"
-        node_hosts_json="$(printf '%s' "$node_hosts" | awk 'BEGIN{ORS="\\n"} {print}')"
-        $KUBECTL $KUBECTL_FLAGS patch configmap coredns -n kube-system --type merge \
-            -p "{\"data\":{\"NodeHosts\":\"${node_hosts_json}\"}}" \
-            && echo "  Set coredns NodeHosts ($(printf '%s' "$node_hosts" | grep -c . || true) node entries)"
-
-        print_step "Waiting for the coredns Deployment to be ready..."
-        MAX_WAIT=90
-        for i in $(seq 1 $MAX_WAIT); do
-            DNS_READY=$($KUBECTL $KUBECTL_FLAGS get deployment coredns -n kube-system -o jsonpath='{.status.readyReplicas}' 2>/dev/null || echo "")
-
-            if [ "$DNS_READY" == "1" ]; then
-                print_success "coredns Deployment is ready!"
-                break
-            fi
-
-            if [ $i -eq $MAX_WAIT ]; then
-                print_warning "coredns not ready after ${MAX_WAIT} attempts (readyReplicas: ${DNS_READY:-none})"
-                print_warning "Check: $KUBECTL $KUBECTL_FLAGS get pods -n kube-system"
-            else
-                echo "  Waiting for coredns... ($i/$MAX_WAIT)"
-                sleep 2
-            fi
-        done
-
-        # Upstream local-path-provisioner exactly as k3s ships it (k3s
-        # manifests/local-storage.yaml): the `local-path` default StorageClass
-        # (rancher.io/local-path, WaitForFirstConsumer, Delete) + RBAC +
-        # config.
-        print_step "Applying local-path-provisioner (deploy/addons/local-storage.yaml, from k3s manifests/local-storage.yaml)..."
-        local_storage_manifest="$PROJECT_ROOT/deploy/addons/local-storage.yaml"
-        if [ ! -f "$local_storage_manifest" ]; then
-            print_error "$local_storage_manifest not found"
-            exit 1
+        if [ $i -eq $MAX_WAIT ]; then
+            print_warning "coredns not ready after ${MAX_WAIT} attempts (readyReplicas: ${DNS_READY:-none})"
+            print_warning "Check: $KUBECTL $KUBECTL_FLAGS get pods -n kube-system"
+        else
+            echo "  Waiting for coredns... ($i/$MAX_WAIT)"
+            sleep 2
         fi
-        template_k3s_manifest "$local_storage_manifest" | $KUBECTL $KUBECTL_FLAGS apply -f -
+    done
 
-        print_step "Waiting for the local-path-provisioner Deployment to be ready..."
-        MAX_WAIT=90
-        for i in $(seq 1 $MAX_WAIT); do
-            LP_READY=$($KUBECTL $KUBECTL_FLAGS get deployment local-path-provisioner -n kube-system -o jsonpath='{.status.readyReplicas}' 2>/dev/null || echo "")
-            if [ "$LP_READY" == "1" ]; then
-                print_success "local-path-provisioner Deployment is ready!"
-                break
-            fi
-            if [ $i -eq $MAX_WAIT ]; then
-                print_warning "local-path-provisioner not ready after ${MAX_WAIT} attempts (readyReplicas: ${LP_READY:-none})"
-            else
-                echo "  Waiting for local-path-provisioner... ($i/$MAX_WAIT)"
-                sleep 2
-            fi
-        done
+    # Upstream local-path-provisioner exactly as k3s ships it (k3s
+    # manifests/local-storage.yaml): the `local-path` default StorageClass
+    # (rancher.io/local-path, WaitForFirstConsumer, Delete) + RBAC +
+    # config.
+    print_step "Applying local-path-provisioner (deploy/addons/local-storage.yaml, from k3s manifests/local-storage.yaml)..."
+    local_storage_manifest="$PROJECT_ROOT/deploy/addons/local-storage.yaml"
+    if [ ! -f "$local_storage_manifest" ]; then
+        print_error "$local_storage_manifest not found"
+        exit 1
     fi
+    template_k3s_manifest "$local_storage_manifest" | $KUBECTL $KUBECTL_FLAGS apply -f -
+
+    print_step "Waiting for the local-path-provisioner Deployment to be ready..."
+    MAX_WAIT=90
+    for i in $(seq 1 $MAX_WAIT); do
+        LP_READY=$($KUBECTL $KUBECTL_FLAGS get deployment local-path-provisioner -n kube-system -o jsonpath='{.status.readyReplicas}' 2>/dev/null || echo "")
+        if [ "$LP_READY" == "1" ]; then
+            print_success "local-path-provisioner Deployment is ready!"
+            break
+        fi
+        if [ $i -eq $MAX_WAIT ]; then
+            print_warning "local-path-provisioner not ready after ${MAX_WAIT} attempts (readyReplicas: ${LP_READY:-none})"
+        else
+            echo "  Waiting for local-path-provisioner... ($i/$MAX_WAIT)"
+            sleep 2
+        fi
+    done
+
 fi
 
 # Step 6: Label node-1 as the control-plane node.

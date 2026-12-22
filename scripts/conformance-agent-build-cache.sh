@@ -45,7 +45,6 @@ IMAGES=(
   kubernetes-rs-kubelet
   kubernetes-rs-kubelet2
   kubernetes-rs-kube-proxy
-  kubernetes-rs-dns
 )
 
 echo "==> Verifying images exist before save"

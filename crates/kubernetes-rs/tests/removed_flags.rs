@@ -1,7 +1,8 @@
-//! Regression guard for the netstack removal (spec 001-remove-netlink, US3).
+//! Regression guard for removed flags: the netstack (spec 001-remove-netlink, US3)
+//! and the in-process DNS server (cluster DNS is the CoreDNS add-on).
 //!
 //! The all-in-one binary must NOT accept the removed in-process networking
-//! flags. Per clarification Q1 (contracts/cli-flags.md), they are deleted
+//! or DNS flags. Per clarification Q1 (contracts/cli-flags.md), they are deleted
 //! outright — not kept as no-op aliases — so clap must reject them with an
 //! "unexpected argument" error and a non-zero exit.
 
@@ -37,4 +38,14 @@ fn rejects_netstack_pod_cidr() {
 #[test]
 fn rejects_netstack_service_cidr() {
     rejects_flag("--netstack-service-cidr=10.96.0.0/12");
+}
+
+#[test]
+fn rejects_disable_dns() {
+    rejects_flag("--disable-dns");
+}
+
+#[test]
+fn rejects_dns_bind() {
+    rejects_flag("--dns-bind=0.0.0.0:53");
 }

@@ -29,7 +29,7 @@
 # all-in-one binary actually compiles. scripts/tests/test-dockerfile-crate-
 # enumeration.sh enforces the manifest block stays complete:
 #   admission-webhook, api-server, client, common,
-#   controller-manager, cri, discovery, dns, kubectl, kubelet, kube-proxy,
+#   controller-manager, cri, discovery, kubectl, kubelet, kube-proxy,
 #   middleware, protobuf, kubernetes-rs, scheduler, storage,
 #   test_support
 
@@ -152,7 +152,6 @@ COPY kubernetes-rs/crates/protobuf/Cargo.toml ./kubernetes-rs/crates/protobuf/Ca
 COPY kubernetes-rs/crates/admission-webhook/Cargo.toml ./kubernetes-rs/crates/admission-webhook/Cargo.toml
 COPY kubernetes-rs/crates/storage/Cargo.toml ./kubernetes-rs/crates/storage/Cargo.toml
 COPY kubernetes-rs/crates/client/Cargo.toml ./kubernetes-rs/crates/client/Cargo.toml
-COPY kubernetes-rs/crates/dns/Cargo.toml ./kubernetes-rs/crates/dns/Cargo.toml
 COPY kubernetes-rs/crates/kubernetes-rs/Cargo.toml ./kubernetes-rs/crates/kubernetes-rs/Cargo.toml
 COPY kubernetes-rs/crates/test_support/Cargo.toml ./kubernetes-rs/crates/test_support/Cargo.toml
 COPY kubernetes-rs/crates/streamproxy/Cargo.toml ./kubernetes-rs/crates/streamproxy/Cargo.toml
@@ -229,7 +228,6 @@ RUN set -eux; \
         crates/admission-webhook/src/lib.rs \
         crates/storage/src/lib.rs \
         crates/client/src/lib.rs \
-        crates/dns/src/lib.rs \
         crates/test_support/src/lib.rs \
         crates/streamproxy/src/lib.rs \
         crates/csi/src/lib.rs \
@@ -244,7 +242,6 @@ RUN set -eux; \
         crates/kubectl/src/main.rs \
         crates/common/benches/regex_cache.rs \
         crates/storage/benches/watch_latency.rs \
-        crates/dns/src/main.rs \
         crates/kubernetes-rs/src/main.rs \
     ; do mkdir -p "$(dirname "$f")" && echo "fn main(){}" > "$f"; done
 # END generated: crate stubs
@@ -330,7 +327,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         -p kubernetes-rs-admission-webhook \
         -p kubernetes-rs-storage \
         -p kubernetes-rs-client \
-        -p kubernetes-rs-dns \
         -p kubernetes-rs \
         -p kubernetes-rs-test-support \
         -p kubernetes-rs-streamproxy \
@@ -405,7 +401,6 @@ COPY kubernetes-rs/crates/protobuf/src ./crates/protobuf/src
 COPY kubernetes-rs/crates/admission-webhook/src ./crates/admission-webhook/src
 COPY kubernetes-rs/crates/storage/src ./crates/storage/src
 COPY kubernetes-rs/crates/client/src ./crates/client/src
-COPY kubernetes-rs/crates/dns/src ./crates/dns/src
 COPY kubernetes-rs/crates/kubernetes-rs/src ./crates/kubernetes-rs/src
 COPY kubernetes-rs/crates/test_support/src ./crates/test_support/src
 COPY kubernetes-rs/crates/streamproxy/src ./crates/streamproxy/src
@@ -466,7 +461,6 @@ COPY kubernetes-rs/crates/protobuf/tests ./crates/protobuf/tests
 COPY kubernetes-rs/crates/admission-webhook/tests ./crates/admission-webhook/tests
 COPY kubernetes-rs/crates/storage/tests ./crates/storage/tests
 COPY kubernetes-rs/crates/client/tests ./crates/client/tests
-COPY kubernetes-rs/crates/dns/tests ./crates/dns/tests
 COPY kubernetes-rs/crates/kubernetes-rs/tests ./crates/kubernetes-rs/tests
 COPY kubernetes-rs/crates/test_support/tests ./crates/test_support/tests
 COPY kubernetes-rs/crates/streamproxy/tests ./crates/streamproxy/tests
@@ -517,5 +511,7 @@ COPY --from=builder /out/kubernetes-rs /app/kubernetes-rs
 
 EXPOSE 6443 10250
 
-ENTRYPOINT ["/app/kubernetes-rs"]
+COPY kubernetes-rs/deploy/resolv-conf.sh /app/resolv-conf.sh
+COPY --chmod=755 kubernetes-rs/deploy/all-in-one-entrypoint.sh /app/entrypoint.sh
+ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["--storage-backend", "sqlite", "--tls"]

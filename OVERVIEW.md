@@ -32,7 +32,6 @@ multi-node cluster.
   - [controller-manager](#controller-manager)
   - [kubelet](#kubelet)
   - [kube-proxy](#kube-proxy)
-  - [dns](#dns)
   - [kubectl](#kubectl)
 - [The all-in-one binary](#the-all-in-one-binary)
 - [Container images](#container-images)
@@ -280,23 +279,6 @@ kubernetes-rs-kube-proxy --node-name <NAME> [OPTIONS]
 Kube-proxy runs in host-network mode and needs `CAP_NET_ADMIN` (see
 [Bare metal](#bare-metal)).
 
-### dns
-
-```
-kubernetes-rs-dns [OPTIONS]
-```
-
-| Flag | Default | Description |
-|---|---|---|
-| `--etcd-servers` | `http://localhost:2379` | etcd/Rhino endpoints |
-| `--storage-backend` | `etcd` | `etcd` or `sqlite` |
-| `--data-dir` | `./data/kubernetes-rs.db` | SQLite path |
-| `--log-level` | `info` | Log level |
-| `--cluster-zone` | `cluster.local` | Cluster zone suffix |
-| `--udp-bind` | `0.0.0.0:53` | UDP bind address |
-| `--tcp-bind` | `0.0.0.0:53` | TCP bind address |
-| `--resync-interval` | `30` | Full-resync interval (seconds) — safety net for missed watches |
-
 ### kubectl
 
 A from-scratch `kubectl`. Global flags apply to every subcommand:
@@ -347,14 +329,13 @@ Selected flags (run `kubernetes-rs --help` for the complete list):
 | `--node-name` | `node-1` | Embedded kubelet node name |
 | `--volume-dir` | `./data/volumes` | Pod volume directory |
 | `--cluster-dns` | `10.96.0.10` | Cluster DNS ClusterIP |
+| `--resolv-conf` | `/etc/resolv.conf` | Resolver file pod DNS settings are based on |
 | `--network` | `kubernetes-rs-network` | Container network name |
 | `--tls` / `--tls-cert-file` / `--tls-key-file` / `--tls-san` | `false` / — / — / `localhost,127.0.0.1` | TLS controls |
 | `--client-ca-file` | — | Client CA for mTLS |
 | `--skip-auth` | `true` | Skip authn/authz (development default for this binary) |
 | `--kubernetes-service-host` | *(env `KUBERNETES_SERVICE_HOST_OVERRIDE`)* | API host injected into pod env |
 | `--disable-proxy` | `false` | Disable the in-process kube-proxy (when iptables is unavailable) |
-| `--disable-dns` | `false` | Disable the in-process DNS server |
-| `--dns-bind` | `0.0.0.0:53` | DNS server bind (UDP+TCP) |
 | `--cluster-cidr` | `10.96.0.0/12` | Service ClusterIP CIDR (kube-proxy scope) |
 | `--node-port-range` | `30000:32767` | NodePort range (`start:end`) |
 | `--sync-interval` / `--scheduler-interval` / `--kubelet-sync-interval` / `--proxy-sync-interval` | `5` / `2` / `3` / `1` | Per-component loop intervals (seconds) |
@@ -372,7 +353,7 @@ binary).
 | **`services.Dockerfile`** | `api-server`, `kubelet`, `scheduler`, `controller-manager`, `kube-proxy`, `dns` | One image per component. A shared `cargo-builder` stage compiles all binaries once. |
 | **`all-in-one.Dockerfile`** | *(single stage)* | The `kubernetes-rs` all-in-one image, built with `CARGO_FEATURES=sqlite` or `redis`. |
 | **`rhino.Dockerfile`** | *(single stage)* | The `rhino-server` image — etcd-compatible gRPC over SQLite/Redis. |
-| *(`dns`, `kubectl` targets)* | `dns`, `kubectl` | Standalone `kubernetes-rs-dns` / `kubectl` runtime images: stages of `services.Dockerfile`, packaged from its `binaries` stage (the former `dns.Dockerfile` / `kubectl.Dockerfile` compiled them a second time). |
+| *(`kubectl` target)* | `kubectl` | Standalone `kubectl` runtime image: a stage of `services.Dockerfile`, packaged from its `binaries` stage (the former `kubectl.Dockerfile` compiled it a second time). |
 | **`local-binary.services.Dockerfile`** | `api-server`, `kubelet`, `scheduler`, `controller-manager`, `kube-proxy` | Thin images that **bind a host-built `target/release/<bin>`** instead of compiling — fast local iteration. |
 
 > Compose stacks build these images locally via `docker compose build` /
@@ -482,7 +463,6 @@ kubelet + kube-proxy on each worker, all pointed at the same storage endpoint
 ./target/release/api-server --bind-address 0.0.0.0:6443 --etcd-servers http://STORE:2379 --tls --tls-cert-file ... --tls-key-file ... --authorization-mode=Node,RBAC
 ./target/release/scheduler           --etcd-servers http://STORE:2379
 ./target/release/controller-manager  --etcd-servers http://STORE:2379
-./target/release/kubernetes-rs-dns     --etcd-servers http://STORE:2379
 
 # each worker (kube-proxy needs root or CAP_NET_ADMIN)
 export CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
@@ -523,7 +503,7 @@ Two scripts handle one-time setup; both write under `.kubernetes-rs/`:
 - **`scripts/bootstrap-cluster.sh`** — after the stack is up, creates the
   `default` and `kube-system` namespaces, the `kubernetes` (`10.96.0.1`) and
   `kube-dns` (`10.96.0.10`) Services, default ServiceAccounts + tokens, and
-  wires DNS to the `kubernetes-rs-dns` container (or a CoreDNS Pod). Honors
+  installs the CoreDNS and local-path-provisioner add-ons. Honors
   `KUBELET_VOLUMES_PATH`, `CONTAINER_RUNTIME`, and
   `KUBERNETES_SERVICE_HOST_OVERRIDE`.
 

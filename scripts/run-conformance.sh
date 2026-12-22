@@ -54,9 +54,8 @@ curl -sk -X PATCH https://localhost:6443/api/v1/nodes/node-2 \
     -d '{"metadata":{"labels":{"kubernetes.io/os":"linux","kubernetes.io/arch":"amd64","kubernetes.io/hostname":"node-2"}}}' >/dev/null 2>&1 || echo "Warning: Could not label node-2"
 
 # Step 4: Ensure cluster DNS has a ready backend.
-# kubernetes-rs-dns backs the kube-dns Service via EndpointSlices (CoreDNS has
-# been removed), so check for a ready kube-dns endpoint rather than a specific
-# DNS Pod.
+# CoreDNS (installed by bootstrap-cluster.sh) backs the kube-dns Service; check
+# for a ready endpoint rather than a specific Pod.
 echo "[4/5] Checking cluster DNS (kube-dns endpoints) status..."
 DNS_READY=$(curl -sk "https://localhost:6443/apis/discovery.k8s.io/v1/namespaces/kube-system/endpointslices?labelSelector=kubernetes.io/service-name%3Dkube-dns" 2>/dev/null | grep -o '"ready":true' | head -n1 || echo "")
 

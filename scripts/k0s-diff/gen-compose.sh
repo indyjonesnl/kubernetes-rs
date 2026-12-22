@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/k0s-diff/gen-compose.sh — emit compose.k0s-v0.yml … compose.k0s-v6.yml
+# scripts/k0s-diff/gen-compose.sh — emit compose.k0s-v0.yml … compose.k0s-v5.yml
 # from the single template. No hand edits: the per-variant files differ ONLY in
 # the swap wiring (build-arg + label) and the variant-scoped names.
 #
@@ -8,12 +8,12 @@
 #   v1..v4        baked custom image: the build arg SWAP_COMPONENT=<component>
 #                 tells Dockerfile.k0s-node which upstream Go binary to replace
 #                 with its kubernetes-rs build (shim baked in a later task).
-#   v5 (kube-proxy), v6 (dns)
+#   v5 (kube-proxy)
 #                 workload swap: same base image; run-variant.sh swaps the
 #                 DaemonSet/Deployment via kubectl. The com.k0s-diff.swap label
 #                 is the machine-readable marker for that path.
 #
-# v1..v6 shims do NOT exist yet (built in Tasks 3–6); this only wires the
+# v1..v5 shims do NOT exist yet (built in Tasks 3–6); this only wires the
 # plumbing and does NOT build or bring those images up.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"

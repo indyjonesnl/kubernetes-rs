@@ -423,44 +423,15 @@ start_cluster() {
 
 # Bootstrap cluster
 bootstrap_cluster() {
-    log_step "Bootstrapping cluster (kubernetes-rs-dns)..."
+    log_step "Bootstrapping cluster..."
 
     cd "$INSTALL_DIR"
 
     export KUBELET_VOLUMES_PATH="$INSTALL_DIR/.kubernetes-rs/volumes"
 
-    # Apply the core resources (namespaces, kube-dns Service, priority classes).
-    envsubst < bootstrap-cluster.yaml > /tmp/bootstrap-expanded.yaml
-    KUBECONFIG=/dev/null ./target/release/kubectl --insecure-skip-tls-verify apply -f /tmp/bootstrap-expanded.yaml
-
-    # CoreDNS has been removed. The all-in-one kubernetes-rs container serves DNS
-    # in-process, so wire the kube-dns Service to it via a hand-written
-    # EndpointSlice (kube-proxy then DNATs 10.96.0.10:53 to the container).
-    # Mirrors the all-in-one path in scripts/bootstrap-cluster.sh Step 5.
-    local aio_dns_ip
-    aio_dns_ip=$(docker inspect kubernetes-rs \
-        --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null || true)
-    if [[ -n "$aio_dns_ip" ]]; then
-        cat <<EOF | KUBECONFIG=/dev/null ./target/release/kubectl --insecure-skip-tls-verify apply -f -
-apiVersion: discovery.k8s.io/v1
-kind: EndpointSlice
-metadata:
-  name: kube-dns-kubernetes-rs
-  namespace: kube-system
-  labels:
-    kubernetes.io/service-name: kube-dns
-    endpointslice.kubernetes.io/managed-by: fedora-install.sh
-addressType: IPv4
-ports:
-  - {name: dns, port: 53, protocol: UDP}
-  - {name: dns-tcp, port: 53, protocol: TCP}
-endpoints:
-  - addresses: ["$aio_dns_ip"]
-    conditions: {ready: true, serving: true, terminating: false}
-EOF
-    else
-        log_warn "Could not find the kubernetes-rs container to wire kube-dns; DNS may be unavailable"
-    fi
+    # Core resources plus the CoreDNS and local-path-provisioner add-ons.
+    KUBECTL="$INSTALL_DIR/target/release/kubectl" KUBECONFIG=/dev/null \
+        bash scripts/bootstrap-cluster.sh
 
     log_info "Bootstrap completed successfully"
 }
@@ -479,7 +450,7 @@ verify_installation() {
     fi
 
     # Wait for cluster DNS
-    log_info "Waiting for cluster DNS (kubernetes-rs-dns) to be ready..."
+    log_info "Waiting for cluster DNS (CoreDNS) to be ready..."
     sleep 10
 
     # Check pods

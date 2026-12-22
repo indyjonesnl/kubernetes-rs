@@ -1109,5 +1109,14 @@ else
   bad "VS_CLUSTER must be exported before the repair call (export=$exp_line use=$use_line)"
 fi
 
+# --- api-server swap recipe presents a client certificate to the kubelet ----
+# Without it every proxied request (pods/log, exec, cp) is a 401 and the leg
+# ends with no score.
+APISERVER_RECIPE="$SCRIPT_DIR/../ci/vanilla-swap/kind/apiserver-patch.yaml"
+for flag in --kubelet-client-certificate= --kubelet-client-key=; do
+  grep -qF -- "- \"$flag" "$APISERVER_RECIPE" \
+    && ok "api-server recipe passes $flag" || bad "api-server recipe must pass $flag"
+done
+
 echo "---"
 [ "$fails" -eq 0 ] && { echo "PASS: all registry-parser tests"; exit 0; } || { echo "FAIL: $fails test(s)"; exit 1; }

@@ -27,6 +27,7 @@ mod exec_attach_portforward_tests;
 mod exec_websocket;
 mod get_ignore_not_found;
 mod get_label_columns;
+mod get_managed_fields;
 mod info_commands_tests;
 mod kc_unit;
 mod label_wiring;

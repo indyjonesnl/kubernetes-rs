@@ -1,3 +1,4 @@
+use crate::commands::diff::omit_managed_fields;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use futures::StreamExt;
@@ -403,6 +404,12 @@ pub fn format_labels(labels: &Option<std::collections::HashMap<String, String>>)
     }
 }
 
+/// `OmitManagedFieldsPrinter` (cli-runtime printers/managedfields.go:45), which
+/// only the JSON and YAML printers are wrapped in (json_yaml_flags.go:74).
+fn omit_managed_fields_for(format: &OutputFormat, show: bool) -> bool {
+    !show && matches!(format, OutputFormat::Json | OutputFormat::Yaml)
+}
+
 /// Watch resources by streaming newline-delimited JSON from the API
 async fn watch_resources(
     client: &ApiClient,
@@ -433,6 +440,10 @@ async fn watch_resources(
                 OutputFormat::Json => println!("{}", serde_json::to_string(&ev)?),
                 _ => format_output(&ev, f)?,
             }
+        } else if omit_managed_fields_for(f, extras.show_managed_fields) {
+            let mut o = object.clone();
+            omit_managed_fields(&mut o);
+            format_output(&o, f)?;
         } else {
             // name.go:48 unwraps the event to its object.
             format_output(object, f)?;
@@ -616,6 +627,8 @@ pub struct GetPrintExtras {
     pub watch_only: bool,
     /// `--output-watch-events` (get.go:69): print each event as `{type, object}`.
     pub output_watch_events: bool,
+    /// `--show-managed-fields` (genericclioptions/json_yaml_flags.go:87).
+    pub show_managed_fields: bool,
 }
 
 /// Enhanced execute with all new parameters — now backed by RestMapper.
@@ -1044,8 +1057,12 @@ fn render_kind(
         .transpose()?
         .unwrap_or(OutputFormat::Table);
 
+    let omit = omit_managed_fields_for(&format, extras.show_managed_fields);
     match fetched {
-        Fetched::Single(value) => {
+        Fetched::Single(mut value) => {
+            if omit {
+                omit_managed_fields(&mut value);
+            }
             if leading_separator {
                 println!();
             }
@@ -1104,6 +1121,9 @@ fn render_kind(
 
             if let Some(sort_expr) = sort_by {
                 sort_by_jsonpath(&mut items, sort_expr);
+            }
+            if omit {
+                items.iter_mut().for_each(omit_managed_fields);
             }
 
             // Emit the inter-kind separator only now that we know this kind prints.

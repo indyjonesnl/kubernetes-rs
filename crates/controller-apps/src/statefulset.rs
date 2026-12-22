@@ -1,3 +1,8 @@
+use crate::controller_ref_manager::{
+    get_controller_of, recheck_deletion_timestamp, CanAdoptFn, ControllerKind,
+    ControllerRefManager, PatchControl, StoragePatchControl,
+};
+use crate::stateful_set_utils::is_member_of;
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::{
@@ -194,6 +199,139 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         Ok(())
     }
 
+    /// `canAdoptFunc` (stateful_set.go:350-361): re-read the set before
+    /// adopting anything, and deny it once deleted or replaced.
+    fn can_adopt_fn(&self, set: &StatefulSet) -> CanAdoptFn {
+        let storage = self.storage.clone();
+        let namespace = set.metadata.namespace.clone().unwrap_or_default();
+        let name = set.metadata.name.clone();
+        let uid = set.metadata.uid.clone();
+        recheck_deletion_timestamp(move || {
+            let (storage, namespace, name, uid) = (
+                storage.clone(),
+                namespace.clone(),
+                name.clone(),
+                uid.clone(),
+            );
+            async move {
+                let key = build_key("statefulsets", Some(&namespace), &name);
+                let fresh: StatefulSet = storage.get(&key).await?;
+                if fresh.metadata.uid != uid {
+                    return Err(kubernetes_rs_common::Error::Internal(format!(
+                        "original StatefulSet {namespace}/{name} is gone: got uid {}, wanted {uid}",
+                        fresh.metadata.uid
+                    )));
+                }
+                Ok(fresh.metadata)
+            }
+        })
+    }
+
+    fn ref_manager(
+        &self,
+        set: &StatefulSet,
+        selector: &Selector,
+        resource: Arc<dyn PatchControl>,
+    ) -> ControllerRefManager {
+        ControllerRefManager::new(
+            resource,
+            set.metadata.clone(),
+            selector.clone(),
+            ControllerKind {
+                api_version: "apps/v1".to_string(),
+                kind: "StatefulSet".to_string(),
+            },
+            Some(self.can_adopt_fn(set)),
+            Vec::new(),
+        )
+    }
+
+    /// `getPodsForStatefulSet` (stateful_set.go:333-346): adopt the orphans
+    /// that match the selector and are members by name, release owned pods
+    /// that no longer are, and return the pods the set controls.
+    async fn claim_pods(
+        &self,
+        set: &StatefulSet,
+        selector: &Selector,
+        all_pods: Vec<Pod>,
+    ) -> kubernetes_rs_common::Result<Vec<Pod>> {
+        let manager = self.ref_manager(
+            set,
+            selector,
+            Arc::new(StoragePatchControl::<S, Pod>::new(
+                self.storage.clone(),
+                "pods",
+            )),
+        );
+        let is_member = |pod: &ObjectMeta| is_member_of(&set.metadata.name, &pod.name);
+        let (claimed, err) = manager
+            .claim_objects(&all_pods, |p| &p.metadata, &[&is_member])
+            .await;
+        if let Some(e) = err {
+            return Err(e);
+        }
+        Ok(claimed
+            .into_iter()
+            .map(|p| {
+                let mut p = p.clone();
+                if get_controller_of(&p.metadata).is_none() {
+                    // Adopted: reflect the patch the manager sent.
+                    p.metadata
+                        .owner_references
+                        .get_or_insert_with(Vec::new)
+                        .push(OwnerReference {
+                            api_version: "apps/v1".to_string(),
+                            kind: "StatefulSet".to_string(),
+                            name: set.metadata.name.clone(),
+                            uid: set.metadata.uid.clone(),
+                            controller: Some(true),
+                            block_owner_deletion: Some(true),
+                        });
+                }
+                p
+            })
+            .collect())
+    }
+
+    /// `adoptOrphanRevisions` (stateful_set.go:363-383) over
+    /// `ListControllerRevisions` (controller_history.go:204-219).
+    async fn adopt_orphan_revisions(
+        &self,
+        set: &StatefulSet,
+        selector: &Selector,
+    ) -> kubernetes_rs_common::Result<()> {
+        let namespace = set.metadata.namespace.as_deref().unwrap_or("");
+        let revisions: Vec<serde_json::Value> = self
+            .storage
+            .list(&build_prefix("controllerrevisions", Some(namespace)))
+            .await?;
+        let orphans: Vec<ObjectMeta> = revisions
+            .into_iter()
+            .filter_map(|mut r| serde_json::from_value(r["metadata"].take()).ok())
+            .filter(|m: &ObjectMeta| {
+                selector.matches(m.labels.as_ref()) && get_controller_of(m).is_none()
+            })
+            .collect();
+        if orphans.is_empty() {
+            return Ok(());
+        }
+        let manager = self
+            .ref_manager(
+                set,
+                selector,
+                Arc::new(StoragePatchControl::<S, serde_json::Value>::new(
+                    self.storage.clone(),
+                    "controllerrevisions",
+                )),
+            )
+            .with_controllee_kind("ControllerRevision");
+        manager.can_adopt().await?;
+        for orphan in &orphans {
+            manager.adopt_object(orphan).await?;
+        }
+        Ok(())
+    }
+
     pub async fn reconcile(&self, statefulset: &mut StatefulSet) -> Result<()> {
         let name = &statefulset.metadata.name;
         let namespace = statefulset.metadata.namespace.as_ref().unwrap();
@@ -207,38 +345,24 @@ impl<S: Storage + 'static> StatefulSetController<S> {
 
         let desired_replicas = statefulset.spec.replicas.unwrap_or(1);
 
+        // `sync` (stateful_set.go:491-505): an invalid selector is not
+        // retried; orphaned revisions are adopted before pods are claimed.
+        let selector = match label_selector_as_selector(statefulset.spec.selector.as_ref()) {
+            Ok(selector) => selector,
+            Err(e) => {
+                error!(
+                    "error converting StatefulSet {}/{} selector: {}",
+                    namespace, name, e
+                );
+                return Ok(());
+            }
+        };
+        self.adopt_orphan_revisions(statefulset, &selector).await?;
+
         // Get current pods for this StatefulSet
         let pod_prefix = format!("/registry/pods/{}/", namespace);
         let all_pods: Vec<Pod> = self.storage.list(&pod_prefix).await?;
-
-        // Filter pods that belong to this StatefulSet via ownerReferences (authoritative)
-        // Fall back to label matching for backwards compatibility
-        let statefulset_uid = &statefulset.metadata.uid;
-        let statefulset_pods: Vec<Pod> = all_pods
-            .into_iter()
-            .filter(|pod| {
-                let owned_by_ref = pod
-                    .metadata
-                    .owner_references
-                    .as_ref()
-                    .map(|refs| refs.iter().any(|r| &r.uid == statefulset_uid))
-                    .unwrap_or(false);
-                let owned_by_label = pod
-                    .metadata
-                    .labels
-                    .as_ref()
-                    .and_then(|labels| labels.get("app"))
-                    .map(|app| app == name)
-                    .unwrap_or(false)
-                    && pod
-                        .metadata
-                        .labels
-                        .as_ref()
-                        .and_then(|labels| labels.get("statefulset.kubernetes.io/pod-name"))
-                        .is_some();
-                owned_by_ref || owned_by_label
-            })
-            .collect();
+        let statefulset_pods = self.claim_pods(statefulset, &selector, all_pods).await?;
 
         // K8s processReplica(): delete Failed/Succeeded pods so they get recreated.
         // This matches K8s behavior where the StatefulSet controller deletes completed
@@ -703,31 +827,9 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         let pod_prefix = format!("/registry/pods/{}/", namespace);
         let all_pods_after: Vec<Pod> = self.storage.list(&pod_prefix).await?;
 
-        let statefulset_pods_after: Vec<Pod> = all_pods_after
-            .into_iter()
-            .filter(|pod| {
-                let owned_by_ref = pod
-                    .metadata
-                    .owner_references
-                    .as_ref()
-                    .map(|refs| refs.iter().any(|r| &r.uid == statefulset_uid))
-                    .unwrap_or(false);
-                let owned_by_label = pod
-                    .metadata
-                    .labels
-                    .as_ref()
-                    .and_then(|labels| labels.get("statefulset.kubernetes.io/pod-name"))
-                    .is_some()
-                    && pod
-                        .metadata
-                        .labels
-                        .as_ref()
-                        .and_then(|labels| labels.get("app"))
-                        .map(|app| app == name)
-                        .unwrap_or(false);
-                owned_by_ref || owned_by_label
-            })
-            .collect();
+        let statefulset_pods_after = self
+            .claim_pods(statefulset, &selector, all_pods_after)
+            .await?;
 
         // K8s computeReplicaStatus() counts differently per field:
         // - replicas: isCreated(pod) — includes terminating pods
@@ -940,6 +1042,20 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             // Create the ControllerRevision
             let template_data =
                 serde_json::to_value(&statefulset.spec.template).unwrap_or_default();
+            // `newRevision`: the template's labels (so the set's selector
+            // finds the revision) plus the hash
+            // (controller_history.go `NewControllerRevision`).
+            let mut labels = statefulset
+                .spec
+                .template
+                .metadata
+                .as_ref()
+                .and_then(|m| m.labels.clone())
+                .unwrap_or_default();
+            labels.insert(
+                "controller.kubernetes.io/hash".to_string(),
+                revision.clone(),
+            );
             let cr = serde_json::json!({
                 "apiVersion": "apps/v1",
                 "kind": "ControllerRevision",
@@ -948,10 +1064,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                     "namespace": namespace,
                     "uid": uuid::Uuid::new_v4().to_string(),
                     "creationTimestamp": chrono::Utc::now().to_rfc3339(),
-                    "labels": {
-                        "controller.kubernetes.io/hash": revision,
-                        "app": name
-                    },
+                    "labels": labels,
                     "ownerReferences": [{
                         "apiVersion": "apps/v1",
                         "kind": "StatefulSet",

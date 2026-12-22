@@ -152,6 +152,12 @@ pub struct UpstreamCompatArgs {
     )]
     pub authentication_token_webhook_cache_ttl: std::time::Duration,
 
+    /// `--min-request-timeout` (server_run_options.go:378, default 1800
+    /// seconds): a watch with no `timeoutSeconds` is served for a random
+    /// duration between this and twice this.
+    #[arg(long, allow_negative_numbers = true)]
+    pub min_request_timeout: Option<i64>,
+
     /// `--allow-privileged` (options.go:107). Enforced by
     /// [`kubernetes_rs_common::capabilities`] — applied at startup by
     /// [`UpstreamCompatArgs::apply_allow_privileged`].
@@ -408,6 +414,20 @@ impl UpstreamCompatArgs {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// `ServerRunOptions.Validate` (server_run_options.go:212) and `ApplyTo`
+    /// (`:155`) for `--min-request-timeout`.
+    pub fn apply_min_request_timeout(&self) -> Result<()> {
+        let Some(secs) = self.min_request_timeout else {
+            return Ok(());
+        };
+        let secs = u64::try_from(secs)
+            .map_err(|_| anyhow::anyhow!("--min-request-timeout can not be negative value"))?;
+        kubernetes_rs_apiserver_handlers_core::watch::set_min_request_timeout(
+            std::time::Duration::from_secs(secs),
+        );
         Ok(())
     }
 
@@ -1240,6 +1260,28 @@ mod tests {
         c.apply_allow_privileged();
         assert!(!kubernetes_rs_common::capabilities::get().allow_privileged);
         kubernetes_rs_common::capabilities::reset_for_test();
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn min_request_timeout_is_applied_and_validated() {
+        use kubernetes_rs_apiserver_handlers_core::watch::{
+            set_min_request_timeout, watch_timeout,
+        };
+        let parse = |v: &str| Args::try_parse_from(["api-server", v]).unwrap().upstream;
+        parse("--min-request-timeout=7")
+            .apply_min_request_timeout()
+            .unwrap();
+        let got = watch_timeout(None).as_secs();
+        assert!((7..14).contains(&got), "{got}");
+        set_min_request_timeout(std::time::Duration::from_secs(1800));
+        let err = parse("--min-request-timeout=-1")
+            .apply_min_request_timeout()
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "--min-request-timeout can not be negative value"
+        );
     }
 
     #[test]

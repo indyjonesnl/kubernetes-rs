@@ -744,6 +744,7 @@ pub async fn run_cli() -> Result<()> {
     apply_feature_gates(&args)?;
     args.upstream.apply_runtime_config()?;
     args.upstream.apply_watch_cache()?;
+    args.upstream.apply_min_request_timeout()?;
     // `TracingOptions.ApplyTo` (options/tracing.go:67): an unreadable or invalid
     // `--tracing-config-file` stops startup.
     if let Some(f) = args

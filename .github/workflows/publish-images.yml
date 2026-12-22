@@ -67,9 +67,10 @@ env:
   # emit — the per-arch merge job attaches nothing extra, so we don't need them.
   BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
 
-# One publish at a time, never cancelled: every main sha needs its tag.
+# One publish at a time per ref, never cancelled: every main sha needs its tag.
+# Branches do not wait for main or for each other.
 concurrency:
-  group: publish-images
+  group: publish-images-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

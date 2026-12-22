@@ -26,11 +26,23 @@ use kubernetes_rs_apiserver_registry::scale::{Scalable, ScaleRest};
 use kubernetes_rs_apiserver_registry_core::persistentvolumeclaim::get_warnings_for_persistent_volume_claim_spec;
 use kubernetes_rs_common::fieldmanager::ResetFields;
 
-/// The v1 defaulting a decoded StatefulSet goes through:
-/// `SetDefaults_StatefulSet` (pkg/apis/apps/v1/defaults.go) and the pod
-/// template's defaults.
+/// What decoding a StatefulSet does: the v1 defaulting
+/// (`SetDefaults_StatefulSet`, pkg/apis/apps/v1/defaults.go, and the pod
+/// template's defaults) and the conversion.
+///
+/// `Convert_v1_StatefulSetSpec_To_apps_StatefulSetSpec` clears the claim
+/// templates' apiVersion/kind and `Convert_apps_..._To_v1_...` sets them
+/// again when the object is encoded (pkg/apis/apps/v1/conversion.go:128-166,
+/// https://issue.k8s.io/87583). Served and internal types are one type here,
+/// so the decoded object carries the encoded values.
 pub fn convert_to_internal(ss: &mut StatefulSet) {
     kubernetes_rs_apiserver_defaults::defaults::apply_statefulset_defaults(ss);
+    for pvc in ss.spec.volume_claim_templates.iter_mut().flatten() {
+        pvc.type_meta = TypeMeta {
+            api_version: "v1".to_string(),
+            kind: "PersistentVolumeClaim".to_string(),
+        };
+    }
 }
 
 /// `maxUnavailableInUse` (strategy.go:84-93).

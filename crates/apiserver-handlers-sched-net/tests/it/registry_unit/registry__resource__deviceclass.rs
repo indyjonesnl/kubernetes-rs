@@ -52,3 +52,18 @@ fn update_validates_the_name_with_the_content_wording() {
         "{errs:?}"
     );
 }
+
+/// `ValidateObjectMetaWithOpts` (apimachinery objectmeta.go:221-231) leaves
+/// `generateName` to name generation: only the resulting name is validated.
+#[test]
+fn generate_name_is_not_validated() {
+    let ctx = RequestContext::new(None);
+    let mut obj = class("x");
+    obj.metadata.generate_name = Some("Bad_".to_string());
+    assert!(Strategy.validate(&ctx, &obj).is_empty());
+    let errs = Strategy.validate_update(&ctx, &obj, &obj);
+    assert!(
+        !errs.iter().any(|e| e.field == "metadata.generateName"),
+        "{errs:?}"
+    );
+}

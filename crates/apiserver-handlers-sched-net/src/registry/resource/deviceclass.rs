@@ -13,7 +13,7 @@ use kubernetes_rs_common::resources::DeviceClass;
 use kubernetes_rs_storage::StorageBackend;
 use kubernetes_rs_validation::deviceclass::{validate_device_class, validate_device_class_update};
 use kubernetes_rs_validation::objectmeta::{
-    name_is_long_name, validate_object_meta, validate_object_meta_update,
+    validate_long_name, validate_object_meta_update, validate_object_meta_with_opts,
 };
 use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
@@ -24,12 +24,12 @@ use kubernetes_rs_apiserver_registry::rest::{
 };
 
 /// `ValidateDeviceClass` / `ValidateDeviceClassUpdate` (validation.go:546-567):
-/// ObjectMeta with `validate.LongName`, then the spec.
+/// `ValidateObjectMetaWithOpts` with `validate.LongName`, then the spec.
 fn validate_meta(obj: &DeviceClass) -> ErrorList {
-    validate_object_meta(
+    validate_object_meta_with_opts(
         &obj.metadata,
         false,
-        name_is_long_name,
+        validate_long_name,
         &Path::new("metadata"),
     )
 }

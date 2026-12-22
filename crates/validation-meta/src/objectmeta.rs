@@ -46,8 +46,8 @@ pub type ValidateNameFunc = fn(&str, bool) -> Vec<String>;
 pub type ValidateNameFuncWithErrors = fn(&Path, &str) -> ErrorList;
 
 pub use kubernetes_rs_validation_base::objectmeta::{
-    mask_trailing_dash, name_is_dns_label, name_is_dns_subdomain, name_is_long_name,
-    validate_annotations_size, TOTAL_ANNOTATION_SIZE_LIMIT_B,
+    mask_trailing_dash, name_is_dns_label, name_is_dns_subdomain, validate_annotations_size,
+    validate_long_name, TOTAL_ANNOTATION_SIZE_LIMIT_B,
 };
 
 /// Upstream `ValidateNamespaceName` — `NameIsDNSLabel`.

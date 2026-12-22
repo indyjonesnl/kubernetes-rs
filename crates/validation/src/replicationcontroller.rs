@@ -8,8 +8,8 @@
 
 use crate::field::{BadValue, Error, ErrorList, Path};
 use crate::objectmeta::{
-    name_is_long_name, validate_nonnegative_field, validate_object_meta,
-    validate_object_meta_update,
+    validate_long_name, validate_nonnegative_field, validate_object_meta_update,
+    validate_object_meta_with_opts,
 };
 use crate::podtemplate::validate_pod_template_spec_with_old;
 use kubernetes_rs_resources::workloads::{
@@ -136,11 +136,12 @@ pub fn validate_replication_controller_spec_with_old(
 /// Upstream `ValidateReplicationController` (validation.go:6969-6977). The
 /// name rule is `LongName`, a DNS subdomain. Run after defaulting.
 pub fn validate_replication_controller(rc: &ReplicationController) -> ErrorList {
-    let mut errs = validate_object_meta(
+    // `ValidateObjectMetaWithOpts` with `validate.LongName`
+    // (validation.go:6972-6975): `generateName` itself is not validated.
+    let mut errs = validate_object_meta_with_opts(
         &rc.metadata,
         true,
-        // `validate.LongName` (validation.go:6972-6974).
-        name_is_long_name,
+        validate_long_name,
         &Path::new("metadata"),
     );
     errs.extend(validate_replication_controller_spec(

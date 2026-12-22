@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::field::{Error, ErrorList, Path};
 use crate::metav1::{is_dns1123_label, is_dns1123_subdomain};
 
 /// Upstream `maskTrailingDash`: when a trailing dash is present and the name
@@ -35,16 +36,16 @@ pub fn name_is_dns_subdomain(name: &str, prefix: bool) -> Vec<String> {
     is_dns1123_subdomain(&name)
 }
 
-/// `validate.LongName` (apimachinery/pkg/api/validate/strfmt.go:68-77) as a
-/// [`ValidateNameFunc`]: `content.IsDNS1123Subdomain`, which the declaratively
-/// validated kinds (ReplicationController) use for their names.
-pub fn name_is_long_name(name: &str, prefix: bool) -> Vec<String> {
-    let name = if prefix {
-        mask_trailing_dash(name)
-    } else {
-        name.to_string()
-    };
-    crate::metav1::is_dns1123_subdomain_content(&name)
+/// `validate.LongName` (apimachinery/pkg/api/validate/strfmt.go:68-77), the
+/// name check of the declaratively validated kinds (ReplicationController,
+/// DeviceClass) passed to `ValidateObjectMetaWithOpts`.
+pub fn validate_long_name(fld_path: &Path, name: &str) -> ErrorList {
+    crate::metav1::is_dns1123_subdomain_content(name)
+        .into_iter()
+        .map(|msg| {
+            Error::invalid(fld_path, name.to_string(), msg).with_origin("format=k8s-long-name")
+        })
+        .collect()
 }
 
 /// Upstream `NameIsDNSLabel`. A [`ValidateNameFunc`] for names that must be

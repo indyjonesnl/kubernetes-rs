@@ -5,9 +5,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project goal — Kubernetes (Go) → kubernetes-rs (Rust)
 
 kubernetes-rs is a Rust implementation of **Kubernetes** release-1.35: the
-control plane and node components, in Rust. It implements Kubernetes only. It is
-not a distribution: no bundled addons, no distribution-specific bootstrap, no
-embedded service load balancer or cloud controller. There is no in-tree
+control plane and node components, in Rust. It implements Kubernetes only. It
+does not reimplement cluster add-ons: where Kubernetes relies on one (cluster
+DNS, a volume provisioner, a CNI plugin), kubernetes-rs uses the off-the-shelf
+component (CoreDNS, as kubeadm installs it; local-path-provisioner; flannel)
+and may ship its manifest. It is not a distribution: no distribution-specific
+bootstrap, no embedded service load balancer or cloud controller. There is no in-tree
 cloud-provider code (AWS, GCP, Azure); `--cloud-provider=external` is the only
 mode, as upstream. The CNCF conformance suite (Hydrophone / Sonobuoy) stays as
 the regression guard for the behaviour we ship; it is no longer the v1.0 goal

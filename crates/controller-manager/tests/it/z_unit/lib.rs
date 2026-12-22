@@ -147,6 +147,7 @@ mod per_controller_client_tests {
             },
             ControllerManagerConfig {
                 sync_interval: 3600,
+                endpointslice_mirroring: Default::default(),
                 pv_recycler: Default::default(),
                 metrics_config: None,
                 ca_cert_pem: None,
@@ -209,6 +210,7 @@ mod csi_attach_wiring_tests {
             |_| storage.clone(),
             ControllerManagerConfig {
                 sync_interval: 3600,
+                endpointslice_mirroring: Default::default(),
                 pv_recycler: Default::default(),
                 metrics_config: None,
                 ca_cert_pem: None,

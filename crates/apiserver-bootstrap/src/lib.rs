@@ -505,7 +505,7 @@ pub const ENDPOINTSLICE_KEY: &str = "/registry/endpointslices/default/kubernetes
 
 /// Upstream `discovery.LabelSkipMirror`. Set on the `kubernetes` Endpoints so
 /// the EndpointSlice mirroring controller leaves it alone — the apiserver owns
-/// the slice directly (see `crates/controller-manager/.../endpointslice.rs`,
+/// the slice directly (see `crates/controller-endpoints/src/endpointslicemirroring`,
 /// which honors this label). Matches `setSkipMirrorTrue`
 /// (`pkg/controlplane/reconcilers/endpointsadapter.go`).
 pub const SKIP_MIRROR_LABEL: &str = "endpointslice.kubernetes.io/skip-mirror";
@@ -881,10 +881,6 @@ async fn create_kubernetes_endpointslice<S: Storage + ?Sized>(
     labels.insert(
         "kubernetes.io/service-name".to_string(),
         "kubernetes".to_string(),
-    );
-    labels.insert(
-        "endpointslice.kubernetes.io/managed-by".to_string(),
-        "endpointslice-mirroring-controller.k8s.io".to_string(),
     );
     metadata.labels = Some(labels);
     metadata.ensure_uid();

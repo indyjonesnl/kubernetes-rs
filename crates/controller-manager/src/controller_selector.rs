@@ -78,6 +78,10 @@ pub const UPSTREAM_NAMES: &[(&str, &str)] = &[
     ),
     ("Endpoints controller", "endpoints-controller"),
     ("EndpointSlice controller", "endpointslice-controller"),
+    (
+        "EndpointSliceMirroring controller",
+        "endpointslice-mirroring-controller",
+    ),
     ("ResourceQuota controller", "resourcequota-controller"),
     ("Garbage Collector", "garbage-collector-controller"),
     ("HPA controller", "horizontal-pod-autoscaler-controller"),

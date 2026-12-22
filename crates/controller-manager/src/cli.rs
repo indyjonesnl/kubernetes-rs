@@ -16,6 +16,7 @@ use controllers::{
     dynamic_provisioner::DynamicProvisionerController,
     endpoints::EndpointsController,
     endpointslice::EndpointSliceController,
+    endpointslicemirroring::EndpointSliceMirroringController,
     ephemeral_volume::EphemeralVolumeController,
     events::EventsController,
     garbage_collector::GarbageCollector,
@@ -1013,6 +1014,7 @@ pub fn api_mode_config(
         csr_sar_reviewer: None,
         csr_signing: csr_signing_config(args, &controller_selector_for(args)),
         sync_interval: args.sync_interval,
+        endpointslice_mirroring: args.endpoint_flags.mirroring_options(),
         pv_recycler: recycler_config!(args, crate::controllers::pv_recycler)?,
         // `--csi-attacher` is still not parsed here (see `spawn_controller!` in
         // `run_cli`, which API mode never reaches); the opt-in controllers below
@@ -1886,6 +1888,21 @@ pub async fn run_cli() -> Result<()> {
         async move {
             if let Err(e) = controller.run().await {
                 tracing::error!("EndpointSlice controller error: {}", e);
+            }
+        }
+    });
+
+    // `newEndpointSliceMirroringControllerDescriptor`
+    // (cmd/kube-controller-manager/app/discovery.go).
+    let mirroring_controller = Arc::new(EndpointSliceMirroringController::with_options(
+        storage.clone(),
+        args.endpoint_flags.mirroring_options(),
+    ));
+    spawn_controller!("EndpointSliceMirroring controller", leader_elector, {
+        let controller = mirroring_controller.clone();
+        async move {
+            if let Err(e) = controller.run().await {
+                tracing::error!("EndpointSliceMirroring controller error: {}", e);
             }
         }
     });

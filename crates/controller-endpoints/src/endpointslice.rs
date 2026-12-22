@@ -7,15 +7,14 @@ use kubernetes_rs_common::names::simple_name_generator;
 use kubernetes_rs_common::resources::endpointslice::{
     Endpoint, EndpointConditions, EndpointPort, EndpointReference,
 };
-use kubernetes_rs_common::resources::{EndpointSlice, Endpoints, Pod, Service};
+use kubernetes_rs_common::resources::{EndpointSlice, Pod, Service};
 use kubernetes_rs_common::types::Phase;
-use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WatchEvent, WorkQueue};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, error, info};
 
-/// How often the watch loop re-enqueues every Service/Endpoints as a safety
+/// How often the watch loop re-enqueues every Service as a safety
 /// net. Upstream has no such controller-level sweep: it is purely event
 /// driven, and only its informers resync, every `MinResyncPeriod`
 /// (`staging/src/k8s.io/controller-manager/config/v1alpha1/defaults.go:31-33`,
@@ -459,10 +458,6 @@ pub struct PodQueueItem {
 /// requeues a failing pod key before dropping it.
 const POD_QUEUE_MAX_RETRIES: u32 = 15;
 
-/// `maxRetries` of the EndpointSlice mirroring controller
-/// (pkg/controller/endpointslicemirroring/endpointslicemirroring_controller.go:59).
-const MIRRORING_MAX_RETRIES: u32 = 15;
-
 impl<S: Storage + 'static> EndpointSliceController<S> {
     pub fn new(storage: Arc<S>) -> Self {
         let (pod_queue_tx, pod_queue_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -561,14 +556,11 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         )
     }
 
-    /// Watch-based run loop. Watches services, pods, AND endpoints as primary resources.
+    /// Watch-based run loop. Watches services and pods as primary resources.
     /// When a pod changes, we find services whose selector matches the pod
     /// and enqueue them for reconciliation.
-    /// When an endpoint changes, we enqueue it for mirroring (services without selectors).
     pub async fn run(self: Arc<Self>) -> Result<()> {
         let queue = WorkQueue::named("endpoint_slice");
-        // Separate queue for endpoints mirroring
-        let mirror_queue = WorkQueue::named("endpoint_slice_mirroring");
 
         // A pool of workers over one queue, as upstream does: `Run` starts
         // `workers` goroutines each looping `processNextServiceWorkItem` over
@@ -597,12 +589,6 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             });
         }
 
-        let mirror_worker_queue = mirror_queue.clone();
-        let mirror_worker_self = Arc::clone(&self);
-        tokio::spawn(async move {
-            mirror_worker_self.mirror_worker(mirror_worker_queue).await;
-        });
-
         loop {
             // Unsynced until this connect's LIST lands; workers fall back to
             // their own LIST meanwhile.
@@ -610,7 +596,6 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
 
             let svc_prefix = build_prefix("services", None);
             let pod_prefix = build_prefix("pods", None);
-            let ep_prefix = build_prefix("endpoints", None);
 
             let svc_watch = match self.storage.watch(&svc_prefix).await {
                 Ok(w) => w,
@@ -640,15 +625,6 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                     continue;
                 }
             };
-            let ep_watch = match self.storage.watch(&ep_prefix).await {
-                Ok(w) => w,
-                Err(e) => {
-                    tracing::error!("Failed to establish endpoints watch: {}, retrying", e);
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                    continue;
-                }
-            };
-
             // Informer order: watches are open first, then the LIST, so no
             // pod event falls between them; buffered events replay on top of
             // the snapshot. Only then enqueue (relist -> handlers fire).
@@ -657,11 +633,9 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                 continue;
             }
             self.enqueue_all(&queue).await;
-            self.enqueue_all_endpoints(&mirror_queue).await;
 
             let mut svc_watch = svc_watch;
             let mut pod_watch = pod_watch;
-            let mut ep_watch = ep_watch;
             let mut slice_watch = slice_watch;
             // The slice informer's indexer: previous labels for update events.
             let mut known_slices: HashMap<String, SliceLabels> = self
@@ -740,27 +714,8 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                             }
                         }
                     }
-                    event = ep_watch.next() => {
-                        match event {
-                            Some(Ok(ev)) => {
-                                // Enqueue the endpoint for mirroring
-                                let key = extract_key(&ev);
-                                // Convert endpoints/ns/name to same format
-                                mirror_queue.add(key).await;
-                            }
-                            Some(Err(e)) => {
-                                tracing::warn!("Endpoints watch error: {}, reconnecting", e);
-                                watch_broken = true;
-                            }
-                            None => {
-                                tracing::warn!("Endpoints watch stream ended, reconnecting");
-                                watch_broken = true;
-                            }
-                        }
-                    }
                     _ = resync.tick() => {
                         self.enqueue_all(&queue).await;
-                        self.enqueue_all_endpoints(&mirror_queue).await;
                     }
                 }
             }
@@ -857,218 +812,6 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         }
     }
 
-    /// Worker for mirroring Endpoints to EndpointSlices.
-    /// K8s has a separate endpointslice-mirroring-controller that watches Endpoints
-    /// and creates EndpointSlices for services without selectors and standalone Endpoints.
-    async fn mirror_worker(&self, queue: WorkQueue) {
-        while let Some(key) = queue.get().await {
-            let parts: Vec<&str> = key.splitn(3, '/').collect();
-            let (ns, name) = match parts.len() {
-                3 => (parts[1], parts[2]),
-                _ => {
-                    queue.done(&key).await;
-                    continue;
-                }
-            };
-            // `handleErr` (endpointslicemirroring_controller.go:271-286):
-            // forget on success, `AddRateLimited` while under `maxRetries`,
-            // otherwise drop the key.
-            match self.mirror_endpoint(ns, name).await {
-                Ok(()) => queue.forget(&key).await,
-                Err(e) if queue.num_requeues(&key).await < MIRRORING_MAX_RETRIES => {
-                    tracing::info!(
-                        "Error mirroring EndpointSlices for Endpoints {}/{}, retrying: {}",
-                        ns,
-                        name,
-                        e
-                    );
-                    queue.requeue_rate_limited(key.clone()).await;
-                }
-                Err(e) => {
-                    tracing::error!(
-                        "Retry budget exceeded, dropping Endpoints {}/{} out of the queue: {}",
-                        ns,
-                        name,
-                        e
-                    );
-                    queue.forget(&key).await;
-                }
-            }
-            queue.done(&key).await;
-        }
-    }
-
-    /// Mirror a single Endpoints resource into an EndpointSlice.
-    /// Only mirrors Endpoints for services without selectors or standalone Endpoints.
-    /// K8s ref: pkg/controller/endpointslicemirroring/reconciler.go
-    pub async fn mirror_endpoint(&self, ns: &str, name: &str) -> Result<()> {
-        let ep_key = build_key("endpoints", Some(ns), name);
-
-        // `endpointsLister.Get`: only NotFound means the Endpoints are gone
-        // (syncEndpoints, endpointslicemirroring_controller.go:303-311). Any
-        // other error is returned so the key is retried; treating it as a
-        // deletion drops the event and, with no periodic resync, the mirrored
-        // slice is never created.
-        let ep: Endpoints = match self.storage.get(&ep_key).await {
-            Ok(ep) => ep,
-            Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                // `deleteMirroredSlices` -> `reconciler.deleteEndpoints`
-                // (reconciler.go:288-301): list errors propagate and every
-                // delete is attempted, reporting the first failure.
-                let es_prefix = build_prefix("endpointslices", Some(ns));
-                let existing_slices: Vec<EndpointSlice> = self.storage.list(&es_prefix).await?;
-                let mut failures: Vec<String> = Vec::new();
-                let mut total = 0usize;
-                for slice in &existing_slices {
-                    let label = |k: &str| slice.metadata.labels.as_ref().and_then(|l| l.get(k));
-                    let managed = label("endpointslice.kubernetes.io/managed-by")
-                        .map(|m| m == "endpointslice-mirroring-controller.k8s.io")
-                        .unwrap_or(false);
-                    let owned = label("kubernetes.io/service-name")
-                        .map(|n| n == name)
-                        .unwrap_or(false);
-                    if managed && owned {
-                        total += 1;
-                        let slice_key = build_key("endpointslices", Some(ns), &slice.metadata.name);
-                        match self.storage.delete(&slice_key).await {
-                            Ok(()) | Err(kubernetes_rs_common::Error::NotFound(_)) => debug!(
-                                "Deleted mirrored EndpointSlice {}/{} (source Endpoints deleted)",
-                                ns, slice.metadata.name
-                            ),
-                            Err(e) => failures.push(e.to_string()),
-                        }
-                    }
-                }
-                if let Some(first) = failures.first() {
-                    return Err(anyhow::anyhow!(
-                        "error(s) deleting {}/{} EndpointSlices for {}/{} Endpoints, including: {}",
-                        failures.len(),
-                        total,
-                        ns,
-                        name,
-                        first
-                    ));
-                }
-                return Ok(());
-            }
-            Err(e) => return Err(e.into()),
-        };
-
-        // Skip Endpoints that have the skip-mirror label
-        // K8s ref: endpointslicemirroring/utils.go — shouldMirror()
-        if let Some(ref labels) = ep.metadata.labels {
-            if labels.get("endpointslice.kubernetes.io/skip-mirror") == Some(&"true".to_string()) {
-                return Ok(());
-            }
-        }
-
-        // Check if a Service with a SELECTOR exists for this name.
-        // If so, the main endpointslice controller handles it, skip mirroring.
-        let svc_key = build_key("services", Some(ns), name);
-        if let Ok(svc) = self.storage.get::<Service>(&svc_key).await {
-            let has_selector = svc
-                .spec
-                .selector
-                .as_ref()
-                .map(|sel| !sel.is_empty())
-                .unwrap_or(false);
-            if has_selector {
-                return Ok(());
-            }
-        }
-
-        // Mirror the Endpoints to EndpointSlice(s).
-        // Use a unique slice name with "-mirror" suffix to avoid conflicts
-        // with selector-based EndpointSlices that use the service name directly.
-        let endpointslices = EndpointSlice::from_endpoints(&ep);
-
-        // If Endpoints has empty subsets, still create at least one empty EndpointSlice
-        // so the test can find it. K8s mirroring controller always creates at least
-        // one EndpointSlice per mirrored Endpoints object.
-        let slices_to_create = if endpointslices.is_empty() {
-            let mut empty_slice = EndpointSlice::new(name, "IPv4");
-            empty_slice.metadata.namespace = Some(ns.to_string());
-            vec![empty_slice]
-        } else {
-            endpointslices
-        };
-
-        // Mirror under the bare endpoints name when free; otherwise suffix
-        // with "-mirrored" to avoid colliding with a selector-based slice.
-        let bare_owned_by_selector = self.slice_owned_by_selector_controller(ns, name).await;
-
-        for (idx, mut slice) in slices_to_create.into_iter().enumerate() {
-            let slice_name = Self::mirrored_slice_name(name, idx, bare_owned_by_selector);
-            slice.metadata.name = slice_name.clone();
-            slice.metadata.namespace = Some(ns.to_string());
-
-            let labels = slice.metadata.labels.get_or_insert_with(Default::default);
-            labels.insert("kubernetes.io/service-name".to_string(), name.to_string());
-            labels.insert(
-                "endpointslice.kubernetes.io/managed-by".to_string(),
-                "endpointslice-mirroring-controller.k8s.io".to_string(),
-            );
-
-            slice.metadata.owner_references =
-                Some(vec![kubernetes_rs_common::types::OwnerReference {
-                    api_version: "v1".to_string(),
-                    kind: "Endpoints".to_string(),
-                    name: name.to_string(),
-                    uid: ep.metadata.uid.clone(),
-                    controller: Some(true),
-                    block_owner_deletion: Some(true),
-                }]);
-
-            let slice_key = build_key("endpointslices", Some(ns), &slice_name);
-            match self.storage.get::<EndpointSlice>(&slice_key).await {
-                Ok(existing) => {
-                    if existing.endpoints == slice.endpoints && existing.ports == slice.ports {
-                        continue;
-                    }
-                    adopt_existing_identity(&mut slice, &existing);
-                    // reconciler.go:265-272: an update error fails the sync.
-                    match self.storage.update(&slice_key, &slice).await {
-                        Ok(_) => {
-                            debug!("Updated mirrored EndpointSlice {}/{}", ns, slice_name);
-                        }
-                        Err(e) => {
-                            return Err(anyhow::anyhow!(
-                                "failed to update {} EndpointSlice for Endpoints {}/{}: {}",
-                                slice_name,
-                                ns,
-                                name,
-                                e
-                            ));
-                        }
-                    }
-                }
-                Err(_) => {
-                    // Slice doesn't exist — create it
-                    slice.metadata.resource_version = None;
-                    match self.storage.create(&slice_key, &slice).await {
-                        Ok(_) => {
-                            info!("Created mirrored EndpointSlice {}/{}", ns, slice_name);
-                        }
-                        // reconciler.go:251-259: a terminating namespace
-                        // drops the item; any other create error fails the
-                        // sync so the key is retried.
-                        Err(e) if is_namespace_terminating_rejection(&e) => return Ok(()),
-                        Err(e) => {
-                            return Err(anyhow::anyhow!(
-                                "failed to create EndpointSlice for Endpoints {}/{}: {}",
-                                ns,
-                                name,
-                                e
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(())
-    }
-
     async fn enqueue_all(&self, queue: &WorkQueue) {
         match self.storage.list::<Service>("/registry/services/").await {
             Ok(items) => {
@@ -1080,22 +823,6 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             }
             Err(e) => {
                 tracing::error!("Failed to list services for enqueue: {}", e);
-            }
-        }
-    }
-
-    /// Enqueue all Endpoints for mirroring
-    async fn enqueue_all_endpoints(&self, queue: &WorkQueue) {
-        match self.storage.list::<Endpoints>("/registry/endpoints/").await {
-            Ok(items) => {
-                for item in &items {
-                    let ns = item.metadata.namespace.as_deref().unwrap_or("");
-                    let key = format!("endpoints/{}/{}", ns, item.metadata.name);
-                    queue.add(key).await;
-                }
-            }
-            Err(e) => {
-                tracing::error!("Failed to list endpoints for enqueue: {}", e);
             }
         }
     }
@@ -1164,90 +891,6 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             }
         }
 
-        // Mirror Endpoints that don't have a corresponding Service.
-        // K8s has a separate EndpointSlice mirroring controller for this.
-        // This handles manually-created Endpoints and headless services without selectors.
-        let all_endpoints: Vec<Endpoints> = self
-            .storage
-            .list(&build_prefix("endpoints", None))
-            .await
-            .unwrap_or_default();
-
-        for ep in &all_endpoints {
-            let ns = ep.metadata.namespace.as_deref().unwrap_or("default");
-            let ep_name = &ep.metadata.name;
-
-            // Skip if a Service with a SELECTOR exists (handled by the main loop above).
-            // Services WITHOUT selectors need manual endpoint management via mirroring.
-            // K8s endpointslice-mirroring-controller mirrors Endpoints for:
-            // - Services without selectors
-            // - Standalone Endpoints without a matching Service
-            let svc_has_selector = services.iter().any(|s| {
-                s.metadata.namespace.as_deref().unwrap_or("default") == ns
-                    && s.metadata.name == *ep_name
-                    && s.spec
-                        .selector
-                        .as_ref()
-                        .map(|sel| !sel.is_empty())
-                        .unwrap_or(false)
-            });
-            if svc_has_selector {
-                continue;
-            }
-
-            // Mirror this Endpoints object to an EndpointSlice
-            let endpointslices = EndpointSlice::from_endpoints(ep);
-
-            // If Endpoints has empty subsets, create at least one empty EndpointSlice
-            let slices_to_create = if endpointslices.is_empty() {
-                let mut empty_slice = EndpointSlice::new(ep_name, "IPv4");
-                empty_slice.metadata.namespace = Some(ns.to_string());
-                vec![empty_slice]
-            } else {
-                endpointslices
-            };
-
-            let bare_owned_by_selector = self.slice_owned_by_selector_controller(ns, ep_name).await;
-
-            for (idx, mut slice) in slices_to_create.into_iter().enumerate() {
-                let slice_name = Self::mirrored_slice_name(ep_name, idx, bare_owned_by_selector);
-                slice.metadata.name = slice_name.clone();
-                slice.metadata.namespace = Some(ns.to_string());
-
-                let labels = slice.metadata.labels.get_or_insert_with(Default::default);
-                labels.insert("kubernetes.io/service-name".to_string(), ep_name.clone());
-                labels.insert(
-                    "endpointslice.kubernetes.io/managed-by".to_string(),
-                    "endpointslice-mirroring-controller.k8s.io".to_string(),
-                );
-
-                slice.metadata.owner_references =
-                    Some(vec![kubernetes_rs_common::types::OwnerReference {
-                        api_version: "v1".to_string(),
-                        kind: "Endpoints".to_string(),
-                        name: ep_name.clone(),
-                        uid: ep.metadata.uid.clone(),
-                        controller: Some(true),
-                        block_owner_deletion: Some(true),
-                    }]);
-
-                let slice_key = build_key("endpointslices", Some(ns), &slice_name);
-                match self.storage.get::<EndpointSlice>(&slice_key).await {
-                    Ok(existing) => {
-                        if existing.endpoints == slice.endpoints && existing.ports == slice.ports {
-                            continue;
-                        }
-                        adopt_existing_identity(&mut slice, &existing);
-                        let _ = self.storage.update(&slice_key, &slice).await;
-                    }
-                    Err(_) => {
-                        slice.metadata.resource_version = None;
-                        let _ = self.storage.create(&slice_key, &slice).await;
-                    }
-                }
-            }
-        }
-
         // Clean up orphaned EndpointSlices (whose Service no longer exists)
         let all_slices: Vec<EndpointSlice> = self
             .storage
@@ -1277,15 +920,6 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                     Some("endpointslice-controller.k8s.io") => {
                         // Selector-based: delete if service no longer exists
                         !service_names.contains(&(ns.to_string(), svc_name.to_string()))
-                    }
-                    Some("endpointslice-mirroring-controller.k8s.io") => {
-                        // Mirrored: delete if source Endpoints no longer exists
-                        // K8s ref: pkg/controller/endpointslicemirroring/reconciler.go
-                        let ep_key = build_key("endpoints", Some(ns), svc_name);
-                        self.storage
-                            .get::<serde_json::Value>(&ep_key)
-                            .await
-                            .is_err()
                     }
                     _ => false,
                 };
@@ -1818,38 +1452,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         }
     }
 
-    /// Check whether the EndpointSlice at `<ns>/<name>` is owned by the
-    /// selector-based controller. Used to avoid collisions between selector-
-    /// and mirror-managed slices that would otherwise share a name.
-    async fn slice_owned_by_selector_controller(&self, ns: &str, name: &str) -> bool {
-        let key = build_key("endpointslices", Some(ns), name);
-        match self.storage.get::<EndpointSlice>(&key).await {
-            Ok(existing) => existing
-                .metadata
-                .labels
-                .as_ref()
-                .and_then(|l| l.get("endpointslice.kubernetes.io/managed-by"))
-                .map(|m| m == "endpointslice-controller.k8s.io")
-                .unwrap_or(false),
-            Err(_) => false,
-        }
-    }
-
-    /// Resolve the slice name a mirroring controller should use for the
-    /// `idx`-th mirror slice of an Endpoints resource named `name`. Falls back
-    /// to a "-mirrored" suffix when the bare name is already owned by a
-    /// selector-based slice.
-    fn mirrored_slice_name(name: &str, idx: usize, bare_owned: bool) -> String {
-        match (idx, bare_owned) {
-            (0, false) => name.to_string(),
-            (0, true) => format!("{}-mirrored", name),
-            (i, true) => format!("{}-mirrored-{}", name, i),
-            (i, false) => format!("{}-{}", name, i),
-        }
-    }
-
-    /// Clean up orphaned EndpointSlices whose owning Service or Endpoints no
-    /// longer exists. Used by external callers and tests; the regular
+    /// Clean up orphaned EndpointSlices whose owning Service no longer exists. Used by external callers and tests; the regular
     /// reconcile loop also runs this cleanup.
     pub async fn cleanup_orphans(&self) -> Result<()> {
         let all_slices: Vec<EndpointSlice> = self
@@ -1881,13 +1484,6 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                     // Selector-based: delete if owning Service no longer exists
                     self.storage
                         .get::<Service>(&build_key("services", Some(ns), &svc_name))
-                        .await
-                        .is_err()
-                }
-                Some("endpointslice-mirroring-controller.k8s.io") => {
-                    // Mirrored: delete if source Endpoints no longer exists
-                    self.storage
-                        .get::<serde_json::Value>(&build_key("endpoints", Some(ns), &svc_name))
                         .await
                         .is_err()
                 }

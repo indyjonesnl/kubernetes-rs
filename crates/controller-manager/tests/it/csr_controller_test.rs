@@ -582,6 +582,7 @@ mod sar_approval {
             |_| storage.clone(),
             kubernetes_rs_controller_manager::ControllerManagerConfig {
                 sync_interval: 3600,
+                endpointslice_mirroring: Default::default(),
                 pv_recycler: Default::default(),
                 metrics_config: None,
                 ca_cert_pem: None,
@@ -626,6 +627,7 @@ mod sar_approval {
         use kubernetes_rs_controller_manager::controllers;
         kubernetes_rs_controller_manager::ControllerManagerConfig {
             sync_interval: 3600,
+            endpointslice_mirroring: Default::default(),
             pv_recycler: Default::default(),
             metrics_config: None,
             ca_cert_pem: None,

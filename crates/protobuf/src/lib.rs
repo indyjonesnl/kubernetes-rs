@@ -16177,19 +16177,16 @@ mod tests {
         "Lease",
         "LimitRange",
         "LocalSubjectAccessReview",
-        "MetricValueList",
         "MutatingWebhookConfiguration",
         "Namespace",
         "NetworkPolicy",
         "Node",
-        "NodeMetrics",
         "PersistentVolume",
         "PersistentVolumeClaim",
         "Pod",
         "PodAttachOptions",
         "PodDisruptionBudget",
         "PodExecOptions",
-        "PodMetrics",
         "PodPortForwardOptions",
         "PodTemplate",
         "PriorityClass",
@@ -16227,12 +16224,9 @@ mod tests {
     ];
 
     /// Discovery-advertised Kinds that are NOT served over protobuf and so need
-    /// no schema: metrics.k8s.io is an aggregated API and the snapshot +
+    /// no schema: the snapshot and
     /// apiextensions groups are CRD-backed — all speak JSON only.
     const PROTO_EXEMPT_KINDS: &[&str] = &[
-        "NodeMetrics",
-        "PodMetrics",
-        "MetricValueList",
         "VolumeSnapshot",
         "VolumeSnapshotClass",
         "VolumeSnapshotContent",

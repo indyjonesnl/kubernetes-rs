@@ -747,32 +747,16 @@
         </tbody>
       </table>
 
-      <h2>metrics.k8s.io/v1beta1</h2>
-
-      <table>
-        <thead>
-          <tr>
-            <th>Kind</th>
-            <th>API Version</th>
-            <th>Scope</th>
-            <th>Supported Verbs</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><code>PodMetrics</code></td>
-            <td><code>metrics.k8s.io/v1beta1</code></td>
-            <td>Namespaced</td>
-            <td>get, list</td>
-          </tr>
-          <tr>
-            <td><code>NodeMetrics</code></td>
-            <td><code>metrics.k8s.io/v1beta1</code></td>
-            <td>Cluster</td>
-            <td>get, list</td>
-          </tr>
-        </tbody>
-      </table>
+      <h2>Metrics APIs</h2>
+      <p>
+        As in Kubernetes, <code>metrics.k8s.io</code>, <code>custom.metrics.k8s.io</code> and
+        <code>external.metrics.k8s.io</code> are not built into the API server. Each is served only
+        once an extension API server registers an <code>APIService</code> for it:
+        <a href="https://github.com/kubernetes-sigs/metrics-server">metrics-server</a> for resource
+        metrics, and an adapter such as
+        <a href="https://github.com/kubernetes-sigs/prometheus-adapter">prometheus-adapter</a> for
+        custom and external metrics.
+      </p>
 
       <h2>Discovery Endpoints</h2>
       <p>

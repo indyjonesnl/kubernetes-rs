@@ -8,8 +8,8 @@
 use crate::upstream_flags;
 use crate::{
     admission, audit, bootstrap, flow_control, flow_control_filter, flow_control_stats_poller,
-    lifecycle, max_in_flight_filter, post_start_hooks, prometheus_client, registry,
-    request_timeout, router, state, zpages,
+    lifecycle, max_in_flight_filter, post_start_hooks, registry, request_timeout, router, state,
+    zpages,
 };
 
 use anyhow::{Context, Result};
@@ -18,7 +18,6 @@ use clap::Parser;
 use kubernetes_rs_common::auth::TokenManager;
 use kubernetes_rs_common::observability::MetricsRegistry;
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
-use prometheus_client::PrometheusClient;
 use state::ApiServerState;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -199,10 +198,6 @@ pub struct Args {
     /// SQLite database path (only used when --storage-backend=sqlite)
     #[arg(long, default_value = "./data/kubernetes-rs.db")]
     pub data_dir: String,
-
-    /// Prometheus server URL for custom metrics (optional)
-    #[arg(long)]
-    pub prometheus_url: Option<String>,
 
     /// ClusterIP range(s) for Services: one CIDR, or two of different IP
     /// families (dual-stack), comma-separated (`--service-cluster-ip-range`).
@@ -1131,24 +1126,6 @@ pub async fn run_cli() -> Result<()> {
     )
     .await;
 
-    // Initialize Prometheus client for custom metrics (if URL provided)
-    let prometheus_client = if let Some(url) = args.prometheus_url {
-        info!("Initializing Prometheus client: {}", url);
-        match PrometheusClient::new(url.clone()) {
-            Ok(client) => {
-                info!("Prometheus client initialized successfully");
-                Some(Arc::new(client))
-            }
-            Err(e) => {
-                warn!("Failed to initialize Prometheus client: {}. Custom metrics will return mock data.", e);
-                None
-            }
-        }
-    } else {
-        info!("Prometheus URL not provided, custom metrics will return mock data");
-        None
-    };
-
     crate::upgrade_aware::set_reject_forwarding_redirects(
         args.aggregator_reject_forwarding_redirect,
     );
@@ -1241,7 +1218,6 @@ pub async fn run_cli() -> Result<()> {
             .with_etcd_check_timeouts(args.etcd_healthcheck_timeout, args.etcd_readycheck_timeout)
             .with_profiling_enabled(args.upstream.profiling_enabled())
             .with_contention_profiling_enabled(args.upstream.contention_profiling_enabled())
-            .with_prometheus_client(prometheus_client)
             .with_anonymous_enabled(args.upstream.anonymous_enabled())
             .with_cors(args.upstream.cors().map_err(anyhow::Error::msg)?)
             .with_hsts(args.upstream.hsts().map_err(anyhow::Error::msg)?),

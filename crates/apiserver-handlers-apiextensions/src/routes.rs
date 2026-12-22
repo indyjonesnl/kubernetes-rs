@@ -51,28 +51,6 @@ pub fn routes() -> Router<Arc<ApiServerState>> {
                 .put(crate::apiservice::update_apiservice_status)
                 .patch(crate::apiservice::patch_apiservice_status),
         )
-        // Custom Metrics API - custom.metrics.k8s.io/v1beta2
-        .route(
-            "/apis/custom.metrics.k8s.io/v1beta2/namespaces/:namespace/:resource/:name/:metric",
-            get(crate::custom_metrics::get_custom_metric),
-        )
-        .route(
-            "/apis/custom.metrics.k8s.io/v1beta2/namespaces/:namespace/:resource/:metric",
-            get(crate::custom_metrics::list_custom_metrics),
-        )
-        .route(
-            "/apis/custom.metrics.k8s.io/v1beta2/namespaces/:namespace/metrics/:metric",
-            get(crate::custom_metrics::get_namespace_metric),
-        )
-        .route(
-            "/apis/custom.metrics.k8s.io/v1beta2/:resource/:name/:metric",
-            get(crate::custom_metrics::get_cluster_metric),
-        )
-        // External Metrics API - external.metrics.k8s.io/v1beta1
-        .route(
-            "/apis/external.metrics.k8s.io/v1beta1/namespaces/:namespace/:metric",
-            get(crate::external_metrics::list_external_metrics),
-        )
         // Watch routes for remaining resource types
         .route(
             "/apis/apiextensions.k8s.io/v1/watch/customresourcedefinitions",

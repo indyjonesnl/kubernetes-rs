@@ -3,7 +3,7 @@
 
 mod __parent {
     pub use async_trait::async_trait;
-    pub use kubernetes_rs_apiserver_handlers_apiextensions::custom_metrics::ServedRestMapper;
+    pub use kubernetes_rs_apiserver_core::served_rest_mapper::ServedRestMapper;
     pub use kubernetes_rs_common::auth::UserInfo;
     pub use kubernetes_rs_common::authz::{Authorizer, Opinion, RequestAttributes};
     pub use kubernetes_rs_common::types::{ObjectMeta, OwnerReference};

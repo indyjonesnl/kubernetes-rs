@@ -1,7 +1,7 @@
 [
  {
   "id": "GET /apis []|body/groups#order",
-  "reason": "[D] group order follows upstream; the list still ends with the built-in metrics and snapshot groups ([D2])",
+  "reason": "[D] group order follows upstream; the list still ends with the built-in snapshot group ([D2])",
   "upstream": [
    "apiregistration.k8s.io",
    "apps",
@@ -45,56 +45,8 @@
    "discovery.k8s.io",
    "resource.k8s.io",
    "flowcontrol.apiserver.k8s.io",
-   "snapshot.storage.k8s.io",
-   "external.metrics.k8s.io",
-   "metrics.k8s.io",
-   "custom.metrics.k8s.io"
+   "snapshot.storage.k8s.io"
   ]
- },
- {
-  "id": "GET /apis []|body/groups[custom.metrics.k8s.io]",
-  "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
-  "upstream": "<absent>",
-  "rust": {
-   "/groups[custom.metrics.k8s.io]/name": "custom.metrics.k8s.io",
-   "/groups[custom.metrics.k8s.io]/preferredVersion/groupVersion": "custom.metrics.k8s.io/v1beta2",
-   "/groups[custom.metrics.k8s.io]/preferredVersion/version": "v1beta2",
-   "/groups[custom.metrics.k8s.io]/versions#order": [
-    "custom.metrics.k8s.io/v1beta2"
-   ],
-   "/groups[custom.metrics.k8s.io]/versions[custom.metrics.k8s.io/v1beta2]/groupVersion": "custom.metrics.k8s.io/v1beta2",
-   "/groups[custom.metrics.k8s.io]/versions[custom.metrics.k8s.io/v1beta2]/version": "v1beta2"
-  }
- },
- {
-  "id": "GET /apis []|body/groups[external.metrics.k8s.io]",
-  "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
-  "upstream": "<absent>",
-  "rust": {
-   "/groups[external.metrics.k8s.io]/name": "external.metrics.k8s.io",
-   "/groups[external.metrics.k8s.io]/preferredVersion/groupVersion": "external.metrics.k8s.io/v1beta1",
-   "/groups[external.metrics.k8s.io]/preferredVersion/version": "v1beta1",
-   "/groups[external.metrics.k8s.io]/versions#order": [
-    "external.metrics.k8s.io/v1beta1"
-   ],
-   "/groups[external.metrics.k8s.io]/versions[external.metrics.k8s.io/v1beta1]/groupVersion": "external.metrics.k8s.io/v1beta1",
-   "/groups[external.metrics.k8s.io]/versions[external.metrics.k8s.io/v1beta1]/version": "v1beta1"
-  }
- },
- {
-  "id": "GET /apis []|body/groups[metrics.k8s.io]",
-  "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
-  "upstream": "<absent>",
-  "rust": {
-   "/groups[metrics.k8s.io]/name": "metrics.k8s.io",
-   "/groups[metrics.k8s.io]/preferredVersion/groupVersion": "metrics.k8s.io/v1beta1",
-   "/groups[metrics.k8s.io]/preferredVersion/version": "v1beta1",
-   "/groups[metrics.k8s.io]/versions#order": [
-    "metrics.k8s.io/v1beta1"
-   ],
-   "/groups[metrics.k8s.io]/versions[metrics.k8s.io/v1beta1]/groupVersion": "metrics.k8s.io/v1beta1",
-   "/groups[metrics.k8s.io]/versions[metrics.k8s.io/v1beta1]/version": "v1beta1"
-  }
  },
  {
   "id": "GET /apis []|body/groups[snapshot.storage.k8s.io]",
@@ -113,7 +65,7 @@
  },
  {
   "id": "GET /apis/ []|body/groups#order",
-  "reason": "[D] group order follows upstream; the list still ends with the built-in metrics and snapshot groups ([D2])",
+  "reason": "[D] group order follows upstream; the list still ends with the built-in snapshot group ([D2])",
   "upstream": [
    "apiregistration.k8s.io",
    "apps",
@@ -157,56 +109,8 @@
    "discovery.k8s.io",
    "resource.k8s.io",
    "flowcontrol.apiserver.k8s.io",
-   "snapshot.storage.k8s.io",
-   "external.metrics.k8s.io",
-   "metrics.k8s.io",
-   "custom.metrics.k8s.io"
+   "snapshot.storage.k8s.io"
   ]
- },
- {
-  "id": "GET /apis/ []|body/groups[custom.metrics.k8s.io]",
-  "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
-  "upstream": "<absent>",
-  "rust": {
-   "/groups[custom.metrics.k8s.io]/name": "custom.metrics.k8s.io",
-   "/groups[custom.metrics.k8s.io]/preferredVersion/groupVersion": "custom.metrics.k8s.io/v1beta2",
-   "/groups[custom.metrics.k8s.io]/preferredVersion/version": "v1beta2",
-   "/groups[custom.metrics.k8s.io]/versions#order": [
-    "custom.metrics.k8s.io/v1beta2"
-   ],
-   "/groups[custom.metrics.k8s.io]/versions[custom.metrics.k8s.io/v1beta2]/groupVersion": "custom.metrics.k8s.io/v1beta2",
-   "/groups[custom.metrics.k8s.io]/versions[custom.metrics.k8s.io/v1beta2]/version": "v1beta2"
-  }
- },
- {
-  "id": "GET /apis/ []|body/groups[external.metrics.k8s.io]",
-  "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
-  "upstream": "<absent>",
-  "rust": {
-   "/groups[external.metrics.k8s.io]/name": "external.metrics.k8s.io",
-   "/groups[external.metrics.k8s.io]/preferredVersion/groupVersion": "external.metrics.k8s.io/v1beta1",
-   "/groups[external.metrics.k8s.io]/preferredVersion/version": "v1beta1",
-   "/groups[external.metrics.k8s.io]/versions#order": [
-    "external.metrics.k8s.io/v1beta1"
-   ],
-   "/groups[external.metrics.k8s.io]/versions[external.metrics.k8s.io/v1beta1]/groupVersion": "external.metrics.k8s.io/v1beta1",
-   "/groups[external.metrics.k8s.io]/versions[external.metrics.k8s.io/v1beta1]/version": "v1beta1"
-  }
- },
- {
-  "id": "GET /apis/ []|body/groups[metrics.k8s.io]",
-  "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
-  "upstream": "<absent>",
-  "rust": {
-   "/groups[metrics.k8s.io]/name": "metrics.k8s.io",
-   "/groups[metrics.k8s.io]/preferredVersion/groupVersion": "metrics.k8s.io/v1beta1",
-   "/groups[metrics.k8s.io]/preferredVersion/version": "v1beta1",
-   "/groups[metrics.k8s.io]/versions#order": [
-    "metrics.k8s.io/v1beta1"
-   ],
-   "/groups[metrics.k8s.io]/versions[metrics.k8s.io/v1beta1]/groupVersion": "metrics.k8s.io/v1beta1",
-   "/groups[metrics.k8s.io]/versions[metrics.k8s.io/v1beta1]/version": "v1beta1"
-  }
  },
  {
   "id": "GET /apis/ []|body/groups[snapshot.storage.k8s.io]",
@@ -225,7 +129,7 @@
  },
  {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items#order",
-  "reason": "[D] group order follows upstream; the list still ends with the built-in metrics and snapshot groups ([D2])",
+  "reason": "[D] group order follows upstream; the list still ends with the built-in snapshot group ([D2])",
   "upstream": [
    "apiregistration.k8s.io",
    "apps",
@@ -269,76 +173,8 @@
    "discovery.k8s.io",
    "resource.k8s.io",
    "flowcontrol.apiserver.k8s.io",
-   "custom.metrics.k8s.io",
-   "external.metrics.k8s.io",
-   "metrics.k8s.io",
    "snapshot.storage.k8s.io"
   ]
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[custom.metrics.k8s.io]",
-  "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
-  "upstream": "<absent>",
-  "rust": {
-   "/items[custom.metrics.k8s.io]/metadata/name": "custom.metrics.k8s.io",
-   "/items[custom.metrics.k8s.io]/versions#order": [
-    "v1beta2"
-   ],
-   "/items[custom.metrics.k8s.io]/versions[v1beta2]/freshness": "Current",
-   "/items[custom.metrics.k8s.io]/versions[v1beta2]/resources": [],
-   "/items[custom.metrics.k8s.io]/versions[v1beta2]/version": "v1beta2"
-  }
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[external.metrics.k8s.io]",
-  "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
-  "upstream": "<absent>",
-  "rust": {
-   "/items[external.metrics.k8s.io]/metadata/name": "external.metrics.k8s.io",
-   "/items[external.metrics.k8s.io]/versions#order": [
-    "v1beta1"
-   ],
-   "/items[external.metrics.k8s.io]/versions[v1beta1]/freshness": "Current",
-   "/items[external.metrics.k8s.io]/versions[v1beta1]/resources": [],
-   "/items[external.metrics.k8s.io]/versions[v1beta1]/version": "v1beta1"
-  }
- },
- {
-  "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[metrics.k8s.io]",
-  "reason": "[D2] Rust serves this group built in; the Go test server has no such group (metrics/snapshot are separate APIServices or CRDs upstream)",
-  "upstream": "<absent>",
-  "rust": {
-   "/items[metrics.k8s.io]/metadata/name": "metrics.k8s.io",
-   "/items[metrics.k8s.io]/versions#order": [
-    "v1beta1"
-   ],
-   "/items[metrics.k8s.io]/versions[v1beta1]/freshness": "Current",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources#order": [
-    "nodes",
-    "pods"
-   ],
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/resource": "nodes",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/responseKind/group": "",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/responseKind/kind": "NodeMetrics",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/responseKind/version": "",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/scope": "Cluster",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/singularResource": "node",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[nodes]/verbs": [
-    "get",
-    "list"
-   ],
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/resource": "pods",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/responseKind/group": "",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/responseKind/kind": "PodMetrics",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/responseKind/version": "",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/scope": "Namespaced",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/singularResource": "pod",
-   "/items[metrics.k8s.io]/versions[v1beta1]/resources[pods]/verbs": [
-    "get",
-    "list"
-   ],
-   "/items[metrics.k8s.io]/versions[v1beta1]/version": "v1beta1"
-  }
  },
  {
   "id": "GET /apis [application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList]|body/items[snapshot.storage.k8s.io]",

@@ -1983,8 +1983,7 @@ mod tests {
         // Upstream stamps no hash on these: not `genericregistry.Store`
         // (bindings is `LegacyBindingREST`, storage.go:318; tokenreviews,
         // selfsubjectreviews, *accessreviews, componentstatuses: see
-        // `is_store_backed`) or not served by kube-apiserver at all
-        // (metrics.k8s.io is metrics-server's aggregated API).
+        // `is_store_backed`).
         assert_eq!(
             missing,
             vec![
@@ -1996,8 +1995,6 @@ mod tests {
                 "authorization.k8s.io/v1 selfsubjectaccessreviews",
                 "authorization.k8s.io/v1 selfsubjectrulesreviews",
                 "authorization.k8s.io/v1 subjectaccessreviews",
-                "metrics.k8s.io/v1beta1 nodes",
-                "metrics.k8s.io/v1beta1 pods",
             ]
         );
     }

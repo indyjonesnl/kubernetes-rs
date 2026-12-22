@@ -4,7 +4,6 @@
 mod __parent {
     pub use kubernetes_rs_api_server::admission::policy_plugin::MutatingPolicyPlugin;
     pub use kubernetes_rs_api_server::admission_webhook::AdmissionWebhookManager;
-    pub use kubernetes_rs_api_server::prometheus_client::PrometheusClient;
     pub use kubernetes_rs_api_server::registry::core::service::alloc::ClusterIpAllocators;
     pub use kubernetes_rs_api_server::registry::core::service::allocator::{
         storage::Etcd, AllocationBitmap,

@@ -281,20 +281,12 @@ async fn cri_container_runtime_lifecycle() {
     let ip = runtime.get_pod_ip(&pod).await.expect("get_pod_ip");
     eprintln!("CriContainerRuntime introspection OK (pod_ip={ip:?})");
 
-    // Per-pod metrics include the running container.
-    let metrics = runtime.collect_pod_metrics(&[&pod]).await;
-    let pod_metrics = metrics.get(&pod_name).expect("metrics for pod");
-    assert!(
-        pod_metrics.iter().any(|(name, _, _)| name == "sleeper"),
-        "sleeper missing from pod metrics: {pod_metrics:?}"
-    );
-
     // In-place resource update is accepted by the runtime.
     runtime
         .update_container_resources(&pod.metadata.uid, &resized_container(), None)
         .await
         .expect("update_container_resources");
-    eprintln!("CriContainerRuntime metrics + resource update OK");
+    eprintln!("CriContainerRuntime resource update OK");
 
     // Existence / termination / age introspection.
     assert!(
@@ -305,8 +297,6 @@ async fn cri_container_runtime_lifecycle() {
         !runtime.has_terminated_containers(&pod).await,
         "running pod should have no terminated containers"
     );
-    let (node_cpu, node_mem) = runtime.collect_node_metrics(&[&pod]).await;
-    eprintln!("node metrics: cpu={node_cpu} mem={node_mem}");
     let age = runtime
         .get_container_age(&pod_ns, &pod_name)
         .await

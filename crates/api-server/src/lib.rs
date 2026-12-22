@@ -18,8 +18,7 @@ pub use kubernetes_rs_apiserver_core::{
     dynamic_certificates, egress_http, egress_selector, flow_control, flow_control_conc_alloc,
     flow_control_debug, flow_control_integrator, flow_control_metrics, flow_control_queueset,
     list_options, list_revision, node_graph_populator, node_restriction, patch, post_start_hooks,
-    prometheus_client, request_scope, response, served_rest_mapper, shared_informer_factory,
-    watch_cache,
+    request_scope, response, served_rest_mapper, shared_informer_factory, watch_cache,
 };
 pub use kubernetes_rs_apiserver_endpoints::{endpoints, state};
 pub use kubernetes_rs_apiserver_plumbing::{
@@ -208,7 +207,6 @@ pub struct ApiServerConfig {
     /// `--enable-aggregator-routing` (`ServerRunOptions.EnableAggregatorRouting`):
     /// route aggregated requests to endpoint IPs rather than the ClusterIP.
     pub enable_aggregator_routing: bool,
-    pub prometheus_url: Option<String>,
     /// Path to client CA certificate for x509 client-certificate authentication.
     /// When set, the API server verifies any client cert presented against this
     /// CA and maps its Subject CN→username and O→groups (#1129). The cert is
@@ -380,7 +378,6 @@ impl Default for ApiServerConfig {
             authorization_legacy_flags_set: false,
             egress_selector_config_file: String::new(),
             enable_aggregator_routing: false,
-            prometheus_url: None,
             client_ca_file: None,
             request_header: Default::default(),
             prepared_tls: None,
@@ -604,19 +601,6 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     )
     .await;
 
-    // Prometheus client
-    let prom_client = if let Some(ref url) = config.prometheus_url {
-        match prometheus_client::PrometheusClient::new(url.clone()) {
-            Ok(c) => Some(Arc::new(c)),
-            Err(e) => {
-                warn!("Failed to init Prometheus client: {}", e);
-                None
-            }
-        }
-    } else {
-        None
-    };
-
     // `generic.Plugin.ValidateInitialization` starts the MutatingAdmissionPolicy
     // source when the gate is on (generic/plugin.go:137-198); `None` otherwise.
     let mutating_admission_policy = crate::admission::policy_install::new_mutating_policy_plugin(
@@ -639,7 +623,6 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
         .with_extension(crd_controllers)
         .with_service_node_port_range(config.service_node_port_range)
         .with_event_ttl(config.event_ttl)
-        .with_prometheus_client(prom_client)
         .with_anonymous_enabled(config.anonymous_enabled),
     );
 

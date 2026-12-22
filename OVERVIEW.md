@@ -175,7 +175,13 @@ kubernetes-rs-api-server [OPTIONS]
 | `--client-ca-file` | — | Client CA for mTLS client-certificate auth |
 | `--skip-auth` | `false` | **INSECURE** — skip authn/authz (development only) |
 | `--authorization-mode` | `AlwaysAllow` | Ordered authorizers (AlwaysAllow,AlwaysDeny,ABAC,Webhook,RBAC,Node); pass `Node,RBAC` to enforce RBAC |
-| `--prometheus-url` | — | Prometheus URL for custom-metrics HPA |
+
+The api-server serves no metrics API of its own, as kube-apiserver does not. For
+`kubectl top` and resource-based autoscaling install
+[metrics-server](https://github.com/kubernetes-sigs/metrics-server) (it scrapes the
+kubelet's `/metrics/resource`); for custom and external metrics install an adapter
+such as [prometheus-adapter](https://github.com/kubernetes-sigs/prometheus-adapter).
+Each registers its group with an `APIService`.
 
 ### scheduler
 

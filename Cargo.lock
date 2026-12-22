@@ -1481,18 +1481,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
-name = "enum-as-inner"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
-dependencies = [
- "heck 0.5.0",
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
 name = "enumflags2"
 version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2732,7 +2720,6 @@ dependencies = [
  "openapiv3",
  "pem",
  "prometheus",
- "prometheus-http-query",
  "prost 0.13.5",
  "prost-types 0.13.5",
  "protox-parse",
@@ -2894,7 +2881,6 @@ dependencies = [
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
  "prometheus",
- "prometheus-http-query",
  "prost 0.13.5",
  "rand 0.9.4",
  "rcgen",
@@ -5363,20 +5349,6 @@ dependencies = [
  "parking_lot",
  "protobuf",
  "thiserror 2.0.18",
-]
-
-[[package]]
-name = "prometheus-http-query"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fcebfa99f03ae51220778316b37d24981e36322c82c24848f48c5bd0f64cbdb"
-dependencies = [
- "enum-as-inner",
- "mime",
- "reqwest",
- "serde",
- "time",
- "url",
 ]
 
 [[package]]

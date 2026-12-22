@@ -75,6 +75,7 @@ podman run -d \
   --tls-cert-file /etc/kubernetes/pki/api-server.crt \
   --tls-key-file /etc/kubernetes/pki/api-server.key \
   --client-ca-file /etc/kubernetes/pki/ca.crt \
+  --proxy-client-cert-file /etc/kubernetes/pki/front-proxy-client.crt --proxy-client-key-file /etc/kubernetes/pki/front-proxy-client.key \
   --requestheader-client-ca-file /etc/kubernetes/pki/front-proxy-ca.crt \
   --requestheader-allowed-names front-proxy-client \
   --requestheader-username-headers X-Remote-User \

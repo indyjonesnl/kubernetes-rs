@@ -10,13 +10,12 @@ use kubernetes_rs_api_server::cli::*;
 use kubernetes_rs_api_server::upstream_flags;
 use kubernetes_rs_api_server::{
     admission, audit, bootstrap, flow_control, flow_control_filter, flow_control_stats_poller,
-    lifecycle, max_in_flight_filter, post_start_hooks, prometheus_client, registry,
-    request_timeout, router, state, zpages,
+    lifecycle, max_in_flight_filter, post_start_hooks, registry, request_timeout, router, state,
+    zpages,
 };
 use kubernetes_rs_common::auth::TokenManager;
 use kubernetes_rs_common::observability::MetricsRegistry;
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
-use prometheus_client::PrometheusClient;
 use state::ApiServerState;
 use std::sync::Arc;
 use tracing::{info, warn};

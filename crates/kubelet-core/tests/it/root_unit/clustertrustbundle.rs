@@ -13,7 +13,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_kubelet::clustertrustbundle::*;
+    use kubernetes_rs_kubelet_core::clustertrustbundle::*;
     use kubernetes_rs_storage::StorageBackend;
     use std::collections::HashMap;
 

@@ -2,7 +2,7 @@
 //! `TestVersionInfo`, `TestGoRuntime`) and cadvisor's machine info readers,
 //! over a fake `/proc` + `/sys` + `/etc` tree.
 
-use kubernetes_rs_kubelet::machine_info::*;
+use kubernetes_rs_kubelet_core::machine_info::*;
 use std::collections::HashMap;
 use std::path::Path;
 

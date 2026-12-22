@@ -1,0 +1,48 @@
+[package]
+name = "kubernetes-rs-kubelet-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Leaf modules of the kubernetes-rs kubelet"
+
+[lib]
+name = "kubernetes_rs_kubelet_core"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-trait = { workspace = true }
+chrono.workspace = true
+ed25519-dalek = { version = "2", features = ["pkcs8", "rand_core"] }
+futures.workspace = true
+kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
+kubernetes-rs-cri = { path = "../cri" }
+kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
+kubernetes-rs-validation-base = { path = "../validation-base" }
+libc = "0.2"
+# PodCertificateManager key generation + proof-of-possession
+# (pkg/kubelet/podcertificate/podcertificatemanager.go generateKeyAndProof):
+# ED25519 / ECDSA P-256,384,521 / RSA-PSS, PKCS#8 private keys, PKIX public keys.
+p256 = "0.13"
+p384 = "0.13"
+p521 = "0.13"
+pem.workspace = true
+prometheus.workspace = true
+rand = "0.9"
+rand_core = { version = "0.6", features = ["getrandom"] }
+regex = "1.10"
+rsa = { version = "0.9", features = ["sha2"] }
+rustix = { version = "1", features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tempfile = "3"
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+kubernetes-rs-validation = { path = "../validation" }
+serial_test = { workspace = true }
+tokio = { version = "1", features = ["test-util"] }

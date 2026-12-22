@@ -10,7 +10,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::{Event, PodSpec};
     use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-    use kubernetes_rs_kubelet::events::*;
+    use kubernetes_rs_kubelet_core::events::*;
     use kubernetes_rs_storage::{Storage, StorageBackend};
     use std::sync::Arc;
 

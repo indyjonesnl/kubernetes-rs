@@ -128,7 +128,7 @@ fn parse_mount_options(options: &[String]) -> (libc::c_ulong, String) {
 /// message keeps the upstream shape (`mount failed: ...\nMounting command:
 /// ...`).
 #[cfg(target_os = "linux")]
-pub(crate) fn mount_fs(
+pub fn mount_fs(
     source: &str,
     target: &str,
     fstype: &str,
@@ -174,7 +174,7 @@ pub(crate) fn mount_fs(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn mount_fs(
+pub fn mount_fs(
     _source: &str,
     _target: &str,
     fstype: &str,
@@ -200,7 +200,7 @@ pub(crate) fn mount_fs(
 /// undo: a `medium: Memory` emptyDir's tmpfs outlived its pod and blocked the
 /// removal of the pod directory (#2537).
 #[cfg(target_os = "linux")]
-pub(crate) fn unmount_path(target: &str) -> anyhow::Result<()> {
+pub fn unmount_path(target: &str) -> anyhow::Result<()> {
     let c_target = std::ffi::CString::new(target)
         .map_err(|_| anyhow::anyhow!("unmount target contains a NUL byte: {target:?}"))?;
     // SAFETY: valid NUL-terminated string for the duration of the call.
@@ -219,7 +219,7 @@ pub(crate) fn unmount_path(target: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn unmount_path(target: &str) -> anyhow::Result<()> {
+pub fn unmount_path(target: &str) -> anyhow::Result<()> {
     anyhow::bail!("unmounting {target} is only supported on Linux")
 }
 

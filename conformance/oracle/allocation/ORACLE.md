@@ -6,7 +6,7 @@
 | Upstream tests | `allocation/allocation_manager_test.go`, `status/status_manager_test.go`, `events/resize_test.go` |
 | Pin | `UPSTREAM` (release-1.35 + exact commit) |
 | Regenerate | `bash conformance/oracle/regen.sh allocation` |
-| Rust under test | `crates/kubelet/src/allocation/`, `crates/kubelet/src/events.rs` |
+| Rust under test | `crates/kubelet/src/allocation/`, `crates/kubelet-core/src/events.rs` |
 | Rust test | `crates/kubelet/tests/it/oracle_allocation.rs` |
 
 ## Inputs (`cases.json`, seeded by `gen_cases.py`)

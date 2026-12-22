@@ -11,7 +11,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::{Container, Pod, PodSpec};
     use kubernetes_rs_common::types::{ObjectMeta, ResourceRequirements, TypeMeta};
-    use kubernetes_rs_kubelet::downward_api::*;
+    use kubernetes_rs_kubelet_core::downward_api::*;
     use std::collections::HashMap;
 
     fn make_pod() -> Pod {

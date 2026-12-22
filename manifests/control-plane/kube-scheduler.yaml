@@ -9,7 +9,7 @@
 # container, so a `hostPath` volume is resolved by the Docker daemon on the
 # HOST (DinD socket), not inside the kubelet container. Worse, the kubelet
 # ALSO `fs::metadata`-checks the hostPath inside its own container
-# (crates/kubelet/src/runtime.rs::create_volume -> check_host_path_type). The
+# (crates/kubelet-core/src/runtime.rs::create_volume -> check_host_path_type). The
 # path must therefore exist identically on the host AND inside the kubelet
 # container. `@CERTS_PATH@` is a placeholder that bootstrap-cluster.sh rewrites
 # (sed) to the host-absolute path of `.kubernetes-rs/certs`; compose mounts that

@@ -167,7 +167,7 @@ impl<S: Storage + 'static> EventsController<S> {
                     // source of truth, mirroring upstream. This controller no
                     // longer *infers* them from pod.status, which previously
                     // double-sourced events and could only guess at messages.
-                    // See crates/kubelet/src/events.rs.
+                    // See crates/kubelet-core/src/events.rs.
                 }
                 Some(Phase::Succeeded) => {
                     // Container Started events are kubelet-owned now; this

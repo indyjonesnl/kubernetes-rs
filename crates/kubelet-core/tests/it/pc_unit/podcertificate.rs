@@ -31,7 +31,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::{PodSpec, Volume};
     use kubernetes_rs_common::types::{Condition, ObjectMeta, TypeMeta};
-    use kubernetes_rs_kubelet::podcertificate::*;
+    use kubernetes_rs_kubelet_core::podcertificate::*;
     use kubernetes_rs_storage::StorageBackend;
 
     struct FakeClock(StdMutex<DateTime<Utc>>);

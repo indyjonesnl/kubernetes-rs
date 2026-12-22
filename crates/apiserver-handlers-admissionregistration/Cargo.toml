@@ -27,3 +27,7 @@ serde_json.workspace = true
 tracing.workspace = true
 axum = { workspace = true, features = ["ws"] }
 kubernetes-rs-discovery = { path = "../discovery" }
+
+[dev-dependencies]
+chrono.workspace = true
+tokio.workspace = true

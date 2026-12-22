@@ -27,3 +27,6 @@ tracing.workspace = true
 axum = { workspace = true, features = ["ws"] }
 async-trait.workspace = true
 chrono.workspace = true
+
+[dev-dependencies]
+serial_test = { workspace = true }

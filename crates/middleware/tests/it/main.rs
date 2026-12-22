@@ -41,3 +41,4 @@ mod webhook_token_authn_config;
 /// Serializes the tests that read or flip the process-global
 /// `UnauthenticatedHTTP2DOSMitigation` gate (read per request, like upstream).
 pub(crate) static HTTP2_DOS_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+mod protobuf_roundtrip_fuzz;

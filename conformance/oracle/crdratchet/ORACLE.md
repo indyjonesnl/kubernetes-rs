@@ -6,7 +6,7 @@
 | Pin | `UPSTREAM` |
 | Regenerate | `bash conformance/oracle/regen.sh crdratchet` |
 | Rust under test | `crates/cel/src/openapi_validate.rs` (`validate_custom_resource_update`), `crates/common/src/correlated.rs` (`Corr`), wired into `crates/api-server/src/handlers/custom_resource.rs` (update path) |
-| Rust test | `crates/cel/tests/it/oracle_crdratchet.rs`; handler wiring: `crates/api-server/tests/it/custom_resource_update_validation_test.rs` |
+| Rust test | `crates/cel/tests/it/oracle_crdratchet.rs`; handler wiring: `crates/apiserver-handlers-apiextensions/tests/it/custom_resource_update_validation_test.rs` |
 
 ## Inputs
 4156 cases of (schema, old, new) from `gen_cases.py`: every (old, new) pair over

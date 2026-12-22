@@ -9,6 +9,22 @@
 //! reintroduces a separate binary, which is what this layout avoids.
 mod admissionregistration_mutating_policy;
 mod authorization_selector_attributes;
+mod conformance_affinity_proto_test;
+mod conformance_configmap_envfrom_prefixes_test;
+mod conformance_container_status_allocated_proto_test;
+mod conformance_dra_proto_test;
+mod conformance_duration_proto_test;
+mod conformance_envvar_valuefrom_proto_test;
+mod conformance_events_microtime_test;
+mod conformance_inline_asymmetry_sweep_test;
+mod conformance_intorstring_proto_test;
+mod conformance_jobspec_proto_test;
+mod conformance_podspec_newer_proto_test;
+mod conformance_quantity_proto_test;
+mod conformance_rawextension_proto_test;
+mod conformance_secret_data_proto_test;
+mod conformance_status_conditions_proto_test;
+mod conformance_volume_localobjectref_proto_test;
 mod controllerrevision_decode;
 mod crd_items_roundtrip;
 mod decode_errors;

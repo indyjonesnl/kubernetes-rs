@@ -39,6 +39,7 @@ mod deployment_idempotency_test;
 mod deployment_proportional_test;
 mod deployment_scaling_test;
 mod dynamic_provisioner_test;
+mod e2e_workflow_test;
 mod endpoints_controller_test;
 mod endpoints_trigger_time_test;
 mod endpointslice_controller_test;

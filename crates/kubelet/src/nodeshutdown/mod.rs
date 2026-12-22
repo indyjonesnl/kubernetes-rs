@@ -533,27 +533,7 @@ fn pod_key(pod: &Pod) -> String {
 /// rest of the kubelet.
 pub(crate) use kubernetes_rs_common::podutil::update_pod_condition;
 
-/// `podutil.CalculatePodConditionObservedGeneration`
-/// (pkg/api/v1/pod/util.go:533-546).
-pub(crate) fn calculate_pod_condition_observed_generation(
-    status: &PodStatus,
-    generation: i64,
-    condition_type: &str,
-) -> i64 {
-    if kubernetes_rs_common::feature_gates::gate_enabled("PodObservedGenerationTracking")
-        .unwrap_or(false)
-    {
-        return generation;
-    }
-    if let Some(conds) = &status.conditions {
-        for c in conds {
-            if c.condition_type == condition_type && c.observed_generation.unwrap_or(0) != 0 {
-                return generation;
-            }
-        }
-    }
-    0
-}
+pub(crate) use crate::pod_util::calculate_pod_condition_observed_generation;
 
 /// `migrateConfig` (nodeshutdown_manager.go:221-244).
 pub fn migrate_config(

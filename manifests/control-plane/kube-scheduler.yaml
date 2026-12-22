@@ -1,7 +1,7 @@
 # kube-scheduler static pod.
 #
 # The kubelet on node-1 runs this from its --pod-manifest-path. The static-pod
-# name suffixing (crates/kubelet/src/static_pods.rs::normalize_static_pod)
+# name suffixing (crates/kubelet-runtime/src/static_pods.rs::normalize_static_pod)
 # turns `name: kube-scheduler` into the mirror pod `kube-scheduler-node-1`,
 # which Hydrophone's metrics-grabber matches via `kube-scheduler-.*`.
 #

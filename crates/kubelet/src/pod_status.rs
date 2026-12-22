@@ -345,3 +345,22 @@ pub fn rejected_pod_status(pod: &Pod, reason: &str, message: &str) -> PodStatus 
         ..Default::default()
     }
 }
+
+pub const ACTIVE_DEADLINE_REASON: &str = "DeadlineExceeded";
+
+pub const ACTIVE_DEADLINE_MESSAGE: &str =
+    "Pod was active on the node longer than the specified deadline";
+
+pub fn active_deadline_elapsed(
+    status: Option<&PodStatus>,
+    deadline_seconds: i64,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<i64> {
+    let start_time = status.and_then(|status| status.start_time)?;
+    let elapsed = now.signed_duration_since(start_time).num_seconds();
+    if elapsed >= deadline_seconds {
+        Some(elapsed)
+    } else {
+        None
+    }
+}

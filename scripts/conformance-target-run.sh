@@ -190,7 +190,7 @@ suite_level_failures() {
 #     controller-manager log. For a garbage-collector or namespace-controller
 #     failure that is precisely the log you need (#1836, #1804). Their stdout
 #     lands in the kubelet's per-pod log tree instead
-#     (crates/kubelet/src/cri_runtime/runtime.rs:577-621):
+#     (crates/kubelet-runtime/src/cri_runtime/runtime.rs:577-621):
 #     `$KUBELET_VOLUMES_PATH/pod-logs/<ns>_<pod>_<uid>/<container>.log`.
 #
 # Best-effort throughout: a failing dump must never change the run's verdict.
@@ -239,7 +239,7 @@ capture_component_logs() {
 # These components are not compose services, so `compose logs` cannot see them.
 # The kubelet writes their stdout to
 # `$KUBELET_VOLUMES_PATH/pod-logs/<ns>_<pod>_<uid>/<container>.log`
-# (crates/kubelet/src/cri_runtime/runtime.rs:577-621). compose.sqlite.yml gives
+# (crates/kubelet-runtime/src/cri_runtime/runtime.rs:577-621). compose.sqlite.yml gives
 # each kubelet its OWN root (`KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH}/node-N`,
 # #2771) and kubelet.rs:750 puts `pod-logs` under it, so the tree is
 # `$vol/node-N/pod-logs/...`, not `$vol/pod-logs/...` (the latter matched nothing

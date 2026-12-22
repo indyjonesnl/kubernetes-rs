@@ -1,32 +1,17 @@
 pub mod allocation;
 pub mod certificate;
-pub mod cgroup_name;
 #[doc(hidden)]
 pub mod cli;
-pub mod config;
-pub mod container_log_manager;
 pub mod container_statuses;
-pub mod cpuset;
-pub mod credentialprovider;
-pub mod credentialprovider_plugin;
-pub mod cri_runtime;
 pub mod cri_stats_provider;
 pub mod devicemanager;
 pub mod dra;
 pub mod dra_plugin;
-pub mod eviction;
 pub mod eviction_notifier;
-pub mod flowcontrol;
 pub mod healthz;
 pub mod host_port;
-pub mod image_gc;
 pub mod image_gc_cri;
-pub mod image_manager;
 pub mod kubelet;
-pub mod labels;
-pub mod lifecycle;
-pub mod lifecycle_predicate;
-pub mod node_ip;
 pub mod node_log_query;
 pub mod node_status;
 pub mod nodeshutdown;
@@ -37,35 +22,35 @@ pub mod pod_phase;
 pub mod pod_status;
 pub mod podresources;
 pub mod poll;
-pub mod preemption;
-pub mod qos_policy;
 pub mod reservation;
 pub mod resize_action;
-pub mod runtime_state;
 pub mod server;
 pub mod server_auth;
 pub mod server_cri_metrics;
 pub mod server_debug;
 pub mod server_logs;
 pub mod server_machine_metrics;
-pub mod server_metrics_endpoints;
 pub mod server_resource_metrics;
 pub mod server_stats;
 pub mod serving_tls;
 pub mod static_pod_url;
 pub mod static_pod_watch;
-pub mod static_pods;
 pub mod streaming_server;
-pub mod swap_util;
 pub mod sync_locks;
 pub mod sync_loop_monitor;
 pub mod sysctl;
 pub mod topology;
-pub mod userns;
-pub mod volume_manager;
 pub use kubernetes_rs_kubelet_volume::volume_plugins;
-pub mod volumes;
 pub mod watchdog;
+
+// The runtime modules live in `kubernetes-rs-kubelet-runtime`.
+pub use kubernetes_rs_kubelet_runtime::{
+    cgroup_name, config, container_log_manager, cpuset, credentialprovider,
+    credentialprovider_plugin, cri_runtime, eviction, flowcontrol, image_gc, image_manager, labels,
+    lifecycle, lifecycle_predicate, managed_hosts, node_ip, pod_util, preemption, qos_policy,
+    runtime_state, server_metrics_endpoints, static_pods, swap_util, userns, volume_manager,
+    volumes,
+};
 
 // The leaf modules live in `kubernetes-rs-kubelet-core`; re-exported so
 // `kubelet::<module>` keeps resolving.

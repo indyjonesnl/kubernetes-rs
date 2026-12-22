@@ -1,0 +1,30 @@
+//! Unit tests moved out of `src/` so the lib is not compiled a second time as a test target.
+#![allow(non_snake_case)]
+mod allocation_manager;
+mod allocation_resize;
+mod allocation_state;
+mod client_connection_limits;
+mod config;
+mod credentialprovider;
+mod credentialprovider_plugin;
+mod credentialprovider_plugin_sa_cachekey;
+mod credentialprovider_plugin_sa_token;
+mod eviction;
+mod flowcontrol;
+mod image_gc;
+mod image_manager;
+mod image_pull_manager_cache;
+mod image_pull_manager_core;
+mod image_pull_manager_wiring;
+mod image_pull_metrics;
+mod image_pull_policies;
+mod image_pull_policy_verify;
+mod image_pull_throttle;
+mod kubelet_config_oracle;
+mod labels;
+mod lifecycle;
+mod node_ip;
+mod restart_rules;
+mod runtime_state;
+mod server_metrics_endpoints;
+mod userns;

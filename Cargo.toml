@@ -48,6 +48,7 @@ members = [
     "crates/kubelet",
     "crates/kubelet-core",
     "crates/kubelet-volume",
+    "crates/kubelet-runtime",
     "crates/cri",
     "crates/kube-proxy",
     "crates/kubectl",

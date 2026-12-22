@@ -6,7 +6,7 @@
 | Upstream tests | `kubelet_pods_test.go` (`TestSortPodIPs`, `TestGenerateAPIPodStatusHostNetworkPodIPs`), `pkg/util/node/node_test.go` (`TestGetNodeHostIPs`) |
 | Pin | `UPSTREAM` |
 | Regenerate | `bash conformance/oracle/regen.sh podips` |
-| Rust under test | `crates/kubelet/src/node_ip.rs` (`sort_pod_ips`, `apply_host_ips`, `get_node_host_ips`, `parse_ip_sloppy`) |
+| Rust under test | `crates/kubelet-runtime/src/node_ip.rs` (`sort_pod_ips`, `apply_host_ips`, `get_node_host_ips`, `parse_ip_sloppy`) |
 | Rust test | `crates/kubelet/tests/it/oracle_podips.rs` |
 
 ## Inputs

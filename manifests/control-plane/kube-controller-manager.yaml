@@ -1,7 +1,7 @@
 # kube-controller-manager static pod.
 #
 # The kubelet on node-1 runs this from its --pod-manifest-path. The static-pod
-# name suffixing (crates/kubelet/src/static_pods.rs::normalize_static_pod)
+# name suffixing (crates/kubelet-runtime/src/static_pods.rs::normalize_static_pod)
 # turns `name: kube-controller-manager` into the mirror pod
 # `kube-controller-manager-node-1`, which the e2e metrics-grabber matches via
 # `kube-controller-manager-.*` (with kube-scheduler this completes

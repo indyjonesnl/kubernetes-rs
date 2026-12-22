@@ -9,7 +9,7 @@ use axum::Json;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::authz::{Decision, RequestAttributes};
-use kubernetes_rs_common::dump::decode_request_body;
+use kubernetes_rs_common::dump::{decode_request_body, go_decodable_text};
 use kubernetes_rs_common::types::OwnerReference;
 use kubernetes_rs_common::{Error, Result};
 use serde::Serialize;
@@ -233,6 +233,11 @@ pub(super) fn decode<T: Object>(
     params: &HashMap<String, String>,
     body: &[u8],
 ) -> Result<(T, Vec<String>)> {
+    // Go's decoder replaces invalid UTF-8 and unpaired surrogates inside
+    // strings with U+FFFD rather than rejecting the body; serde_json refuses
+    // both, so decode the replaced text.
+    let text = go_decodable_text(body);
+    let body = text.as_bytes();
     // A generic JSON parse keeps the last of a duplicated key, where a typed
     // parse refuses the document. Upstream's strict decoder reports the
     // duplicate as a strict error, which Warn only warns about, so parse

@@ -219,7 +219,7 @@ where
                     );
                 }
                 Err(DumpingJsonRejection::Decode(transform_decode_error::<T>(
-                    &rej.body_text(),
+                    &syntax_error_first(&bytes).unwrap_or_else(|| rej.body_text()),
                     &bytes,
                 )))
             }
@@ -239,8 +239,67 @@ where
 /// create handlers did that while the rest of the server answered 400, so the
 /// response shape depended on which handler you happened to hit (#1915).
 pub fn decode_request_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> crate::Result<T> {
-    serde_json::from_slice(body)
-        .map_err(|e| crate::Error::BadRequest(transform_decode_error::<T>(&e.to_string(), body)))
+    serde_json::from_str(&go_decodable_text(body)).map_err(|e| {
+        let msg = syntax_error_first(body).unwrap_or_else(|| e.to_string());
+        crate::Error::BadRequest(transform_decode_error::<T>(&msg, body))
+    })
+}
+
+/// `body` as Go's JSON decoder reads its strings, which serde_json would
+/// refuse: invalid UTF-8 and unpaired UTF-16 surrogate escapes become U+FFFD
+/// (`unquoteBytes`, vendor/sigs.k8s.io/json/internal/golang/encoding/json/
+/// decode.go:1384-1420). Borrowed when there is nothing to replace.
+pub fn go_decodable_text(body: &[u8]) -> Cow<'_, str> {
+    let text = String::from_utf8_lossy(body);
+    let bytes = text.as_bytes();
+    // The code unit of a `\uXXXX` escape starting at `at` (`getu4`).
+    let unit = |at: usize| -> Option<u32> {
+        let escape = bytes.get(at..at + 6)?;
+        let hex = escape.strip_prefix(br"\u")?;
+        hex.iter()
+            .try_fold(0, |n, &c| Some(n * 16 + char::from(c).to_digit(16)?))
+    };
+    let mut unpaired = Vec::new();
+    let mut i = 0;
+    // A backslash is only valid inside a string, so no string tracking is
+    // needed: elsewhere the body is a syntax error either way.
+    while let Some(offset) = text[i..].find('\\') {
+        i += offset;
+        match unit(i) {
+            Some(0xd800..=0xdbff) if matches!(unit(i + 6), Some(0xdc00..=0xdfff)) => i += 12,
+            Some(0xd800..=0xdfff) => {
+                unpaired.push(i);
+                i += 6;
+            }
+            Some(_) => i += 6,
+            // Any other escape, `\\` included: skip what it escapes.
+            None => i += 1 + text[i + 1..].chars().next().map_or(0, char::len_utf8),
+        }
+    }
+    if unpaired.is_empty() {
+        return text;
+    }
+    let mut replaced = text.into_owned();
+    for at in unpaired {
+        // Same length, so error offsets still point into the client's body.
+        replaced.replace_range(at..at + 6, r"\ufffd");
+    }
+    Cow::Owned(replaced)
+}
+
+/// Go's `json.Unmarshal` runs `checkValid` over the whole document before it
+/// decodes any value (vendor/sigs.k8s.io/json/internal/golang/encoding/json/
+/// decode.go `unmarshal`/`Unmarshal`, line 106), so a syntax error anywhere in
+/// the body wins over a typed-decode error from an earlier member (for
+/// example an invalid base64 `[]byte` value). serde decodes in one pass and
+/// reports the typed error as soon as it meets it, so on a decode failure
+/// re-scan the body for syntax validity and, if it is invalid, report that
+/// error instead. The happy path pays nothing.
+pub fn syntax_error_first(body: &[u8]) -> Option<String> {
+    // Not `serde_json`: `checkValid` is a byte scanner that accepts any byte
+    // >= 0x20 inside a string (invalid UTF-8 is replaced by U+FFFD at decode
+    // time, not a syntax error), where serde_json rejects it.
+    crate::patch::gojson::syntax_error(body)
 }
 
 /// Port of upstream `transformDecodeError`
@@ -263,7 +322,7 @@ fn transform_decode_error<T>(base_err: &str, body: &[u8]) -> String {
     let target = target_kind::<T>();
 
     // `gvk` upstream comes from the body's own apiVersion/kind, not the path.
-    let parsed: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+    let parsed: Option<serde_json::Value> = serde_json::from_str(&go_decodable_text(body)).ok();
     let kind = parsed
         .as_ref()
         .and_then(|v| v.get("kind"))

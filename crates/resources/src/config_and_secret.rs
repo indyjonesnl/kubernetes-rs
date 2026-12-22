@@ -76,6 +76,50 @@ where
     }
 }
 
+/// Decode one Go `[]byte` map value the way `encoding/json` does
+/// (`StdEncoding.Decode`): a value that is not valid base64 fails the whole
+/// decode with `illegal base64 data at input byte N`. It used to be stored as
+/// the raw text, which re-serialised as different base64 (silent corruption).
+/// Upstream: `staging/src/k8s.io/api/core/v1/types.go` `Secret.Data`,
+/// `ConfigMap.BinaryData` (both `map[string][]byte`).
+fn decode_go_bytes<E: serde::de::Error>(v: &str) -> Result<Vec<u8>, E> {
+    kubernetes_rs_types::serde_helpers::go_base64::decode(v).map_err(E::custom)
+}
+
+/// A `map[string][]byte` decoded the way Go's `encoding/json` does: object
+/// members are visited in input order, so the first invalid base64 value in the
+/// document is the error reported (`decode.go` `literalStore` -> `saveError`
+/// keeps the first error). A JSON `null` value decodes to a nil slice (kept
+/// here as an empty Vec), and a duplicate key keeps the last value.
+struct GoByteMap(HashMap<String, Vec<u8>>);
+
+impl<'de> serde::Deserialize<'de> for GoByteMap {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = GoByteMap;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a map of base64 strings")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut m: A,
+            ) -> Result<GoByteMap, A::Error> {
+                let mut out = HashMap::new();
+                while let Some((k, v)) = m.next_entry::<String, Option<String>>()? {
+                    let bytes = match v {
+                        Some(v) => decode_go_bytes(&v)?,
+                        None => Vec::new(),
+                    };
+                    out.insert(k, bytes);
+                }
+                Ok(GoByteMap(out))
+            }
+        }
+        deserializer.deserialize_map(V)
+    }
+}
+
 /// Custom deserializer for ConfigMap binaryData field that handles base64-encoded strings
 fn deserialize_configmap_binary_data<'de, D>(
     deserializer: D,
@@ -83,28 +127,8 @@ fn deserialize_configmap_binary_data<'de, D>(
 where
     D: Deserializer<'de>,
 {
-    let opt: Option<HashMap<String, String>> = Option::deserialize(deserializer)?;
-
-    match opt {
-        None => Ok(None),
-        Some(map) => {
-            if map.is_empty() {
-                return Ok(Some(HashMap::new()));
-            }
-            let mut result = HashMap::new();
-            for (k, v) in map {
-                match base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &v) {
-                    Ok(decoded) => {
-                        result.insert(k, decoded);
-                    }
-                    Err(_) => {
-                        result.insert(k, v.into_bytes());
-                    }
-                }
-            }
-            Ok(Some(result))
-        }
-    }
+    let opt: Option<GoByteMap> = Option::deserialize(deserializer)?;
+    Ok(opt.map(|m| m.0))
 }
 
 /// Custom serializer for Secret data field that encodes Vec<u8> as base64 strings
@@ -135,27 +159,8 @@ fn deserialize_secret_data<'de, D>(
 where
     D: Deserializer<'de>,
 {
-    let opt: Option<HashMap<String, String>> = Option::deserialize(deserializer)?;
-
-    match opt {
-        None => Ok(None),
-        Some(map) => {
-            let mut result = HashMap::new();
-            for (k, v) in map {
-                // Try to decode as base64, if it fails, just use the bytes as-is
-                match base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &v) {
-                    Ok(decoded) => {
-                        result.insert(k, decoded);
-                    }
-                    Err(_) => {
-                        // If base64 decoding fails, use the string bytes
-                        result.insert(k, v.into_bytes());
-                    }
-                }
-            }
-            Ok(Some(result))
-        }
-    }
+    let opt: Option<GoByteMap> = Option::deserialize(deserializer)?;
+    Ok(opt.map(|m| m.0))
 }
 
 /// Secret holds sensitive data such as passwords, tokens, or keys

@@ -1204,6 +1204,18 @@ impl ApiClient {
         self
     }
 
+    /// `restclient.AddUserAgent(config, name)` (`rest/config.go:626-630`): the
+    /// default agent with `/<name>` appended becomes this client's
+    /// `User-Agent`. Without a default agent ([`Self::with_default_user_agent`])
+    /// no header is sent, as in [`Self::for_controller`].
+    pub fn with_added_user_agent(mut self, name: &str) -> Self {
+        self.user_agent = self
+            .default_user_agent
+            .as_ref()
+            .map(|default| format!("{default}/{name}"));
+        self
+    }
+
     /// Send `Authorization: Basic` with every request. Errors when a bearer
     /// token is also set: `HTTPWrappersForConfig` refuses both
     /// (transport/round_trippers.go:50-51).
@@ -1619,7 +1631,7 @@ impl ApiClient {
                 delay = delay.max(ra.wait);
             }
             tokio::time::sleep(delay).await;
-            self.limiter.acquire().await;
+            self.limiter.wait().await?;
             current = match next {
                 Some(n) => n,
                 None => unreachable!("checked above"),
@@ -1642,7 +1654,10 @@ impl ApiClient {
         accept: &str,
     ) -> Result<T, GetError> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.acquire().await;
+        self.limiter
+            .wait()
+            .await
+            .map_err(|e| GetError::Other(e.into()))?;
         let mut request = self.client.get(&url);
         if !accept.is_empty() {
             request = request.header("Accept", accept);
@@ -1795,7 +1810,9 @@ impl ApiClient {
         body: &T,
     ) -> (u16, Result<R>) {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.acquire().await;
+        if let Err(e) = self.limiter.wait().await {
+            return (0, Err(e.into()));
+        }
         let mut request = self.client.post(&url).json(body);
         request = self.with_user_agent(request);
 
@@ -1833,7 +1850,7 @@ impl ApiClient {
 
     pub async fn put<T: Serialize, R: DeserializeOwned>(&self, path: &str, body: &T) -> Result<R> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.acquire().await;
+        self.limiter.wait().await?;
         let mut request = self.client.put(&url).json(body);
         request = self.with_user_agent(request);
 
@@ -1916,7 +1933,7 @@ impl ApiClient {
             url.push_str(&format!("{}{}", separator, qs.join("&")));
         }
 
-        self.limiter.acquire().await;
+        self.limiter.wait().await?;
         let mut request = self.client.delete(&url);
         request = self.with_user_agent(request);
 
@@ -1954,7 +1971,7 @@ impl ApiClient {
     /// Check if a resource exists (GET returns 200). Returns false on 404.
     pub async fn resource_exists(&self, path: &str) -> Result<bool> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.acquire().await;
+        self.limiter.wait().await?;
         let mut request = self.client.get(&url);
         request = self.with_user_agent(request);
 
@@ -1989,7 +2006,7 @@ impl ApiClient {
         content_type: &str,
     ) -> Result<R> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.acquire().await;
+        self.limiter.wait().await?;
         let mut request = self
             .client
             .patch(&url)
@@ -2022,7 +2039,7 @@ impl ApiClient {
     /// Get a resource as plain text (for logs, etc.)
     pub async fn get_text(&self, path: &str) -> Result<String> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.acquire().await;
+        self.limiter.wait().await?;
         let mut request = self.client.get(&url);
         request = self.with_user_agent(request);
 
@@ -2089,7 +2106,7 @@ impl ApiClient {
         headers: &[(String, String)],
     ) -> anyhow::Result<RawResponse> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.acquire().await;
+        self.limiter.wait().await?;
         let mut request = self.client.get(&url);
         for (k, v) in headers {
             request = request.header(k.as_str(), v.as_str());
@@ -2137,7 +2154,7 @@ impl ApiClient {
         accept: &str,
     ) -> anyhow::Result<serde_json::Value> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.acquire().await;
+        self.limiter.wait().await?;
         let mut request = self.client.get(&url).header("Accept", accept);
         request = self.with_user_agent(request);
 

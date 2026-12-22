@@ -107,26 +107,48 @@ impl RateLimiter {
 
     /// A limiter allowing `qps` sustained requests per second with `burst`
     /// available immediately. A non-positive `qps` disables throttling.
+    ///
+    /// The burst is kept as given, like `flowcontrol.NewTokenBucketRateLimiter`
+    /// (`rest/config.go:370-381` passes `config.Burst` through): a burst
+    /// below one token can never satisfy a request, so [`Self::wait`] fails
+    /// for it (`rate.Limiter.Wait`: "exceeds limiter's burst").
     pub fn new(qps: f64, burst: f64) -> Self {
         Self {
             qps,
-            burst: burst.max(1.0),
+            burst,
             bucket: Mutex::new(Bucket {
                 // Start full, as a token bucket does: a client that has been
                 // idle may spend its burst at once.
-                tokens: burst.max(1.0),
+                tokens: burst,
                 last_refill: Instant::now(),
             }),
         }
     }
 
-    /// Take one token, waiting if none is available.
+    /// Take one token, waiting if none is available; for a limiter whose burst
+    /// cannot hold one token this returns immediately without waiting (use
+    /// [`Self::wait`] to see that error).
+    pub async fn acquire(&self) {
+        let _ = self.wait().await;
+    }
+
+    /// `RateLimiter.Wait(ctx)` as client-go's `tryThrottle` calls it
+    /// (`rest/request.go` `r.rateLimiter.Wait`), over
+    /// `golang.org/x/time/rate.Limiter.WaitN(n=1)`: when `n` exceeds the burst
+    /// and the limit is finite the wait fails at once with
+    /// `rate: Wait(n=1) exceeds limiter's burst <b>` and the request is not
+    /// sent. A non-positive QPS never throttles (there is no limiter at all).
     ///
     /// The wait is computed under the lock and slept outside it, so a queue of
     /// callers does not serialise on the mutex while sleeping.
-    pub async fn acquire(&self) {
+    pub async fn wait(&self) -> Result<(), BurstExceeded> {
         if self.qps <= 0.0 {
-            return;
+            return Ok(());
+        }
+        if self.burst < 1.0 {
+            return Err(BurstExceeded {
+                burst: self.burst as i64,
+            });
         }
 
         let wait = {
@@ -152,8 +174,23 @@ impl RateLimiter {
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
         }
+        Ok(())
     }
 }
+
+/// `rate: Wait(n=1) exceeds limiter's burst <b>` (`x/time/rate` `WaitN`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BurstExceeded {
+    pub burst: i64,
+}
+
+impl std::fmt::Display for BurstExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "rate: Wait(n=1) exceeds limiter's burst {}", self.burst)
+    }
+}
+
+impl std::error::Error for BurstExceeded {}
 
 #[cfg(test)]
 mod tests {
@@ -225,6 +262,25 @@ mod tests {
             start.elapsed(),
             Duration::from_millis(100),
             "refill must cap at burst rather than accumulating 10s of tokens"
+        );
+    }
+
+    /// `NewTokenBucketRateLimiter(qps>0, burst<=0)`: `Wait` fails because one
+    /// token exceeds the burst, instead of the burst being bumped to 1
+    /// (`rest/config.go:370-381` passes the configured burst through).
+    #[tokio::test(start_paused = true)]
+    async fn negative_burst_with_positive_qps_fails_the_wait() {
+        for burst in [-5.0, 0.0] {
+            let limiter = RateLimiter::new(10.0, burst);
+            let err = limiter.wait().await.unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("rate: Wait(n=1) exceeds limiter's burst {}", burst as i64)
+            );
+        }
+        assert!(
+            RateLimiter::new(-1.0, -5.0).wait().await.is_ok(),
+            "negative QPS never throttles"
         );
     }
 

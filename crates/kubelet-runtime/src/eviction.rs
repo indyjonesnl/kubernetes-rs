@@ -19,9 +19,11 @@
 //!   `--eviction-minimum-reclaim`, `--eviction-pressure-transition-period` flags.
 //! - `google/cadvisor/fs/fs.go::GetFsInfoForPath` — filesystem stats via `statfs`.
 
+use crate::lifecycle_predicate::{toleration_tolerates_taint, PodAdmitResult};
 use anyhow::{anyhow, Result};
+use kubernetes_rs_common::qos::get_pod_qos;
 use kubernetes_rs_common::quantity::Quantity;
-use kubernetes_rs_common::resources::{Node, NodeCondition, Pod};
+use kubernetes_rs_common::resources::{Node, NodeCondition, Pod, Taint};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -229,6 +231,9 @@ pub struct EvictionManager {
     /// Last time we emitted a "still under pressure" info! line.
     pub last_pressure_log: Option<Instant>,
 }
+
+/// `eviction.Reason` (helpers.go:44).
+const EVICTION_REASON: &str = "Evicted";
 
 /// Default upstream-equivalent thresholds.
 /// Matches upstream `cmd/kubelet/app/options/options.go` defaults:
@@ -515,6 +520,74 @@ impl EvictionManager {
             EvictionSignal::PidAvailable => 5,
         });
         out
+    }
+
+    /// `signalToNodeCondition` (helpers.go) over the reported signals, the
+    /// manager's `m.nodeConditions`.
+    fn node_conditions(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for (condition, signals) in [
+            ("MemoryPressure", &[EvictionSignal::MemoryAvailable][..]),
+            (
+                "DiskPressure",
+                &[
+                    EvictionSignal::NodeFsAvailable,
+                    EvictionSignal::NodeFsInodesFree,
+                    EvictionSignal::ImageFsAvailable,
+                    EvictionSignal::ImageFsInodesFree,
+                ][..],
+            ),
+            ("PIDPressure", &[EvictionSignal::PidAvailable][..]),
+        ] {
+            if signals
+                .iter()
+                .any(|s| self.last_pressure_signals.contains(s))
+            {
+                out.push(condition);
+            }
+        }
+        out
+    }
+
+    /// The eviction manager's `PodAdmitHandler`
+    /// (`managerImpl.Admit`, eviction_manager.go:146-185): under node
+    /// pressure only critical pods are admitted, and under memory pressure
+    /// alone also non-BestEffort pods and BestEffort pods that tolerate the
+    /// memory-pressure taint.
+    pub fn admit(&self, pod: &Pod) -> PodAdmitResult {
+        let admitted = PodAdmitResult {
+            admit: true,
+            reason: String::new(),
+            message: String::new(),
+        };
+        let conditions = self.node_conditions();
+        if conditions.is_empty() || is_critical_pod(pod) {
+            return admitted;
+        }
+        if conditions == ["MemoryPressure"] {
+            if get_pod_qos(pod) != kubernetes_rs_common::qos::QoSClass::BestEffort {
+                return admitted;
+            }
+            let taint = Taint {
+                key: "node.kubernetes.io/memory-pressure".into(),
+                value: None,
+                effect: "NoSchedule".into(),
+                time_added: None,
+            };
+            let tolerations = pod.spec.as_ref().and_then(|s| s.tolerations.as_ref());
+            if tolerations
+                .into_iter()
+                .flatten()
+                .any(|t| toleration_tolerates_taint(t, &taint))
+            {
+                return admitted;
+            }
+        }
+        PodAdmitResult {
+            admit: false,
+            reason: EVICTION_REASON.into(),
+            message: format!("The node had condition: [{}]. ", conditions.join(" ")),
+        }
     }
 
     /// Compare current value against threshold. Returns true iff the signal is exceeded

@@ -405,7 +405,7 @@ fn fits_ports(pod: &Pod, other_pods: &[Pod]) -> bool {
 
 /// `ToleratesTaint` with `TaintTolerationComparisonOperators` disabled
 /// (`staging/src/k8s.io/api/core/v1/toleration.go`).
-fn toleration_tolerates_taint(t: &Toleration, taint: &Taint) -> bool {
+pub(crate) fn toleration_tolerates_taint(t: &Toleration, taint: &Taint) -> bool {
     if let Some(effect) = t.effect.as_deref().filter(|e| !e.is_empty()) {
         if effect != taint.effect {
             return false;

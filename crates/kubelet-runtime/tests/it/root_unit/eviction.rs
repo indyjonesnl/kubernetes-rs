@@ -888,4 +888,82 @@ mod tests {
         assert!(!reclaim_node_level_resources(&[], &gc, |s| mgr.no_thresholds_met(s)).await);
         assert_eq!(gc.image_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
+
+    fn admit_pod(extra: serde_json::Value) -> Pod {
+        let mut v = serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default"},
+            "spec": {"containers": [{"name": "c", "image": "i"}]}
+        });
+        if let Some(t) = extra.get("tolerations") {
+            v["spec"]["tolerations"] = t.clone();
+        }
+        if let Some(p) = extra.get("priority") {
+            v["spec"]["priority"] = p.clone();
+        }
+        if let Some(r) = extra.get("resources") {
+            v["spec"]["containers"][0]["resources"] = r.clone();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn under(signals: &[EvictionSignal]) -> EvictionManager {
+        let mut m = EvictionManager::new();
+        m.last_pressure_signals = signals.iter().copied().collect();
+        m
+    }
+
+    /// `TestMemoryPressure` (eviction_manager_test.go:649).
+    #[test]
+    fn admit_under_memory_pressure_rejects_only_best_effort() {
+        let best_effort = admit_pod(serde_json::json!({}));
+        let burstable = admit_pod(serde_json::json!({"resources": {"requests": {"cpu": "100m"}}}));
+        let tolerating = admit_pod(serde_json::json!({"tolerations": [
+            {"key": "node.kubernetes.io/memory-pressure", "operator": "Exists"}]}));
+        let critical = admit_pod(serde_json::json!({"priority": 2_000_000_000}));
+
+        assert!(EvictionManager::new().admit(&best_effort).admit);
+        let m = under(&[EvictionSignal::MemoryAvailable]);
+        assert!(m.admit(&burstable).admit);
+        assert!(m.admit(&tolerating).admit);
+        assert!(m.admit(&critical).admit);
+        let r = m.admit(&best_effort);
+        assert!(!r.admit);
+        assert_eq!(r.reason, "Evicted");
+        assert_eq!(r.message, "The node had condition: [MemoryPressure]. ");
+    }
+
+    /// `TestDiskPressureNodeFs` / `TestPIDPressure`: every non-critical pod is
+    /// rejected, the memory-pressure toleration does not help.
+    #[test]
+    fn admit_under_disk_or_pid_pressure_rejects_non_critical_pods() {
+        let burstable = admit_pod(serde_json::json!({"resources": {"requests": {"cpu": "100m"}}}));
+        let tolerating = admit_pod(serde_json::json!({"tolerations": [{"operator": "Exists"}]}));
+        let critical = admit_pod(serde_json::json!({"priority": 2_000_000_000}));
+        for (signals, message) in [
+            (
+                &[EvictionSignal::ImageFsInodesFree][..],
+                "The node had condition: [DiskPressure]. ",
+            ),
+            (
+                &[EvictionSignal::PidAvailable][..],
+                "The node had condition: [PIDPressure]. ",
+            ),
+            (
+                &[
+                    EvictionSignal::NodeFsAvailable,
+                    EvictionSignal::MemoryAvailable,
+                ][..],
+                "The node had condition: [MemoryPressure DiskPressure]. ",
+            ),
+        ] {
+            let m = under(signals);
+            for p in [&burstable, &tolerating] {
+                let r = m.admit(p);
+                assert!(!r.admit, "{signals:?}");
+                assert_eq!(r.message, message);
+            }
+            assert!(m.admit(&critical).admit);
+        }
+    }
 }

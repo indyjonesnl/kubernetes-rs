@@ -43,6 +43,7 @@ ipnet = "2"
 # IANA tz-DB lookup for CronJob spec.timeZone existence check (upstream
 # validateTimeZone's time.LoadLocation). Same crate/version the CronJob
 # controller resolves zones with, so create-validation and scheduling agree.
+chrono-tz = "0.10"
 sha2 = "0.10.9"
 hkdf = "0.12"
 reqwest = { workspace = true }

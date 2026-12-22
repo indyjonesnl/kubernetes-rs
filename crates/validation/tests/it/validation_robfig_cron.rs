@@ -1,41 +1,41 @@
 //! `cron.ParseStandard` error strings (robfig/cron v3 parser.go), as
 //! `validateScheduleFormat` reports them (batch validation.go:833-857).
 
-use kubernetes_rs_validation::robfig_cron::parse_standard_body;
+use kubernetes_rs_validation::robfig_cron::parse_standard;
 
 #[test]
 fn field_count_must_be_exactly_five() {
     assert_eq!(
-        parse_standard_body("not cron").unwrap_err(),
+        parse_standard("not cron").unwrap_err(),
         "expected exactly 5 fields, found 2: [not cron]"
     );
     assert_eq!(
-        parse_standard_body("0 * * * * *").unwrap_err(),
+        parse_standard("0 * * * * *").unwrap_err(),
         "expected exactly 5 fields, found 6: [0 * * * * *]"
     );
-    assert_eq!(parse_standard_body("").unwrap_err(), "empty spec string");
+    assert_eq!(parse_standard("").unwrap_err(), "empty spec string");
 }
 
 #[test]
 fn range_errors_match() {
     assert_eq!(
-        parse_standard_body("60 * * * *").unwrap_err(),
+        parse_standard("60 * * * *").unwrap_err(),
         "end of range (60) above maximum (59): 60"
     );
     assert_eq!(
-        parse_standard_body("5-1 * * * *").unwrap_err(),
+        parse_standard("5-1 * * * *").unwrap_err(),
         "beginning of range (5) beyond end of range (1): 5-1"
     );
     assert_eq!(
-        parse_standard_body("*/0 * * * *").unwrap_err(),
+        parse_standard("*/0 * * * *").unwrap_err(),
         "step of range should be a positive number: */0"
     );
     assert_eq!(
-        parse_standard_body("a * * * *").unwrap_err(),
+        parse_standard("a * * * *").unwrap_err(),
         "failed to parse int from a: strconv.Atoi: parsing \"a\": invalid syntax"
     );
     assert_eq!(
-        parse_standard_body("1-2-3 * * * *").unwrap_err(),
+        parse_standard("1-2-3 * * * *").unwrap_err(),
         "too many hyphens: 1-2-3"
     );
 }
@@ -49,10 +49,10 @@ fn valid_specs_and_descriptors() {
         "@hourly",
         "@every 1h30m",
     ] {
-        assert!(parse_standard_body(ok).is_ok(), "{ok}");
+        assert!(parse_standard(ok).is_ok(), "{ok}");
     }
     assert_eq!(
-        parse_standard_body("@nope").unwrap_err(),
+        parse_standard("@nope").unwrap_err(),
         "unrecognized descriptor: @nope"
     );
 }

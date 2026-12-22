@@ -12,7 +12,6 @@ kubernetes-rs-controller-support = { path = "../controller-support" }
 anyhow.workspace = true
 chrono.workspace = true
 chrono-tz = "0.10"
-cron = "0.12"
 futures.workspace = true
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }

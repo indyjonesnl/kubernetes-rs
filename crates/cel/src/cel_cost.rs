@@ -21,14 +21,19 @@
 //! library types (quantity, IP, CIDR, URL, semver, format, authorizer) are not
 //! values in this runtime, so only their name-keyed costs are ported.
 
+use crate::cel::ErrorValue;
+use crate::cel_struct::OBJECT_ITERABLE_FN;
+use crate::cel_unstructured::{self, Schemas, Shape};
 use cel::common::ast::{
     operators, CallExpr, ComprehensionExpr, EntryExpr, Expr, IdedEntryExpr, IdedExpr, ListExpr,
     LiteralValue, MapEntryExpr, MapExpr, SelectExpr, StructExpr, StructFieldExpr,
 };
 use cel::objects::Key;
 use cel::{Context, ExecutionError, Value};
+use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
 
 /// `PerCallLimit`: the cost limit per CEL evaluation (`config.go:21`).
 pub const PER_CALL_LIMIT: u64 = 1_000_000;
@@ -143,12 +148,49 @@ fn eval_visible(
     lazy: Option<&LazyVariables>,
     visible: usize,
 ) -> (Result<Value, CostEvalError>, u64) {
-    let mut tracker = Tracker {
-        cost: 0,
-        opts,
-        lazy,
-        visible,
-    };
+    run(
+        expr,
+        ctx,
+        Tracker {
+            cost: 0,
+            opts,
+            lazy,
+            visible,
+            schemas: None,
+            scope: Vec::new(),
+            branches: HashMap::new(),
+        },
+    )
+}
+
+/// [`eval_with_cost`] where the variables in `schemas` hold the
+/// `UnstructuredToVal` values of those schemas.
+pub(crate) fn eval_with_schemas(
+    expr: &IdedExpr,
+    ctx: &Context,
+    opts: CostOptions,
+    schemas: &Schemas,
+) -> (Result<Value, CostEvalError>, u64) {
+    run(
+        expr,
+        ctx,
+        Tracker {
+            cost: 0,
+            opts,
+            lazy: None,
+            visible: 0,
+            schemas: Some(schemas),
+            scope: Vec::new(),
+            branches: HashMap::new(),
+        },
+    )
+}
+
+fn run(
+    expr: &IdedExpr,
+    ctx: &Context,
+    mut tracker: Tracker,
+) -> (Result<Value, CostEvalError>, u64) {
     // The `cel` interpreter panics on a few inputs (`Expr::Struct`); never
     // propagate that out of an admission request.
     let r = catch_unwind(AssertUnwindSafe(|| tracker.walk(expr, ctx))).unwrap_or_else(|_| {
@@ -172,6 +214,12 @@ struct Tracker<'a> {
     /// (`CompileAndStoreVariable` adds each field to `MapType` after
     /// compiling it), an ordinary expression against all of them.
     visible: usize,
+    /// The schemas of the activation variables.
+    schemas: Option<&'a Schemas>,
+    /// The shapes of the comprehension variables in scope.
+    scope: Vec<(String, Shape<'a>)>,
+    /// Which branch each `?:` node took last, by expression id.
+    branches: HashMap<u64, bool>,
 }
 
 /// The lazily evaluated, memoized `variables` map of an activation.
@@ -344,6 +392,22 @@ fn resolve_aliased(ctx: &Context, vals: &[Value], e: &IdedExpr) -> R {
     resolve(&inner, e)
 }
 
+/// The call `c` of node `e` over its evaluated operands.
+fn resolve_call(ctx: &Context, e: &IdedExpr, c: &CallExpr, vals: &[Value]) -> R {
+    let mut call = c.clone();
+    let mut i = 0;
+    if call.target.is_some() {
+        call.target = Some(Box::new(alias(0)));
+        i = 1;
+    }
+    for (n, a) in call.args.iter_mut().enumerate() {
+        *a = alias(i + n);
+    }
+    let mut out = e.clone();
+    out.expr = Expr::Call(call);
+    resolve_aliased(ctx, vals, &out)
+}
+
 fn expect_bool(v: R) -> Result<bool, CostEvalError> {
     match v? {
         Value::Bool(b) => Ok(b),
@@ -351,6 +415,17 @@ fn expect_bool(v: R) -> Result<bool, CostEvalError> {
             "cost",
             Vec::new(),
         ))),
+    }
+}
+
+/// Whether `namespace.function` names a global function of the environment.
+fn is_namespaced_function(namespace: &str, function: &str) -> bool {
+    match namespace {
+        "format" => crate::cel_format::is_format_function(function),
+        "sets" => matches!(function, "contains" | "equivalent" | "intersects"),
+        "ip" => function == "isCanonical",
+        "optional" => matches!(function, "of" | "none" | "ofNonZeroValue"),
+        _ => false,
     }
 }
 
@@ -459,7 +534,7 @@ fn key_value(k: &Key) -> Value {
     }
 }
 
-impl Tracker<'_> {
+impl<'a> Tracker<'a> {
     /// The cost increment of `Observe` followed by its limit check
     /// (`runtimecost.go` `if tracker.Limit != nil && tracker.cost > *tracker.Limit`).
     fn add(&mut self, n: u64) -> Result<(), CostEvalError> {
@@ -471,8 +546,17 @@ impl Tracker<'_> {
     }
 
     /// Evaluate `e`, accumulating what cel-go's `Observe` would have for every
-    /// node the evaluation reaches.
+    /// node the evaluation reaches. A node whose value is an [`ErrorValue`]
+    /// (data that does not match its schema) evaluates to that error.
     fn walk(&mut self, e: &IdedExpr, ctx: &Context) -> R {
+        let v = self.walk_activation(e, ctx)?;
+        match ErrorValue::of(&v) {
+            Some(err) => Err(CostEvalError::Exec(err.clone())),
+            None => Ok(v),
+        }
+    }
+
+    fn walk_activation(&mut self, e: &IdedExpr, ctx: &Context) -> R {
         if let Some(lazy) = self.lazy {
             if let Some(name) = lazy_access(e) {
                 // `MapValue.Find`: evaluate the field on first access; an
@@ -539,19 +623,52 @@ impl Tracker<'_> {
         }
     }
 
+    /// `evalWatchAttr` / `evalWatchAttrQual` (`interpreter/decorators.go`)
+    /// observe the node whether or not it resolved, so a relative attribute or
+    /// computed qualifier that failed is still charged.
+    fn observe_failed_attribute(&mut self, err: &CostEvalError) -> Result<(), CostEvalError> {
+        match err {
+            CostEvalError::LimitExceeded => Ok(()),
+            _ => self.add(SELECT_AND_IDENT_COST),
+        }
+    }
+
     /// One qualifier of an attribute (`Qualifier`: `tracker.cost++`). The
     /// attribute itself is charged once, by its root (`evalWatchAttr`: the
     /// identifier arm of [`Self::walk`], or +1 for an attribute rooted in a call).
     /// A presence test charges `-SelectAndIdentCost` on the attribute unless
     /// `presenceTestHasCost` (`!tracker.presenceTestHasCost` -> `cost -= 1`).
     fn walk_select(&mut self, e: &IdedExpr, s: &SelectExpr, ctx: &Context) -> R {
-        let operand = self.walk(&s.operand, ctx)?;
+        let operand = match self.walk(&s.operand, ctx) {
+            Ok(v) => v,
+            Err(err) => {
+                if !is_attr_like(&s.operand) {
+                    self.observe_failed_attribute(&err)?;
+                }
+                // the test-only node is observed (and discounted) even when
+                // its operand failed
+                if s.test && !self.opts.presence_test_has_cost {
+                    self.cost = self.cost.saturating_sub(SELECT_AND_IDENT_COST);
+                }
+                return Err(err);
+            }
+        };
         if !is_attr_like(&s.operand) {
             // a relative attribute over a computed operand is itself observed
             self.add(SELECT_AND_IDENT_COST)?;
         }
         if !s.test || self.opts.presence_test_has_cost {
             self.add(SELECT_AND_IDENT_COST)?;
+        }
+        // `has()` of a member that holds an error is that error
+        // (`unstructuredMap.Find` returns it as the found value).
+        if s.test {
+            if let Value::Map(m) = &operand {
+                let key = Key::String(Arc::new(s.field.clone()));
+                if let Some(err) = m.map.get(&key).and_then(ErrorValue::of) {
+                    return Err(CostEvalError::Exec(err.clone()));
+                }
+            }
         }
         let mut out = e.clone();
         if let Expr::Select(sel) = &mut out.expr {
@@ -565,6 +682,7 @@ impl Tracker<'_> {
         // `evalConditional`: no direct cost, only the condition and the branch.
         if c.args.len() == 3 && f == operators::CONDITIONAL {
             let cond = expect_bool(self.walk(&c.args[0], ctx))?;
+            self.branches.insert(e.id, cond);
             let branch = &c.args[if cond { 1 } else { 2 }];
             let before = self.cost;
             let out = self.walk(branch, ctx)?;
@@ -596,12 +714,14 @@ impl Tracker<'_> {
         // `format.dns1123Label()`) is a call of the global function
         // `format.<name>` (cel-go `resolveFunction`): the namespace is not an
         // operand, and the cost is that of the dotted function.
-        if matches!(c.target.as_deref().map(|t| &t.expr), Some(Expr::Ident(n)) if n == "format")
-            && crate::cel_format::is_format_function(f)
-        {
+        let namespace = match c.target.as_deref().map(|t| &t.expr) {
+            Some(Expr::Ident(n)) if is_namespaced_function(n, f) => Some(n.as_str()),
+            _ => None,
+        };
+        if let Some(namespace) = namespace {
             let mut global = c.clone();
             global.target = None;
-            global.func_name = format!("format.{f}");
+            global.func_name = format!("{namespace}.{f}");
             let mut out = e.clone();
             out.expr = Expr::Call(global);
             return self.walk_call(
@@ -622,7 +742,8 @@ impl Tracker<'_> {
         // (`evalBinary.Eval`, `evalVarArgs.Eval`).
         let mut vals = Vec::with_capacity(operands.len());
         let mut first_err = None;
-        for op in operands {
+        let not_strictly_false = f == operators::NOT_STRICTLY_FALSE;
+        for op in &operands {
             match self.walk(op, ctx) {
                 Ok(v) => vals.push(v),
                 Err(CostEvalError::LimitExceeded) => return Err(CostEvalError::LimitExceeded),
@@ -635,20 +756,18 @@ impl Tracker<'_> {
         let charged = !f.starts_with("__")
             && !(f == operators::IN && c.args.len() == 2 && is_set_membership(&c.args[1]));
         let result = match first_err {
+            // `evalNotStrictlyFalse`: an error is not false.
+            Some(_) if not_strictly_false => Ok(Value::Bool(true)),
             Some(err) => Err(err),
             None => {
-                let mut call = c.clone();
-                let mut i = 0;
-                if call.target.is_some() {
-                    call.target = Some(Box::new(alias(0)));
-                    i = 1;
+                let shapes: Vec<Shape> = operands.iter().map(|op| self.shape(op)).collect();
+                if shapes.iter().any(Shape::has_list_types)
+                    || vals.iter().any(|v| ErrorValue::find(v).is_some())
+                {
+                    cel_unstructured::call(f, &vals, &shapes, |v| resolve_call(ctx, e, c, v))
+                } else {
+                    resolve_call(ctx, e, c, &vals)
                 }
-                for (n, a) in call.args.iter_mut().enumerate() {
-                    *a = alias(i + n);
-                }
-                let mut out = e.clone();
-                out.expr = Expr::Call(call);
-                resolve_aliased(ctx, &vals, &out)
             }
         };
         if charged {
@@ -690,12 +809,30 @@ impl Tracker<'_> {
     /// constant key: `cost++`; `evalWatchAttrQual` for an attribute key: the
     /// key's own attribute observation is the qualifier observation).
     fn walk_index(&mut self, e: &IdedExpr, c: &CallExpr, ctx: &Context) -> R {
-        let base = self.walk(&c.args[0], ctx)?;
-        if !is_attr_like(&c.args[0]) {
+        let computed_base = !is_attr_like(&c.args[0]);
+        let base = match self.walk(&c.args[0], ctx) {
+            Ok(base) => base,
+            Err(err) => {
+                if computed_base {
+                    self.observe_failed_attribute(&err)?;
+                }
+                return Err(err);
+            }
+        };
+        if computed_base {
             self.add(SELECT_AND_IDENT_COST)?;
         }
-        let key = self.walk(&c.args[1], ctx)?;
-        if is_const(&c.args[1]) || !is_attr_like(&c.args[1]) {
+        let computed_key = is_const(&c.args[1]) || !is_attr_like(&c.args[1]);
+        let key = match self.walk(&c.args[1], ctx) {
+            Ok(key) => key,
+            Err(err) => {
+                if computed_key {
+                    self.observe_failed_attribute(&err)?;
+                }
+                return Err(err);
+            }
+        };
+        if computed_key {
             self.add(SELECT_AND_IDENT_COST)?;
         }
         let mut call = c.clone();
@@ -705,11 +842,24 @@ impl Tracker<'_> {
         resolve_aliased(ctx, &[base, key], &out)
     }
 
+    /// An element of a constructor. `evalList` / `evalMap` / `evalObj` stop at
+    /// the first element that errs, and the constructor node is still
+    /// observed, so it costs `base`.
+    fn walk_element(&mut self, e: &IdedExpr, ctx: &Context, base: u64) -> R {
+        match self.walk(e, ctx) {
+            Err(CostEvalError::Exec(err)) => {
+                self.add(base)?;
+                Err(CostEvalError::Exec(err))
+            }
+            other => other,
+        }
+    }
+
     /// `InterpretableConstructor`: `ListCreateBaseCost`.
     fn walk_list(&mut self, e: &IdedExpr, l: &ListExpr, ctx: &Context) -> R {
         let mut vals = Vec::with_capacity(l.elements.len());
         for el in &l.elements {
-            vals.push(self.walk(el, ctx)?);
+            vals.push(self.walk_element(el, ctx, LIST_CREATE_BASE_COST)?);
         }
         self.add(LIST_CREATE_BASE_COST)?;
         let mut list = l.clone();
@@ -728,8 +878,8 @@ impl Tracker<'_> {
                 return resolve(ctx, e);
             };
             let k = vals.len();
-            vals.push(self.walk(&me.key, ctx)?);
-            vals.push(self.walk(&me.value, ctx)?);
+            vals.push(self.walk_element(&me.key, ctx, MAP_CREATE_BASE_COST)?);
+            vals.push(self.walk_element(&me.value, ctx, MAP_CREATE_BASE_COST)?);
             entries.push(IdedEntryExpr {
                 id: en.id,
                 expr: EntryExpr::MapEntry(MapEntryExpr {
@@ -756,7 +906,7 @@ impl Tracker<'_> {
                 return resolve(ctx, e);
             };
             let k = vals.len();
-            vals.push(self.walk(&f.value, ctx)?);
+            vals.push(self.walk_element(&f.value, ctx, STRUCT_CREATE_BASE_COST)?);
             entries.push(IdedEntryExpr {
                 id: en.id,
                 expr: EntryExpr::StructField(StructFieldExpr {
@@ -791,6 +941,21 @@ impl Tracker<'_> {
                 )))
             }
         };
+        let item_shape = self.shape(&c.iter_range).item();
+        let depth = self.scope.len();
+        self.scope.push((c.iter_var.clone(), item_shape));
+        let out = self.fold(c, ctx, accu_init, items);
+        self.scope.truncate(depth);
+        out
+    }
+
+    fn fold(
+        &mut self,
+        c: &ComprehensionExpr,
+        ctx: &Context,
+        accu_init: Value,
+        items: Vec<Value>,
+    ) -> R {
         let mut inner = ctx.new_inner_scope();
         inner.add_variable_from_value(c.accu_var.clone(), accu_init);
         for item in items {
@@ -798,10 +963,60 @@ impl Tracker<'_> {
                 break;
             }
             inner.add_variable_from_value(c.iter_var.clone(), item);
-            let accu = self.walk(&c.loop_step, &inner)?;
+            // cel-go folds an error into the accumulator, where `||` / `&&`
+            // of a later iteration may absorb it.
+            let accu = match self.walk(&c.loop_step, &inner) {
+                Ok(v) => v,
+                Err(CostEvalError::Exec(err)) => ErrorValue::into_value(err),
+                Err(err) => return Err(err),
+            };
             inner.add_variable_from_value(c.accu_var.clone(), accu);
         }
         self.walk(&c.result, &inner)
+    }
+
+    /// Which schema the value of `e` came from, if any.
+    fn shape(&self, e: &IdedExpr) -> Shape<'a> {
+        match &e.expr {
+            Expr::Ident(n) => match self.scope.iter().rfind(|(name, _)| name == n) {
+                Some((_, shape)) => shape.clone(),
+                None => self
+                    .schemas
+                    .and_then(|s| s.get(n.as_str()))
+                    .map_or(Shape::Plain, |s| Shape::Schema(s)),
+            },
+            Expr::Select(s) if !s.test => self.shape(&s.operand).member(&s.field),
+            Expr::List(l) => Shape::Items(l.elements.iter().map(|e| self.shape(e)).collect()),
+            Expr::Call(c) if is_index(c) => {
+                let base = self.shape(&c.args[0]);
+                match &c.args[1].expr {
+                    Expr::Literal(LiteralValue::String(key)) => base.member(key.inner()),
+                    _ => base.item(),
+                }
+            }
+            Expr::Call(c) => match (c.func_name.as_str(), &c.target, c.args.as_slice()) {
+                (operators::CONDITIONAL, _, [_, a, b]) => match self.branches.get(&e.id) {
+                    Some(true) => self.shape(a),
+                    Some(false) => self.shape(b),
+                    None => Shape::Plain,
+                },
+                // `unstructuredList.Add` keeps the list type
+                (operators::ADD, _, [a, _]) => {
+                    let a = self.shape(a);
+                    if a.is_schema_list() {
+                        a
+                    } else {
+                        Shape::Plain
+                    }
+                }
+                ("value" | "orValue", Some(t), _) => self.shape(t),
+                // `dyn` and the object-iterable guard of `cel_struct` return
+                // their argument
+                ("dyn" | OBJECT_ITERABLE_FN, None, [a]) => self.shape(a),
+                _ => Shape::Plain,
+            },
+            _ => Shape::Plain,
+        }
     }
 }
 

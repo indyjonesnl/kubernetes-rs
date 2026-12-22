@@ -64,18 +64,25 @@ the parent node (`validator(nestedToStructural(&allOf), nodeSchema, ...)`,
 object/array) and types `self` (`allof-with-gate-*`, `allof-two-branches`,
 `allof-plus-own-rule`). Rust: `CelWalk::validate_all_of`.
 
-## Pinned divergences (12, `known-divergences.json`)
-- Static checking: upstream compiles every rule against the schema type and
-  reports `rule compile error: compilation failed: ...`; the Rust CEL has no
-  type checker in this path, so unknown fields, type mismatches, undeclared
-  names and a non-bool rule evaluate (or fail) at run time with other text
-  (`rt-nosuchkey`, `fn-escape`, `fn-preserve`, `compile-*`). A CRD with such a
-  rule is rejected at create time, so the text is not reachable through the API.
-  Not covered either: `q.sign()` and `string(url)` are compile errors upstream
-  (kept out of the corpus).
-- Runtime cost differs by 1-3 units from the cel-go cost tracker
-  (`msgexpr-*`, `fn-set`, `plain-4`: a value that fails conversion is charged
-  by upstream, free here).
+## Values that do not match the schema (`lazy-*`, #5635)
+`UnstructuredToVal` (apiserver `pkg/cel/common/valuesunstructured.go`) does
+not fail on a mismatch: the value is a CEL error, raised when read, absorbed by
+`||` / `&&` / macros like any other error and charged by the cost tracker.
+Also pinned: `has()` of such a value, `==` / `!=` / `in` over containers that
+hold one, null members, and the `date` / `date-time` / `byte` format errors
+(Go's `time.Parse` and `encoding/base64` texts).
+
+`lazy-lib-*`: `isSorted` / `sum` / `min` / `max` / `indexOf` / `join` / `sets.*`
+over such members (including the runtime overload picked by the first element).
+`lazy-lt-*`: `x-kubernetes-list-type` `set` / `map` equality and `+`. Map-list
+keys are read by property name (upstream reads the escaped name from the raw
+object and never finds a key that needs escaping).
+
+No divergences are pinned.
+
+`cost-second-node` depends on Go map order (`Validator.validate` ranges over
+the properties), so a regeneration may swap which node runs out of budget.
+Keep the committed expectation (property order).
 
 ## Not wired
 The create/update handler (`validate_cr_rules`, `evaluate_cr_rules_with_paths`)

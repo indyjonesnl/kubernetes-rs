@@ -24,6 +24,7 @@
 //! `time.ParseError.Error()`); `Time.UnmarshalJSON` is `apimachinery/pkg/apis/meta/v1/time.go:100-119`.
 
 use chrono::NaiveDate;
+use kubernetes_rs_common::go_time::{self, Layout};
 use serde_json::{Map, Value};
 
 use super::Structural;
@@ -516,116 +517,12 @@ fn is_empty(v: &Value) -> bool {
 // time.Parse(time.RFC3339, s), with Go's error text.
 // ---------------------------------------------------------------------------
 
-const RFC3339: &str = "2006-01-02T15:04:05Z07:00";
-
-fn parse_error(value: &str, layout_elem: &str, value_elem: &str) -> String {
-    format!("parsing time {value:?} as {RFC3339:?}: cannot parse {value_elem:?} as {layout_elem:?}")
-}
-
-fn parse_error_msg(value: &str, msg: &str) -> String {
-    format!("parsing time {value:?}{msg}")
-}
-
-fn digits(s: &str, n: usize) -> Option<u32> {
-    let b = s.as_bytes();
-    if b.len() < n || !b[..n].iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    s[..n].parse().ok()
-}
-
 /// Returns `Ok(None)` for the zero time, `Ok(Some(rfc3339-utc))` otherwise,
 /// and `Err(go error text)` when Go's `time.Parse` rejects `value`.
 fn parse_rfc3339(value: &str) -> Result<Option<String>, String> {
-    let orig = value;
-    let mut rest = value;
-    let take_num = |rest: &mut &str, n: usize, std: &str| -> Result<u32, String> {
-        match digits(rest, n) {
-            Some(v) => {
-                *rest = &rest[n..];
-                Ok(v)
-            }
-            None => Err(parse_error(orig, std, rest)),
-        }
-    };
-    let skip = |rest: &mut &str, prefix: &str| -> Result<(), String> {
-        if rest.starts_with(prefix) {
-            *rest = &rest[prefix.len()..];
-            Ok(())
-        } else {
-            Err(parse_error(orig, prefix, rest))
-        }
-    };
-    let range = |name: &str| parse_error_msg(orig, &format!(": {name} out of range"));
-
-    let year = take_num(&mut rest, 4, "2006")?;
-    skip(&mut rest, "-")?;
-    let month = take_num(&mut rest, 2, "01")?;
-    if !(1..=12).contains(&month) {
-        return Err(range("month"));
-    }
-    skip(&mut rest, "-")?;
-    let day = take_num(&mut rest, 2, "02")?;
-    skip(&mut rest, "T")?;
-    let hour = take_num(&mut rest, 2, "15")?;
-    if hour >= 24 {
-        return Err(range("hour"));
-    }
-    skip(&mut rest, ":")?;
-    let min = take_num(&mut rest, 2, "04")?;
-    if min >= 60 {
-        return Err(range("minute"));
-    }
-    skip(&mut rest, ":")?;
-    let sec = take_num(&mut rest, 2, "05")?;
-    if sec >= 60 {
-        return Err(range("second"));
-    }
-    // A fractional second is accepted even though the layout has none
-    // (time/format.go "Special case: do we have a fractional second but no
-    // fractional second in the format?").
-    let b = rest.as_bytes();
-    if b.len() >= 2 && (b[0] == b'.' || b[0] == b',') && b[1].is_ascii_digit() {
-        let n = 1 + b[1..].iter().take_while(|c| c.is_ascii_digit()).count();
-        rest = &rest[n..];
-    }
-    let offset_secs: i64 = if let Some(r) = rest.strip_prefix('Z') {
-        rest = r;
-        0
-    } else {
-        let b = rest.as_bytes();
-        if b.len() < 6 || b[3] != b':' || (b[0] != b'+' && b[0] != b'-') {
-            return Err(parse_error(orig, "Z07:00", rest));
-        }
-        let (Some(hh), Some(mm)) = (digits(&rest[1..], 2), digits(&rest[4..], 2)) else {
-            return Err(parse_error(orig, "Z07:00", rest));
-        };
-        if hh > 24 {
-            return Err(parse_error_msg(
-                orig,
-                ": time zone offset hour out of range",
-            ));
-        }
-        if mm > 60 {
-            return Err(parse_error_msg(
-                orig,
-                ": time zone offset minute out of range",
-            ));
-        }
-        let secs = i64::from(hh) * 3600 + i64::from(mm) * 60;
-        let signed = if b[0] == b'-' { -secs } else { secs };
-        rest = &rest[6..];
-        signed
-    };
-    if !rest.is_empty() {
-        return Err(parse_error_msg(orig, &format!(": extra text: {rest:?}")));
-    }
-    let date = NaiveDate::from_ymd_opt(year as i32, month, day)
-        .ok_or_else(|| parse_error_msg(orig, ": day out of range"))?;
-    let local = date
-        .and_hms_opt(hour, min, sec)
-        .ok_or_else(|| parse_error_msg(orig, ": hour out of range"))?;
-    let utc = local - chrono::Duration::seconds(offset_secs);
+    let parsed = go_time::parse(Layout::Rfc3339, value)?;
+    let utc = parsed.local - chrono::Duration::seconds(parsed.offset_secs.into());
+    // `IsZero` counts nanoseconds too
     if Some(utc) == NaiveDate::from_ymd_opt(1, 1, 1).and_then(|d| d.and_hms_opt(0, 0, 0)) {
         return Ok(None);
     }

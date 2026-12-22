@@ -171,11 +171,16 @@ fn finish_rule_evaluation(
                 rule_error_string(message, rule)
             ))
         }
-        Err(e) => Ok(Err(format!(
-            "{} evaluating rule: {}",
-            cel_go_error_text(&e),
-            rule_error_string(message, rule)
-        ))),
+        Err(e) => {
+            let text = cel_go_error_text(&e);
+            let rule = rule_error_string(message, rule);
+            // validation.go:439-451
+            Ok(Err(if text.starts_with("no such overload") {
+                format!("'{text}': call arguments did not match a supported operator, function or macro signature for rule: {rule}")
+            } else {
+                format!("{text} evaluating rule: {rule}")
+            }))
+        }
         Ok(cel::Value::Bool(b)) => Ok(Ok(b)),
         Ok(other) => Ok(Err(format!(
             "CEL expression did not return a boolean: {other:?} evaluating rule: {}",
@@ -1077,9 +1082,8 @@ pub fn validate_cr_rules(
             .cloned()
             .unwrap_or(serde_json::Value::Null);
 
-        // Schema-aware conversion (`UnstructuredToVal`); a value that does
-        // not convert is an evaluation error for the rule, not an internal
-        // error.
+        // Schema-aware conversion (`UnstructuredToVal`): a value that does
+        // not match its schema is bound as an error, raised when read.
         let mut ctx = CELContext::new();
         let old_self = old_json.as_ref().and_then(|old| node_at_path(old, &r.path));
         let bound = match &r.schema {
@@ -1311,9 +1315,9 @@ fn walk_and_eval(
             }
 
             // Schema-aware conversion (`UnstructuredToVal`): date-time,
-            // duration, byte and int-or-string values get their CEL types.
-            // A value that does not convert is an evaluation error for the
-            // rule, as an error `ref.Val` is upstream.
+            // duration, byte and int-or-string values get their CEL types; a
+            // value that does not match its schema is bound as an error,
+            // raised when read.
             let mut ctx = CELContext::new();
             let bound = ctx
                 .add_json_variable_with_schema("self", node, schema)

@@ -33,6 +33,211 @@ S = obj({"a": INT, "b": INT, "s": STR}, [V("self.a < self.b")])
 for i, o in enumerate([{"a": 1, "b": 2}, {"a": 3, "b": 2}, {"a": 1}, {}, {"a": "x", "b": 2}]):
     add(f"plain-{i}", S, o)
 
+# values that do not match the schema: `UnstructuredToVal` returns a
+# `types.NewErr` for the value, raised when the value is accessed (#5635)
+INTS = {"type": "array", "items": INT}
+M = obj({"a": INT, "o": obj({"x": INT}), "l": INTS, "m": {"type": "object", "additionalProperties": INT},
+         "d": {"type": "string", "format": "duration"}, "t": {"type": "string", "format": "date-time"},
+         "n": {"type": "integer", "nullable": True}, "b": {"type": "boolean"}, "s": STR,
+         "ios": {"x-kubernetes-int-or-string": True}, "num": {"type": "number"}})
+def bad(cid, rule, o, old=None, schema=None):
+    s = dict(schema or M)
+    s["x-kubernetes-validations"] = [V(rule)]
+    add(f"lazy-{cid}", s, o, old)
+
+bad("unused", "self.a == 1", {"a": 1, "s": 5})
+bad("has", "has(self.a)", {"a": "x"})
+bad("access", "self.a == 1", {"a": "x"})
+bad("nested-object", "self.o.x == 1", {"o": "x"})
+bad("nested-field", "self.o.x == 1", {"o": {"x": "y"}})
+bad("has-nested", "has(self.o.x)", {"o": "x"})
+bad("or-absorbs", "self.a == 1 || self.s == 'q'", {"a": "x", "s": "q"})
+bad("and-absorbs", "self.a == 1 && self.s == 'no'", {"a": "x", "s": "q"})
+bad("index", "self.l[1] == 2", {"l": [1, "x"]})
+bad("index-good", "self.l[0] == 1", {"l": [1, "x"]})
+bad("size", "self.l.size() == 2", {"l": [1, "x"]})
+bad("all", "self.l.all(x, x > 0)", {"l": [1, "x"]})
+bad("exists", "self.l.exists(x, x == 1)", {"l": ["x", 1]})
+bad("in", "1 in self.l", {"l": ["x", 1]})
+bad("in-missing", "3 in self.l", {"l": ["x", 1]})
+bad("list-eq", "self.l == [1, 2]", {"l": [1, "x"]})
+bad("list-eq-size", "self.l == [1]", {"l": [1, "x"]})
+bad("list-ne", "self.l != [1, 2]", {"l": [1, "x"]})
+bad("map-value", "self.m['k'] == 1", {"m": {"k": "x"}})
+bad("map-eq", "self.m == {'k': 1}", {"m": {"k": "x"}})
+bad("sum", "self.l.sum() == 1", {"l": [1, "x"]})
+bad("list-type", "self.l.size() == 1", {"l": "x"})
+bad("duration", "self.d > duration('1s')", {"d": "soon"})
+bad("date-time", "self.t > timestamp('2000-01-01T00:00:00Z')", {"t": "soon"})
+bad("boolean", "self.b", {"b": "x"})
+bad("number", "self.num > 1.0", {"num": "x"})
+bad("int-or-string", "self.ios == 1", {"ios": True})
+bad("null-property", "has(self.n)", {"n": None})
+bad("null-item", "self.l[0] == 1", {"l": [None]})
+bad("null-item-nullable", "self.l[0] == null", {"l": [None]}, schema=obj({"l": {"type": "array", "items": {"type": "integer", "nullable": True}}}))
+bad("oldself", "self.a == oldSelf.a", {"a": 1}, {"a": "x"})
+bad("root", "self > 0", "x", schema={"type": "integer"})
+bad("has-absent-parent", "has(self.o.x)", {})
+bad("absent-parent", "self.o.x == 1", {})
+bad("absent-key", "self.m['zz'] == 1", {"m": {}})
+bad("key-in-map", "'k' in self.m", {"m": {"k": "x"}})
+bad("key-in-object", "has(self.o)", {"o": "x"})
+bad("all-false-first", "self.l.all(x, x > 5)", {"l": [1, "x"]})
+bad("all-error-first", "self.l.all(x, x > 5)", {"l": ["x", 1]})
+bad("exists-none", "self.l.exists(x, x == 5)", {"l": ["x", 1]})
+bad("map-macro", "self.l.map(x, x + 1).size() == 2", {"l": ["x", 1]})
+bad("filter-macro", "self.l.filter(x, true).size() == 2", {"l": [1, "x"]})
+bad("oldself-optional-unused", "self.a == 1", {"a": 1}, {"a": "x"})
+bad("map-literal", "{'k': self.a}.size() == 1", {"a": "x"})
+bad("list-literal", "[self.a, 1].size() == 2", {"a": "x"})
+bad("list-ne-literal", "[self.a] != [1]", {"a": "x"})
+
+# string formats: `strfmt` / `time.Parse` / `encoding/base64` accept-and-error
+F = obj({"d": {"type": "string", "format": "date"}, "t": {"type": "string", "format": "date-time"},
+         "y": {"type": "string", "format": "byte"}})
+for i, v in enumerate(["x", "2020-1-02", "2020-13-01", "2020-02-30", "2020-01-02x", "2020-01-02", ""]):
+    bad(f"date-{i}", "self.d > timestamp('2000-01-01T00:00:00Z')", {"d": v}, schema=F)
+for i, v in enumerate(["2020-01-02", "2020-01-02T3:04:05", "2020-01-02T03:04:05", "2020-01-02T25:04:05",
+                       "2020-01-02T03:04:05+01:00", "2020-01-02T03:04:05.5Z", "2020-01-02T03:04:60Z",
+                       "2020-01-02T03:04:05junk", "2020-02-30T03:04:05", ""]):
+    bad(f"date-time-{i}", "self.t > timestamp('2000-01-01T00:00:00Z')", {"t": v}, schema=F)
+for i, v in enumerate(["!!!!", "YQ", "YQ=", "YQ==x", "Y=Q=", "YQ==", "YQ\n==", "", "YWJjZ", "YR=="]):
+    bad(f"byte-{i}", "size(self.y) > 0", {"y": v}, schema=F)
+
+# list library over mismatched elements: isSorted / indexOf stop early
+L = obj({"l": INTS, "s": {"type": "array", "items": STR}, "o": {"type": "array", "items": INTS}})
+def lib(cid, rule, o, schema=L):
+    bad(f"lib-{cid}", rule, o, schema=schema)
+lib("sorted-unsorted-first", "self.l.isSorted()", {"l": [2, 1, "x"]})
+lib("sorted-error-first", "self.l.isSorted()", {"l": ["x", 2, 1]})
+lib("sorted-error-after-sorted", "self.l.isSorted()", {"l": [1, 2, "x"]})
+lib("not-sorted", "!self.l.isSorted()", {"l": [2, 1, "x"]})
+lib("sum", "self.l.sum() > 0", {"l": [1, "x"]})
+lib("min", "self.l.min() > 0", {"l": ["x", 1]})
+lib("max", "self.l.max() > 0", {"l": [1, "x"]})
+lib("indexof-before", "self.l.indexOf(1) == 0", {"l": [1, "x"]})
+lib("indexof-after", "self.l.indexOf(1) == 1", {"l": ["x", 1]})
+lib("indexof-missing", "self.l.indexOf(3) == -1", {"l": ["x", 1]})
+lib("lastindexof", "self.l.lastIndexOf(1) == 1", {"l": ["x", 1]})
+lib("join", "self.s.join() == 'a'", {"s": ["a", 1]})
+lib("literal-eq", "[1, 2] == self.l", {"l": [1, "x"]})
+lib("literal-ne", "[1, 2] != self.l", {"l": [1, "x"]})
+lib("literal-eq-false", "[3, 2] == self.l", {"l": [1, "x"]})
+lib("literal-in", "self.l in [[1, 2]]", {"l": [1, "x"]})
+
+# `x-kubernetes-list-type` map / set equality and `+`
+def lst(items, **kw):
+    return dict({"type": "array", "items": items}, **kw)
+def SET(items=INT):
+    return lst(items, **{"x-kubernetes-list-type": "set"})
+ITEM = obj({"k": STR, "v": INT})
+MAP = lst(ITEM, **{"x-kubernetes-list-type": "map", "x-kubernetes-list-map-keys": ["k"]})
+T = obj({"s": SET(), "s2": SET(), "m": MAP, "m2": MAP, "a": lst(INT), "a2": lst(INT),
+         "d": SET({"type": "string", "format": "date"}), "d2": SET({"type": "string", "format": "date"}),
+         "w": obj({"s": SET()}), "w2": obj({"s": SET()}),
+         "n": lst(SET()), "n2": lst(SET()),
+         "am": {"type": "object", "additionalProperties": SET()}, "am2": {"type": "object", "additionalProperties": SET()}})
+def lt(cid, rule, o, old=None):
+    bad(f"lt-{cid}", rule, o, old, schema=T)
+kv = lambda k, v: {"k": k, "v": v}
+for name, rule, o in [
+    ("set-reordered", "self.s == self.s2", {"s": [1, 2], "s2": [2, 1]}),
+    ("set-ne", "self.s != self.s2", {"s": [1, 2], "s2": [2, 1]}),
+    ("set-differs", "self.s == self.s2", {"s": [1, 2], "s2": [2, 3]}),
+    ("set-size", "self.s == self.s2", {"s": [1, 2], "s2": [1]}),
+    ("set-invalid-self", "self.s == self.s2", {"s": [1, "x"], "s2": [1, 2]}),
+    ("set-invalid-other", "self.s == self.s2", {"s": [1, 2], "s2": [1, "x"]}),
+    ("set-invalid-both", "self.s == self.s2", {"s": [1, "x"], "s2": [1, "x"]}),
+    ("set-invalid-ne", "self.s != self.s2", {"s": [1, "x"], "s2": [1, "x"]}),
+    ("set-literal", "self.s == [2, 1]", {"s": [1, 2]}),
+    ("literal-set", "[2, 1] == self.s", {"s": [1, 2]}),
+    ("set-add", "self.s + self.s2 == self.s", {"s": [1, 2], "s2": [2, 1]}),
+    ("set-add-size", "(self.s + [2, 3]).size() == 3", {"s": [1, 2]}),
+    ("set-add-literal", "self.s + [3] == [3, 2, 1]", {"s": [1, 2]}),
+    ("atomic-reordered", "self.a == self.a2", {"a": [1, 2], "a2": [2, 1]}),
+    ("atomic-add-size", "(self.a + self.a2).size() == 4", {"a": [1, 2], "a2": [2, 1]}),
+    ("date-set", "self.d == self.d2", {"d": ["2020-01-01"], "d2": ["2020-01-01"]}),
+    ("nested-list", "self.n == self.n2", {"n": [[1, 2]], "n2": [[2, 1]]}),
+    ("nested-map", "self.am == self.am2", {"am": {"k": [1, 2]}, "am2": {"k": [2, 1]}}),
+    ("list-literal", "[self.s] == [self.s2]", {"s": [1, 2], "s2": [2, 1]}),
+    ("in", "self.s in self.n", {"s": [2, 1], "n": [[1, 2]]}),
+    ("indexof", "self.n.indexOf(self.s) == 0", {"s": [2, 1], "n": [[1, 2]]}),
+    ("iter-var", "self.n.all(x, x == self.s)", {"s": [2, 1], "n": [[1, 2]]}),
+    ("index", "self.n[0] == self.s", {"s": [2, 1], "n": [[1, 2]]}),
+    ("conditional", "(self.s.size() > 0 ? self.s : self.a) == self.s2", {"s": [1, 2], "a": [], "s2": [2, 1]}),
+]:
+    lt(name, rule, o)
+lt("oldself", "self.s == oldSelf.s", {"s": [1, 2]}, {"s": [2, 1]})
+# object types differ per field, so maps and objects compare against oldSelf
+AB, BA = [kv("a", 1), kv("b", 2)], [kv("b", 2), kv("a", 1)]
+AX = [kv("a", "x"), kv("b", 2)]
+for name, rule, new, old in [
+    ("map-reordered", "self.m == oldSelf.m", AB, BA),
+    ("map-ne", "self.m != oldSelf.m", AB, BA),
+    ("map-differs", "self.m == oldSelf.m", [kv("a", 1)], [kv("a", 2)]),
+    ("map-missing-key", "self.m == oldSelf.m", [kv("a", 1)], [kv("b", 1)]),
+    ("map-invalid-self", "self.m == oldSelf.m", AX, BA),
+    ("map-invalid-old", "self.m == oldSelf.m", BA, AX),
+    ("map-invalid-ne", "self.m != oldSelf.m", AX, BA),
+    ("map-add", "self.m + oldSelf.m == self.m", AB, [kv("a", 1)]),
+    ("map-add-overwrite", "(self.m + oldSelf.m)[0].v == 9", [kv("a", 1)], [kv("a", 9), kv("c", 3)]),
+    ("map-in", "self.m[0] in oldSelf.m", AB, BA),
+    ("map-size", "self.m == oldSelf.m", AB, [kv("a", 1)]),
+]:
+    lt(name, rule, {"m": new}, {"m": old})
+# an element that is not an object: `toMapKey` returns a `types.NewErr` that is
+# used as the key itself, so nothing finds it
+GOOD = [kv("a", 1), kv("b", 2)]
+for name, bad_el in [("string", "x"), ("null", None), ("list", [1])]:
+    for side, new, old in [("self", [bad_el, kv("b", 2)], GOOD), ("old", GOOD, [bad_el, kv("b", 2)]),
+                           ("both", [bad_el, kv("b", 2)], [bad_el, kv("b", 2)]),
+                           ("last", [kv("a", 1), bad_el], GOOD)]:
+        for op, rule in [("eq", "self.m == oldSelf.m"), ("ne", "self.m != oldSelf.m")]:
+            lt(f"map-element-{name}-{side}-{op}", rule, {"m": new}, {"m": old})
+lt("map-element-add-self", "(self.m + oldSelf.m).size() == 3", {"m": ["x", kv("b", 2)]}, {"m": GOOD})
+lt("map-element-add-old", "(self.m + oldSelf.m).size() == 3", {"m": GOOD}, {"m": ["x", kv("b", 2)]})
+lt("nested-object", "self.w == oldSelf.w", {"w": {"s": [1, 2]}}, {"w": {"s": [2, 1]}})
+lib("sum-first", "self.l.sum() > 0", {"l": ["x", 1]})
+lib("max-first", "self.l.max() > 0", {"l": ["x", 1]})
+lib("join-first", "self.s.join() == 'a'", {"s": [1, "a"]})
+lib("join-first-separator", "self.s.join(',') == 'a'", {"s": [1, "a"]})
+lib("size-first", "self.l.size() == 2", {"l": ["x", 1]})
+lib("add-first", "(self.l + [1]).size() == 3", {"l": ["x", 1]})
+lib("add-second", "([1] + self.l).size() == 3", {"l": ["x", 1]})
+lib("sets-contains-first", "sets.contains(self.l, [1])", {"l": ["x", 1]})
+lib("sets-contains-later", "sets.contains(self.l, [1])", {"l": [1, "x"]})
+lib("sets-contains-missing", "sets.contains(self.l, [3])", {"l": [1, "x"]})
+lib("sets-equivalent", "sets.equivalent(self.l, [1])", {"l": [1, "x"]})
+lib("sets-intersects", "sets.intersects([1], self.l)", {"l": [1, "x"]})
+lib("sets-contains-right", "sets.contains([1], self.l)", {"l": [1, "x"]})
+lib("optional-of", "optional.of(self.l[0]).hasValue()", {"l": [1]})
+lib("ip-canonical", "ip.isCanonical(self.s[0])", {"s": ["127.0.0.1"]})
+lib("join-separator", "self.s.join(',') == 'a'", {"s": ["a", 1]})
+# the needle of a list function is an error: the operator is strict
+N = obj({"a": INT, "l": INTS, "e": INTS, "s": SET(), "m": {"type": "object", "additionalProperties": INT}})
+BAD_NEEDLE = {"a": "x", "l": [1, 2], "e": [], "s": [1, 2], "m": {"k": 1}}
+for name, rule in [
+    ("in-list", "self.a in self.l"), ("not-in-list", "!(self.a in self.l)"), ("in-empty", "self.a in self.e"),
+    ("in-set", "self.a in self.s"), ("in-literal", "self.a in [1, 2]"), ("in-map", "string(self.a) in self.m"),
+    ("in-dyn", "dyn(self.a) in self.l"), ("in-concat", "self.a in (self.l + self.e)"),
+    ("in-element", "[self.a][0] in self.l"), ("in-absorbed", "self.a in self.l || self.l.size() == 2"),
+    ("in-var", "[self.a].exists(x, x in self.l)"), ("indexof", "self.l.indexOf(self.a) == -1"),
+    ("lastindexof", "self.l.lastIndexOf(self.a) == -1"), ("sets-contains", "sets.contains(self.l, [self.a])"),
+    ("sets-intersects", "!sets.intersects([self.a], self.l)"),
+]:
+    lib(f"needle-{name}", rule, BAD_NEEDLE, schema=N)
+# the operand of a relative attribute is an error: the attribute is still observed
+for name, rule in [
+    ("index", "[self.a][0] == 1"), ("index-div", "[1 / 0][0] == 1"), ("select", "[self.a][0].x == 1"),
+    ("select-div", "{'x': 1 / 0}.x == 1"), ("has", "has([dyn(self.a)][0].x)"), ("map-index", "{'x': self.a}['x'] == 1"),
+    ("key-div", "self.l[1 / 0] == 1"), ("literal-key-div", "[1, 2][1 / 0] == 1"), ("nested", "[[self.a][0]][0] == 1"),
+    ("call-base", "dyn(self.a)[0] == 1"), ("attr-base", "self.l[self.a] == 1"),
+]:
+    lib(f"attr-error-{name}", rule, BAD_NEEDLE, schema=N)
+lib("needle-item", "self.o[0][0] in self.l", {"o": [["x"]], "l": [1]})
+lib("needle-comprehension", "self.s.all(x, x in self.l)", {"s": ["a", 1], "l": [1]}, schema=obj({"s": lst(INT), "l": INTS}))
+lib("indexof-error-item", "self.o.indexOf([1]) == 1", {"o": [["x"], [1]]})
+
 # message / default message / whitespace trimmed
 for i, m in enumerate(["", "a must be less than b", "  padded  ", "multi\nline"]):
     add(f"message-{i}", obj({"a": INT, "b": INT}, [V("self.a < self.b", message=m)]), {"a": 5, "b": 1})

@@ -1,7 +1,1 @@
-{
- "strategy/create/028-cabundle-not-base64#outcome": {
-  "reason": "spec.caBundle ([]byte) is not base64-validated at decode; upstream answers 400 (#5005)",
-  "rust": "ok",
-  "upstream": "decode"
- }
-}
+{}

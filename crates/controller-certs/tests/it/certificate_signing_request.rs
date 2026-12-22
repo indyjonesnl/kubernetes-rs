@@ -136,6 +136,8 @@ mod tests {
             .status
             .and_then(|s| s.certificate)
             .expect("status.certificate must be populated by the signer");
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let cert = String::from_utf8(STANDARD.decode(cert).unwrap()).unwrap();
         assert!(
             cert.contains("BEGIN CERTIFICATE"),
             "issued certificate must be PEM; got {cert}"
@@ -272,7 +274,11 @@ mod tests {
         storage.create(key, &csr).await.unwrap();
         controller.reconcile_csr(&csr).await.unwrap();
         let after: CertificateSigningRequest = storage.get(key).await.unwrap();
-        after.status.and_then(|s| s.certificate)
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        after
+            .status
+            .and_then(|s| s.certificate)
+            .map(|c| String::from_utf8(STANDARD.decode(c).unwrap()).unwrap())
     }
 
     /// API mode (`run_with_api` -> `spawn_controllers`) builds the controller from

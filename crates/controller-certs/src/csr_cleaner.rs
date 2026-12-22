@@ -118,8 +118,6 @@ fn is_issued(csr: &CertificateSigningRequest) -> bool {
 
 /// `isExpired` (cleaner.go:222-239): decode the PEM block, parse the
 /// certificate, and compare its `NotAfter` to now. Any failure answers false.
-/// `status.certificate` holds PEM text in this codebase; the base64 wire form
-/// is accepted too.
 fn is_expired(csr: &CertificateSigningRequest, now: DateTime<Utc>) -> bool {
     let Some(cert) = csr
         .status
@@ -129,14 +127,9 @@ fn is_expired(csr: &CertificateSigningRequest, now: DateTime<Utc>) -> bool {
     else {
         return false;
     };
-    let pem_bytes = if cert.contains("-----BEGIN") {
-        cert.as_bytes().to_vec()
-    } else {
-        use base64::Engine as _;
-        match base64::engine::general_purpose::STANDARD.decode(cert) {
-            Ok(b) => b,
-            Err(_) => return false,
-        }
+    use base64::Engine as _;
+    let Ok(pem_bytes) = base64::engine::general_purpose::STANDARD.decode(cert) else {
+        return false;
     };
     let Ok((_, block)) = x509_parser::pem::parse_x509_pem(&pem_bytes) else {
         return false;

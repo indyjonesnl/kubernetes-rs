@@ -80,7 +80,10 @@ MLd7MVm4cS/MNcx4L7l23UC3Hx4+nAxvIg==
             spec: Default::default(),
             status: Some(CertificateSigningRequestStatus {
                 conditions: Some(conds),
-                certificate: cert.map(str::to_string),
+                certificate: cert.map(|c| {
+                    use base64::{engine::general_purpose::STANDARD, Engine as _};
+                    STANDARD.encode(c)
+                }),
             }),
         }
     }

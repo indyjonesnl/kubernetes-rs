@@ -31,7 +31,10 @@ fn default_kind() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct CertificateSigningRequestSpec {
     /// Base64-encoded PKCS#10 CSR data
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "kubernetes_rs_types::serde_helpers::bytes_b64_string::deserialize"
+    )]
     pub request: String,
 
     /// signerName indicates the requested signer
@@ -127,7 +130,11 @@ pub struct CertificateSigningRequestStatus {
     pub conditions: Option<Vec<CertificateSigningRequestCondition>>,
 
     /// certificate is populated with an issued certificate
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "kubernetes_rs_types::serde_helpers::bytes_b64_string::deserialize_option"
+    )]
     pub certificate: Option<String>,
 }
 

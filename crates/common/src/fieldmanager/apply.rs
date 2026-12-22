@@ -32,7 +32,7 @@
 use chrono::{SubsecRound, Utc};
 use serde_json::{Map, Value};
 
-use super::fieldset::{field_kind, key_element, typed_key_element, FieldKind, Set};
+use super::fieldset::{field_kind, key_value, typed_key_value, values_equal, FieldKind, Set};
 use super::schema::{ListKind, Type};
 use super::versionconverter::UpdateFailure;
 use super::{
@@ -258,7 +258,7 @@ impl FieldManager {
         );
 
         // Updater.Apply (update.go:209-254).
-        let mut merged = self.merge(live, config);
+        let mut merged = self.merge(live, config).map_err(UpdateFailure::Convert)?;
         let last = managed
             .fields
             .get(&id)
@@ -303,8 +303,9 @@ impl FieldManager {
         }
 
         // managedFieldsUpdater.Apply: the time moves only when the object
-        // changed (`newObject == nil` on a no-op, update.go:246-248).
-        if &merged != live {
+        // changed (`newObject == nil` on a no-op, update.go:246-248, by
+        // `value.Equals`: `1` and `1.0` are the same number).
+        if !super::fieldset::values_equal(&merged, live) {
             managed.times.insert(id, Some(Utc::now().trunc_subsecs(0)));
             Ok((merged, managed))
         } else {
@@ -315,7 +316,7 @@ impl FieldManager {
 
 impl FieldManager {
     /// `TypedValue.Merge` over the kind's schema, or the name table without one.
-    pub(crate) fn merge(&self, live: &Value, config: &Value) -> Value {
+    pub(crate) fn merge(&self, live: &Value, config: &Value) -> Result<Value, String> {
         match &self.schema {
             Some(t) => merge_typed(live, config, t),
             None => merge_values(live, config, ""),
@@ -325,7 +326,12 @@ impl FieldManager {
 
 /// The merge of two values of one field: typed when the schema has a type for
 /// it, by name otherwise.
-fn merge_field(live: &Value, config: &Value, name: &str, ty: Option<&Type>) -> Value {
+fn merge_field(
+    live: &Value,
+    config: &Value,
+    name: &str,
+    ty: Option<&Type>,
+) -> Result<Value, String> {
     match ty {
         None | Some(Type::Legacy) => merge_values(live, config, name),
         Some(t) => merge_typed(live, config, t),
@@ -336,8 +342,10 @@ fn merge_field(live: &Value, config: &Value, name: &str, ty: Option<&Type>) -> V
 /// granular maps merge field by field, `x-kubernetes-list-type: map` lists by
 /// item key, sets by union; scalars, atomic structs and atomic lists are
 /// replaced by the config.
-pub fn merge_typed(live: &Value, config: &Value, ty: &Type) -> Value {
-    match (live, config, ty) {
+///
+/// An error only where upstream does not terminate (see [`merge_keyed`]).
+pub fn merge_typed(live: &Value, config: &Value, ty: &Type) -> Result<Value, String> {
+    Ok(match (live, config, ty) {
         (Value::Object(_), Value::Object(_), Type::Struct(s)) if s.atomic => config.clone(),
         (Value::Object(_), Value::Object(_), Type::Map { atomic: true, .. }) => config.clone(),
         (
@@ -352,7 +360,7 @@ pub fn merge_typed(live: &Value, config: &Value, ty: &Type) -> Value {
                     continue;
                 }
                 let merged = match l.get(k) {
-                    Some(lv) => merge_field(lv, cv, k, ty.field(k)),
+                    Some(lv) => merge_field(lv, cv, k, ty.field(k))?,
                     None => cv.clone(),
                 };
                 out.insert(k.clone(), merged);
@@ -363,68 +371,159 @@ pub fn merge_typed(live: &Value, config: &Value, ty: &Type) -> Value {
             ListKind::Map(keys) => merge_keyed(
                 l,
                 c,
-                |i| typed_key_element(keys, i),
+                |i| typed_key_value(keys, i),
                 |a, b| merge_typed(a, b, elem),
-            )
+            )?
             .unwrap_or_else(|| config.clone()),
             ListKind::Set if c.iter().chain(l).all(|i| !i.is_object() && !i.is_array()) => {
-                union_scalars(l, c)
+                union_scalars(l, c)?
             }
             _ => config.clone(),
         },
         // Legacy: no schema for this node.
-        (_, _, Type::Legacy) => merge_values(live, config, ""),
+        (_, _, Type::Legacy) => merge_values(live, config, "")?,
         _ => config.clone(),
-    }
+    })
 }
 
-fn union_scalars(l: &[Value], c: &[Value]) -> Value {
-    let mut out = l.to_vec();
-    for item in c {
-        if !out.contains(item) {
-            out.push(item.clone());
-        }
-    }
-    Value::Array(out)
+/// A `x-kubernetes-list-type: set` list: a set item's path element is its
+/// value (`v:`), so the merge is `visitListItems` over those (typed/merge.go
+/// :196-296), whose order follows the applied list for the shared items
+/// (merge/set_test.go "apply_twice_reorder", "apply_update_apply_reorder").
+/// A duplicated applied item is an error upstream: the config replaces the list.
+fn union_scalars(l: &[Value], c: &[Value]) -> Result<Value, String> {
+    Ok(
+        merge_keyed(l, c, |i| Some(i.clone()), |_, applied| Ok(applied.clone()))?
+            .unwrap_or_else(|| Value::Array(c.to_vec())),
+    )
 }
 
-/// Merge two associative lists by item key; `None` when an item has no key
-/// (the list is then replaced). A live list with duplicate keys is
-/// consolidated into one merged entry (smd_test.go: "apply configuration
-/// modify existing env variable").
+/// Merge two associative lists by item identity: `mergingWalker.visitListItems`
+/// (structured-merge-diff typed/merge.go:196-296, v6). The merged list keeps the
+/// live order for items the live list has alone, and follows the applied order
+/// for the items both lists share (`sharedOrder` / `nextShared`), so an apply
+/// that lists `[c2, c1]` reorders a live `[c1, c2]`
+/// (merge/multiple_appliers_test.go "reorder", "apply order").
+///
+/// `key` is the identity of an item (its `PathElement`: the key fields of a map
+/// item, the value of a set item). Identities are compared as
+/// `PathElement.Equals` does, by `value.Equals` ([`IdentityMap`]), so `1` and
+/// `1.0` are one item and so are the int `9007199254740993` and the float
+/// `9007199254740992.0`, while the ints `...992` and `...993` are two.
+///
+/// `None` when an item has no identity or the applied list has a duplicate
+/// (`indexListPathElements`, merge.go:298-326: an error, and the caller
+/// replaces the list); a live list with duplicates is allowed: a duplicate is
+/// merged as an absent live item (smd_test.go: "apply configuration modify
+/// existing env variable").
 fn merge_keyed(
     l: &[Value],
     c: &[Value],
-    key: impl Fn(&Value) -> Option<String>,
-    merge_item: impl Fn(&Value, &Value) -> Value,
-) -> Option<Value> {
-    let lk: Vec<String> = l.iter().map(&key).collect::<Option<_>>()?;
-    let ck: Vec<String> = c.iter().map(&key).collect::<Option<_>>()?;
-    let mut out: Vec<Value> = Vec::with_capacity(l.len());
-    let mut merged_keys: Vec<&String> = Vec::new();
-    for (item, k) in l.iter().zip(&lk) {
-        match ck.iter().position(|x| x == k) {
-            Some(_) if merged_keys.contains(&k) => {}
-            Some(i) => {
-                merged_keys.push(k);
-                out.push(merge_item(item, &c[i]));
+    key: impl Fn(&Value) -> Option<Value>,
+    merge_item: impl Fn(&Value, &Value) -> Result<Value, String>,
+) -> Result<Option<Value>, String> {
+    use super::fieldset::{values_equal, IdentityMap};
+    let Some(lk) = l.iter().map(&key).collect::<Option<Vec<Value>>>() else {
+        return Ok(None);
+    };
+    let Some(ck) = c.iter().map(&key).collect::<Option<Vec<Value>>>() else {
+        return Ok(None);
+    };
+    // observedRHS: a duplicate is an error.
+    let mut observed_r: IdentityMap<()> = IdentityMap::new();
+    for k in &ck {
+        if observed_r.contains(k) {
+            return Ok(None);
+        }
+        observed_r.insert(k.clone(), ());
+    }
+    // observedLHS: the first item of an identity, `None` once it is duplicated.
+    let mut observed_l: IdentityMap<Option<usize>> = IdentityMap::new();
+    for (i, k) in lk.iter().enumerate() {
+        match observed_l.get(k) {
+            Some(_) => observed_l.insert(k.clone(), None),
+            None => observed_l.insert(k.clone(), Some(i)),
+        }
+    }
+    // sharedOrder: the applied items the live list has, in applied order.
+    let mut shared_order = (0..ck.len())
+        .filter(|&i| observed_l.contains(&ck[i]))
+        .collect::<Vec<_>>()
+        .into_iter();
+    let mut next_shared: Option<usize> = shared_order.next();
+
+    let mut out: Vec<Value> = Vec::with_capacity(l.len().max(c.len()));
+    let mut merged_rhs: IdentityMap<()> = IdentityMap::new();
+    let (l_len, r_len) = (lk.len(), ck.len());
+    // mergeListItem(pe, lChild, rChild): a missing or duplicated live item
+    // merges as absent.
+    let merge_with = |ri: usize| match observed_l.get(&ck[ri]) {
+        Some(Some(i)) => merge_item(&l[*i], &c[ri]),
+        _ => Ok(c[ri].clone()),
+    };
+    let (mut li, mut ri) = (0, 0);
+    let mut last = (usize::MAX, usize::MAX, usize::MAX);
+    while li < l_len || ri < r_len {
+        // The one intentional safety deviation from upstream: with
+        // identities whose equality is not transitive (ints and floats above
+        // 2^53) the loop of `visitListItems` can stop advancing (a live item
+        // that observedRHS "has" but mergedRHS never records), which loops
+        // forever in Go (no timeout, panic or fallback). No progress in a
+        // round is reported as an internal error (a 500, never a silent
+        // replacement of the list).
+        if (li, ri, out.len()) == last {
+            return Err(
+                "internal error: merging the applied list made no progress: its item \
+                 identities are numbers above 2^53 whose equality is not transitive \
+                 (an int equal to a float but not to another int)"
+                    .to_string(),
+            );
+        }
+        last = (li, ri, out.len());
+        if li < l_len && ri < r_len {
+            if values_equal(&lk[li], &ck[ri]) {
+                merged_rhs.insert(lk[li].clone(), ());
+                out.push(merge_with(ri)?);
+                li += 1;
+                ri += 1;
+                next_shared = shared_order.next();
+                continue;
             }
-            None => out.push(item.clone()),
+            if observed_r.contains(&lk[li])
+                && next_shared.is_some_and(|n| !values_equal(&ck[n], &lk[li]))
+            {
+                // A shared item, but not the one wanted in this round.
+                li += 1;
+                continue;
+            }
+        }
+        if li < l_len {
+            if !observed_r.contains(&lk[li]) {
+                out.push(l[li].clone());
+                li += 1;
+                continue;
+            } else if merged_rhs.contains(&lk[li]) {
+                // Already merged with the applied item.
+                li += 1;
+            }
+        }
+        if ri < r_len {
+            merged_rhs.insert(ck[ri].clone(), ());
+            out.push(merge_with(ri)?);
+            if next_shared.is_some_and(|n| values_equal(&ck[n], &ck[ri])) {
+                next_shared = shared_order.next();
+            }
+            ri += 1;
         }
     }
-    for (item, k) in c.iter().zip(&ck) {
-        if !lk.contains(k) {
-            out.push(item.clone());
-        }
-    }
-    Some(Value::Array(out))
+    Ok(Some(Value::Array(out)))
 }
 
 /// `TypedValue.Merge` (typed/merge.go): maps merge key by key, associative
 /// lists by item key, sets by union; scalars and atomic lists are replaced by
 /// the config. Name-driven: the shapes come from [`field_kind`].
-pub fn merge_values(live: &Value, config: &Value, name: &str) -> Value {
-    match (live, config) {
+pub fn merge_values(live: &Value, config: &Value, name: &str) -> Result<Value, String> {
+    Ok(match (live, config) {
         (Value::Object(_), Value::Object(_)) if field_kind(name) == FieldKind::Atomic => {
             config.clone()
         }
@@ -436,7 +535,7 @@ pub fn merge_values(live: &Value, config: &Value, name: &str) -> Value {
                     continue;
                 }
                 let merged = match l.get(k) {
-                    Some(lv) => merge_values(lv, cv, k),
+                    Some(lv) => merge_values(lv, cv, k)?,
                     None => cv.clone(),
                 };
                 out.insert(k.clone(), merged);
@@ -444,20 +543,17 @@ pub fn merge_values(live: &Value, config: &Value, name: &str) -> Value {
             Value::Object(out)
         }
         (Value::Array(l), Value::Array(c)) => match field_kind(name) {
-            FieldKind::KeyedList(keys) => merge_keyed(
-                l,
-                c,
-                |i| key_element(keys, i),
-                |a, b| merge_values(a, b, ""),
-            )
-            .unwrap_or_else(|| config.clone()),
+            FieldKind::KeyedList(keys) => {
+                merge_keyed(l, c, |i| key_value(keys, i), |a, b| merge_values(a, b, ""))?
+                    .unwrap_or_else(|| config.clone())
+            }
             FieldKind::ScalarSet if c.iter().chain(l).all(|i| !i.is_object() && !i.is_array()) => {
-                union_scalars(l, c)
+                union_scalars(l, c)?
             }
             _ => config.clone(),
         },
         _ => config.clone(),
-    }
+    })
 }
 
 fn is_empty_container(v: &Value) -> bool {
@@ -497,7 +593,10 @@ pub fn remove_path(value: &mut Value, path: &[String]) {
         let Some(items) = value.as_array_mut() else {
             return;
         };
-        let matches = |item: &Value| want.iter().all(|(k, v)| item.get(k) == Some(v));
+        let matches = |item: &Value| {
+            want.iter()
+                .all(|(k, v)| item.get(k).is_some_and(|w| values_equal(w, v)))
+        };
         if rest.is_empty() {
             items.retain(|i| !matches(i));
         } else if let Some(item) = items.iter_mut().find(|i| matches(i)) {
@@ -508,7 +607,7 @@ pub fn remove_path(value: &mut Value, path: &[String]) {
             return;
         };
         if let (true, Some(items)) = (rest.is_empty(), value.as_array_mut()) {
-            items.retain(|i| *i != want);
+            items.retain(|i| !values_equal(i, &want));
         }
     }
 }
@@ -517,6 +616,7 @@ pub fn remove_path(value: &mut Value, path: &[String]) {
 pub(super) fn path_string(path: &[String]) -> String {
     let mut out = String::new();
     for element in path {
+        let element = &super::fieldset::wire_element(element);
         if let Some(name) = element.strip_prefix("f:") {
             out.push('.');
             out.push_str(name);

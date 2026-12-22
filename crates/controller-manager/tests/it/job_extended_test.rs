@@ -199,26 +199,26 @@ fn make_job_with_pod_failure_policy(name: &str, namespace: &str, rule_type: &str
     // PodFailurePolicy for handling specific failure scenarios
     if rule_type == "FailJob" {
         job.spec.pod_failure_policy = Some(PodFailurePolicy {
-            rules: vec![PodFailurePolicyRule {
+            rules: Some(vec![PodFailurePolicyRule {
                 action: "FailJob".to_string(),
                 on_exit_codes: Some(PodFailurePolicyOnExitCodesRequirement {
                     container_name: Some("task".to_string()),
                     operator: "In".to_string(),
-                    values: vec![1],
+                    values: Some(vec![1]),
                 }),
-                on_pod_conditions: vec![],
-            }],
+                on_pod_conditions: Some(vec![]),
+            }]),
         });
     } else if rule_type == "Ignore" {
         job.spec.pod_failure_policy = Some(PodFailurePolicy {
-            rules: vec![PodFailurePolicyRule {
+            rules: Some(vec![PodFailurePolicyRule {
                 action: "Ignore".to_string(),
                 on_exit_codes: None,
-                on_pod_conditions: vec![PodFailurePolicyOnPodConditionsPattern {
+                on_pod_conditions: Some(vec![PodFailurePolicyOnPodConditionsPattern {
                     condition_type: "DisruptionTarget".to_string(),
                     status: Some("True".to_string()),
-                }],
-            }],
+                }]),
+            }]),
         });
     }
 
@@ -1138,15 +1138,15 @@ async fn job_with_pod_failure_policy_fail_index_should_mark_only_that_index_fail
     let mut job = make_indexed_job("fail-index-policy", namespace, 3, 3);
     job.spec.backoff_limit_per_index = Some(0);
     job.spec.pod_failure_policy = Some(PodFailurePolicy {
-        rules: vec![PodFailurePolicyRule {
+        rules: Some(vec![PodFailurePolicyRule {
             action: "FailIndex".to_string(),
             on_exit_codes: Some(PodFailurePolicyOnExitCodesRequirement {
                 container_name: Some("task".to_string()),
                 operator: "In".to_string(),
-                values: vec![42],
+                values: Some(vec![42]),
             }),
-            on_pod_conditions: vec![],
-        }],
+            on_pod_conditions: Some(vec![]),
+        }]),
     });
     let job_key = build_key("jobs", Some(namespace), "fail-index-policy");
     storage.create(&job_key, &job).await.unwrap();
@@ -1258,15 +1258,15 @@ async fn job_with_pod_failure_policy_count_should_count_toward_backoff_limit() {
     let mut job = make_job("count-policy", namespace, 1, 1);
     job.spec.backoff_limit = Some(0);
     job.spec.pod_failure_policy = Some(PodFailurePolicy {
-        rules: vec![PodFailurePolicyRule {
+        rules: Some(vec![PodFailurePolicyRule {
             action: "Count".to_string(),
             on_exit_codes: Some(PodFailurePolicyOnExitCodesRequirement {
                 container_name: None,
                 operator: "In".to_string(),
-                values: vec![7],
+                values: Some(vec![7]),
             }),
-            on_pod_conditions: vec![],
-        }],
+            on_pod_conditions: Some(vec![]),
+        }]),
     });
     let job_key = build_key("jobs", Some(namespace), "count-policy");
     storage.create(&job_key, &job).await.unwrap();

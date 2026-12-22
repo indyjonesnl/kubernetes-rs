@@ -63,6 +63,7 @@ pub mod resource_divisor;
 pub mod resourceclaim;
 pub mod resourcequota;
 pub mod resourceslice;
+pub mod robfig_cron;
 pub mod runtimeclass;
 pub mod secret;
 pub mod service;

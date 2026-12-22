@@ -720,8 +720,18 @@ pub struct PodFailurePolicy {
     /// When no rule matches the Pod failure, the default handling applies — the
     /// counter of pod failures is incremented and it is checked against the
     /// backoffLimit. At most 20 elements are allowed.
+    ///
+    /// `Option` keeps Go's nil-vs-empty distinction for the internal type
+    /// (batch/types.go:246); v1 `json:"rules"` has no omitempty
+    /// (staging/src/k8s.io/api/batch/v1/types.go:254), so nil serialises as
+    /// `null` and an empty slice as `[]`.
     #[serde(default)]
-    pub rules: Vec<PodFailurePolicyRule>,
+    pub rules: Option<Vec<PodFailurePolicyRule>>,
+}
+
+/// Go `omitempty` on a slice: both nil and empty are dropped.
+fn omit_empty_pattern_list(v: &Option<Vec<PodFailurePolicyOnPodConditionsPattern>>) -> bool {
+    v.as_ref().is_none_or(Vec::is_empty)
 }
 
 /// PodFailurePolicyRule describes how a pod failure is handled when the
@@ -742,8 +752,12 @@ pub struct PodFailurePolicyRule {
     /// Requirement on the pod conditions. The requirement is satisfied if at
     /// least one pattern matches an actual pod condition. At most 20 elements
     /// are allowed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub on_pod_conditions: Vec<PodFailurePolicyOnPodConditionsPattern>,
+    /// `Option` keeps Go's nil-vs-empty distinction for the internal type
+    /// (batch/types.go:257); the v1 wire tag is `json:"onPodConditions,omitempty"`
+    /// (staging/src/k8s.io/api/batch/v1/types.go:243), which drops both nil and
+    /// empty.
+    #[serde(default, skip_serializing_if = "omit_empty_pattern_list")]
+    pub on_pod_conditions: Option<Vec<PodFailurePolicyOnPodConditionsPattern>>,
 }
 
 /// PodFailurePolicyOnExitCodesRequirement describes the requirement for
@@ -763,8 +777,12 @@ pub struct PodFailurePolicyOnExitCodesRequirement {
 
     /// Set of values. At least one element is required; at most 255 allowed.
     /// `0` cannot be used with the `In` operator.
+    ///
+    /// `Option` keeps Go's nil-vs-empty distinction for the internal type
+    /// (batch/types.go:203, no tags); v1 `json:"values"` has no omitempty
+    /// (staging/src/k8s.io/api/batch/v1/types.go:199), so nil is `null`.
     #[serde(default)]
-    pub values: Vec<i32>,
+    pub values: Option<Vec<i32>>,
 }
 
 /// PodFailurePolicyOnPodConditionsPattern describes a pattern for matching

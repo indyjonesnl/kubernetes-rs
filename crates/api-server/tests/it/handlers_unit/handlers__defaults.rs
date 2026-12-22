@@ -501,11 +501,12 @@ mod tests {
         }))
         .unwrap();
         apply_job_defaults(&mut job);
-        let rules = &job.spec.pod_failure_policy.unwrap().rules;
+        let rules = job.spec.pod_failure_policy.unwrap().rules.unwrap();
         let statuses = |i: usize| -> Vec<Option<&str>> {
             rules[i]
                 .on_pod_conditions
                 .iter()
+                .flatten()
                 .map(|p| p.status.as_deref())
                 .collect()
         };
@@ -513,7 +514,11 @@ mod tests {
             statuses(0),
             [Some("True"), Some("False"), Some("True"), Some("True")]
         );
-        assert!(rules[1].on_pod_conditions.is_empty());
+        assert!(rules[1]
+            .on_pod_conditions
+            .as_deref()
+            .unwrap_or(&[])
+            .is_empty());
         assert_eq!(statuses(2), [Some("True")]);
     }
 }

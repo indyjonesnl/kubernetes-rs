@@ -211,3 +211,32 @@ fn selector_mismatch_renders_nil_labels_as_null_and_empty_as_object() {
         vec!["spec.template.metadata.labels: Invalid value: {}: `selector` does not match template `labels`"]
     );
 }
+
+/// `ValidateReplicationController` goes through `ValidateObjectMetaWithOpts`
+/// (validation.go:6975), which validates the generated name, not
+/// `generateName` (apimachinery objectmeta.go:221-231).
+#[test]
+fn generate_name_is_not_validated() {
+    let mut obj = rc(json!({
+        "replicas": 1,
+        "selector": {"app": "web"},
+        "template": {"metadata": {"labels": {"app": "web"}}, "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "nginx", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}}
+    }));
+    obj.metadata.generate_name = Some("Bad_".to_string());
+    let errs = validate_replication_controller(&obj);
+    assert!(errs.is_empty(), "unexpected errors: {errs:?}");
+}
+
+/// `validate.LongName` (apimachinery validate/strfmt.go:68-77) rejects the
+/// name with the `format=k8s-long-name` origin.
+#[test]
+fn bad_name_is_rejected_as_a_long_name() {
+    let mut obj = rc(json!({"selector": {"app": "web"}}));
+    obj.metadata.name = "Bad_".to_string();
+    let errs = validate_replication_controller(&obj);
+    assert!(
+        errs.iter()
+            .any(|e| e.field == "metadata.name" && e.origin == "format=k8s-long-name"),
+        "got: {errs:?}"
+    );
+}

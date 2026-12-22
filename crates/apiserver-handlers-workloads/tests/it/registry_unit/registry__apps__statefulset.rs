@@ -221,6 +221,27 @@ mod tests {
         assert!(Strategy.warnings_on_update(&ctx(), &newer, &ss).len() > 1);
     }
 
+    /// `Convert_v1_StatefulSetSpec_To_apps_StatefulSetSpec` clears the claim
+    /// templates' apiVersion/kind and `Convert_apps_..._To_v1_...` sets them
+    /// (pkg/apis/apps/v1/conversion.go:128-166), so every decoded object
+    /// carries `v1` `PersistentVolumeClaim`, whatever the client sent.
+    #[test]
+    fn decode_sets_the_claim_template_type_meta() {
+        let mut ss = stateful_set();
+        ss.spec.volume_claim_templates = Some(
+            serde_json::from_value(serde_json::json!([
+                {"metadata": {"name": "a"}, "spec": {}},
+                {"apiVersion": "x/v9", "kind": "Nope", "metadata": {"name": "b"}, "spec": {}}
+            ]))
+            .unwrap(),
+        );
+        convert_to_internal(&mut ss);
+        for pvc in ss.spec.volume_claim_templates.iter().flatten() {
+            assert_eq!(pvc.type_meta.api_version, "v1");
+            assert_eq!(pvc.type_meta.kind, "PersistentVolumeClaim");
+        }
+    }
+
     #[test]
     fn scale_from_stateful_set_maps_replicas_and_selector() {
         let ss = stateful_set();

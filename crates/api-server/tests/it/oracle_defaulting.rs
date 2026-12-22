@@ -115,10 +115,12 @@ fn rust_default(kind: &str, api: &str, obj: &Value) -> Result<Value, String> {
             res::ReplicaSet,
             r::apps::replicaset::convert_to_internal
         ),
+        // The upstream oracle only runs `Scheme.Default`; `convert_to_internal`
+        // also ports the StatefulSet conversion, so call the defaulter itself.
         ("apps/v1", "StatefulSet") => conv!(
             obj,
             res::StatefulSet,
-            r::apps::statefulset::convert_to_internal
+            kubernetes_rs_apiserver_defaults::defaults::apply_statefulset_defaults
         ),
         ("apps/v1", "DaemonSet") => {
             conv!(obj, res::DaemonSet, r::apps::daemonset::convert_to_internal)

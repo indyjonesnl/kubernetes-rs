@@ -571,7 +571,7 @@ spec:
   accessModes:
     - ReadWriteOnce
   persistentVolumeReclaimPolicy: Retain
-  storageClassName: standard
+  storageClassName: local-path
   hostPath:
     path: /mnt/data
 ---
@@ -584,7 +584,7 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  storageClassName: standard
+  storageClassName: local-path
   resources:
     requests:
       storage: 5Gi</code>
@@ -681,8 +681,9 @@ parameters:
       <div class="admonition tip">
         <div class="admonition-title">DEFAULT STORAGECLASS</div>
         <p>
-          kubernetes-rs bootstraps a default <code>standard</code> StorageClass on startup with the
-          <code>kubernetes-rs.io/hostpath</code> provisioner. PVCs that don't specify a StorageClass
+          <code>scripts/bootstrap-cluster.sh</code> installs
+          <a href="https://github.com/rancher/local-path-provisioner">local-path-provisioner</a> with a default
+          <code>local-path</code> StorageClass. PVCs that don't specify a StorageClass
           use this default automatically. You can manage StorageClasses and PVCs with <code>kubectl</code>.
         </p>
       </div>
@@ -769,14 +770,6 @@ EOF</code>
           <tr><td>Volume Expansion</td><td>Online resize of PVCs</td><td>Supported</td></tr>
         </tbody>
       </table>
-
-      <h3>Built-in Provisioner</h3>
-      <p>
-        Without a CSI driver, kubernetes-rs includes a built-in hostpath provisioner
-        (<code>kubernetes-rs.io/hostpath</code>) that creates PVs backed by directories on the
-        node&rsquo;s filesystem. This is suitable for development and single-node clusters.
-        For production, use a proper CSI driver that provides replicated storage.
-      </p>
 
       <!-- ───────────────────── Volume Snapshots ───────────────────── -->
       <h2 id="snapshots">Volume Snapshots</h2>

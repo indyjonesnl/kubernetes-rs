@@ -727,8 +727,7 @@ EOF
         # Upstream local-path-provisioner exactly as k3s ships it (k3s
         # manifests/local-storage.yaml): the `local-path` default StorageClass
         # (rancher.io/local-path, WaitForFirstConsumer, Delete) + RBAC +
-        # config. Replaces the old api-server-seeded `standard` class served
-        # by the in-tree kubernetes-rs.io/hostpath provisioner.
+        # config.
         print_step "Applying local-path-provisioner (deploy/addons/local-storage.yaml, from k3s manifests/local-storage.yaml)..."
         local_storage_manifest="$PROJECT_ROOT/deploy/addons/local-storage.yaml"
         if [ ! -f "$local_storage_manifest" ]; then

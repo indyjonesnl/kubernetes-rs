@@ -1,23 +1,14 @@
 use anyhow::{Context, Result};
 use kubernetes_rs_common::resources::service_account::ObjectReference;
-use kubernetes_rs_common::resources::volume::{
-    HostPathType, HostPathVolumeSource, PersistentVolumePhase, PersistentVolumeReclaimPolicy,
-};
 use kubernetes_rs_common::resources::{
-    EventSource, EventType, PersistentVolume, PersistentVolumeClaim, PersistentVolumeStatus,
-    StorageClass,
+    EventSource, EventType, PersistentVolumeClaim, StorageClass,
 };
-use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
 use kubernetes_rs_storage::{build_key, extract_key, EventRecorder, Storage, WorkQueue};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time;
 use tracing::{debug, error, info, warn};
-
-/// `hostPathPluginName` (pkg/volume/hostpath/host_path.go:77), the plugin
-/// that backs this controller's provisioners.
-const HOSTPATH_PLUGIN_NAME: &str = "kubernetes.io/host-path";
 
 pub struct DynamicProvisionerController<S: Storage> {
     storage: Arc<S>,
@@ -309,216 +300,22 @@ impl<S: Storage + 'static> DynamicProvisionerController<S> {
             .await
             .with_context(|| format!("StorageClass {} not found", storage_class_name))?;
 
-        debug!(
-            "Found StorageClass {} with provisioner {}",
-            storage_class_name, storage_class.provisioner
+        // `findProvisionablePlugin` (pv_controller.go:1941-1947): there is no
+        // in-tree provisioner, so a class outside `kubernetes.io/` belongs to
+        // an external one ("External provisioner is requested, do not report
+        // error").
+        if !storage_class.provisioner.starts_with("kubernetes.io/") {
+            return self
+                .provision_claim_external(pvc, &storage_class.provisioner)
+                .await;
+        }
+        // `provisionClaim` (pv_controller.go:1583-1591), with the error of
+        // `FindProvisionablePluginByName` (pkg/volume/plugins.go:686).
+        let msg = format!(
+            "no volume plugin matched name: {}",
+            storage_class.provisioner
         );
-
-        // Check if provisioner is supported
-        if !self.is_provisioner_supported(&storage_class.provisioner) {
-            // `findProvisionablePlugin` (pv_controller.go:1941-1947): a class
-            // outside `kubernetes.io/` that no in-tree plugin handles is an
-            // external provisioner's: "External provisioner is requested, do
-            // not report error".
-            if !storage_class.provisioner.starts_with("kubernetes.io/") {
-                return self
-                    .provision_claim_external(pvc, &storage_class.provisioner)
-                    .await;
-            }
-            warn!(
-                "Provisioner {} is not supported. Skipping PVC {}/{}",
-                storage_class.provisioner, namespace, pvc_name
-            );
-            return Ok(());
-        }
-
-        // Check if a PV already exists for this PVC (in case we're retrying)
-        let pv_name = format!("pvc-{}-{}", namespace, pvc_name);
-        let pv_key = build_key("persistentvolumes", None, &pv_name);
-
-        if let Ok(_existing_pv) = self.storage.get::<PersistentVolume>(&pv_key).await {
-            debug!(
-                "PV {} already exists for PVC {}/{}",
-                pv_name, namespace, pvc_name
-            );
-            return Ok(());
-        }
-
-        // provisionClaimOperation, pv_controller.go:1628-1636: only the CSI
-        // plugin can provision a claim with a dataSource. Cloning and
-        // snapshot restore belong to the external provisioner
-        // (CSI CreateVolume with a VolumeContentSource) and volume populators,
-        // not to kube-controller-manager. Every in-tree plugin here (hostpath)
-        // is non-CSI, so refuse and record the warning event.
-        if pvc.spec.data_source.is_some() {
-            let msg = format!(
-                "plugin \"{}\" is not a CSI plugin. Only CSI plugin can provision a claim with a datasource",
-                HOSTPATH_PLUGIN_NAME
-            );
-            self.record_provisioning_failed(pvc, &msg).await;
-            return Err(anyhow::anyhow!(msg));
-        }
-
-        // Create the PV
-        let pv = self
-            .create_pv_for_pvc(&storage_class, pvc, &pv_name)
-            .await?;
-
-        // Store the PV
-        self.storage
-            .create(&pv_key, &pv)
-            .await
-            .with_context(|| format!("Failed to create PV {}", pv_name))?;
-
-        info!(
-            "Successfully provisioned PV {} for PVC {}/{}",
-            pv_name, namespace, pvc_name
-        );
-
+        self.record_provisioning_failed(pvc, &msg).await;
         Ok(())
-    }
-
-    pub fn is_provisioner_supported(&self, provisioner: &str) -> bool {
-        matches!(
-            provisioner,
-            "kubernetes-rs.io/hostpath" | "kubernetes.io/hostpath" | "hostpath"
-        )
-    }
-
-    pub async fn create_pv_for_pvc(
-        &self,
-        storage_class: &StorageClass,
-        pvc: &PersistentVolumeClaim,
-        pv_name: &str,
-    ) -> Result<PersistentVolume> {
-        let namespace = pvc.metadata.namespace.as_deref().unwrap_or("default");
-
-        // Get requested storage capacity
-        let requested_storage = pvc
-            .spec
-            .resources
-            .requests
-            .as_ref()
-            .and_then(|r| r.get("storage"))
-            .context("PVC has no storage request")?;
-
-        let mut capacity = HashMap::new();
-        capacity.insert("storage".to_string(), requested_storage.clone());
-
-        // Determine the path for the volume
-        let base_path = storage_class
-            .parameters
-            .as_ref()
-            .and_then(|p| p.get("path"))
-            .map(|s| s.as_str())
-            .unwrap_or("/tmp/kubernetes-rs/dynamic-pvs");
-
-        let volume_path = format!("{}/{}", base_path, pv_name);
-
-        let message = Some("Dynamically provisioned".to_string());
-
-        info!(
-            "Creating PV {} with path {} and capacity {}",
-            pv_name, volume_path, requested_storage
-        );
-
-        // Validate provisioner type
-        if !matches!(
-            storage_class.provisioner.as_str(),
-            "kubernetes-rs.io/hostpath" | "kubernetes.io/hostpath" | "hostpath"
-        ) {
-            return Err(anyhow::anyhow!(
-                "Unsupported provisioner: {}",
-                storage_class.provisioner
-            ));
-        }
-        let host_path_source = Some(HostPathVolumeSource {
-            path: volume_path,
-            r#type: Some(HostPathType::DirectoryOrCreate),
-        });
-
-        // Determine reclaim policy (default to Delete for dynamically provisioned volumes)
-        let reclaim_policy = storage_class
-            .reclaim_policy
-            .clone()
-            .unwrap_or(PersistentVolumeReclaimPolicy::Delete);
-
-        // Create labels to track the PVC this was created for
-        let mut labels = HashMap::new();
-        labels.insert("pvc-name".to_string(), pvc.metadata.name.clone());
-        labels.insert("pvc-namespace".to_string(), namespace.to_string());
-        labels.insert("provisioner".to_string(), storage_class.provisioner.clone());
-        labels.insert(
-            "storage-class".to_string(),
-            storage_class.metadata.name.clone(),
-        );
-
-        let pv = PersistentVolume {
-            type_meta: TypeMeta {
-                kind: "PersistentVolume".to_string(),
-                api_version: "v1".to_string(),
-            },
-            metadata: {
-                let mut meta = ObjectMeta::new(pv_name);
-                meta.uid = uuid::Uuid::new_v4().to_string();
-                meta.resource_version = Some("1".to_string());
-                meta.labels = Some(labels);
-                meta.annotations = Some({
-                    let mut annotations = HashMap::new();
-                    annotations.insert(
-                        "pv.kubernetes.io/provisioned-by".to_string(),
-                        storage_class.provisioner.clone(),
-                    );
-                    annotations
-                });
-                meta
-            },
-            spec: kubernetes_rs_common::resources::PersistentVolumeSpec {
-                capacity,
-                host_path: host_path_source,
-                nfs: None,
-                iscsi: None,
-                local: None,
-                csi: None,
-                gce_persistent_disk: None,
-                aws_elastic_block_store: None,
-                fc: None,
-                more_sources: Default::default(),
-                access_modes: pvc.spec.access_modes_slice().to_vec(),
-                persistent_volume_reclaim_policy: Some(reclaim_policy),
-                storage_class_name: Some(storage_class.metadata.name.clone()),
-                // Upstream copies the StorageClass mount options onto every
-                // dynamically-provisioned PV (pv_controller.go:1677:
-                // `MountOptions: storageClass.MountOptions`).
-                mount_options: storage_class.mount_options.clone(),
-                volume_mode: pvc.spec.volume_mode.clone(),
-                node_affinity: None,
-                // Pre-bind the PV to the exact PVC it was provisioned for
-                // (#1095). Without this, the PV binder first-matches by
-                // capacity/class and can pair two concurrently-provisioned PVCs
-                // with each other's PV. The binder honors this claimRef and only
-                // completes the binding for the named PVC.
-                claim_ref: Some(
-                    kubernetes_rs_common::resources::service_account::ObjectReference {
-                        kind: Some("PersistentVolumeClaim".to_string()),
-                        namespace: Some(namespace.to_string()),
-                        name: Some(pvc.metadata.name.clone()),
-                        uid: Some(pvc.metadata.uid.clone()),
-                        api_version: Some("v1".to_string()),
-                        resource_version: None,
-                        field_path: None,
-                    },
-                ),
-                volume_attributes_class_name: None,
-            },
-            status: Some(PersistentVolumeStatus {
-                phase: PersistentVolumePhase::Available,
-                message,
-                reason: None,
-                last_phase_transition_time: None,
-            }),
-        };
-
-        Ok(pv)
     }
 }

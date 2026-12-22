@@ -12,9 +12,9 @@
 use crate::{
     apiserver_identity, bootstrap, legacy_token_tracking, registry, storage_readiness_hook,
 };
-use kubernetes_rs_storage::{Storage, StorageBackend};
+use kubernetes_rs_storage::StorageBackend;
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::warn;
 
 /// What the ClusterAuthenticationTrust controller publishes
 /// (`ClusterAuthenticationInfo`, pkg/controlplane/apiserver/config.go:344-357).
@@ -151,39 +151,4 @@ pub async fn register_post_start_hooks(
             authn.request_header,
         ),
     );
-
-    // Create default StorageClass.
-    //
-    // Upstream's kube-apiserver seeds no StorageClass. The multi-container
-    // stacks apply the local-path-provisioner manifest from
-    // scripts/bootstrap-cluster.sh (deploy/addons/local-storage.yaml) and set
-    // `KUBERNETES_RS_NO_DEFAULT_STORAGE_CLASS=1` on the api-server so two defaults never
-    // coexist. This seeded `standard` class (kubernetes-rs-only, served by the in-tree
-    // kubernetes-rs.io/hostpath provisioner) remains for the all-in-one binary, which
-    // has no addon bootstrap yet.
-    if std::env::var_os("KUBERNETES_RS_NO_DEFAULT_STORAGE_CLASS").is_none() {
-        let sc_key = kubernetes_rs_storage::build_key("storageclasses", None, "standard");
-        if storage.get::<serde_json::Value>(&sc_key).await.is_err() {
-            let storage_class = serde_json::json!({
-                "apiVersion": "storage.k8s.io/v1",
-                "kind": "StorageClass",
-                "metadata": {
-                    "name": "standard",
-                    "uid": uuid::Uuid::new_v4().to_string(),
-                    "creationTimestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                    "annotations": {
-                        "storageclass.kubernetes.io/is-default-class": "true"
-                    }
-                },
-                "provisioner": "kubernetes-rs.io/hostpath",
-                "reclaimPolicy": "Delete",
-                "volumeBindingMode": "WaitForFirstConsumer"
-            });
-            if let Err(e) = storage.create(&sc_key, &storage_class).await {
-                warn!("Failed to create default StorageClass: {}", e);
-            } else {
-                info!("Created default StorageClass 'standard' with kubernetes-rs.io/hostpath provisioner");
-            }
-        }
-    }
 }

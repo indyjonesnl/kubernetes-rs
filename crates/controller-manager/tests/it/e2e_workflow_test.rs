@@ -6,8 +6,6 @@ use kubernetes_rs_common::resources::volume::*;
 use kubernetes_rs_common::resources::*;
 use kubernetes_rs_common::types::{LabelSelector, ObjectMeta, Phase, TypeMeta};
 use kubernetes_rs_controller_manager::controllers::deployment::DeploymentController;
-use kubernetes_rs_controller_manager::controllers::dynamic_provisioner::DynamicProvisionerController;
-use kubernetes_rs_controller_manager::controllers::pv_binder::PVBinderController;
 use kubernetes_rs_controller_manager::controllers::replicaset::ReplicaSetController;
 use kubernetes_rs_controller_manager::controllers::volume_snapshot::VolumeSnapshotController;
 use kubernetes_rs_storage::{build_key, memory::MemoryStorage, Storage};
@@ -386,113 +384,6 @@ async fn test_deployment_workflow() {
     for pod in &final_pods {
         assert_eq!(pod.status.as_ref().unwrap().phase, Some(Phase::Running));
     }
-}
-
-#[tokio::test]
-async fn test_dynamic_pvc_workflow() {
-    let storage = setup_test().await;
-
-    // 1. Create StorageClass
-    let sc = StorageClass {
-        type_meta: TypeMeta {
-            kind: "StorageClass".to_string(),
-            api_version: "storage.k8s.io/v1".to_string(),
-        },
-        metadata: ObjectMeta::new("fast"),
-        provisioner: "kubernetes-rs.io/hostpath".to_string(),
-        parameters: Some({
-            let mut params = HashMap::new();
-            params.insert(
-                "path".to_string(),
-                "/tmp/kubernetes-rs/test-volumes".to_string(),
-            );
-            params
-        }),
-        reclaim_policy: Some(PersistentVolumeReclaimPolicy::Delete),
-        volume_binding_mode: Some(VolumeBindingMode::Immediate),
-        allowed_topologies: None,
-        allow_volume_expansion: None,
-        mount_options: None,
-    };
-
-    let sc_key = build_key("storageclasses", None, "fast");
-    storage.create(&sc_key, &sc).await.unwrap();
-
-    // 2. Create PVC
-    let mut requests = HashMap::new();
-    requests.insert("storage".to_string(), "5Gi".to_string());
-
-    let pvc = PersistentVolumeClaim {
-        type_meta: TypeMeta {
-            kind: "PersistentVolumeClaim".to_string(),
-            api_version: "v1".to_string(),
-        },
-        metadata: {
-            let mut meta = ObjectMeta::new("my-pvc");
-            meta.namespace = Some("default".to_string());
-            meta.uid = uuid::Uuid::new_v4().to_string();
-            meta
-        },
-        spec: PersistentVolumeClaimSpec {
-            access_modes: Some(vec![PersistentVolumeAccessMode::ReadWriteOnce]),
-            resources: ResourceRequirements {
-                limits: None,
-                requests: Some(requests),
-            },
-            volume_name: None,
-            storage_class_name: Some("fast".to_string()),
-            volume_mode: Some(PersistentVolumeMode::Filesystem),
-            selector: None,
-            data_source: None,
-            data_source_ref: None,
-            volume_attributes_class_name: None,
-        },
-        status: Some(PersistentVolumeClaimStatus {
-            allocated_resources: None,
-            allocated_resource_statuses: None,
-            resize_status: None,
-            phase: PersistentVolumeClaimPhase::Pending,
-            access_modes: None,
-            capacity: None,
-            conditions: None,
-            current_volume_attributes_class_name: None,
-            modify_volume_status: None,
-        }),
-    };
-
-    let pvc_key = build_key("persistentvolumeclaims", Some("default"), "my-pvc");
-    storage.create(&pvc_key, &pvc).await.unwrap();
-
-    // 3. Dynamic provisioner creates PV
-    let provisioner = DynamicProvisionerController::new(storage.clone());
-    provisioner.reconcile_all().await.unwrap();
-    sleep(Duration::from_millis(500)).await;
-
-    // Verify PV was created
-    let pv_name = "pvc-default-my-pvc";
-    let pv_key = build_key("persistentvolumes", None, pv_name);
-    let pv: Result<PersistentVolume, _> = storage.get(&pv_key).await;
-    assert!(pv.is_ok(), "PV should be created by provisioner");
-
-    // 4. PV binder binds PVC to PV
-    let binder = PVBinderController::new(storage.clone());
-    binder.reconcile_all().await.unwrap();
-    sleep(Duration::from_millis(500)).await;
-
-    // 5. Verify volume bound
-    let bound_pvc: PersistentVolumeClaim = storage.get(&pvc_key).await.unwrap();
-    assert_eq!(bound_pvc.spec.volume_name, Some(pv_name.to_string()));
-    assert_eq!(
-        bound_pvc.status.as_ref().unwrap().phase,
-        PersistentVolumeClaimPhase::Bound
-    );
-
-    let bound_pv: PersistentVolume = storage.get(&pv_key).await.unwrap();
-    assert!(bound_pv.spec.claim_ref.is_some());
-    assert_eq!(
-        bound_pv.status.as_ref().unwrap().phase,
-        PersistentVolumePhase::Bound
-    );
 }
 
 #[tokio::test]

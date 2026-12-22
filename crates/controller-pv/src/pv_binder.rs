@@ -167,16 +167,9 @@ async fn host_path_delete(path: &str) -> std::result::Result<(), String> {
     }
 }
 
-/// `FindDeletablePluginByName` names this controller has a deleter for. The
-/// upstream in-tree one is hostPath (`kubernetes.io/host-path`,
-/// `pkg/volume/hostpath/host_path.go:77`); the rest are the names
-/// `DynamicProvisioner` stamps on the PVs it creates (kubernetes-rs-only).
-const BUILTIN_DELETER_PLUGINS: &[&str] = &[
-    "kubernetes.io/host-path",
-    "kubernetes.io/hostpath",
-    "kubernetes-rs.io/hostpath",
-    "hostpath",
-];
+/// `FindDeletablePluginByName`: the one in-tree deleter is hostPath
+/// (`hostPathPluginName`, `pkg/volume/hostpath/host_path.go:77`).
+const BUILTIN_DELETER_PLUGINS: &[&str] = &["kubernetes.io/host-path"];
 
 /// `findDeletablePlugin` (`pv_controller.go:1954-1991`): `Ok(true)` a deleter
 /// plugin handles the volume, `Ok(false)` an external deleter does (do

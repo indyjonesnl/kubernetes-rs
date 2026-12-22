@@ -15,9 +15,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: fast
-provisioner: kubernetes-rs.io/hostpath
-parameters:
-  path: /tmp/kubernetes-rs/dynamic-pvs
+provisioner: rancher.io/local-path
 reclaimPolicy: Delete
 volumeBindingMode: Immediate
 

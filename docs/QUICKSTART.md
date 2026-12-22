@@ -97,7 +97,7 @@ Standard `kubectl` works because kubernetes-rs implements the same REST API as u
 | Kube-Proxy | iptables ClusterIP/NodePort/LoadBalancer routing |
 | CoreDNS | Kubernetes service discovery |
 | Storage | etcd (default), SQLite, or Redis via [Rhino](https://github.com/calfonso/rhino) |
-| Default StorageClass | `standard` with `kubernetes-rs.io/hostpath` provisioner |
+| Default StorageClass | `local-path` ([local-path-provisioner](https://github.com/rancher/local-path-provisioner), installed by `bootstrap-cluster.sh`) |
 
 TLS certificates are auto-generated in `.kubernetes-rs/certs/`.
 

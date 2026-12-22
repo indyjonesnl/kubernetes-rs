@@ -1,0 +1,9 @@
+# The "upstream" conformance stack: compose.sqlite.yml with off-the-shelf etcd
+# as the datastore instead of rhino. CoreDNS and local-path-provisioner come
+# from bootstrap-cluster.sh, the same as for the default stack.
+#
+# Usage: docker compose -f compose.upstream.yml up -d
+include:
+  - path:
+      - compose.sqlite.yml
+      - compose.etcd.override.yml

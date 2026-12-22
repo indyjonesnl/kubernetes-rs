@@ -215,7 +215,7 @@ capture_component_logs() {
     local tail="${COMPONENT_LOG_TAIL:-all}"
 
     local svc
-    for svc in api-server rhino kubelet kubelet2 kube-proxy; do
+    for svc in api-server rhino etcd kubelet kubelet2 kube-proxy; do
         local dest="$out/component-$svc.log"
         if "$runtime" compose -f "$COMPOSE_STACK" logs --no-color --tail="$tail" "$svc" \
              >"$dest" 2>/dev/null && [ -s "$dest" ]; then

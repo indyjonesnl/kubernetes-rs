@@ -2,7 +2,7 @@
 #
 # This example demonstrates how to restore data from a snapshot to a new PVC.
 # Prerequisites:
-# 1. Create a StorageClass with a supported provisioner (e.g., kubernetes-rs.io/hostpath)
+# 1. Create a StorageClass with a supported provisioner (e.g., rancher.io/local-path)
 # 2. Create a PVC and populate it with data
 # 3. Create a VolumeSnapshotClass
 # 4. Create a VolumeSnapshot of the original PVC
@@ -17,9 +17,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: fast-storage
-provisioner: kubernetes-rs.io/hostpath
-parameters:
-  path: /tmp/kubernetes-rs/dynamic-pvs
+provisioner: rancher.io/local-path
 reclaimPolicy: Delete
 volumeBindingMode: Immediate
 

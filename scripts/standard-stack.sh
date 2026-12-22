@@ -307,7 +307,7 @@ cmd_up() {
   wait_for "containerd CRI socket" 60 test -S "$CONTAINERD_SOCK"
 
   export CONTAINER_RUNTIME_ENDPOINT="unix://$CONTAINERD_SOCK"
-  KUBERNETES_RS_NO_DEFAULT_STORAGE_CLASS=1 RUST_LOG=info \
+  RUST_LOG=info \
   start_proc api-server "$BIN_DIR/api-server" \
     --bind-address 0.0.0.0:6443 --advertise-address "$NODE_IP" --allow-privileged=true \
     --kubelet-preferred-address-types InternalIP,Hostname --enable-aggregator-routing=true \

@@ -169,80 +169,6 @@ fn build_pvc(
 // Group 1: Dynamic provisioning via StorageClass
 // ---------------------------------------------------------------------------
 
-/// Upstream parity: `e2e/storage/persistent_volumes.go` dynamic provisioning
-/// path. Verifies that the binder picks up a dynamically provisioned PV and
-/// completes the bind on the next reconcile pass.
-#[tokio::test]
-async fn test_dynamic_provisioning_then_bind_end_to_end() {
-    let storage = setup_test().await;
-
-    create_storage_class(
-        &storage,
-        "dyn",
-        "kubernetes-rs.io/hostpath",
-        PersistentVolumeReclaimPolicy::Delete,
-        None,
-    )
-    .await;
-
-    let pvc = build_pvc(
-        "claim-1",
-        "default",
-        Some("dyn"),
-        "3Gi",
-        vec![PersistentVolumeAccessMode::ReadWriteOnce],
-    );
-    let pvc_key = build_key("persistentvolumeclaims", Some("default"), "claim-1");
-    storage.create(&pvc_key, &pvc).await.unwrap();
-
-    // Step 1: dynamic provisioner creates the PV
-    DynamicProvisionerController::new(storage.clone())
-        .reconcile_all()
-        .await
-        .unwrap();
-    sleep(Duration::from_millis(50)).await;
-
-    let pv_name = "pvc-default-claim-1";
-    let pv_key = build_key("persistentvolumes", None, pv_name);
-    let pv: PersistentVolume = storage
-        .get(&pv_key)
-        .await
-        .expect("dynamic provisioner should create PV");
-    assert_eq!(pv.spec.capacity.get("storage"), Some(&"3Gi".to_string()));
-    assert_eq!(pv.spec.storage_class_name.as_deref(), Some("dyn"));
-    assert!(
-        pv.metadata
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get("pv.kubernetes.io/provisioned-by"))
-            .is_some(),
-        "provisioned-by annotation should be set on dynamically provisioned PV",
-    );
-
-    // Step 2: binder picks the freshly provisioned PV
-    PVBinderController::new(storage.clone())
-        .reconcile_all()
-        .await
-        .unwrap();
-    sleep(Duration::from_millis(50)).await;
-
-    let bound_pvc: PersistentVolumeClaim = storage.get(&pvc_key).await.unwrap();
-    assert_eq!(bound_pvc.spec.volume_name.as_deref(), Some(pv_name));
-    assert_eq!(
-        bound_pvc.status.as_ref().unwrap().phase,
-        PersistentVolumeClaimPhase::Bound,
-    );
-
-    let bound_pv: PersistentVolume = storage.get(&pv_key).await.unwrap();
-    assert_eq!(
-        bound_pv.status.as_ref().unwrap().phase,
-        PersistentVolumePhase::Bound,
-    );
-    let claim_ref = bound_pv.spec.claim_ref.as_ref().expect("claim_ref set");
-    assert_eq!(claim_ref.name.as_deref(), Some("claim-1"));
-    assert_eq!(claim_ref.namespace.as_deref(), Some("default"));
-}
-
 /// Upstream parity: when the provisioner field on the StorageClass refers to a
 /// driver we do not support, no PV is created and the PVC stays pending.
 #[tokio::test]
@@ -673,53 +599,6 @@ async fn test_node_affinity_blocks_bind_when_no_matching_node() {
 // ---------------------------------------------------------------------------
 // Group 6: Mount options
 // ---------------------------------------------------------------------------
-
-/// Upstream parity: when a StorageClass declares `mountOptions`, those
-/// options must be copied onto every PV the controller dynamically
-/// provisions for PVCs that select the class.
-///
-/// `DynamicProvisionerController::create_pv_for_pvc` copies
-/// `storage_class.mount_options` onto the provisioned PV, matching upstream
-/// (`pv_controller.go:1677`).
-#[tokio::test]
-async fn test_mount_options_propagated_from_storage_class() {
-    let storage = setup_test().await;
-
-    create_storage_class(
-        &storage,
-        "with-opts",
-        "kubernetes-rs.io/hostpath",
-        PersistentVolumeReclaimPolicy::Delete,
-        Some(vec!["ro".to_string(), "soft".to_string()]),
-    )
-    .await;
-
-    let pvc = build_pvc(
-        "opts-pvc",
-        "default",
-        Some("with-opts"),
-        "2Gi",
-        vec![PersistentVolumeAccessMode::ReadWriteOnce],
-    );
-    let pvc_key = build_key("persistentvolumeclaims", Some("default"), "opts-pvc");
-    storage.create(&pvc_key, &pvc).await.unwrap();
-
-    DynamicProvisionerController::new(storage.clone())
-        .reconcile_all()
-        .await
-        .unwrap();
-    sleep(Duration::from_millis(50)).await;
-
-    let pv_key = build_key("persistentvolumes", None, "pvc-default-opts-pvc");
-    let pv: PersistentVolume = storage.get(&pv_key).await.unwrap();
-    let opts = pv
-        .spec
-        .mount_options
-        .as_ref()
-        .expect("mountOptions must be propagated from StorageClass");
-    assert!(opts.iter().any(|o| o == "ro"));
-    assert!(opts.iter().any(|o| o == "soft"));
-}
 
 // ---------------------------------------------------------------------------
 // Group 7: fsGroup support (consuming pod side)

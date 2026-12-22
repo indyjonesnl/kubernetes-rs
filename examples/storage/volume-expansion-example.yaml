@@ -4,9 +4,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: expandable-storage
-provisioner: kubernetes-rs.io/hostpath
-parameters:
-  path: /tmp/kubernetes-rs/expandable-volumes
+provisioner: rancher.io/local-path
 reclaimPolicy: Delete
 allowVolumeExpansion: true
 

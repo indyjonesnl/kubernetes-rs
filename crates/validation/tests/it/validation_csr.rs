@@ -42,14 +42,17 @@ fn malformed_request_rejected() {
     );
 }
 
+/// `spec.request` is `[]byte`: the decoder rejects it before validation.
 #[test]
-fn non_base64_request_rejected() {
+fn non_base64_request_rejected_at_decode() {
     let mut s = valid_spec();
     s["request"] = json!("@@@not base64@@@");
-    let errs = validate_certificate_signing_request_create(&csr(s));
+    let err = serde_json::from_value::<CertificateSigningRequest>(json!({"spec": s}))
+        .expect_err("decode error");
     assert!(
-        errs.iter().any(|e| e.to_string().contains("request")),
-        "{errs:?}"
+        err.to_string()
+            .contains("illegal base64 data at input byte 0"),
+        "{err}"
     );
 }
 

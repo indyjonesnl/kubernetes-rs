@@ -582,7 +582,7 @@ async fn test_108_csr_create_get_list() {
             managed_fields: None,
         },
         spec: CertificateSigningRequestSpec {
-            request: "LS0tLS1CRUdJTi...".to_string(), // base64 CSR data
+            request: "LS0tLS1CRUdJTg==".to_string(), // base64 CSR data
             signer_name: "kubernetes.io/kube-apiserver-client".to_string(),
             expiration_seconds: Some(86400),
             usages: vec![KeyUsage::ClientAuth, KeyUsage::DigitalSignature],
@@ -641,7 +641,7 @@ async fn test_108_csr_update() {
             managed_fields: None,
         },
         spec: CertificateSigningRequestSpec {
-            request: "LS0tLS1CRUdJTi...".to_string(),
+            request: "LS0tLS1CRUdJTg==".to_string(),
             signer_name: "kubernetes.io/kube-apiserver-client".to_string(),
             expiration_seconds: None,
             usages: vec![KeyUsage::ClientAuth],
@@ -670,7 +670,7 @@ async fn test_108_csr_update() {
                     last_transition_time: None,
                 },
             ]),
-            certificate: Some("LS0tLS1CRUdJTi...cert...".to_string()),
+            certificate: Some("LS0tLS1CRUdJTiBDRVJU".to_string()),
         },
     );
 
@@ -708,7 +708,7 @@ async fn test_108_csr_delete() {
             managed_fields: None,
         },
         spec: CertificateSigningRequestSpec {
-            request: "LS0tLS1CRUdJTi...".to_string(),
+            request: "LS0tLS1CRUdJTg==".to_string(),
             signer_name: "kubernetes.io/kubelet-serving".to_string(),
             expiration_seconds: None,
             usages: vec![KeyUsage::ServerAuth],
@@ -746,7 +746,7 @@ async fn test_108_csr_patch_serialization() {
             "name": "patch-csr"
         },
         "spec": {
-            "request": "LS0tLS1CRUdJTi...",
+            "request": "LS0tLS1CRUdJTg==",
             "signerName": "kubernetes.io/kube-apiserver-client",
             "usages": ["client auth"]
         }

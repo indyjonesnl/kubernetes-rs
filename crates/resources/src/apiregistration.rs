@@ -64,7 +64,12 @@ pub struct APIServiceSpec {
     )]
     pub insecure_skip_tls_verify: bool,
     /// `CABundle []byte` -- base64 on the wire, kept as the wire string.
-    #[serde(default, rename = "caBundle", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "caBundle",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "kubernetes_rs_types::serde_helpers::bytes_b64_string::deserialize_option"
+    )]
     pub ca_bundle: Option<String>,
     #[serde(default)]
     pub group_priority_minimum: i32,

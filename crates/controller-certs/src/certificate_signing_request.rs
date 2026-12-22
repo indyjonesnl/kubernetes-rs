@@ -636,7 +636,11 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
                 conditions: None,
                 certificate: None,
             });
-        status.certificate = Some(cert_pem);
+        // `status.certificate` is `[]byte`: base64 of the PEM on the wire.
+        status.certificate = Some({
+            use base64::{engine::general_purpose::STANDARD, Engine as _};
+            STANDARD.encode(cert_pem)
+        });
 
         // Status subresource write: CSR conditions and the issued certificate both
         // live under `.status`, which a full-object PUT strips (#1723).

@@ -711,7 +711,12 @@ pub struct WebhookClientConfig {
     pub service: Option<ServiceReference>,
 
     /// CABundle is a PEM-encoded CA bundle for verifying the webhook's certificate
-    #[serde(skip_serializing_if = "Option::is_none", rename = "caBundle")]
+    #[serde(
+        default,
+        rename = "caBundle",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "kubernetes_rs_types::serde_helpers::bytes_b64_string::deserialize_option"
+    )]
     pub ca_bundle: Option<String>,
 }
 

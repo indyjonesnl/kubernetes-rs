@@ -100,6 +100,27 @@ pub mod bytes_b64 {
     }
 }
 
+/// A Go `[]byte` field that Rust keeps as its wire string. Decoding is what
+/// `encoding/json` does to the field: a value that is not base64 fails the
+/// request, and what is kept is the canonical encoding of the decoded bytes,
+/// which is what Go marshals back. `null` and `""` are the empty slice.
+pub mod bytes_b64_string {
+    use serde::Deserializer;
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        super::bytes_b64::deserialize(d).map(|bytes| encode(&bytes))
+    }
+
+    /// An `omitempty` field: the empty slice is absent.
+    pub fn deserialize_option<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        deserialize(d).map(|encoded| Some(encoded).filter(|s| !s.is_empty()))
+    }
+
+    fn encode(bytes: &[u8]) -> String {
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+    }
+}
+
 /// Go `encoding/base64` `StdEncoding.Decode`, ported from
 /// `/usr/local/go/src/encoding/base64/base64.go` (`Decode` and `decodeQuantum`).
 ///

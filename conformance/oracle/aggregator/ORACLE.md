@@ -59,17 +59,8 @@ Fixed:
   `handlers/aggregator.rs::availability_discovery_request`; the probe tests that
   pinned the old text were updated.
 
-## Known divergences (`known-divergences.json`, 7 entries, 3 causes)
-- `strategy/create/*-seeded#status` x5: `must be no more than N characters`
-  (upstream) vs `bytes` (Rust), shared `metav1.rs` wording that the validation
-  oracle pins too (#4802). Not fixed here: a fix would turn that oracle's pins
-  stale.
-- `strategy/create/013-generatename-mismatch#status`: the InternalError
-  (`metadata.name was not generated`) carries `details.causes` upstream and not
-  in Rust (`registry/rest.rs`, owned by the error-constructor work in #4800 /
-  #4798).
-- `strategy/create/028-cabundle-not-base64#outcome`: a non-base64 `caBundle`
-  is a decode error upstream (`[]byte`), accepted by Rust (#5005).
+## Known divergences (`known-divergences.json`)
+None.
 
 ## Not covered
 - `handler_proxy.go` `proxyHandler` (local vs remote vs 503 `service unavailable`,

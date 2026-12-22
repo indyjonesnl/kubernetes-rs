@@ -3,8 +3,6 @@
 //! (release-1.35): `ValidateAPIService`, `ValidateAPIServiceUpdate`,
 //! `ValidateAPIServiceStatus` and `ValidateAPIServiceStatusUpdate`.
 
-use base64::Engine;
-
 use crate::field::{Error, ErrorList, Path};
 use crate::metav1::{is_dns1035_label, is_dns1123_subdomain};
 use crate::objectmeta::{
@@ -13,16 +11,11 @@ use crate::objectmeta::{
 use kubernetes_rs_resources::{APIService, APIServiceStatus};
 
 /// The decoded length of `spec.caBundle` (`len(apiService.Spec.CABundle)`).
-/// A value that is not base64 never reaches the strategy upstream -- the
-/// decoder rejects it -- so an undecodable one counts as its wire length.
+/// The decoder has already rejected a value that is not base64.
 fn ca_bundle_len(api_service: &APIService) -> usize {
-    match api_service.spec.ca_bundle.as_deref() {
-        None => 0,
-        Some(s) => base64::engine::general_purpose::STANDARD
-            .decode(s)
-            .map(|b| b.len())
-            .unwrap_or(s.len()),
-    }
+    api_service.spec.ca_bundle.as_deref().map_or(0, |s| {
+        kubernetes_rs_types::serde_helpers::go_base64::decode(s).map_or(0, |b| b.len())
+    })
 }
 
 /// `ValidateAPIService` (validation.go:33-92).

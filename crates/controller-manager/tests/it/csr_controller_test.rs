@@ -546,7 +546,7 @@ mod sar_approval {
         let mut csr = node_csr("n1");
         csr.status = Some(CertificateSigningRequestStatus {
             conditions: None,
-            certificate: Some("PEM".to_string()),
+            certificate: Some("UEVN".to_string()), // base64 "PEM"
         });
         let key = build_key("certificatesigningrequests", None, "n1");
         storage.create(&key, &csr).await.unwrap();

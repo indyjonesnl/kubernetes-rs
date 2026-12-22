@@ -317,3 +317,172 @@ mod service_account_token_tests {
             .is_err());
     }
 }
+
+/// Ports of the Node rows of `Test_nodePlugin_Admit`
+/// (`plugin/pkg/admission/noderestriction/admission_test.go:1140-1340`).
+mod node_object_tests {
+    use super::__parent::*;
+    use kubernetes_rs_apiserver_core::node_restriction::admit_node;
+    use serde_json::{json, Value};
+
+    fn mynode() -> AuthContext {
+        AuthContext {
+            user: kubernetes_rs_common::auth::UserInfo {
+                username: "system:node:mynode".to_string(),
+                uid: String::new(),
+                groups: vec!["system:nodes".to_string()],
+                extra: Default::default(),
+            },
+        }
+    }
+
+    fn node(patch: Value) -> Node {
+        let mut v = json!({"apiVersion":"v1","kind":"Node","metadata":{"name":"mynode"}});
+        for (k, val) in patch.as_object().unwrap() {
+            match k.as_str() {
+                "spec" => v["spec"] = val.clone(),
+                other => v["metadata"][other] = val.clone(),
+            }
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// `setForbiddenUpdateLabels`, `setForbiddenCreateLabels`.
+    fn forbidden_labels(value: &str) -> Node {
+        node(json!({"labels": {
+            "node-restriction.kubernetes.io/foo": value,
+            "foo.node-restriction.kubernetes.io/foo": value,
+            "other.kubernetes.io/foo": value,
+            "other.k8s.io/foo": value,
+        }}))
+    }
+
+    /// `setAllowedCreateLabels`: every kubelet label and namespace, plus
+    /// labels outside the kubernetes.io / k8s.io domains.
+    fn allowed_labels(value: &str) -> Node {
+        let keys = [
+            "example.com/foo",
+            "foo",
+            "notkubernetes.io/foo",
+            "kubernetes.io/hostname",
+            "topology.kubernetes.io/zone",
+            "topology.kubernetes.io/region",
+            "failure-domain.beta.kubernetes.io/zone",
+            "failure-domain.beta.kubernetes.io/region",
+            "beta.kubernetes.io/instance-type",
+            "node.kubernetes.io/instance-type",
+            "kubernetes.io/os",
+            "kubernetes.io/arch",
+            "beta.kubernetes.io/os",
+            "beta.kubernetes.io/arch",
+            "kubelet.kubernetes.io/foo",
+            "foo.kubelet.kubernetes.io/foo",
+            "node.kubernetes.io/foo",
+            "foo.node.kubernetes.io/foo",
+        ];
+        let labels: serde_json::Map<_, _> =
+            keys.iter().map(|k| (k.to_string(), json!(value))).collect();
+        node(json!({ "labels": labels }))
+    }
+
+    const FORBIDDEN: &str = "foo.node-restriction.kubernetes.io/foo, \
+        node-restriction.kubernetes.io/foo, other.k8s.io/foo, other.kubernetes.io/foo";
+
+    #[test]
+    fn admit_node_table() {
+        let plain = node(json!({}));
+        let config = |n: &str| {
+            node(json!({"spec": {"configSource": {"configMap":
+            {"name": n, "namespace": "ns", "kubeletConfigKey": "k"}}}}))
+        };
+        let taint =
+            |k: &str| node(json!({"spec": {"taints": [{"key": k, "effect": "NoSchedule"}]}}));
+        let owner = |n: &str| {
+            node(json!({"ownerReferences":
+            [{"apiVersion": "v1", "kind": "Pod", "name": n, "uid": "u"}]}))
+        };
+        let set =
+            format!(r#"node "mynode" is not allowed to set the following labels: {FORBIDDEN}"#);
+        let modify = format!("is not allowed to modify labels: {FORBIDDEN}");
+        let source = "update configSource to a new non-nil configSource";
+        let taints = "is not allowed to modify taints";
+        let owners = r#"node "mynode" is not allowed to modify ownerReferences"#;
+
+        let rows: Vec<(Option<Node>, Option<Node>, Option<&str>)> = vec![
+            // create
+            (Some(plain.clone()), None, None),
+            (Some(taint("a")), None, None),
+            (Some(allowed_labels("v")), None, None),
+            (Some(forbidden_labels("v")), None, Some(&set)),
+            (
+                Some(config("a")),
+                None,
+                Some("is not allowed to create pods with a non-nil configSource"),
+            ),
+            // update
+            (Some(plain.clone()), Some(plain.clone()), None),
+            (Some(config("a")), Some(plain.clone()), Some(source)),
+            (Some(config("b")), Some(config("a")), Some(source)),
+            (Some(config("a")), Some(config("a")), None),
+            (Some(plain.clone()), Some(config("a")), None),
+            (Some(taint("a")), Some(taint("a")), None),
+            (
+                Some(node(json!({"spec": {"taints": []}}))),
+                Some(plain.clone()),
+                None,
+            ),
+            (Some(allowed_labels("v")), Some(plain.clone()), None),
+            (Some(plain.clone()), Some(allowed_labels("v")), None),
+            (Some(allowed_labels("b")), Some(allowed_labels("a")), None),
+            (
+                Some(forbidden_labels("v")),
+                Some(forbidden_labels("v")),
+                None,
+            ),
+            (Some(taint("a")), Some(plain.clone()), Some(taints)),
+            (Some(plain.clone()), Some(taint("a")), Some(taints)),
+            (Some(taint("a")), Some(taint("b")), Some(taints)),
+            (
+                Some(forbidden_labels("v")),
+                Some(plain.clone()),
+                Some(&modify),
+            ),
+            (
+                Some(plain.clone()),
+                Some(forbidden_labels("v")),
+                Some(&modify),
+            ),
+            (
+                Some(forbidden_labels("new")),
+                Some(forbidden_labels("old")),
+                Some(&modify),
+            ),
+            (Some(owner("a")), Some(plain.clone()), Some(owners)),
+            (Some(plain.clone()), Some(owner("a")), Some(owners)),
+            (Some(owner("a")), Some(owner("b")), Some(owners)),
+            // delete
+            (None, None, None),
+        ];
+        for (i, (obj, old, want)) in rows.into_iter().enumerate() {
+            let got = admit_node(&mynode(), "mynode", obj.as_ref(), old.as_ref());
+            match want {
+                None => assert!(got.is_ok(), "row {i}: {got:?}"),
+                Some(want) => {
+                    let err = got.expect_err(&format!("row {i}")).to_string();
+                    assert!(err.contains(want), "row {i}: {err}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn another_node_is_refused_and_non_nodes_pass() {
+        let err = admit_node(&mynode(), "othernode", None, None).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains(r#"node "mynode" is not allowed to modify node "othernode""#));
+        let mut user = mynode();
+        user.user.username = "admin".to_string();
+        admit_node(&user, "othernode", None, None).unwrap();
+    }
+}

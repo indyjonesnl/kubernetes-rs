@@ -6,7 +6,7 @@
 //!
 //! Every spec here drives the REAL kubelet volume code
 //! (`VolumeManager::create_pod_volumes`, whose re-run is the reconciler's remount, in
-//! `crates/kubelet/src/volumes.rs`, which dispatch to the downwardAPI volume
+//! `crates/kubelet-runtime/src/volumes.rs`, which dispatch to the downwardAPI volume
 //! plugin and the AtomicWriter) against a memory-backed API and a
 //! `tempfile::TempDir` kubelet root, then asserts on the files the container
 //! would see. It does NOT reimplement the volume build (#1762 item 2: the

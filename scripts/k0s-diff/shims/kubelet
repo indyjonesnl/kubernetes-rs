@@ -27,7 +27,7 @@
 # NOTE — --config is DROPPED, not passed through. k0s's generated
 # KubeletConfiguration expresses duration fields as K8s Duration STRINGS
 # (syncFrequency: "0s", ...), but kubernetes-rs-kubelet's KubeletConfiguration
-# (crates/kubelet/src/config.rs) types syncFrequency as u64 and hard-fails the
+# (crates/kubelet-runtime/src/config.rs) types syncFrequency as u64 and hard-fails the
 # whole file on the type mismatch ("invalid type: string \"0s\", expected u64").
 # kubernetes-rs only reads a handful of fields from --config (rootDir, syncFreq,
 # metricsBindPort, logLevel) — we pass --root-dir explicitly and extract

@@ -192,6 +192,7 @@ COPY crates/kubectl/Cargo.toml            crates/kubectl/Cargo.toml
 COPY crates/kubelet/Cargo.toml            crates/kubelet/Cargo.toml
 COPY crates/kubelet-core/Cargo.toml            crates/kubelet-core/Cargo.toml
 COPY crates/kubelet-volume/Cargo.toml            crates/kubelet-volume/Cargo.toml
+COPY crates/kubelet-runtime/Cargo.toml            crates/kubelet-runtime/Cargo.toml
 COPY crates/kube-proxy/Cargo.toml         crates/kube-proxy/Cargo.toml
 COPY crates/middleware/Cargo.toml         crates/middleware/Cargo.toml
 COPY crates/protobuf/Cargo.toml           crates/protobuf/Cargo.toml
@@ -432,9 +433,11 @@ COPY crates/kubectl/tests            crates/kubectl/tests
 COPY crates/kubelet/src              crates/kubelet/src
 COPY crates/kubelet-core/src              crates/kubelet-core/src
 COPY crates/kubelet-volume/src              crates/kubelet-volume/src
+COPY crates/kubelet-runtime/src              crates/kubelet-runtime/src
 COPY crates/kubelet/tests            crates/kubelet/tests
 COPY crates/kubelet-core/tests            crates/kubelet-core/tests
 COPY crates/kubelet-volume/tests            crates/kubelet-volume/tests
+COPY crates/kubelet-runtime/tests            crates/kubelet-runtime/tests
 COPY crates/kube-proxy/src           crates/kube-proxy/src
 COPY crates/kube-proxy/tests         crates/kube-proxy/tests
 COPY crates/kubernetes-rs/src          crates/kubernetes-rs/src

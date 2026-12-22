@@ -22,6 +22,7 @@ redis = ["kubernetes-rs-storage/redis"]
 [dependencies]
 kubernetes-rs-kubelet-core = { path = "../kubelet-core" }
 kubernetes-rs-kubelet-volume = { path = "../kubelet-volume" }
+kubernetes-rs-kubelet-runtime = { path = "../kubelet-runtime" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
 # Client certificate bootstrap (certificate/bootstrap.rs): key + CSR generation, cert expiry checks.
 rcgen = { workspace = true }

@@ -227,7 +227,7 @@ async fn services_should_serve_basic_endpoint_from_pods() {
 
     let map = endpointslice_map(&[slice]);
     let ipt = test_iptables();
-    let rules = ipt.build_nat_rules(&[svc], &map, &[], "test-node").await;
+    let rules = ipt.build_nat_rules(&[svc], &map, "test-node").await;
 
     assert!(rules.contains("-d 10.96.0.10 "), "rules: {}", rules);
     assert!(rules.contains("--dport 80"), "rules: {}", rules);
@@ -268,7 +268,7 @@ async fn services_should_serve_multiport_endpoints_from_pods() {
 
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
 
     assert!(rules.contains("--dport 80"), "rules: {}", rules);
@@ -299,7 +299,7 @@ async fn services_should_be_updated_after_adding_or_deleting_ports() {
     let map1 = endpointslice_map(std::slice::from_ref(&slice_single));
     let ipt = test_iptables();
     let rules_before = ipt
-        .build_nat_rules(std::slice::from_ref(&svc_single), &map1, &[], "test-node")
+        .build_nat_rules(std::slice::from_ref(&svc_single), &map1, "test-node")
         .await;
     assert!(rules_before.contains("--dport 80"));
     assert!(!rules_before.contains("--dport 9090"));
@@ -322,9 +322,7 @@ async fn services_should_be_updated_after_adding_or_deleting_ports() {
         app_protocol: None,
     });
     let map2 = endpointslice_map(&[slice_two]);
-    let rules_after = ipt
-        .build_nat_rules(&[svc_two], &map2, &[], "test-node")
-        .await;
+    let rules_after = ipt.build_nat_rules(&[svc_two], &map2, "test-node").await;
     assert!(rules_after.contains("--dport 80"));
     assert!(rules_after.contains("--dport 9090"));
     assert!(rules_after.contains("--to-destination 10.244.0.7:9091"));
@@ -359,7 +357,7 @@ async fn services_should_skip_unready_endpoints() {
     });
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     assert!(
         rules.contains("--to-destination 10.244.0.8:8080"),
@@ -386,7 +384,7 @@ async fn services_with_no_endpoints_emit_no_dnat_rules() {
     let svc = cluster_ip_service("empty", "default", "10.96.0.50", 80, 8080);
     let map = HashMap::new(); // No EndpointSlices
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     // Chain headers must always be present
     assert!(
@@ -421,7 +419,7 @@ async fn services_externalname_emits_no_iptables_rules() {
     svc.spec.ports.clear();
     let map = HashMap::new();
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     assert!(!rules.contains("example.com"));
     assert!(!rules.contains("DNAT"));
@@ -441,7 +439,7 @@ async fn services_headless_emits_no_iptables_rules() {
     let slice = endpoint_slice("default", "headless", &["10.244.0.10"], Some("http"), 8080);
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     assert!(
         !rules.contains("--to-destination 10.244.0.10:8080"),
@@ -465,7 +463,7 @@ async fn services_should_expose_service_on_nodeport() {
     let slice = endpoint_slice("default", "np", &["10.244.0.11"], Some("http"), 8080);
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     // ClusterIP rule
     assert!(rules.contains("-d 10.96.0.70 --dport"));
@@ -497,7 +495,7 @@ async fn services_nodeport_load_balances_across_backends() {
     );
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
 
     // Three backends → two probability rules + one terminal rule.
@@ -537,7 +535,7 @@ async fn services_should_complete_service_status_lifecycle() {
     let slice = endpoint_slice("default", "lblife", &["10.244.5.5"], Some("http"), 8080);
     let map = endpointslice_map(&[slice]);
     let rules_present = test_iptables()
-        .build_nat_rules(std::slice::from_ref(&svc), &map, &[], "test-node")
+        .build_nat_rules(std::slice::from_ref(&svc), &map, "test-node")
         .await;
     assert!(
         rules_present.contains("-d 10.96.0.150 --dport"),
@@ -561,7 +559,7 @@ async fn services_should_complete_service_status_lifecycle() {
     // patches an empty status and the test deletes the Service.
     let empty_map: HashMap<String, Vec<(String, Option<String>, u16)>> = HashMap::new();
     let rules_after_delete = test_iptables()
-        .build_nat_rules(&[], &empty_map, &[], "test-node")
+        .build_nat_rules(&[], &empty_map, "test-node")
         .await;
     assert!(
         !rules_after_delete.contains("10.96.0.150"),
@@ -593,7 +591,7 @@ async fn services_loadbalancer_programs_clusterip_and_nodeport() {
     let slice = endpoint_slice("default", "lb2", &["10.244.2.2"], Some("http"), 8080);
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     assert!(rules.contains("-d 10.96.0.100 --dport"));
     assert!(rules.contains("-m tcp -p tcp --dport 30100 -j KUBE-EXT-"));
@@ -630,7 +628,7 @@ async fn services_should_have_session_affinity_for_clusterip() {
     );
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     // Backends must always be reachable, with or without xt_recent.
     assert!(rules.contains("10.244.3.1:8080"), "{}", rules);
@@ -666,11 +664,9 @@ async fn services_should_switch_session_affinity_for_clusterip() {
     );
     let map = endpointslice_map(&[slice]);
     let ipt = test_iptables();
-    let r_none = ipt
-        .build_nat_rules(&[svc_none], &map, &[], "test-node")
-        .await;
+    let r_none = ipt.build_nat_rules(&[svc_none], &map, "test-node").await;
     let r_aff = ipt
-        .build_nat_rules(&[svc_clientip], &map, &[], "test-node")
+        .build_nat_rules(&[svc_clientip], &map, "test-node")
         .await;
     // The two rule sets must differ at minimum in their use of
     // KUBE-SEP-* chains or `recent` matchers.
@@ -713,10 +709,10 @@ async fn services_should_switch_session_affinity_nodeport() {
     let ipt = test_iptables();
 
     let r_none = ipt
-        .build_nat_rules(std::slice::from_ref(&svc_none), &map, &[], "test-node")
+        .build_nat_rules(std::slice::from_ref(&svc_none), &map, "test-node")
         .await;
     let r_aff = ipt
-        .build_nat_rules(&[svc_clientip], &map, &[], "test-node")
+        .build_nat_rules(&[svc_clientip], &map, "test-node")
         .await;
 
     // Sanity: both rule sets touch the NODEPORTS chain on the right dport
@@ -758,9 +754,7 @@ async fn services_should_switch_session_affinity_nodeport() {
 
     // Switching back to `None` must produce the same shape as the original
     // no-affinity rules (we round-trip through clone+build to confirm).
-    let r_round_trip = ipt
-        .build_nat_rules(&[svc_none], &map, &[], "test-node")
-        .await;
+    let r_round_trip = ipt.build_nat_rules(&[svc_none], &map, "test-node").await;
     assert_eq!(
         r_none, r_round_trip,
         "round-trip to None affinity must produce identical rules"
@@ -797,7 +791,7 @@ async fn services_should_have_session_affinity_for_nodeport() {
 
     // `recent_available=true`: affinity rules must appear in the rule set.
     let rules_with_recent = IptablesManager::for_testing(true)
-        .build_nat_rules(std::slice::from_ref(&svc), &map, &[], "test-node")
+        .build_nat_rules(std::slice::from_ref(&svc), &map, "test-node")
         .await;
     assert!(
         rules_with_recent.contains("KUBE-SEP-"),
@@ -814,7 +808,7 @@ async fn services_should_have_session_affinity_for_nodeport() {
     // emitted (iptables-restore would reject it), but the same two backends
     // must still be reachable through the endpoint chains.
     let rules_no_recent = IptablesManager::for_testing(false)
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     assert!(
         !rules_no_recent.contains("recent"),
@@ -865,7 +859,7 @@ async fn services_session_affinity_timeout_propagates_when_recent_available() {
     );
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     // 7200 only appears when xt_recent affinity rules are emitted (i.e., on
     // hosts where the module is loaded). On test hosts without xt_recent
@@ -966,7 +960,7 @@ async fn service_endpoints_latency_should_not_be_very_high() {
             .await
             .expect("list endpointslices");
         let map = endpointslice_map(&slices);
-        let rules = ipt.build_nat_rules(&services, &map, &[], "test-node").await;
+        let rules = ipt.build_nat_rules(&services, &map, "test-node").await;
         let iter_elapsed = iter_start.elapsed();
         max_iter_ms = max_iter_ms.max(iter_elapsed.as_millis());
 
@@ -1048,7 +1042,7 @@ async fn service_endpoints_local_rule_build_is_bounded() {
     // (iptables subprocesses), which is not rule building.
     let ipt = test_iptables();
     let start = std::time::Instant::now();
-    let rules = ipt.build_nat_rules(&services, &map, &[], "test-node").await;
+    let rules = ipt.build_nat_rules(&services, &map, "test-node").await;
     let elapsed = start.elapsed();
     assert!(elapsed.as_millis() < 500, "took {:?}", elapsed);
     // 50 services * 2 backends = 100 DNAT lines
@@ -1076,7 +1070,7 @@ async fn services_must_consume_endpointslices_without_endpoints() {
     let slice = endpoint_slice("default", "es-only", &["10.244.6.1"], Some("http"), 8080);
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     assert!(rules.contains("--to-destination 10.244.6.1:8080"));
 }
@@ -1096,7 +1090,7 @@ async fn services_named_target_port_resolves_via_endpointslice() {
     let slice = endpoint_slice("default", "named", &["10.244.7.1"], Some("metrics"), 9100);
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     assert!(
         rules.contains("--to-destination 10.244.7.1:9100"),
@@ -1264,7 +1258,7 @@ async fn proxy_with_path_iptables_invariant() {
     let slice = endpoint_slice("default", "pxpath", &["10.244.9.2"], Some("http"), 8080);
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
     assert!(rules.contains("--to-destination 10.244.9.2:8080"));
     // No /proxy-specific iptables artefact must leak in.
@@ -1309,7 +1303,7 @@ async fn proxy_valid_responses_for_pod_and_service() {
     let slice = endpoint_slice("default", "pxresp", &["10.244.9.3"], Some("http"), 8080);
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(std::slice::from_ref(&svc), &map, &[], "test-node")
+        .build_nat_rules(std::slice::from_ref(&svc), &map, "test-node")
         .await;
 
     // DNAT must point at the pod IP:targetPort that the api-server proxy

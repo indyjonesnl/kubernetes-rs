@@ -423,8 +423,8 @@ pub struct IptablesManager {
     localhost_nodeports: bool,
     /// Host interface addresses (`proxier.networkInterfacer`).
     network: std::sync::Arc<dyn crate::nodeport_addresses::NetworkInterfacer + Send + Sync>,
-    /// Chain for pod hostPort DNAT (KUBE-HOSTPORTS).
-    /// Populated by `build_hostport_rules` from the pod list each sync.
+    /// `KUBE-HOSTPORTS`, which earlier releases installed. Only cleanup
+    /// touches it: hostPort is the CNI portmap plugin's job.
     hostports_chain: String,
     /// IP family this instance programs (one manager per family, as upstream
     /// runs one proxier per family).
@@ -504,7 +504,7 @@ impl IptablesManager {
     ///   K8s ref: pkg/proxy/iptables/proxier.go — `ensureBridgeNFCallIPTables`.
     /// - `route_localnet`: allow a packet originally addressed to 127.0.0.1 to
     ///   leave a non-loopback interface once DNAT has rewritten it. Required
-    ///   for localhost NodePorts and for `hostIP: 127.0.0.1` hostPorts.
+    ///   for localhost NodePorts.
     ///   K8s ref: pkg/proxy/iptables/proxier.go:240.
     pub fn required_sysctls() -> &'static [&'static str] {
         &[
@@ -726,7 +726,7 @@ impl IptablesManager {
         // K8s ref: k8s.io/kubernetes/pkg/proxy/iptables/proxier.go — ensureBridgeNFCallIPTables
         // route_localnet lets a packet whose original destination was 127.0.0.1
         // leave a non-loopback interface after DNAT, which is what makes
-        // localhost NodePorts and localhost hostPorts reachable.
+        // localhost NodePorts reachable.
         // K8s ref: pkg/proxy/iptables/proxier.go:240 — EnsureSysctl(sysctlRouteLocalnet, 1)
         for sysctl in Self::required_sysctls() {
             // route_localnet is only set for localhost NodePorts
@@ -876,36 +876,13 @@ impl IptablesManager {
             }
         }
 
-        // KUBE-HOSTPORTS: DNAT rules for pod hostPorts.
-        // Upstream K8s installs a per-host KUBE-HOSTPORTS chain hit from both
-        // PREROUTING and OUTPUT so that traffic to `nodeIP:hostPort` is routed
-        // to the pod regardless of whether the source is on the bridge or
-        // the host itself. Without this, hostPort connectivity depends on the
-        // container runtime's published-port forwarding, which is flaky in
-        // nested-container setups.
-        // K8s ref: pkg/kubelet/dockershim/network/hostport/hostport_manager.go
-        self.ensure_chain("nat", &self.hostports_chain)?;
-        self.ensure_jump_rule(
-            "nat",
-            "PREROUTING",
-            &self.hostports_chain,
-            "kubernetes hostport rules",
-        )?;
-        self.ensure_jump_rule(
-            "nat",
-            "OUTPUT",
-            &self.hostports_chain,
-            "kubernetes hostport rules",
-        )?;
-
-        // Mark-for-masquerade machinery. The hostPort rules mark the hairpin
-        // and localhost source paths (see build_hostport_chain_block); this
-        // chain pair turns that mark into an actual SNAT in POSTROUTING.
+        // Mark-for-masquerade machinery. Service rules mark the packets that
+        // need SNAT; this chain pair turns that mark into an actual SNAT in
+        // POSTROUTING.
         // ensure_jump_rule prepends, which matters: the container bridge's own
         // MASQUERADE rules would otherwise stomp on ours.
         // K8s ref: pkg/proxy/iptables/proxier.go — kubePostroutingChain /
-        // kubeMarkMasqChain; portmap ref: plugins/meta/portmap
-        // portmap_iptables.go genMarkMasqChain (`prependEntry: true`).
+        // kubeMarkMasqChain.
         self.ensure_chain("nat", MARK_MASQ_CHAIN)?;
         self.ensure_chain("nat", POSTROUTING_CHAIN)?;
         self.ensure_jump_rule(
@@ -1573,7 +1550,6 @@ impl IptablesManager {
 
         self.flush_chain("nat", &self.services_chain)?;
         self.flush_chain("nat", &self.nodeports_chain)?;
-        self.flush_chain("nat", &self.hostports_chain)?;
         // KUBE-FORWARD must be flushed too — without this, cleanup()'s
         // the chain deletion in cleanup() fails because the chain
         // still has rules.
@@ -2497,28 +2473,20 @@ impl IptablesManager {
     /// K8s builds all rules in memory then applies atomically.
     /// See: pkg/proxy/iptables/proxier.go:1495
     ///
-    /// `pods` and `node_name` are used to install KUBE-HOSTPORTS DNAT rules
-    /// for pods scheduled on this node. Pass an empty slice to skip hostPort
-    /// programming (e.g. when the caller hasn't fetched pods yet).
     /// Render the `nat` and `filter` restore inputs for the given service and
     /// endpoint maps: `syncProxyRules` (proxier.go:894-1347), see
     /// [`crate::proxier_rules`]. Returns `(nat, filter)`.
-    ///
-    /// `pods` and `node_name` install the KUBE-HOSTPORTS DNAT rules for pods
-    /// scheduled on this node (empty slice: skip hostPort programming).
     pub fn build_proxier_rules(
         &self,
         svc_port_map: &crate::service_map::ServicePortMap,
         endpoints_map: &crate::endpointslice_cache::EndpointsMap,
         topology_labels: &std::collections::BTreeMap<String, String>,
-        pods: &[kubernetes_rs_common::resources::Pod],
         node_name: &str,
     ) -> (String, String) {
         let (nat, filter, _) = self.build_proxier_rules_with_stats(
             svc_port_map,
             endpoints_map,
             topology_labels,
-            pods,
             node_name,
         );
         (nat, filter)
@@ -2531,10 +2499,8 @@ impl IptablesManager {
         svc_port_map: &crate::service_map::ServicePortMap,
         endpoints_map: &crate::endpointslice_cache::EndpointsMap,
         topology_labels: &std::collections::BTreeMap<String, String>,
-        pods: &[kubernetes_rs_common::resources::Pod],
         node_name: &str,
     ) -> (String, String, crate::proxier_rules::NoLocalEndpoints) {
-        let family = self.ip_family;
         let external_chain = self.external_services_chain();
         let firewall_chain = self.firewall_chain();
         let input = crate::proxier_rules::RenderInput {
@@ -2555,12 +2521,7 @@ impl IptablesManager {
         let mut nat = String::from("*nat\n");
         nat.push_str(&format!(":{} - [0:0]\n", self.services_chain));
         nat.push_str(&format!(":{} - [0:0]\n", self.nodeports_chain));
-        // KUBE-HOSTPORTS lines (chain header + DNAT rules) emitted in-place
-        // so the entire NAT table is replaced atomically with one restore.
-        // hostPort DNAT is programmed from IPv4 podIPs only for now.
-        let hostport_pods: &[kubernetes_rs_common::resources::Pod] =
-            if family == IpFamily::V4 { pods } else { &[] };
-        nat.push_str(&self.build_hostport_chain_block(hostport_pods, node_name));
+        nat.push_str(&self.masquerade_chain_block());
         nat.push_str(&svc.nat_chains);
         nat.push_str(&svc.nat_rules);
         nat.push_str("COMMIT\n");
@@ -2645,11 +2606,10 @@ impl IptablesManager {
         &self,
         services: &[kubernetes_rs_common::resources::Service],
         endpointslice_map: &std::collections::HashMap<String, Vec<(String, Option<String>, u16)>>,
-        pods: &[kubernetes_rs_common::resources::Pod],
         node_name: &str,
     ) -> String {
         let (svc_map, ep_map) = self.maps_from_flat(services, endpointslice_map);
-        self.build_proxier_rules(&svc_map, &ep_map, &Default::default(), pods, node_name)
+        self.build_proxier_rules(&svc_map, &ep_map, &Default::default(), node_name)
             .0
     }
 
@@ -2662,7 +2622,7 @@ impl IptablesManager {
         endpointslice_map: &std::collections::HashMap<String, Vec<(String, Option<String>, u16)>>,
     ) -> String {
         let (svc_map, ep_map) = self.maps_from_flat(services, endpointslice_map);
-        self.build_proxier_rules(&svc_map, &ep_map, &Default::default(), &[], "")
+        self.build_proxier_rules(&svc_map, &ep_map, &Default::default(), "")
             .1
     }
 
@@ -2690,42 +2650,9 @@ impl IptablesManager {
         self.restore_noflush(rules)
     }
 
-    /// Build DNAT rules for pod hostPorts on this node.
-    ///
-    /// For every pod scheduled on `node_name` that declares a `hostPort` on
-    /// any container, emit a DNAT rule that maps `<hostPort>` (any destination
-    /// hitting the node) to `<podIP>:<containerPort>`. Without these rules,
-    /// `nodeIP:hostPort` traffic falls through to the host's INPUT chain and
-    /// is dropped (or routed to the wrong process).
-    ///
-    /// Returns an iptables-restore snippet that defines the `KUBE-HOSTPORTS`
-    /// chain and appends one DNAT rule per (pod, port) pair. Pods on other
-    /// nodes, pods without a podIP, and ports without `host_port` are skipped.
-    ///
-    /// K8s ref: pkg/kubelet/dockershim/network/hostport — openHostports +
-    /// HostportSyncer.SyncHostports.
-    pub fn build_hostport_rules(
-        &self,
-        pods: &[kubernetes_rs_common::resources::Pod],
-        node_name: &str,
-    ) -> String {
+    /// The `KUBE-MARK-MASQ` and `KUBE-POSTROUTING` chains and their rules.
+    fn masquerade_chain_block(&self) -> String {
         let mut rules = String::new();
-        rules.push_str("*nat\n");
-        rules.push_str(&self.build_hostport_chain_block(pods, node_name));
-        rules.push_str("COMMIT\n");
-        rules
-    }
-
-    /// Build just the chain header + DNAT rules for hostPorts, with no
-    /// `*nat` / `COMMIT` wrapper. Used when embedding the hostPort rules
-    /// inside the larger NAT restore blob for atomic application.
-    fn build_hostport_chain_block(
-        &self,
-        pods: &[kubernetes_rs_common::resources::Pod],
-        node_name: &str,
-    ) -> String {
-        let mut rules = String::new();
-        rules.push_str(&format!(":{} - [0:0]\n", self.hostports_chain));
         rules.push_str(&format!(":{} - [0:0]\n", MARK_MASQ_CHAIN));
         rules.push_str(&format!(":{} - [0:0]\n", POSTROUTING_CHAIN));
 
@@ -2747,115 +2674,9 @@ impl IptablesManager {
             POSTROUTING_CHAIN, self.masquerade_mark
         ));
         rules.push_str(&format!(
-            "-A {} -m comment --comment \"kubernetes hostPort traffic requiring SNAT\" -j MASQUERADE\n",
+            "-A {} -m comment --comment \"kubernetes service traffic requiring SNAT\" -j MASQUERADE\n",
             POSTROUTING_CHAIN
         ));
-
-        // Track (host_port, protocol, host_ip) to dedupe in case two
-        // containers in the same pod declare the same hostPort (only the
-        // first wins — kubelet admission also rejects intra-pod duplicates).
-        let mut seen: std::collections::HashSet<(u16, String, String)> =
-            std::collections::HashSet::new();
-
-        for pod in pods {
-            let Some(spec) = pod.spec.as_ref() else {
-                continue;
-            };
-            if spec.node_name.as_deref() != Some(node_name) {
-                continue;
-            }
-            // hostNetwork pods share the host netns, so their containers are
-            // already reachable on the node's addresses — a hostPort DNAT is
-            // both unnecessary and actively harmful. Upstream never programs
-            // one: hostPort DNAT is the CNI portmap plugin's job, and CNI is
-            // only invoked for pods that get their own netns — containerd
-            // internal/cri/server/sandbox_run.go:196
-            // (`if !hostNetwork(config) { ... setup pod network ... }`), with
-            // the portMappings capability attached inside that branch
-            // (line 517).
-            //
-            // Programming one anyway breaks the pod: a hostNetwork pod's podIP
-            // IS the node IP, so `-p tcp --dport <hostPort> -j DNAT --to
-            // nodeIP:<port>` also captures the kubelet's `127.0.0.1:<port>`
-            // health probe and redirects it at the node IP, where a
-            // loopback-only listener (kubeadm's etcd `--listen-metrics-urls`,
-            // kube-scheduler / kube-controller-manager
-            // `--bind-address=127.0.0.1`) is not bound. The probe gets
-            // ECONNREFUSED and the static pod never reports Ready.
-            if spec.host_network.unwrap_or(false) {
-                continue;
-            }
-            let pod_ip = match pod.status.as_ref().and_then(|s| s.pod_ip.as_deref()) {
-                Some(ip) if !ip.is_empty() => ip,
-                _ => continue,
-            };
-
-            for c in &spec.containers {
-                let Some(ports) = c.ports.as_ref() else {
-                    continue;
-                };
-                for port in ports {
-                    let Some(host_port) = port
-                        .host_port
-                        .and_then(|hp| u16::try_from(hp).ok())
-                        .filter(|hp| *hp > 0)
-                    else {
-                        continue;
-                    };
-                    let proto = port.protocol.to_lowercase();
-                    let host_ip = port.host_ip.as_deref().unwrap_or("");
-
-                    // Dedupe duplicate (port, proto, host_ip) tuples. The
-                    // cross-pod conflict case is rejected by kubelet admission
-                    // (kubelet.rs:1572); this mostly guards intra-pod dupes.
-                    if !seen.insert((host_port, proto.clone(), host_ip.to_string())) {
-                        continue;
-                    }
-
-                    let dnat_target = format!("{}:{}", pod_ip, port.container_port);
-                    let pod_ns = pod.metadata.namespace.as_deref().unwrap_or("default");
-                    let comment = format!(
-                        "kubernetes-rs hostPort {}/{} {}",
-                        pod_ns, pod.metadata.name, host_port
-                    );
-
-                    // Match base shared by all three rules for this entry.
-                    // Bind to a specific hostIP if requested; otherwise match all.
-                    let mut base = String::new();
-                    if !host_ip.is_empty() && host_ip != "0.0.0.0" && host_ip != "::" {
-                        base.push_str(&format!(" -d {}/32", host_ip));
-                    }
-
-                    // Three rules per entry, mark rules FIRST, then the DNAT.
-                    // Without the marks the DNAT'd packet keeps its original
-                    // source — 127.0.0.1 for the localhost path, the pod's own
-                    // IP for hairpin — and the pod's reply is unroutable.
-                    // Portmap ref: plugins/meta/portmap/portmap_iptables.go
-                    // ("For every entry, generate 3 rules: mark hairpin for
-                    // masq, mark localhost for masq (for v4), do dnat / the
-                    // ordering is important here; the mark rules must be
-                    // first.")
-                    //
-                    // hairpin: the pod reaching its own hostPort.
-                    rules.push_str(&format!(
-                        "-A {}{} -s {}/32 -p {} --dport {} -j {} -m comment --comment \"{} hairpin\"\n",
-                        self.hostports_chain, base, pod_ip, proto, host_port, MARK_MASQ_CHAIN, comment
-                    ));
-                    // localhost (IPv4 only — v6 has no route_localnet hack, so
-                    // ::1 → hostPort is not a supported path upstream either).
-                    if !pod_ip.contains(':') {
-                        rules.push_str(&format!(
-                            "-A {}{} -s 127.0.0.1/32 -p {} --dport {} -j {} -m comment --comment \"{} localhost\"\n",
-                            self.hostports_chain, base, proto, host_port, MARK_MASQ_CHAIN, comment
-                        ));
-                    }
-                    rules.push_str(&format!(
-                        "-A {}{} -p {} --dport {} -j DNAT --to-destination {} -m comment --comment \"{}\"\n",
-                        self.hostports_chain, base, proto, host_port, dnat_target, comment
-                    ));
-                }
-            }
-        }
 
         rules
     }
@@ -3815,7 +3636,7 @@ mod tests {
                 ("10.180.2.1", Some("p80"), 80),
             ],
         );
-        let rules = mgr.build_nat_rules(&[service], &ep_map, &[], "n").await;
+        let rules = mgr.build_nat_rules(&[service], &ep_map, "n").await;
         let sep0 =
             crate::proxier_rules::endpoint_chain_name("ns2/svc2:p80", "tcp", "10.180.0.1:80");
         let sep1 =
@@ -3858,9 +3679,7 @@ mod tests {
             None,
         );
         service.spec.external_ips = Some(vec!["192.168.99.11".to_string()]);
-        let rules = mgr
-            .build_nat_rules(&[service], &HashMap::new(), &[], "n")
-            .await;
+        let rules = mgr.build_nat_rules(&[service], &HashMap::new(), "n").await;
         assert!(!rules.contains("KUBE-EXT-"), "{rules}");
     }
 
@@ -3936,7 +3755,7 @@ mod tests {
             &[("10.244.0.5", None, 8080), ("fd00:244::5", None, 8080)],
         );
         let v4 = IptablesManager::for_testing(false)
-            .build_nat_rules(std::slice::from_ref(&svc), &eps, &[], "n")
+            .build_nat_rules(std::slice::from_ref(&svc), &eps, "n")
             .await;
         assert!(v4.contains("-d 10.96.0.7 --dport 80"), "{v4}");
         assert!(v4.contains("--to-destination 10.244.0.5:8080"), "{v4}");
@@ -3944,7 +3763,7 @@ mod tests {
 
         let mut m6 = IptablesManager::for_testing(false);
         m6.ip_family = IpFamily::V6;
-        let v6 = m6.build_nat_rules(&[svc], &eps, &[], "n").await;
+        let v6 = m6.build_nat_rules(&[svc], &eps, "n").await;
         assert!(v6.contains("-d fd00:10:96::7 --dport 80"), "{v6}");
         assert!(v6.contains("--to-destination [fd00:244::5]:8080"), "{v6}");
         assert!(
@@ -3964,7 +3783,7 @@ mod tests {
         );
         let mut m6 = IptablesManager::for_testing(true);
         m6.ip_family = IpFamily::V6;
-        let v6 = m6.build_nat_rules(&[svc], &eps, &[], "n").await;
+        let v6 = m6.build_nat_rules(&[svc], &eps, "n").await;
         let chains: Vec<&str> = v6
             .lines()
             .filter_map(|l| l.strip_prefix(":KUBE-SEP-"))
@@ -4005,9 +3824,7 @@ mod tests {
             &[("10.0.0.1", None, 80), ("10.0.0.2", None, 80)],
         );
 
-        let rules = mgr
-            .build_nat_rules(&[service], &ep_map, &[], "test-node")
-            .await;
+        let rules = mgr.build_nat_rules(&[service], &ep_map, "test-node").await;
 
         // proxier.go:1545-1586 writeServiceToEndpointRules and :1334-1356.
         let svc_chain = cluster_policy_chain_name("default/my-svc", "tcp");
@@ -4060,9 +3877,7 @@ mod tests {
         );
         let ep_map = make_endpointslice_map("default", "solo", &[("10.0.0.9", None, 8080)]);
 
-        let rules = mgr
-            .build_nat_rules(&[service], &ep_map, &[], "test-node")
-            .await;
+        let rules = mgr.build_nat_rules(&[service], &ep_map, "test-node").await;
 
         let sep = crate::proxier_rules::endpoint_chain_name("default/solo", "tcp", "10.0.0.9:8080");
         assert!(
@@ -4114,9 +3929,7 @@ mod tests {
             &[("10.0.0.3", None, 80), ("10.0.0.4", None, 80)],
         );
 
-        let rules = mgr
-            .build_nat_rules(&[service], &ep_map, &[], "test-node")
-            .await;
+        let rules = mgr.build_nat_rules(&[service], &ep_map, "test-node").await;
 
         // NodePort traffic goes KUBE-NODEPORTS -> KUBE-EXT -> KUBE-SVC, so
         // it shares the service chain's affinity state (proxier.go:1226-1228).
@@ -4169,9 +3982,7 @@ mod tests {
             &[("10.0.0.5", None, 80), ("10.0.0.6", None, 80)],
         );
 
-        let rules = mgr
-            .build_nat_rules(&[service], &ep_map, &[], "test-node")
-            .await;
+        let rules = mgr.build_nat_rules(&[service], &ep_map, "test-node").await;
         assert!(
             !rules.contains("-m recent"),
             "no-affinity service should not emit recent rules:\n{}",
@@ -4211,9 +4022,7 @@ mod tests {
             None,
         );
         let ep_map = make_endpointslice_map("default", "no-recent", &[("10.0.0.7", None, 80)]);
-        let rules = mgr
-            .build_nat_rules(&[service], &ep_map, &[], "test-node")
-            .await;
+        let rules = mgr.build_nat_rules(&[service], &ep_map, "test-node").await;
         assert!(
             !rules.contains("-m recent"),
             "without xt_recent we must not emit recent rules:\n{}",

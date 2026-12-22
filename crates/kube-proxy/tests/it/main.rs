@@ -20,7 +20,6 @@ mod conntrack_sysctl;
 mod endpoints_change_tracker;
 mod endpointslice_cache_test;
 mod health_check_sync;
-mod hostport_test;
 mod init_only;
 mod kubeproxy_config;
 mod linebuffer_test;

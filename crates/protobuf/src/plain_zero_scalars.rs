@@ -320,6 +320,7 @@ pub const PLAIN_ZERO_SCALARS: &[(&str, &[&str])] = &[
 
 /// Pointer-to-string (`*string`, `*StringAlias`) fields upstream, by message
 /// name, sorted by name. An explicit empty value is real for these (#2952).
+/// A `<group>/<version>.<Message>` row covers a name shared with a plain string.
 #[rustfmt::skip]
 pub const POINTER_STRINGS: &[(&str, &[&str])] = &[
     (
@@ -625,6 +626,14 @@ pub const POINTER_STRINGS: &[(&str, &[&str])] = &[
     (
         "WindowsSecurityContextOptions",
         &["gmsaCredentialSpec", "gmsaCredentialSpecName", "runAsUserName"],
+    ),
+    (
+        "discovery.k8s.io/v1.EndpointPort",
+        &["name"],
+    ),
+    (
+        "discovery.k8s.io/v1beta1.EndpointPort",
+        &["name"],
     ),
 ];
 

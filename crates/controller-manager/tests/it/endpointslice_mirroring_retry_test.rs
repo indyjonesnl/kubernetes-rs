@@ -1,4 +1,4 @@
-//! The EndpointSlice mirroring pass must surface failures so the key is
+//! The EndpointSlice mirroring controller must surface failures so the key is
 //! retried, as the upstream controller does.
 //!
 //! Upstream: `syncEndpoints` returns the error of `reconciler.reconcile`
@@ -13,7 +13,7 @@
 
 use kubernetes_rs_common::resources::endpointslice::EndpointSlice;
 use kubernetes_rs_common::resources::{Endpoints, Service};
-use kubernetes_rs_controller_manager::controllers::endpointslice::EndpointSliceController;
+use kubernetes_rs_controller_manager::controllers::endpointslicemirroring::EndpointSliceMirroringController;
 use kubernetes_rs_storage::{build_key, build_prefix, memory::MemoryStorage, Storage, WatchStream};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -146,16 +146,16 @@ async fn slices(storage: &FlakyStorage) -> Vec<EndpointSlice> {
 async fn failed_slice_create_is_reported_so_the_key_is_retried() {
     let storage = FlakyStorage::new(1, 0);
     seed(&storage).await;
-    let controller = EndpointSliceController::new(Arc::clone(&storage));
+    let controller = EndpointSliceMirroringController::new(Arc::clone(&storage));
 
     assert!(
-        controller.mirror_endpoint("ns", "custom").await.is_err(),
+        controller.sync_endpoints("ns/custom").await.is_err(),
         "a failed create must fail the sync (finalize, reconciler.go:258)"
     );
     assert!(slices(&storage).await.is_empty());
 
     // The re-queued key succeeds once the backend recovers.
-    controller.mirror_endpoint("ns", "custom").await.unwrap();
+    controller.sync_endpoints("ns/custom").await.unwrap();
     assert_eq!(slices(&storage).await.len(), 1);
 }
 
@@ -163,12 +163,12 @@ async fn failed_slice_create_is_reported_so_the_key_is_retried() {
 async fn transient_endpoints_get_error_is_not_treated_as_deletion() {
     let storage = FlakyStorage::new(0, 1);
     seed(&storage).await;
-    let controller = EndpointSliceController::new(Arc::clone(&storage));
+    let controller = EndpointSliceMirroringController::new(Arc::clone(&storage));
 
     assert!(
-        controller.mirror_endpoint("ns", "custom").await.is_err(),
-        "only NotFound is a deletion (syncEndpoints, controller.go:303-311)"
+        controller.sync_endpoints("ns/custom").await.is_err(),
+        "only NotFound is a deletion (syncEndpoints, controller.go)"
     );
-    controller.mirror_endpoint("ns", "custom").await.unwrap();
+    controller.sync_endpoints("ns/custom").await.unwrap();
     assert_eq!(slices(&storage).await.len(), 1);
 }

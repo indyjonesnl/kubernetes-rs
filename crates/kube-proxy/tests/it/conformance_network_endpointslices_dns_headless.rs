@@ -26,6 +26,7 @@ use kubernetes_rs_common::resources::{
 use kubernetes_rs_common::types::{ObjectMeta, Phase, TypeMeta};
 use kubernetes_rs_controller_manager::controllers::endpoints::EndpointsController;
 use kubernetes_rs_controller_manager::controllers::endpointslice::EndpointSliceController;
+use kubernetes_rs_controller_manager::controllers::endpointslicemirroring::EndpointSliceMirroringController;
 use kubernetes_rs_storage::{build_key, build_prefix, MemoryStorage, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -952,8 +953,8 @@ async fn endpoints_v1_without_selector_should_be_mirrored_to_endpointslice() {
     };
     create(&storage, "endpoints", "mns", "no-selector", &ep).await;
 
-    EndpointSliceController::new(Arc::clone(&storage))
-        .reconcile_all()
+    EndpointSliceMirroringController::new(Arc::clone(&storage))
+        .sync_endpoints("mns/no-selector")
         .await
         .unwrap();
 
@@ -966,7 +967,7 @@ async fn endpoints_v1_without_selector_should_be_mirrored_to_endpointslice() {
         .and_then(|l| l.get("endpointslice.kubernetes.io/managed-by"));
     assert_eq!(
         managed_by,
-        Some(&"endpointslice-mirroring-controller.k8s.io".to_string())
+        Some(&"endpointslicemirroring-controller.k8s.io".to_string())
     );
     let ips: Vec<String> = slices
         .iter()

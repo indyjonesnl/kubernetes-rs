@@ -99,5 +99,7 @@ fn negative_batch_periods_accepted() {
         -60_000_000_000
     );
     assert!(f.validate().is_empty());
-    assert_eq!(f.given().len(), 3);
+    // The mirroring period is honoured, so it is not reported as ignored.
+    assert_eq!(f.given().len(), 2);
+    assert!(f.mirroring_options().batch_period.is_zero());
 }

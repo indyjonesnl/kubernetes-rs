@@ -720,6 +720,7 @@ async fn async_main() -> Result<()> {
         csr_sar_reviewer: None,
         csr_signing: Default::default(),
         sync_interval: args.sync_interval,
+        endpointslice_mirroring: Default::default(),
         // `newPersistentVolumeBinderController` (core.go:322-325): a bad
         // recycler template aborts startup.
         pv_recycler,

@@ -22,6 +22,7 @@ use controllers::{
     dynamic_provisioner::DynamicProvisionerController,
     endpoints::EndpointsController,
     endpointslice::EndpointSliceController,
+    endpointslicemirroring::EndpointSliceMirroringController,
     ephemeral_volume::EphemeralVolumeController,
     events::EventsController,
     garbage_collector::GarbageCollector,
@@ -137,6 +138,8 @@ pub async fn supervise_controller<F, Fut>(
 /// Configuration for the controller-manager component.
 pub struct ControllerManagerConfig {
     pub sync_interval: u64,
+    /// The `--mirroring-*` flags of the EndpointSlice mirroring controller.
+    pub endpointslice_mirroring: controllers::endpointslicemirroring::Options,
     /// Recycler plugin config of the PV binder, from the `--pv-recycler-*`
     /// flags (`ProbeProvisionableRecyclableVolumePlugins`, `plugins.go:100-120`).
     pub pv_recycler: controllers::pv_recycler::RecyclerConfig,
@@ -579,6 +582,17 @@ where
         let c = Arc::new(EndpointSliceController::new(s));
         if let Err(e) = c.run().await {
             error!("EndpointSlice controller error: {}", e);
+        }
+    }));
+
+    // `newEndpointSliceMirroringControllerDescriptor`
+    // (cmd/kube-controller-manager/app/discovery.go).
+    let s = storage_for("EndpointSliceMirroring");
+    let options = config.endpointslice_mirroring;
+    handles.push(tokio::spawn(async move {
+        let c = Arc::new(EndpointSliceMirroringController::with_options(s, options));
+        if let Err(e) = c.run().await {
+            error!("EndpointSliceMirroring controller error: {}", e);
         }
     }));
 

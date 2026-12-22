@@ -4,23 +4,20 @@
 //! Upstream (`release-1.35`): `test/e2e/network/endpointslicemirroring.go:55`.
 //! The older mirror in `controller-manager/tests/it/conformance_network_services.rs`
 //! drives storage directly; this one issues the upstream client calls through
-//! the api-server router and runs the real EndpointSlice controller
-//! (`EndpointSliceController`, which hosts the mirroring pass, ported from
+//! the api-server router and runs the mirroring controller
+//! (`EndpointSliceMirroringController`, ported from
 //! `pkg/controller/endpointslicemirroring`) over `ApiStorage` pointed at the
-//! served router. Upstream's 12s `wait.PollImmediate` loops become bounded
-//! controller passes. Needs no kubelet or kube-proxy.
+//! served router, watches and all. Needs no kubelet or kube-proxy.
 
 use std::sync::Arc;
 
 use kubernetes_rs_client::http::ApiClient;
-use kubernetes_rs_controller_manager::controllers::endpointslice::EndpointSliceController;
+use kubernetes_rs_controller_manager::controllers::endpointslicemirroring::EndpointSliceMirroringController;
 use kubernetes_rs_storage::api_storage::ApiStorage;
 use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::{json, Value};
 
 const NS: &str = "default";
-const MAX_PASSES: usize = 5;
-
 struct Served {
     api: TestApiServer,
     storage: Arc<ApiStorage>,
@@ -69,15 +66,14 @@ async fn slices_for(api: &TestApiServer, svc: &str) -> Vec<Value> {
     l["items"].as_array().cloned().unwrap_or_default()
 }
 
-/// `wait.PollImmediate`: reconcile until `done(slices)` holds; returns the last list.
+/// Upstream's 12s `wait.PollImmediate`, against the running controller.
 async fn poll<F: Fn(&[Value]) -> bool>(served: &Served, svc: &str, done: F) -> (bool, Vec<Value>) {
-    let ctrl = EndpointSliceController::new(served.storage.clone());
-    for _ in 0..MAX_PASSES {
+    for _ in 0..600 {
         let items = slices_for(&served.api, svc).await;
         if done(&items) {
             return (true, items);
         }
-        ctrl.reconcile_all().await.expect("endpointslice reconcile");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     let items = slices_for(&served.api, svc).await;
     (done(&items), items)
@@ -157,6 +153,11 @@ async fn conformance_endpointslice_mirrors_custom_endpoints() {
     .await;
     assert_eq!(s, 201, "error creating Service: {body}");
 
+    let controller = Arc::new(EndpointSliceMirroringController::new(
+        served.storage.clone(),
+    ));
+    let running = tokio::spawn(controller.run());
+
     // :86-130 "mirroring a new custom Endpoint".
     let ep_uri = format!("/api/v1/namespaces/{NS}/endpoints");
     let (s, body) = send(api, "POST", &ep_uri, Some(&endpoints("10.1.2.3"))).await;
@@ -195,4 +196,5 @@ async fn conformance_endpointslice_mirrors_custom_endpoints() {
         "Waiting for 0 EndpointSlices to exist, got {}: {items:?}",
         items.len()
     );
+    running.abort();
 }

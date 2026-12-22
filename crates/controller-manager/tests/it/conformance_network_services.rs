@@ -22,7 +22,7 @@ use kubernetes_rs_common::resources::{
 };
 use kubernetes_rs_common::types::{ObjectMeta, Phase, TypeMeta};
 use kubernetes_rs_controller_manager::controllers::endpoints::EndpointsController;
-use kubernetes_rs_controller_manager::controllers::endpointslice::EndpointSliceController;
+use kubernetes_rs_controller_manager::controllers::endpointslicemirroring::EndpointSliceMirroringController;
 use kubernetes_rs_controller_manager::controllers::service::ServiceController;
 use kubernetes_rs_storage::{build_key, build_prefix, memory::MemoryStorage, Storage};
 use std::collections::HashMap;
@@ -463,7 +463,6 @@ async fn services_service_status_lifecycle_spec_shape() {
 /// — controller-manager view
 ///
 /// Upstream: k8s.io/kubernetes/test/e2e/network/service.go:1039
-/// Sonobuoy (Round 160): FAIL (failing.txt)
 ///
 /// The EndpointsController must populate Endpoints.subsets with the ready
 /// pod's address when the pod's labels match the Service's selector.
@@ -657,7 +656,7 @@ async fn endpoints_lifecycle_create_delete_recreate() {
 /// Sonobuoy (Round 160): FAIL (failing.txt)
 ///
 /// Phase 1: user creates a custom Endpoints for a Service with no selector.
-///   EndpointSliceController must mirror it with the managed-by mirroring
+///   The mirroring controller must mirror it with the managed-by mirroring
 ///   label.
 /// Phase 2: user changes the Endpoints IP. Mirror must reflect the new IP on
 ///   next reconcile.
@@ -671,7 +670,7 @@ async fn endpointslicemirroring_create_update_delete() {
     svc.spec.selector = None;
     create_service(&storage, &svc).await;
 
-    let ctrl = EndpointSliceController::new(Arc::clone(&storage));
+    let ctrl = EndpointSliceMirroringController::new(Arc::clone(&storage));
 
     let make_ep = |ip: &str| -> Endpoints {
         Endpoints {
@@ -705,7 +704,7 @@ async fn endpointslicemirroring_create_update_delete() {
         .create(&ep_key, &make_ep("192.168.10.1"))
         .await
         .unwrap();
-    ctrl.reconcile_all().await.unwrap();
+    ctrl.sync_endpoints("ns-mir1/mirror-svc").await.unwrap();
 
     let slices_prefix = build_prefix("endpointslices", Some("ns-mir1"));
     let slices: Vec<kubernetes_rs_common::resources::EndpointSlice> =
@@ -729,7 +728,7 @@ async fn endpointslicemirroring_create_update_delete() {
         .and_then(|l| l.get("endpointslice.kubernetes.io/managed-by"));
     assert_eq!(
         managed_by,
-        Some(&"endpointslice-mirroring-controller.k8s.io".to_string()),
+        Some(&"endpointslicemirroring-controller.k8s.io".to_string()),
         "phase 1: mirror slice must carry managed-by mirroring label"
     );
     let ips: Vec<_> = mirror
@@ -748,7 +747,7 @@ async fn endpointslicemirroring_create_update_delete() {
         .update(&ep_key, &make_ep("192.168.10.2"))
         .await
         .unwrap();
-    ctrl.reconcile_all().await.unwrap();
+    ctrl.sync_endpoints("ns-mir1/mirror-svc").await.unwrap();
 
     let slices2: Vec<kubernetes_rs_common::resources::EndpointSlice> =
         storage.list(&slices_prefix).await.unwrap();
@@ -778,7 +777,7 @@ async fn endpointslicemirroring_create_update_delete() {
 
     // ---- Phase 3: delete ----
     storage.delete(&ep_key).await.unwrap();
-    ctrl.reconcile_all().await.unwrap();
+    ctrl.sync_endpoints("ns-mir1/mirror-svc").await.unwrap();
 
     let slices3: Vec<kubernetes_rs_common::resources::EndpointSlice> =
         storage.list(&slices_prefix).await.unwrap();

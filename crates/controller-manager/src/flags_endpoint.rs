@@ -5,10 +5,13 @@
 //! (`AddFlags`, `Validate`; the bounds are the `min*`/`max*` constants there).
 //! Defaults come from `pkg/controller/{endpoint,endpointslice,endpointslicemirroring}/config/v1alpha1/defaults.go`.
 //!
-//! The controllers still run with hard-coded values; a flag that differs from
-//! its default is reported as accepted-but-ignored (see `given`).
+//! The `--mirroring-*` flags configure the EndpointSlice mirroring controller
+//! (`mirroring_options`). The other controllers still run with hard-coded
+//! values; one of their flags that differs from its default is reported as
+//! accepted-but-ignored (see `given`).
 
 use clap::Args;
+use kubernetes_rs_controller_endpoints::endpointslicemirroring::Options;
 
 const MIN_CONCURRENT_SERVICE_ENDPOINT_SYNCS: i32 = 1;
 const MAX_CONCURRENT_SERVICE_ENDPOINT_SYNCS: i32 = 50;
@@ -123,7 +126,19 @@ impl EndpointFlags {
         errs
     }
 
-    /// Batch periods are signed Go-duration nanoseconds. Flags set to a non-default value; the controllers do not honour them yet.
+    /// The configuration of the EndpointSlice mirroring controller. A negative
+    /// batch period delays nothing, as `AddAfter` with one does.
+    pub fn mirroring_options(&self) -> Options {
+        Options {
+            concurrent_syncs: self.mirroring_concurrent_service_endpoint_syncs.max(1) as usize,
+            max_endpoints_per_subset: self.mirroring_max_endpoints_per_subset.max(1) as usize,
+            batch_period: std::time::Duration::from_nanos(
+                self.mirroring_endpointslice_updates_batch_period.max(0) as u64,
+            ),
+        }
+    }
+
+    /// Flags set to a non-default value that no controller honours yet.
     pub fn given(&self) -> Vec<&'static str> {
         let d = Self::default();
         [
@@ -146,20 +161,6 @@ impl EndpointFlags {
             (
                 self.endpointslice_updates_batch_period != d.endpointslice_updates_batch_period,
                 "--endpointslice-updates-batch-period",
-            ),
-            (
-                self.mirroring_concurrent_service_endpoint_syncs
-                    != d.mirroring_concurrent_service_endpoint_syncs,
-                "--mirroring-concurrent-service-endpoint-syncs",
-            ),
-            (
-                self.mirroring_max_endpoints_per_subset != d.mirroring_max_endpoints_per_subset,
-                "--mirroring-max-endpoints-per-subset",
-            ),
-            (
-                self.mirroring_endpointslice_updates_batch_period
-                    != d.mirroring_endpointslice_updates_batch_period,
-                "--mirroring-endpointslice-updates-batch-period",
             ),
         ]
         .into_iter()

@@ -516,6 +516,92 @@ pub fn admit_pvc_status(
     Ok(())
 }
 
+/// `api.NamespaceNodeLease`.
+const NAMESPACE_NODE_LEASE: &str = "kube-node-lease";
+
+/// `admitLease` (`admission.go:897-920`). `name` is the proposed object's name
+/// on create and the request's otherwise.
+pub fn admit_lease(auth: &AuthContext, namespace: &str, name: &str) -> Result<()> {
+    let Some(node_name) = restricted_node(auth)? else {
+        return Ok(());
+    };
+    if namespace != NAMESPACE_NODE_LEASE {
+        return Err(Error::Forbidden(format!(
+            "can only access leases in the {NAMESPACE_NODE_LEASE:?} system namespace"
+        )));
+    }
+    if name != node_name {
+        return Err(Error::Forbidden(
+            "can only access node lease with the same name as the requesting node".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// `admitCSINode` (`admission.go:922-940`).
+pub fn admit_csi_node(auth: &AuthContext, name: &str) -> Result<()> {
+    let Some(node_name) = restricted_node(auth)? else {
+        return Ok(());
+    };
+    if name != node_name {
+        return Err(Error::Forbidden(
+            "can only access CSINode with the same name as the requesting node".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// `admitResourceSlice` (`admission.go:942-972`), for the two operations it
+/// checks: `verb` is `create` or `delete` and `slice_node` the `spec.nodeName`
+/// of the created or deleted slice. Updates are the node authorizer's.
+pub fn admit_resource_slice(
+    auth: &AuthContext,
+    verb: &str,
+    slice_node: Option<&str>,
+) -> Result<()> {
+    let Some(node_name) = restricted_node(auth)? else {
+        return Ok(());
+    };
+    if slice_node != Some(node_name.as_str()) {
+        return Err(Error::Forbidden(format!(
+            "can only {verb} ResourceSlice with the same NodeName as the requesting node"
+        )));
+    }
+    Ok(())
+}
+
+/// `admitCSR` (`admission.go:974-1000`), on CREATE: a node asking a kubelet
+/// signer for a certificate must ask for its own name. `common_name` parses
+/// the request. The `AllowInsecureKubeletCertificateSigningRequests` gate
+/// (`:240-244`) skips the check.
+pub fn admit_csr(
+    auth: &AuthContext,
+    signer_name: &str,
+    common_name: impl FnOnce() -> std::result::Result<String, String>,
+) -> Result<()> {
+    use kubernetes_rs_common::feature_gates::gate_enabled;
+    let Some(node_name) = restricted_node(auth)? else {
+        return Ok(());
+    };
+    // `certapi.KubeletServingSignerName`, `KubeAPIServerClientKubeletSignerName`.
+    if gate_enabled("AllowInsecureKubeletCertificateSigningRequests") == Some(true)
+        || !matches!(
+            signer_name,
+            "kubernetes.io/kubelet-serving" | "kubernetes.io/kube-apiserver-client-kubelet"
+        )
+    {
+        return Ok(());
+    }
+    let common_name =
+        common_name().map_err(|e| Error::Forbidden(format!("unable to parse csr: {e}")))?;
+    if common_name != format!("{NODE_USERNAME_PREFIX}{node_name}") {
+        return Err(Error::Forbidden(format!(
+            "can only create a node CSR with CN={NODE_USERNAME_PREFIX}{node_name}"
+        )));
+    }
+    Ok(())
+}
+
 /// `admitPodCertificateRequest` (`plugin/pkg/admission/noderestriction/
 /// admission.go:820-895`), dispatched from `Admit` at `admission.go:228-229`.
 ///

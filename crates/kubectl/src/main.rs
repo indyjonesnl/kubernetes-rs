@@ -107,6 +107,11 @@ enum Commands {
         /// Existing objects are output as initial ADDED events.
         #[arg(long)]
         output_watch_events: bool,
+
+        /// If true, keep the managedFields when printing objects in JSON or
+        /// YAML format.
+        #[arg(long)]
+        show_managed_fields: bool,
     },
 
     /// Create a resource from a file or using subcommands
@@ -1571,6 +1576,7 @@ async fn main() -> Result<()> {
             chunk_size,
             watch_only,
             output_watch_events,
+            show_managed_fields,
         } => {
             let ns = if all_namespaces {
                 None
@@ -1597,6 +1603,7 @@ async fn main() -> Result<()> {
                     chunk_size,
                     watch_only,
                     output_watch_events,
+                    show_managed_fields,
                 },
             )
             .await?;

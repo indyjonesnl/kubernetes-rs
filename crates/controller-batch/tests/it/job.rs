@@ -4791,4 +4791,104 @@ mod tests {
         let failed = cond_of(&got, "Failed").expect("deadline outranks completions");
         assert_eq!(failed.reason.as_deref(), Some("DeadlineExceeded"));
     }
+
+    /// `(reason, type)` of every Event about a Job, sorted.
+    async fn job_events(storage: &Arc<MemoryStorage>) -> Vec<(String, String)> {
+        let events: Vec<kubernetes_rs_common::resources::Event> =
+            storage.list("/registry/events/default/").await.unwrap();
+        let mut out: Vec<_> = events
+            .into_iter()
+            .map(|e| {
+                assert_eq!(e.involved_object.kind.as_deref(), Some("Job"));
+                assert_eq!(e.source.component, "job-controller");
+                (e.reason, format!("{:?}", e.event_type))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn reasons(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(r, t)| (r.to_string(), t.to_string()))
+            .collect()
+    }
+
+    /// `syncJob` (job_controller.go:1056, :1067) and the pod control events.
+    #[tokio::test]
+    async fn suspend_and_resume_record_events() {
+        let storage = Arc::new(MemoryStorage::new());
+        let mut job = make_job("sr", "default", 1, 1);
+        job.spec.suspend = Some(true);
+        let key = "/registry/jobs/default/sr";
+        storage.create(key, &job).await.unwrap();
+        let c = JobController::new(storage.clone());
+        reconcile_settled(&c, &storage, key).await;
+        assert_eq!(
+            job_events(&storage).await,
+            reasons(&[("Suspended", "Normal")])
+        );
+
+        let mut job: Job = storage.get(key).await.unwrap();
+        job.spec.suspend = Some(false);
+        storage.update(key, &job).await.unwrap();
+        let mut job: Job = storage.get(key).await.unwrap();
+        c.reconcile(&mut job).await.unwrap();
+        assert_eq!(
+            job_events(&storage).await,
+            reasons(&[
+                ("Resumed", "Normal"),
+                ("SuccessfulCreate", "Normal"),
+                ("Suspended", "Normal"),
+            ])
+        );
+    }
+
+    /// `recordJobFinished` (job_controller.go:1542-1555): once, when the
+    /// terminal condition is written.
+    #[tokio::test]
+    async fn finishing_a_job_records_its_outcome_once() {
+        for (phase, backoff_limit, want) in [
+            (Phase::Succeeded, 6, ("Completed", "Normal")),
+            (Phase::Failed, 0, ("BackoffLimitExceeded", "Warning")),
+        ] {
+            let storage = Arc::new(MemoryStorage::new());
+            let mut job = make_job("fin", "default", 1, 1);
+            job.spec.backoff_limit = Some(backoff_limit);
+            let key = "/registry/jobs/default/fin";
+            storage.create(key, &job).await.unwrap();
+            let p = make_pod("p", "default", phase, "fin", "job-uid-1");
+            storage
+                .create("/registry/pods/default/p", &p)
+                .await
+                .unwrap();
+            let c = JobController::new(storage.clone());
+            reconcile_settled(&c, &storage, key).await;
+            reconcile_settled(&c, &storage, key).await;
+            assert_eq!(job_events(&storage).await, reasons(&[want]));
+        }
+    }
+
+    /// `RealPodControl.DeletePod`: "Deleted pod: %v" on the owning Job.
+    #[tokio::test]
+    async fn deleting_a_job_pod_records_an_event() {
+        let storage = Arc::new(MemoryStorage::new());
+        let mut job = make_job("del", "default", 1, 1);
+        job.spec.suspend = Some(true);
+        let key = "/registry/jobs/default/del";
+        storage.create(key, &job).await.unwrap();
+        let p = make_pod("p", "default", Phase::Running, "del", "job-uid-1");
+        storage
+            .create("/registry/pods/default/p", &p)
+            .await
+            .unwrap();
+        let c = JobController::new(storage.clone());
+        let mut job: Job = storage.get(key).await.unwrap();
+        c.reconcile(&mut job).await.unwrap();
+        assert_eq!(
+            job_events(&storage).await,
+            reasons(&[("SuccessfulDelete", "Normal"), ("Suspended", "Normal")])
+        );
+    }
 }

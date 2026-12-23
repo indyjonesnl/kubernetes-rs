@@ -1,3 +1,4 @@
+use crate::commands::delete::CascadeStrategy;
 use crate::discovery::ResourceMapping;
 use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
@@ -199,6 +200,29 @@ pub struct ReplaceOptions {
     pub field_manager: String,
     /// `--record` (replace.go `ReplaceOptions.Recorder`).
     pub recorder: crate::record::Recorder,
+    /// `--grace-period` of the `--force` delete; `None` is -1, the server's
+    /// default.
+    pub grace_period: Option<i64>,
+    /// `--cascade` of the `--force` delete.
+    pub cascade: CascadeStrategy,
+    /// `--wait`: with `--force`, wait in `DeleteResult` until the objects are
+    /// gone.
+    pub wait: bool,
+    /// `--raw`: PUT the file to this URI and print the answer.
+    pub raw: Option<String>,
+}
+
+impl ReplaceOptions {
+    /// `Complete` (replace.go:188-194): `--grace-period=0` becomes 1 and waits,
+    /// so that data is not lost by accident.
+    pub fn complete(mut self) -> Self {
+        self.grace_period = self.grace_period.filter(|g| *g >= 0);
+        if self.grace_period == Some(0) {
+            self.grace_period = Some(1);
+            self.wait = true;
+        }
+        self
+    }
 }
 
 /// `cmdutil.AddFieldManagerFlagVar(cmd, &o.fieldManager, "kubectl-replace")`.
@@ -238,9 +262,41 @@ fn create_or_update_annotation(opts: &ReplaceOptions, object: &mut Value) {
     }
 }
 
-/// `ReplaceOptions.Validate` (replace.go:218-230), minus `--raw` and the
-/// `--filename` presence check (clap requires the file).
+/// The `--raw` checks of `ReplaceOptions.Validate` (replace.go:232-247).
+pub fn validate_raw(raw: &str, file: &str) -> Result<(), String> {
+    if file.starts_with("http://") || file.starts_with("https://") {
+        return Err("--raw cannot read from a url".into());
+    }
+    // `url.ParseRequestURI`, as `get --raw` checks it.
+    crate::commands::get::raw_request_path(raw)
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
+/// `rawhttp.RawPut` (rawhttp/raw.go): the file, or stdin, as it is.
+async fn raw_put(client: &ApiClient, raw: &str, file: &str) -> Result<()> {
+    let body = if file == "-" {
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut body)?;
+        body
+    } else {
+        std::fs::read(file)?
+    };
+    // `io.Copy`: the answer's bytes, whatever they are.
+    let target = crate::commands::get::raw_request_path(raw)?;
+    let answer = client.put_raw(&target, body).await?;
+    let mut stdout = std::io::stdout();
+    std::io::Write::write_all(&mut stdout, &answer)?;
+    std::io::Write::flush(&mut stdout)?;
+    Ok(())
+}
+
+/// `ReplaceOptions.Validate` (replace.go:216-230), minus the `--filename`
+/// presence check (clap requires the file).
 pub fn validate_options(o: &ReplaceOptions) -> Result<(), String> {
+    if o.grace_period.is_some_and(|g| g >= 0) && !o.force {
+        return Err("--grace-period must have --force specified".into());
+    }
     // `cmdutil.GetDryRunStrategy` (cmd/util/helpers.go).
     if !matches!(o.dry_run.as_str(), "" | "none" | "client" | "server") {
         return Err(format!(
@@ -264,6 +320,10 @@ pub async fn execute(client: &ApiClient, file: &str) -> Result<()> {
 
 /// `ReplaceOptions.Run` (replace.go:262-300) and `forceReplace` (:303-420).
 pub async fn execute_with(client: &ApiClient, file: &str, opts: &ReplaceOptions) -> Result<()> {
+    if let Some(raw) = opts.raw.as_deref().filter(|r| !r.is_empty()) {
+        validate_raw(raw, file).map_err(anyhow::Error::msg)?;
+        return raw_put(client, raw, file).await;
+    }
     // `FilenameParam` (replace.go:262-270): a directory or pattern names
     // several files.
     let mut objects = Vec::new();
@@ -510,13 +570,19 @@ async fn force_replace(
     // First builder: no Schema, resources only need an identity.
     let (infos, mut errs) = build_infos(mapper, objects, opts, false, true);
 
-    // `DeleteResult` with IgnoreNotFound, GracePeriod 1, WaitForDeletion
-    // (replace.go:190-196 Complete).
+    // `DeleteResult` (delete.go) with IgnoreNotFound, which `Complete` sets.
+    let mut body = serde_json::json!({
+        "kind": "DeleteOptions",
+        "apiVersion": "v1",
+        "propagationPolicy": opts.cascade.propagation_policy(),
+    });
+    if let Some(seconds) = opts.grace_period {
+        body["gracePeriodSeconds"] = seconds.into();
+    }
     let mut deleted: Vec<&Info> = Vec::new();
     for info in &infos {
-        let params = [("gracePeriodSeconds".to_string(), "1".to_string())];
         match client
-            .delete_with_options(&info.path(), &params, None)
+            .delete_with_options(&info.path(), &[], Some(&body))
             .await
         {
             Ok(status) if status == reqwest::StatusCode::NOT_FOUND => {}
@@ -528,13 +594,11 @@ async fn force_replace(
         }
     }
     aggregate(errs)?;
-    if deleted.is_empty() {
-        // `fmt.Fprintf(o.Out, "No resources found\n")`, then the waits below
-        // are skipped by DeleteResult but the poll still runs on each info.
+    if infos.is_empty() {
         out("No resources found".to_string());
-    } else {
-        // DeleteResult's `cmdwait.WaitOptions{ConditionFn: IsDeleted}` with
-        // `effectiveTimeout` = `--timeout`, or a week when 0 (delete.go:455).
+    } else if opts.wait {
+        // `cmdwait.WaitOptions{ConditionFn: IsDeleted}`; a `--timeout` of 0 is a
+        // week.
         let wait_timeout = if opts.timeout.is_zero() {
             Duration::from_secs(168 * 3600)
         } else {

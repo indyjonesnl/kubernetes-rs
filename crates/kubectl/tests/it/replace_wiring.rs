@@ -11,7 +11,10 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use kubernetes_rs_client::http::ApiClient;
-use kubernetes_rs_kubectl::commands::replace::{execute_str, ReplaceOptions};
+use kubernetes_rs_kubectl::commands::delete::CascadeStrategy;
+use kubernetes_rs_kubectl::commands::replace::{
+    execute_str, validate_options, validate_raw, ReplaceOptions,
+};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -308,7 +311,12 @@ async fn force_existing_deletes_waits_then_creates() {
     let (r, out) = run(&m, POD, &o).await;
     r.unwrap();
     let calls = m.calls();
-    assert_eq!(calls[0], format!("DELETE {p}?gracePeriodSeconds=1"));
+    assert_eq!(calls[0], format!("DELETE {p}"));
+    // `--grace-period` is -1 and `--cascade` background unless given.
+    assert_eq!(
+        m.bodies("DELETE")[0],
+        json!({"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Background"})
+    );
     assert!(calls[1..calls.len() - 1]
         .iter()
         .all(|c| c == &format!("GET {p}")));
@@ -335,12 +343,13 @@ async fn force_nonexistent_continues_to_create() {
     assert_eq!(
         m.calls(),
         [
-            "DELETE /api/v1/namespaces/default/pods/p?gracePeriodSeconds=1",
+            "DELETE /api/v1/namespaces/default/pods/p",
             "GET /api/v1/namespaces/default/pods/p",
             "POST /api/v1/namespaces/default/pods?fieldManager=kubectl-replace"
         ]
     );
-    assert_eq!(out, ["No resources found", "pod/p replaced"]);
+    // A NotFound delete is ignored and prints nothing (TestForceReplaceObjectNotFound).
+    assert_eq!(out, ["pod/p replaced"]);
 }
 
 #[tokio::test]
@@ -353,6 +362,7 @@ async fn force_with_finalizer_waits_until_timeout_and_never_creates() {
     .await;
     let o = ReplaceOptions {
         force: true,
+        wait: true,
         timeout: Duration::from_millis(1500),
         ..opts()
     };
@@ -466,7 +476,7 @@ async fn force_create_failure_is_reported() {
     let (r, out) = run(&m, POD, &o).await;
     let err = r.unwrap_err().to_string();
     assert!(err.contains("already exists"), "{err}");
-    assert_eq!(out, ["No resources found"]);
+    assert!(out.is_empty(), "{out:?}");
 }
 
 #[tokio::test]
@@ -609,5 +619,158 @@ async fn filename_may_be_a_directory_or_a_pattern() {
             ],
             "{source}"
         );
+    }
+}
+
+#[tokio::test]
+async fn force_without_wait_only_polls_until_the_timeout() {
+    let m = start(Arc::new(move |method, _, _| match method {
+        "DELETE" | "GET" => (200, ok_obj()),
+        _ => (500, json!({})),
+    }))
+    .await;
+    let o = ReplaceOptions {
+        force: true,
+        timeout: Duration::from_millis(300),
+        ..opts()
+    };
+    let (r, _) = run(&m, POD, &o).await;
+    assert_eq!(r.unwrap_err().to_string(), "context deadline exceeded");
+}
+
+#[tokio::test]
+async fn grace_period_and_cascade_go_into_the_delete_options() {
+    let p = "/api/v1/namespaces/default/pods/p";
+    let m = start(stateful(&[p], 0)).await;
+    let o = ReplaceOptions {
+        force: true,
+        grace_period: Some(0),
+        cascade: CascadeStrategy::Orphan,
+        ..opts()
+    }
+    .complete();
+    // `Complete`: 0 becomes 1 and waits.
+    assert!(o.wait);
+    run(&m, POD, &o).await.0.unwrap();
+    assert_eq!(
+        m.bodies("DELETE")[0],
+        json!({"kind": "DeleteOptions", "apiVersion": "v1",
+               "propagationPolicy": "Orphan", "gracePeriodSeconds": 1})
+    );
+}
+
+#[test]
+fn grace_period_needs_force_and_raw_takes_one_local_file() {
+    let o = ReplaceOptions {
+        grace_period: Some(5),
+        ..opts()
+    };
+    assert_eq!(
+        validate_options(&o).unwrap_err(),
+        "--grace-period must have --force specified"
+    );
+    // -1 is unset.
+    let o = ReplaceOptions {
+        grace_period: Some(-1),
+        ..opts()
+    }
+    .complete();
+    validate_options(&o).unwrap();
+    assert_eq!(
+        validate_raw("/api/v1/pods", "http://x/pod.yaml").unwrap_err(),
+        "--raw cannot read from a url"
+    );
+    for bad in ["api", "/a%zz", "/a%2", "/a\tb"] {
+        assert!(
+            validate_raw(bad, "pod.yaml")
+                .unwrap_err()
+                .starts_with("--raw must be a valid URL path:"),
+            "{bad:?}"
+        );
+    }
+    // `url.ParseRequestURI` takes these.
+    for good in ["/a b", "/a#b", "/a?q=%zz", "/a%41"] {
+        validate_raw(good, "pod.yaml").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn raw_puts_the_file_as_it_is() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pod.json");
+    let text = r#"{"kind": "Pod", "apiVersion": "v1"}"#;
+    std::fs::write(&file, text).unwrap();
+    let o = ReplaceOptions {
+        raw: Some("/api/v1/namespaces/default/pods/p?x=1".into()),
+        ..opts()
+    };
+    kubernetes_rs_kubectl::commands::replace::execute_with(&m.client(), file.to_str().unwrap(), &o)
+        .await
+        .unwrap();
+    assert_eq!(m.calls(), ["PUT /api/v1/namespaces/default/pods/p?x=1"]);
+}
+
+#[test]
+fn boolean_cascade_values_are_the_deprecated_strategies() {
+    assert_eq!(
+        CascadeStrategy::from_str_value("true").unwrap(),
+        CascadeStrategy::Background
+    );
+    assert_eq!(
+        CascadeStrategy::from_str_value("false").unwrap(),
+        CascadeStrategy::Orphan
+    );
+}
+
+/// `rawhttp` copies the answer as it is, UTF-8 or not.
+#[tokio::test]
+async fn raw_answer_bytes_are_kept() {
+    const ANSWER: &[u8] = &[0, 0xff, 0xfe, b'k', 0x80];
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let svc = service_fn(|_: Request<Incoming>| async {
+            Ok::<_, std::convert::Infallible>(Response::new(Full::new(Bytes::from_static(ANSWER))))
+        });
+        let _ = http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), svc)
+            .await;
+    });
+    let client = ApiClient::new(&url, false, None).unwrap();
+    assert_eq!(client.put_raw("/raw", Vec::new()).await.unwrap(), ANSWER);
+}
+
+/// The target `Request.RequestURI` (client-go/rest/request.go:394) sends: a
+/// clean path and a re-encoded query. It reads the value with `url.Parse`, so a
+/// `#` starts a fragment that is not sent, although `url.ParseRequestURI`,
+/// which only validates, takes it as data. client-go against an HTTP server
+/// sends `/a` for `/a#b` and `/a?q=` for `/a?q#f`.
+#[tokio::test]
+async fn raw_sends_the_request_uri_client_go_would() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pod.json");
+    std::fs::write(&file, "{}").unwrap();
+    for (raw, sent) in [
+        ("/a#b", "/a"),
+        ("/a?q#f", "/a?q="),
+        ("/a%23b", "/a%23b"),
+        ("/a b/../c", "/c"),
+        ("/a/?y=2&x=a%20b", "/a/?x=a+b&y=2"),
+    ] {
+        let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+        let o = ReplaceOptions {
+            raw: Some(raw.into()),
+            ..opts()
+        };
+        kubernetes_rs_kubectl::commands::replace::execute_with(
+            &m.client(),
+            file.to_str().unwrap(),
+            &o,
+        )
+        .await
+        .unwrap();
+        assert_eq!(m.calls(), [format!("PUT {sent}")], "{raw}");
     }
 }

@@ -5,6 +5,7 @@
 use crate::commands::get::{evaluate_jsonpath, evaluate_jsonpath_with, OutputFormat};
 use crate::discovery::RestMapper;
 use crate::ops::build_path;
+use crate::record::Recorder;
 use crate::resource_builder::{aggregate, build_targets, read_objects, Selection};
 use anyhow::{anyhow, bail, Result};
 use kubernetes_rs_client::api_status::ApiStatusError;
@@ -35,6 +36,8 @@ pub struct PatchArgs {
     pub show_managed_fields: bool,
     pub field_manager: String,
     pub subresource: String,
+    /// `--record`.
+    pub recorder: Recorder,
 }
 
 impl Default for PatchArgs {
@@ -55,6 +58,7 @@ impl Default for PatchArgs {
             show_managed_fields: false,
             field_manager: "kubectl-patch".to_string(),
             subresource: String::new(),
+            recorder: Recorder::default(),
         }
     }
 }
@@ -292,8 +296,28 @@ pub async fn execute(client: &ApiClient, a: &PatchArgs, out: &mut dyn Write) -> 
                 patch_server(client, a, &path, &patch, &patch_type, &kind).await
             };
             match patched {
-                Ok(patched) => {
+                Ok(mut patched) => {
                     let changed = patched != original;
+                    // "if the recorder makes a change, compute and create
+                    // another patch" (patch.go:268); its failure is only
+                    // logged, and a client dry run never gets here upstream.
+                    if a.dry_run != "client" {
+                        if let Some(record) = a.recorder.merge_patch(&patched) {
+                            // A failure is only logged (`klog.V(4)`).
+                            if let Ok(recorded) = patch_server(
+                                client,
+                                a,
+                                &path,
+                                &record,
+                                &PatchType::JsonMergePatch,
+                                "",
+                            )
+                            .await
+                            {
+                                patched = recorded;
+                            }
+                        }
+                    }
                     print(out, a, format.as_ref(), patched, changed)?;
                 }
                 Err(e) => errs.push(e),

@@ -362,6 +362,7 @@ mod scale_options_tests {
 
     fn args() -> ScaleArgs {
         ScaleArgs {
+            recorder: Default::default(),
             args: vec!["deploy/x".into()],
             namespace: "default".into(),
             replicas: 3,

@@ -127,6 +127,7 @@ fn manifest() -> tempfile::NamedTempFile {
 
 fn args(filenames: Vec<String>) -> ScaleArgs {
     ScaleArgs {
+        recorder: Default::default(),
         args: vec![],
         namespace: "default".into(),
         replicas: 5,
@@ -354,4 +355,23 @@ async fn output_wide_is_rejected_like_the_scale_print_flags() {
         "{err}"
     );
     assert!(m.writes().is_empty());
+}
+
+/// `RunScale` records the command with a merge patch of the object
+/// (scale.go:250).
+#[tokio::test]
+async fn record_patches_the_change_cause_after_scaling() {
+    let m = start().await;
+    let mut a = args(vec![]);
+    a.args = vec!["deployment/web".into()];
+    a.namespace = "ns".into();
+    a.recorder = kubernetes_rs_kubectl::record::Recorder::change_cause("kubectl scale");
+    execute(&m.client(), &a).await.unwrap();
+    assert_eq!(
+        m.writes(),
+        vec![
+            "PATCH /apis/apps/v1/namespaces/ns/deployments/web/scale",
+            "PATCH /apis/apps/v1/namespaces/ns/deployments/web",
+        ]
+    );
 }

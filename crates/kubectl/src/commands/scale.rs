@@ -3,6 +3,7 @@
 
 use crate::discovery::{ResourceMapping, RestMapper};
 use crate::ops::{build_path, resource_label};
+use crate::record::Recorder;
 use crate::resource_builder::{aggregate, build_targets, Selection, Target};
 use anyhow::{anyhow, bail, Result};
 use kubernetes_rs_client::api_status::is_conflict;
@@ -32,6 +33,8 @@ pub struct ScaleArgs {
     pub recursive: bool,
     /// `-o/--output` (`PrintFlags`); `None` prints `<resource> scaled`.
     pub output: Option<String>,
+    /// `--record`.
+    pub recorder: Recorder,
 }
 
 /// `ScaleOptions.Validate` (scale.go:155).
@@ -241,6 +244,16 @@ pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
         // `DryRunClient`: print `info.Object` and do not scale.
         if a.dry_run.as_deref() != Some("client") {
             scale_one(client, a, m, ns, name).await?;
+            // "if the recorder makes a change, compute and create another
+            // patch" (scale.go:250). The helper there has no dry run, so a
+            // server dry run records too; a failure is only logged.
+            if let Some(patch) = t.object.as_ref().and_then(|o| a.recorder.merge_patch(o)) {
+                let path = build_path(m, Some(ns), Some(name));
+                // klog.V(4) upstream.
+                let _ = client
+                    .patch::<_, Value>(&path, &patch, "application/merge-patch+json")
+                    .await;
+            }
         }
         match (&format, &t.object) {
             (Some(f), Some(obj)) => crate::commands::get::format_output(obj, f)?,

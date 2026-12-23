@@ -1371,7 +1371,11 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             // process sends any necessary notifications.
             return;
         }
-        if pod
+        if self.cache.is_assumed_pod(pod).unwrap_or(false) {
+            // "Assumed pod is deleted. We should handle that differently,
+            // because we can't delete such pod from any structure directly."
+            self.handle_assumed_pod_deletion(queue, pod);
+        } else if pod
             .status
             .as_ref()
             .and_then(|s| s.nominated_node_name.as_deref())

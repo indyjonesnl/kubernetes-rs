@@ -160,6 +160,7 @@ fn is_ipv4_cidr(cidr: &str) -> bool {
 // Applying the computed state
 // ---------------------------------------------------------------------------
 
+use crate::iptables_wait::iptables_command;
 use std::process::Command;
 use tracing::{debug, info, warn};
 
@@ -231,10 +232,10 @@ pub(crate) fn iptables_binary() -> String {
 /// Flushed and refilled each sync so a changed CIDR list converges.
 fn sync_masq_chain(cfg: &NodeNetConfig) {
     let cidrs: Vec<&str> = cfg.no_masq_cidrs.iter().map(String::as_str).collect();
-    let _ = Command::new(iptables_binary())
+    let _ = iptables_command(&iptables_binary())
         .args(["-t", "nat", "-N", MASQ_CHAIN])
         .output();
-    let _ = Command::new(iptables_binary())
+    let _ = iptables_command(&iptables_binary())
         .args(["-t", "nat", "-F", MASQ_CHAIN])
         .output();
 
@@ -244,7 +245,7 @@ fn sync_masq_chain(cfg: &NodeNetConfig) {
         let args = split_rule(&rule);
         let mut argv: Vec<&str> = vec!["-t", "nat", "-A", MASQ_CHAIN];
         argv.extend(args.iter().map(String::as_str));
-        if let Ok(o) = Command::new(iptables_binary()).args(&argv).output() {
+        if let Ok(o) = iptables_command(&iptables_binary()).args(&argv).output() {
             if !o.status.success() {
                 warn!(
                     "failed to add masq rule {:?}: {}",
@@ -262,7 +263,7 @@ fn sync_masq_chain(cfg: &NodeNetConfig) {
     let hook_refs: Vec<&str> = hook.iter().map(String::as_str).collect();
     let mut check: Vec<&str> = vec!["-t", "nat", "-C", "POSTROUTING"];
     check.extend(hook_refs.iter().copied());
-    let present = Command::new(iptables_binary())
+    let present = iptables_command(&iptables_binary())
         .args(&check)
         .output()
         .map(|o| o.status.success())
@@ -270,7 +271,7 @@ fn sync_masq_chain(cfg: &NodeNetConfig) {
     if !present {
         let mut add: Vec<&str> = vec!["-t", "nat", "-A", "POSTROUTING"];
         add.extend(hook_refs.iter().copied());
-        let _ = Command::new(iptables_binary()).args(&add).output();
+        let _ = iptables_command(&iptables_binary()).args(&add).output();
     }
 }
 

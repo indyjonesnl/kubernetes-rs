@@ -1,3 +1,4 @@
+use crate::iptables_wait::{iptables_command, IptablesLocks};
 use anyhow::{Context, Result};
 use std::net::IpAddr;
 use std::process::Command;
@@ -433,6 +434,9 @@ pub struct IptablesManager {
     iptables_cmd: String,
     /// Matching `iptables-restore` (same backend family as `iptables_cmd`).
     restore_cmd: String,
+    /// `lockfilePath14x` / `lockfilePath16x`, taken around a restore that has
+    /// no `--wait`.
+    lock_paths: (String, String),
     /// ClusterIP CIDR — narrows the POSTROUTING MASQUERADE so it doesn't fire
     /// on Docker's own DNS DNAT and other non-cluster traffic. Must match the
     /// apiserver's `--service-cluster-ip-range`.
@@ -625,6 +629,14 @@ impl IptablesManager {
             ip_family: IpFamily::V4,
             iptables_cmd: "/usr/sbin/iptables".to_string(),
             restore_cmd: "iptables-restore".to_string(),
+            // Not the host's: tests run unprivileged.
+            lock_paths: (
+                "@kubernetes-rs-xtables-test".to_string(),
+                std::env::temp_dir()
+                    .join("kubernetes-rs-xtables-test.lock")
+                    .display()
+                    .to_string(),
+            ),
             cluster_cidr: DEFAULT_CLUSTER_CIDR.to_string(),
             nodeport_range: DEFAULT_NODEPORT_RANGE.to_string(),
             sep_chains: std::sync::Mutex::new(Vec::new()),
@@ -654,7 +666,7 @@ impl IptablesManager {
         // If the module is missing, stderr contains "Couldn't load" or "No such file".
         // If the rule just doesn't exist, stderr contains "does a matching rule exist"
         // which means the module loaded fine.
-        let recent_available = Command::new(&iptables_cmd)
+        let recent_available = iptables_command(&iptables_cmd)
             .args([
                 "-t",
                 "nat",
@@ -702,6 +714,10 @@ impl IptablesManager {
             ip_family,
             iptables_cmd,
             restore_cmd,
+            lock_paths: (
+                crate::iptables_wait::LOCKFILE_PATH_14X.to_string(),
+                crate::iptables_wait::LOCKFILE_PATH_16X.to_string(),
+            ),
             cluster_cidr,
             nodeport_range,
             sep_chains: std::sync::Mutex::new(Vec::new()),
@@ -897,7 +913,7 @@ impl IptablesManager {
         // rewritten, so the return path bypasses NAT and the connection fails.
         // Use the dynamically detected bridge CIDR (works with both Docker and Podman).
         if let Some(ref cidr) = self.bridge_cidr {
-            let masq_check = Command::new(&self.iptables_cmd)
+            let masq_check = iptables_command(&self.iptables_cmd)
                 .args([
                     "-t",
                     "nat",
@@ -916,7 +932,7 @@ impl IptablesManager {
                 ])
                 .output();
             if masq_check.map_or(true, |o| !o.status.success()) {
-                let output = Command::new(&self.iptables_cmd)
+                let output = iptables_command(&self.iptables_cmd)
                     .args([
                         "-t",
                         "nat",
@@ -962,7 +978,7 @@ impl IptablesManager {
         // because conntrack stores per-protocol.
         let nodeport_masq_comment = "kubernetes-rs NodePort masquerade";
         for proto in ["tcp", "udp"] {
-            let check = Command::new(&self.iptables_cmd)
+            let check = iptables_command(&self.iptables_cmd)
                 .args([
                     "-t",
                     "nat",
@@ -985,7 +1001,7 @@ impl IptablesManager {
                 ])
                 .output();
             if check.map_or(true, |o| !o.status.success()) {
-                let output = Command::new(&self.iptables_cmd)
+                let output = iptables_command(&self.iptables_cmd)
                     .args([
                         "-t",
                         "nat",
@@ -1025,7 +1041,7 @@ impl IptablesManager {
         // duplicates.
         let legacy_nodeport_comment = "kubernetes-rs nodeport masquerade";
         for _ in 0..16 {
-            let r = Command::new(&self.iptables_cmd)
+            let r = iptables_command(&self.iptables_cmd)
                 .args([
                     "-t",
                     "nat",
@@ -1063,7 +1079,7 @@ impl IptablesManager {
         // filter accomplishes the same scope with fewer moving parts.
         let masq_comment = "kubernetes-rs ClusterIP DNAT masquerade";
         let cluster_cidr = self.cluster_cidr.as_str();
-        let dnat_masq_check = Command::new(&self.iptables_cmd)
+        let dnat_masq_check = iptables_command(&self.iptables_cmd)
             .args([
                 "-t",
                 "nat",
@@ -1084,7 +1100,7 @@ impl IptablesManager {
             ])
             .output();
         if dnat_masq_check.map_or(true, |o| !o.status.success()) {
-            let output = Command::new(&self.iptables_cmd)
+            let output = iptables_command(&self.iptables_cmd)
                 .args([
                     "-t",
                     "nat",
@@ -1123,7 +1139,7 @@ impl IptablesManager {
         // that stacked duplicates get fully cleared.
         let legacy_comment = "kubernetes-rs DNAT traffic masquerade";
         for _ in 0..16 {
-            let r = Command::new(&self.iptables_cmd)
+            let r = iptables_command(&self.iptables_cmd)
                 .args([
                     "-t",
                     "nat",
@@ -1166,7 +1182,7 @@ impl IptablesManager {
             )?;
 
             // Accept packets that have been DNATed (conntrack state DNAT)
-            let dnat_accept_check = Command::new(&self.iptables_cmd)
+            let dnat_accept_check = iptables_command(&self.iptables_cmd)
                 .args([
                     "-t",
                     "filter",
@@ -1185,7 +1201,7 @@ impl IptablesManager {
                 ])
                 .output();
             if dnat_accept_check.map_or(true, |o| !o.status.success()) {
-                let output = Command::new(&self.iptables_cmd)
+                let output = iptables_command(&self.iptables_cmd)
                     .args([
                         "-t",
                         "filter",
@@ -1217,7 +1233,7 @@ impl IptablesManager {
             // Accept packets from/to the service CIDR
             for cidr in &[self.cluster_cidr.as_str()] {
                 for flag in &["-s", "-d"] {
-                    let check = Command::new(&self.iptables_cmd)
+                    let check = iptables_command(&self.iptables_cmd)
                         .args([
                             "-t",
                             "filter",
@@ -1234,7 +1250,7 @@ impl IptablesManager {
                         ])
                         .output();
                     if check.map_or(true, |o| !o.status.success()) {
-                        let _ = Command::new(&self.iptables_cmd)
+                        let _ = iptables_command(&self.iptables_cmd)
                             .args([
                                 "-t",
                                 "filter",
@@ -1256,7 +1272,7 @@ impl IptablesManager {
             // Accept RELATED,ESTABLISHED connections (return traffic from endpoints).
             // Without this, response packets from endpoints are dropped.
             // K8s ref: proxier.go line 1460-1466
-            let related_check = Command::new(&self.iptables_cmd)
+            let related_check = iptables_command(&self.iptables_cmd)
                 .args([
                     "-t",
                     "filter",
@@ -1275,7 +1291,7 @@ impl IptablesManager {
                 ])
                 .output();
             if related_check.map_or(true, |o| !o.status.success()) {
-                let _ = Command::new(&self.iptables_cmd)
+                let _ = iptables_command(&self.iptables_cmd)
                     .args([
                         "-t",
                         "filter",
@@ -1359,7 +1375,7 @@ impl IptablesManager {
         // Accept RELATED,ESTABLISHED traffic — return traffic for established connections.
         // This is critical: without it, response packets from the DNAT'd pod back to
         // the client are dropped by the FORWARD chain.
-        let _ = Command::new(&self.iptables_cmd)
+        let _ = iptables_command(&self.iptables_cmd)
             .args([
                 "-t",
                 "filter",
@@ -1375,7 +1391,7 @@ impl IptablesManager {
             .output()
             .inspect(|o| {
                 if !o.status.success() {
-                    let _ = Command::new(&self.iptables_cmd)
+                    let _ = iptables_command(&self.iptables_cmd)
                         .args([
                             "-t",
                             "filter",
@@ -1399,7 +1415,7 @@ impl IptablesManager {
         // Accept all forwarded traffic on the Docker bridge — our services use
         // the Docker bridge network. Without this, NEW connections to DNATed
         // service IPs are blocked if the default FORWARD policy is DROP.
-        let _ = Command::new(&self.iptables_cmd)
+        let _ = iptables_command(&self.iptables_cmd)
             .args([
                 "-t",
                 "filter",
@@ -1415,7 +1431,7 @@ impl IptablesManager {
             .output()
             .inspect(|o| {
                 if !o.status.success() {
-                    let _ = Command::new(&self.iptables_cmd)
+                    let _ = iptables_command(&self.iptables_cmd)
                         .args([
                             "-t",
                             "filter",
@@ -1449,11 +1465,10 @@ impl IptablesManager {
     /// pkg/util/iptables/iptables.go:273-289 `EnsureChain`: only exit status 1
     /// (chain already exists) is tolerated; any other failure (xtables lock,
     /// resource problem status 4, permissions) is an error:
-    /// `error creating chain %q: %v: %s`. `-w 5` waits for the xtables lock as
-    /// upstream's `waitFlag` does (iptables.go:696-705).
+    /// `error creating chain %q: %v: %s`.
     fn ensure_chain(&self, table: &str, chain: &str) -> Result<()> {
-        let output = Command::new(&self.iptables_cmd)
-            .args(["-w", "5", "-t", table, "-N", chain])
+        let output = iptables_command(&self.iptables_cmd)
+            .args(["-t", table, "-N", chain])
             .output()
             .with_context(|| format!("error creating chain {chain:?}"))?;
         ensure_chain_status(chain, &output)
@@ -1468,7 +1483,7 @@ impl IptablesManager {
         comment: &str,
     ) -> Result<()> {
         // Check if jump rule already exists
-        let check = Command::new(&self.iptables_cmd)
+        let check = iptables_command(&self.iptables_cmd)
             .args([
                 "-t",
                 table,
@@ -1496,7 +1511,7 @@ impl IptablesManager {
 
         // Insert the jump rule at the top of the chain so our rules are
         // evaluated before any Docker/Podman rules that might RETURN early.
-        let output = Command::new(&self.iptables_cmd)
+        let output = iptables_command(&self.iptables_cmd)
             .args([
                 "-t",
                 table,
@@ -1548,10 +1563,10 @@ impl IptablesManager {
             std::mem::take(&mut *guard)
         };
         for chain in &chains {
-            let _ = Command::new(&self.iptables_cmd)
+            let _ = iptables_command(&self.iptables_cmd)
                 .args(["-t", "nat", "-F", chain.as_str()])
                 .output();
-            let _ = Command::new(&self.iptables_cmd)
+            let _ = iptables_command(&self.iptables_cmd)
                 .args(["-t", "nat", "-X", chain.as_str()])
                 .output();
             debug!("Cleaned up SEP chain {}", chain);
@@ -1559,7 +1574,7 @@ impl IptablesManager {
 
         // Also clean up any leftover KUBE-SEP / KUBE-NP-SEP chains that might
         // exist from a previous run (e.g., after a crash or restart).
-        if let Ok(output) = Command::new(&self.iptables_cmd)
+        if let Ok(output) = iptables_command(&self.iptables_cmd)
             .args(["-t", "nat", "-L", "-n"])
             .output()
         {
@@ -1578,10 +1593,10 @@ impl IptablesManager {
                     } else {
                         format!("KUBE-SEP-{}", rest.split_whitespace().next().unwrap_or(""))
                     };
-                    let _ = Command::new(&self.iptables_cmd)
+                    let _ = iptables_command(&self.iptables_cmd)
                         .args(["-t", "nat", "-F", full_line.as_str()])
                         .output();
-                    let _ = Command::new(&self.iptables_cmd)
+                    let _ = iptables_command(&self.iptables_cmd)
                         .args(["-t", "nat", "-X", full_line.as_str()])
                         .output();
                     debug!("Cleaned up leftover chain {}", full_line);
@@ -1597,11 +1612,11 @@ impl IptablesManager {
 
     /// Flush all rules in a specific chain
     fn flush_chain(&self, table: &str, chain: &str) -> Result<()> {
-        // `-w 5`: wait for the xtables lock rather than failing under
+        // Waits for the xtables lock rather than failing under
         // contention (see apply_nat_rules_atomic). This runs on the fallback
         // rebuild path, so a lock failure here would widen the no-rules gap.
-        let output = Command::new(&self.iptables_cmd)
-            .args(["-w", "5", "-t", table, "-F", chain])
+        let output = iptables_command(&self.iptables_cmd)
+            .args(["-t", table, "-F", chain])
             .output()
             .context(format!("Failed to flush chain {}", chain))?;
 
@@ -1617,7 +1632,7 @@ impl IptablesManager {
 
     /// Run an iptables command with error logging instead of silently discarding errors
     fn run_iptables_logged(&self, args: &[&str], description: &str) -> bool {
-        match Command::new(&self.iptables_cmd).args(args).output() {
+        match iptables_command(&self.iptables_cmd).args(args).output() {
             Ok(output) if output.status.success() => {
                 debug!("iptables {}: success", description);
                 true
@@ -1843,7 +1858,7 @@ impl IptablesManager {
                     "--comment",
                     &comment,
                 ]);
-                let output = Command::new(&self.iptables_cmd)
+                let output = iptables_command(&self.iptables_cmd)
                     .args(&args)
                     .output()
                     .context("Failed to add iptables DNAT rule")?;
@@ -2032,7 +2047,7 @@ impl IptablesManager {
                     &comment,
                 ]);
 
-                let output = Command::new(&self.iptables_cmd)
+                let output = iptables_command(&self.iptables_cmd)
                     .args(&args)
                     .output()
                     .context("Failed to add iptables DNAT rule for NodePort")?;
@@ -2066,8 +2081,8 @@ impl IptablesManager {
                 Self::new_for_family(family, cluster_cidr.to_string(), nodeport_range.to_string());
             // `Present()`: `ChainExists(nat, POSTROUTING)`; failure means the
             // family is unsupported here, which is not an error.
-            let present = Command::new(&mgr.iptables_cmd)
-                .args(["-w", "5", "-t", "nat", "-S", "POSTROUTING"])
+            let present = iptables_command(&mgr.iptables_cmd)
+                .args(["-t", "nat", "-S", "POSTROUTING"])
                 .output()
                 .map(|o| o.status.success())
                 .unwrap_or(false);
@@ -2081,6 +2096,14 @@ impl IptablesManager {
             }
         }
         encountered_error
+    }
+
+    fn restore_command(&self) -> Result<(Command, Option<IptablesLocks>)> {
+        crate::iptables_wait::restore_command(
+            &self.iptables_cmd,
+            &self.restore_cmd,
+            (&self.lock_paths.0, &self.lock_paths.1),
+        )
     }
 
     /// `iptables-save -t <table>` next to the detected restore binary
@@ -2105,8 +2128,9 @@ impl IptablesManager {
     /// `--counters`).
     fn restore_table(&self, table: &str, data: &str) -> Result<()> {
         use std::io::Write;
-        let mut child = Command::new(&self.restore_cmd)
-            .args(["-w", "5", "-T", table, "--noflush", "--counters"])
+        let (mut command, _locks) = self.restore_command()?;
+        let mut child = command
+            .args(["-T", table, "--noflush", "--counters"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -2196,13 +2220,9 @@ impl IptablesManager {
         // ends the loop quietly, anything else is an error.
         let mut remove_loop = |args: Vec<&str>| {
             for _ in 0..16 {
-                // `-w 5`: runner.run() always prepends the wait flag
+                // runner.run() always prepends the wait flag
                 // (iptables.go:484-487, `getIPTablesWaitFlag`).
-                match Command::new(&self.iptables_cmd)
-                    .args(["-w", "5"])
-                    .args(&args)
-                    .output()
-                {
+                match iptables_command(&self.iptables_cmd).args(&args).output() {
                     Ok(o) if o.status.success() => {}
                     Ok(o) => {
                         let stderr = String::from_utf8_lossy(&o.stderr);
@@ -2367,8 +2387,8 @@ impl IptablesManager {
 
         // Remove our "-t mangle" canary chain; ignore errors since it may not
         // exist (proxier.go:494-495).
-        let _ = Command::new(&self.iptables_cmd)
-            .args(["-w", "5", "-t", "mangle", "-X", KUBE_PROXY_CANARY_CHAIN])
+        let _ = iptables_command(&self.iptables_cmd)
+            .args(["-t", "mangle", "-X", KUBE_PROXY_CANARY_CHAIN])
             .output();
 
         if errors.is_empty() {
@@ -2394,14 +2414,14 @@ impl IptablesManager {
                 .iter()
                 .map(|x| x.to_string()),
         );
-        let check = Command::new(&self.iptables_cmd)
+        let check = iptables_command(&self.iptables_cmd)
             .args(["-t", table, "-C", from_chain])
             .args(&spec)
             .output();
         if matches!(check, Ok(ref o) if o.status.success()) {
             return Ok(());
         }
-        let out = Command::new(&self.iptables_cmd)
+        let out = iptables_command(&self.iptables_cmd)
             .args(["-t", table, "-I", from_chain, "1"])
             .args(&spec)
             .output()
@@ -2418,8 +2438,8 @@ impl IptablesManager {
     /// Delete every `-j to_chain` rule in `from_chain`, whatever its match
     /// arguments (`iptables -S` then `-D` by the printed spec).
     fn remove_all_jump_rules(&self, table: &str, from_chain: &str, to_chain: &str) -> Result<()> {
-        let out = Command::new(&self.iptables_cmd)
-            .args(["-w", "5", "-t", table, "-S", from_chain])
+        let out = iptables_command(&self.iptables_cmd)
+            .args(["-t", table, "-S", from_chain])
             .output()
             .context("failed to run iptables")?;
         if !out.status.success() {
@@ -2434,8 +2454,8 @@ impl IptablesManager {
                 continue;
             }
             let spec = crate::node_net::split_rule(&line.replacen("-A ", "-D ", 1));
-            let del = Command::new(&self.iptables_cmd)
-                .args(["-w", "5", "-t", table])
+            let del = iptables_command(&self.iptables_cmd)
+                .args(["-t", table])
                 .args(&spec)
                 .output()
                 .context("failed to run iptables")?;
@@ -2660,21 +2680,16 @@ impl IptablesManager {
         rules
     }
 
-    /// Pipe `rules` into `iptables-restore -w 5 --noflush`.
+    /// Pipe `rules` into `iptables-restore --noflush`.
     fn restore_noflush(&self, rules: &str) -> Result<()> {
         use std::io::Write;
 
-        // Apply rules via iptables-restore --noflush
-        // Use the matching restore command for the detected iptables backend
-        let restore_cmd = &self.restore_cmd;
-        // `-w 5`: wait up to 5s for the xtables lock instead of failing
-        // immediately. Under load (kubelet programming hostPorts, CNI, and this
-        // proxy all touch iptables) the lock is frequently held; without --wait,
-        // iptables-restore aborts, kube-proxy falls back to the non-atomic
-        // flush+rebuild path, and ClusterIP traffic gets "connection refused"
-        // during the rebuild gap. Upstream kube-proxy always passes --wait.
-        let mut child = Command::new(restore_cmd)
-            .args(["-w", "5", "--noflush"])
+        // Without the wait flag or the locks, a restore aborts whenever the
+        // kubelet or CNI holds the xtables lock, and ClusterIP traffic is
+        // refused while the rules are rebuilt non-atomically.
+        let (mut command, _locks) = self.restore_command()?;
+        let mut child = command
+            .args(["--noflush"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -2707,7 +2722,7 @@ impl IptablesManager {
     /// successful restore, delete service chains (`isServiceChainName`) that exist in
     /// the nat table but were not declared in the rules just applied.
     fn delete_stale_service_chains(&self, applied: &str) {
-        let Ok(out) = Command::new(&self.iptables_cmd)
+        let Ok(out) = iptables_command(&self.iptables_cmd)
             .args(["-t", "nat", "-S"])
             .output()
         else {
@@ -2723,10 +2738,10 @@ impl IptablesManager {
             if applied.contains(&format!(":{chain} ")) {
                 continue;
             }
-            let _ = Command::new(&self.iptables_cmd)
+            let _ = iptables_command(&self.iptables_cmd)
                 .args(["-t", "nat", "-F", chain])
                 .output();
-            let _ = Command::new(&self.iptables_cmd)
+            let _ = iptables_command(&self.iptables_cmd)
                 .args(["-t", "nat", "-X", chain])
                 .output();
             debug!("Deleted stale chain {}", chain);
@@ -2765,10 +2780,10 @@ impl IptablesManager {
     /// reference (they are unreferenced only after a successful restore).
     fn cleanup_after_nat_restore(&self, old_sep_chains: &[String], nat_rules: &str) {
         for chain in old_sep_chains {
-            let _ = Command::new(&self.iptables_cmd)
+            let _ = iptables_command(&self.iptables_cmd)
                 .args(["-t", "nat", "-F", chain.as_str()])
                 .output();
-            let _ = Command::new(&self.iptables_cmd)
+            let _ = iptables_command(&self.iptables_cmd)
                 .args(["-t", "nat", "-X", chain.as_str()])
                 .output();
         }
@@ -2891,7 +2906,7 @@ impl crate::canary::CanaryChains for IptablesManager {
 
     fn chain_exists(&self, table: &str, chain: &str) -> Result<bool> {
         // opListChain `-S` (iptables.go:605-620).
-        let out = Command::new(&self.iptables_cmd)
+        let out = iptables_command(&self.iptables_cmd)
             .args(["-t", table, "-S", chain])
             .output()
             .context("Failed to list iptables chain")?;
@@ -2909,7 +2924,7 @@ impl crate::canary::CanaryChains for IptablesManager {
     }
 
     fn delete_chain(&self, table: &str, chain: &str) -> Result<()> {
-        let out = Command::new(&self.iptables_cmd)
+        let out = iptables_command(&self.iptables_cmd)
             .args(["-t", table, "-X", chain])
             .output()
             .context("Failed to delete iptables chain")?;
@@ -3126,7 +3141,10 @@ mod tests {
         let mut results = Vec::new();
         for code in [0, 1, 4] {
             let script = dir.join(format!("ipt{code}"));
-            let body = format!("#!/bin/sh\n[ \"$1 $2\" = \"-w 5\" ] || exit 2\nexit {code}\n");
+            let body = format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && echo 'iptables v1.8.7' && exit 0\n\
+                 [ \"$1 $2\" = \"-w 5\" ] || exit 2\nexit {code}\n"
+            );
             std::fs::write(&script, body).unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
             let mut m = IptablesManager::for_testing(false);

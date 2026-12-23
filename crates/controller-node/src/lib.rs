@@ -6,6 +6,7 @@ pub mod cidrset_metrics;
 pub mod device_taint_eviction;
 pub mod device_taint_eviction_metrics;
 pub mod node;
+mod node_events;
 pub mod node_ipam;
 pub mod node_lifecycle_metrics;
 pub mod node_lifecycle_queue;

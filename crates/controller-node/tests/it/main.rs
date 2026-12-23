@@ -3,6 +3,7 @@
 mod cidrset_metrics;
 mod device_taint_eviction;
 mod node;
+mod node_events;
 mod node_ipam;
 mod node_lifecycle_queue;
 mod node_lifecycle_zone;

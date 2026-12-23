@@ -619,9 +619,21 @@ mod provide {
     // ---- execPlugin --------------------------------------------------
 
     fn script(dir: &std::path::Path, name: &str, body: &str) {
-        let f = dir.join(name);
-        std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by a child process: a write descriptor held here could be
+        // inherited by a sibling test's fork and make the exec below fail
+        // with ETXTBSY.
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+            .arg(dir.join(name))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut writer.stdin.take().unwrap(),
+            format!("#!/bin/sh\n{body}\n").as_bytes(),
+        )
+        .unwrap();
+        assert!(writer.wait().unwrap().success());
     }
 
     fn exec(dir: &std::path::Path, api: &str) -> ExecPlugin {

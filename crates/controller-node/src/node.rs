@@ -7,7 +7,6 @@ use crate::node_lifecycle_zone::{get_zone_key, EvictionConfig, ZoneState};
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
 use futures::StreamExt;
-use kubernetes_rs_common::quantity::Quantity;
 use kubernetes_rs_common::resources::node::Taint;
 use kubernetes_rs_common::resources::{Lease, Node, NodeCondition, NodeStatus, Pod};
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
@@ -21,12 +20,11 @@ use tracing::{debug, error, info, warn};
 /// Responsibilities:
 /// 1. Monitor node heartbeats (via status updates)
 /// 2. Mark nodes as NotReady when heartbeats are missed
-/// 3. Evict pods from failed nodes
-/// 4. Manage node taints based on conditions
-/// 5. Update node status
+/// 3. Manage node taints based on conditions (eviction itself is the
+///    taint-eviction controller's)
+/// 4. Keep the beta OS/arch labels in step with the stable ones
 // defaults.go:45-49 (v1alpha1): NodeMonitorGracePeriod 50s, NodeStartupGracePeriod 60s.
 pub const NODE_MONITOR_GRACE_PERIOD_SECONDS: i64 = 50;
-const POD_EVICTION_TIMEOUT_SECONDS: i64 = 300; // 5 minutes
 pub const NODE_STARTUP_GRACE_PERIOD_SECS: u64 = 60;
 
 /// `retrySleepTime = 20 * time.Millisecond` (node_lifecycle_controller.go:128)
@@ -40,7 +38,7 @@ const NODE_HEALTH_UPDATE_RETRY: u32 = 5;
 /// (pkg/controller/nodelifecycle/node_lifecycle_controller.go:133), launched in
 /// `Run` (:483-491). Upstream's pool runs the per-node taint/label pass
 /// (`doNodeProcessingPassWorker`, :516) off `nodeUpdateQueue`; here
-/// `process_node` is that pass (shutdown taint, Lease, allocatable). A node key
+/// `process_node` is that pass. A node key
 /// is never handed to two workers at once (queue processing set), matching the
 /// :484-488 comment.
 const NODE_UPDATE_WORKER_SIZE: usize = 8;
@@ -54,11 +52,6 @@ const POD_UPDATE_WORKER_SIZE: usize = 4;
 /// (pkg/controller/apis/config/v1alpha1/defaults.go `NodeMonitorPeriod`);
 /// `Run` ticks `monitorNodeHealth` on it (:506-512).
 const NODE_MONITOR_PERIOD: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Per-node, per-condition snapshot of the last status/transition-time the
-/// controller observed. Used to detect when a condition flips status without the
-/// reporter having refreshed its `lastTransitionTime`.
-type ObservedConditions = HashMap<String, HashMap<String, (String, Option<DateTime<Utc>>)>>;
 
 /// `labelNodeDisruptionExclusion` (node_lifecycle_controller.go:817-819): nodes
 /// carrying it are excluded from disruption checks.
@@ -106,7 +99,6 @@ struct NodeObservation {
 
 pub struct NodeController<S: Storage> {
     pub storage: Arc<S>,
-    pub observed_conditions: Arc<std::sync::Mutex<ObservedConditions>>,
     pub eviction: EvictionConfig,
     pub evictor: Arc<tokio::sync::Mutex<Evictor>>,
     /// Test-only shift of the controller's clock (`nc.now`, upstream's
@@ -221,7 +213,6 @@ impl<S: Storage + 'static> NodeController<S> {
     pub fn with_eviction_config(storage: Arc<S>, eviction: EvictionConfig) -> Self {
         Self {
             storage,
-            observed_conditions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             eviction,
             evictor: Arc::new(tokio::sync::Mutex::new(Evictor::default())),
             clock_offset: Arc::new(std::sync::Mutex::new(Duration::zero())),
@@ -452,9 +443,9 @@ impl<S: Storage + 'static> NodeController<S> {
 
     /// `processPod` (:1115-1159): for a pod on a node whose Ready condition is
     /// not True, mark the pod NotReady (`MarkPodsNotReady`,
-    /// pkg/controller/util/node/controller_utils.go:121). A missing pod or node
-    /// is skipped (:1120, :1131). Deviation: node readiness is read from the
-    /// stored Node, as there is no `nodeHealthMap` here.
+    /// pkg/controller/util/node/controller_utils.go:121). Readiness comes from
+    /// `nodeHealthMap`; a missing pod, or a node whose data is not gathered
+    /// yet, is skipped (:1120-1150).
     pub async fn process_pod(&self, key: &str) -> Result<()> {
         let pod_key = format!("/registry/{}", key);
         let mut pod: Pod = match self.storage.get(&pod_key).await {
@@ -466,25 +457,21 @@ impl<S: Storage + 'static> NodeController<S> {
             Some(n) if !n.is_empty() => n,
             _ => return Ok(()),
         };
-        let node: Node = match self
-            .storage
-            .get(&build_key("nodes", None, &node_name))
-            .await
-        {
-            Ok(n) => n,
-            Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
-            Err(e) => return Err(e.into()),
+        // `nodeHealth.status` (:1128-1152): absent until the monitor has seen
+        // the node, and without a Ready condition only right after it is added.
+        let Some(node_ready) = self
+            .node_health
+            .lock()
+            .unwrap()
+            .get(&node_name)
+            .and_then(|h| h.status_ready.as_ref().map(|c| c.status == "True"))
+        else {
+            return Ok(());
         };
-        // :1144-1150 no Ready condition: handled on a later node update.
-        let node_ready = match node
-            .status
-            .as_ref()
-            .and_then(|s| s.conditions.as_ref())
-            .and_then(|cs| cs.iter().find(|c| c.condition_type == "Ready"))
-        {
-            Some(c) => c.status == "True",
-            None => return Ok(()),
-        };
+        // Any lookup error, NotFound included, requeues the pod (:1135-1140).
+        self.storage
+            .get::<Node>(&build_key("nodes", None, &node_name))
+            .await?;
         if node_ready {
             return Ok(());
         }
@@ -733,13 +720,6 @@ impl<S: Storage + 'static> NodeController<S> {
             .map_or("Unknown", |c| c.status.as_str())
             .to_string();
         let ready_status = ready_status.as_str();
-        let is_ready = ready_status == "True";
-
-        // Refresh lastTransitionTime on any non-Ready condition that flipped
-        // status without its reporter (kubelet eviction manager) bumping the
-        // timestamp. Mirrors upstream pkg/controller/nodelifecycle, which keeps
-        // the pressure-condition transition times observable.
-        self.reconcile_condition_transitions(node).await?;
 
         // updateNodeFunc :733-766. Not-ready/unreachable NoExecute taints are
         // NOT applied here: like upstream they go through the zone's
@@ -786,18 +766,6 @@ impl<S: Storage + 'static> NodeController<S> {
             }
         }
         self.nodes_to_retry.lock().unwrap().remove(node_name);
-
-        // Evict pods from nodes that have been NotReady for too long. Only
-        // once the throttled pass has actually tainted the node, so a
-        // partition (which the queue holds back or disables) cannot bypass the
-        // rate limit through this path.
-        if !is_ready
-            && self.should_evict_pods(node)
-            && self.has_no_execute_not_ready_taint(node_name).await
-        {
-            info!("Evicting pods from NotReady node {}", node_name);
-            self.evict_pods_from_node(node_name).await?;
-        }
 
         Ok(Some(self.observation(node, ready_status)))
     }
@@ -1088,20 +1056,6 @@ impl<S: Storage + 'static> NodeController<S> {
         }
     }
 
-    async fn has_no_execute_not_ready_taint(&self, node_name: &str) -> bool {
-        match self
-            .storage
-            .get::<Node>(&build_key("nodes", None, node_name))
-            .await
-        {
-            Ok(n) => {
-                node_has_taint(&n, TAINT_NODE_NOT_READY)
-                    || node_has_taint(&n, TAINT_NODE_UNREACHABLE)
-            }
-            Err(_) => false,
-        }
-    }
-
     /// `doNoExecuteTaintingPass` (:595-663): drain every zone's rate-limited
     /// queue, applying the not-ready or unreachable taint according to the
     /// node's current Ready condition.
@@ -1337,180 +1291,46 @@ impl<S: Storage + 'static> NodeController<S> {
     }
 
     /// Per-node pass run by the 8-worker pool (`doNodeProcessingPassWorker`,
-    /// node_lifecycle_controller.go:516): shutdown taint, Lease, allocatable.
+    /// node_lifecycle_controller.go:516-540): NoSchedule taints, then the
+    /// beta OS/arch labels. Not subject to the startup grace period, which
+    /// only the nodeHealthMap has (`tryUpdateNodeHealth`, :849).
     pub async fn process_node(&self, node: &Node) -> Result<()> {
         let node_name = &node.metadata.name;
-        // `doNoScheduleTaintingPass` runs ahead of everything else in the
-        // worker and is not subject to the startup grace period.
         if let Err(e) = self.do_no_schedule_tainting_pass(node).await {
             error!("Failed to taint NoSchedule on node {}: {}", node_name, e);
         }
-        // No further startup-grace gate: after `doNoScheduleTaintingPass`
-        // upstream's `doNodeProcessingPassWorker` proceeds directly
-        // (node_lifecycle_controller.go:516-540). The only startup grace is
-        // the nodeHealthMap one in `tryUpdateNodeHealth` (:849,
-        // `gracePeriod = nc.nodeStartupGracePeriod`).
-
-        // Apply the shutdown taint when the node reports a graceful shutdown.
-        //
-        // Upstream (pkg/controller/nodelifecycle): when the kubelet enters its
-        // graceful-shutdown sequence it sets Ready=False with reason "NodeShutdown".
-        // The node lifecycle controller then applies `node.kubernetes.io/shutdown`
-        // (NoSchedule) so the scheduler stops admitting pods to the shutting-down node.
-        let is_shutdown = node
-            .status
-            .as_ref()
-            .and_then(|s| s.conditions.as_ref())
-            .and_then(|cs| cs.iter().find(|c| c.condition_type == "Ready"))
-            .and_then(|c| c.reason.as_deref())
-            .map(|r| r == "NodeShutdown")
-            .unwrap_or(false);
-        if is_shutdown {
-            self.add_shutdown_taint(node).await?;
-        } else {
-            // Node is no longer shutting down — clear any stale shutdown taint so
-            // scheduling resumes. Without this the taint persists indefinitely
-            // and blocks all pods if a node recovers without re-registering.
-            // Upstream's taintManager removes the taint on the same transition.
-            self.remove_shutdown_taint(node).await?;
-        }
-
-        // The node Lease is renewed by the kubelet (pkg/kubelet/nodelease,
-        // nodeLeaseController), never by this controller: a controller-side
-        // renewal would keep a dead kubelet's Lease fresh forever (#2974).
-
-        // Compute status.allocatable = status.capacity − kube-reserved.
-        //
-        // Upstream contract (pkg/kubelet/cm/node_container_manager_linux.go
-        // → setNodeStatusMachineInfo / getNodeAllocatableAbsolute):
-        //   allocatable = capacity − kube-reserved − system-reserved − eviction-hard
-        // kubernetes-rs reads reservation amounts from the annotation
-        // `node.alpha.kubernetes.io/kube-reserved` (comma-separated key=value list,
-        // e.g. "cpu=500m,memory=1Gi") as a proxy for the kubelet flag plumbing that
-        // the kubelet stub does not yet surface.
-        self.compute_allocatable(node).await?;
-
-        Ok(())
+        self.reconcile_node_labels(node_name).await
     }
 
-    /// Check if pods should be evicted from a node
-    fn should_evict_pods(&self, node: &Node) -> bool {
-        let status = match &node.status {
-            Some(s) => s,
-            None => return false,
-        };
-
-        let ready_condition = match &status.conditions {
-            Some(conditions) => conditions.iter().find(|c| c.condition_type == "Ready"),
-            None => return false,
-        };
-
-        let ready_condition = match ready_condition {
-            Some(c) => c,
-            None => return false,
-        };
-
-        // Only evict if node has been NotReady for a while
-        if ready_condition.status == "True" {
-            return false;
-        }
-
-        // Check when the node became NotReady
-        if let Some(transition_time) = &ready_condition.last_transition_time {
-            let now = Utc::now();
-            let elapsed = now.signed_duration_since(*transition_time);
-
-            // Evict pods after timeout
-            return elapsed > Duration::seconds(POD_EVICTION_TIMEOUT_SECONDS);
-        }
-
-        false
-    }
-
-    /// Track each condition's observed status across reconciles and, when a
-    /// non-Ready condition flips status without its reporter refreshing
-    /// `lastTransitionTime`, bump that timestamp to now.
-    ///
-    /// The Ready condition is excluded — its transition time belongs to the
-    /// kubelet and `try_update_node_health` — but it is still recorded so a spurious bump is
-    /// never applied to it here.
-    ///
-    /// Upstream: the kubelet eviction manager sets pressure conditions and their
-    /// transition times (pkg/kubelet/eviction); the node lifecycle controller
-    /// (pkg/controller/nodelifecycle) observes the flips. kubernetes-rs folds the
-    /// transition-time refresh into the controller because the kubelet stub does
-    /// not yet emit it.
-    async fn reconcile_condition_transitions(&self, node: &Node) -> Result<()> {
-        let node_name = &node.metadata.name;
-        let conditions = match node.status.as_ref().and_then(|s| s.conditions.as_ref()) {
-            Some(c) => c,
-            None => return Ok(()),
-        };
-
-        // Condition types whose lastTransitionTime must be refreshed now.
-        let mut to_bump: Vec<String> = Vec::new();
-        {
-            let mut observed = self.observed_conditions.lock().unwrap();
-            let node_cache = observed.entry(node_name.clone()).or_default();
-            for cond in conditions {
-                let prev = node_cache.get(&cond.condition_type).cloned();
-                if cond.condition_type != "Ready" {
-                    if let Some((prev_status, prev_ltt)) = &prev {
-                        if *prev_status != cond.status {
-                            // Status flipped. Did the reporter already bump LTT?
-                            let reporter_bumped = match (cond.last_transition_time, prev_ltt) {
-                                (Some(now_ltt), Some(old_ltt)) => now_ltt > *old_ltt,
-                                (Some(_), None) => true,
-                                _ => false,
-                            };
-                            if !reporter_bumped {
-                                to_bump.push(cond.condition_type.clone());
-                            }
-                        }
-                    }
-                }
-                node_cache.insert(
-                    cond.condition_type.clone(),
-                    (cond.status.clone(), cond.last_transition_time),
-                );
-            }
-        }
-
-        if to_bump.is_empty() {
-            return Ok(());
-        }
-
+    /// `reconcileNodeLabels` with `labelReconcileInfo` (:141-166): the beta
+    /// OS and arch labels follow the stable ones.
+    async fn reconcile_node_labels(&self, node_name: &str) -> Result<()> {
+        const LABEL_RECONCILE_INFO: [(&str, &str); 2] = [
+            ("kubernetes.io/os", "beta.kubernetes.io/os"),
+            ("kubernetes.io/arch", "beta.kubernetes.io/arch"),
+        ];
         let key = build_key("nodes", None, node_name);
-        let mut updated: Node = self.storage.get(&key).await?;
-        let now = Utc::now();
-        if let Some(status) = updated.status.as_mut() {
-            if let Some(conds) = status.conditions.as_mut() {
-                for c in conds.iter_mut() {
-                    if to_bump.contains(&c.condition_type) {
-                        c.last_transition_time = Some(now);
-                        debug!(
-                            "Node {} condition {} flipped to {}; refreshed lastTransitionTime",
-                            node_name, c.condition_type, c.status
-                        );
-                    }
-                }
+        let mut node: Node = match self.storage.get(&key).await {
+            Ok(n) => n,
+            Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let Some(labels) = node.metadata.labels.as_mut() else {
+            return Ok(());
+        };
+        let mut changed = false;
+        for (stable, beta) in LABEL_RECONCILE_INFO {
+            let Some(value) = labels.get(stable).cloned() else {
+                continue;
+            };
+            if labels.get(beta) != Some(&value) {
+                labels.insert(beta.to_string(), value);
+                changed = true;
             }
         }
-        // Status subresource write: a full-object PUT strips `.status` (#1723).
-        self.storage.update_status(&key, &updated).await?;
-
-        // Record the refreshed timestamps so the next reconcile sees no flip.
-        {
-            let mut observed = self.observed_conditions.lock().unwrap();
-            if let Some(node_cache) = observed.get_mut(node_name) {
-                for t in &to_bump {
-                    if let Some(entry) = node_cache.get_mut(t) {
-                        entry.1 = Some(now);
-                    }
-                }
-            }
+        if changed {
+            self.storage.update(&key, &node).await?;
         }
-
         Ok(())
     }
 
@@ -1726,220 +1546,4 @@ impl<S: Storage + 'static> NodeController<S> {
         }
         Ok((grace, observed_ready, current_ready))
     }
-    /// Apply the `node.kubernetes.io/shutdown` taint (NoSchedule) when the kubelet
-    /// has started a graceful shutdown (Ready=False, reason="NodeShutdown").
-    ///
-    /// Upstream: `pkg/controller/nodelifecycle/node_lifecycle_controller.go`
-    /// (`TaintNodeShutdown` constant, `taintManager.TaintNode`).
-    async fn add_shutdown_taint(&self, node: &Node) -> Result<()> {
-        let node_name = &node.metadata.name;
-        let key = build_key("nodes", None, node_name);
-        let mut updated_node: Node = self.storage.get(&key).await?;
-
-        let shutdown_taint = kubernetes_rs_common::resources::node::Taint {
-            key: "node.kubernetes.io/shutdown".to_string(),
-            value: Some("".to_string()),
-            effect: "NoSchedule".to_string(),
-            time_added: None,
-        };
-
-        let spec = updated_node
-            .spec
-            .get_or_insert(kubernetes_rs_common::resources::NodeSpec {
-                pod_cidr: None,
-                pod_cidrs: None,
-                provider_id: None,
-                unschedulable: None,
-                taints: None,
-                ..Default::default()
-            });
-        let taints = spec.taints.get_or_insert_with(Vec::new);
-        if !taints.iter().any(|t| t.key == shutdown_taint.key) {
-            taints.push(shutdown_taint);
-            self.storage.update(&key, &updated_node).await?;
-            debug!("Added shutdown taint to node {}", node_name);
-        }
-        Ok(())
-    }
-
-    /// Remove the `node.kubernetes.io/shutdown` taint once the node is no longer
-    /// reporting a graceful shutdown, so scheduling resumes. Mirrors the removal
-    /// side of upstream's taintManager. No-op (no write) when the taint is absent.
-    async fn remove_shutdown_taint(&self, node: &Node) -> Result<()> {
-        // Cheap pre-check on the passed-in node to avoid a storage round-trip
-        // on the common path (no shutdown taint present).
-        let has_taint = node
-            .spec
-            .as_ref()
-            .and_then(|s| s.taints.as_ref())
-            .map(|ts| ts.iter().any(|t| t.key == "node.kubernetes.io/shutdown"))
-            .unwrap_or(false);
-        if !has_taint {
-            return Ok(());
-        }
-
-        let node_name = &node.metadata.name;
-        let key = build_key("nodes", None, node_name);
-        let mut updated_node: Node = self.storage.get(&key).await?;
-        if let Some(spec) = updated_node.spec.as_mut() {
-            if let Some(taints) = spec.taints.as_mut() {
-                let before = taints.len();
-                taints.retain(|t| t.key != "node.kubernetes.io/shutdown");
-                if taints.len() != before {
-                    self.storage.update(&key, &updated_node).await?;
-                    debug!("Removed shutdown taint from node {}", node_name);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Derive `status.allocatable` from `status.capacity` minus any resources
-    /// listed in the `node.alpha.kubernetes.io/kube-reserved` annotation.
-    ///
-    /// Annotation format mirrors the kubelet `--kube-reserved` flag:
-    /// a comma-separated list of `resource=quantity` pairs, e.g.
-    /// `"cpu=500m,memory=1Gi"`.  Resources absent from the reservation pass
-    /// through unchanged (allocatable == capacity for those resources).
-    ///
-    /// Upstream: `pkg/kubelet/cm/node_container_manager_linux.go`
-    /// (`getNodeAllocatableAbsolute`).
-    async fn compute_allocatable(&self, node: &Node) -> Result<()> {
-        let node_name = &node.metadata.name;
-        let capacity = match node.status.as_ref().and_then(|s| s.capacity.as_ref()) {
-            Some(c) => c.clone(),
-            None => return Ok(()), // nothing to compute without capacity
-        };
-
-        // Parse the kube-reserved annotation into a resource→quantity map.
-        let reserved = node
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get("node.alpha.kubernetes.io/kube-reserved"))
-            .map(|v| parse_resource_list(v))
-            .unwrap_or_default();
-
-        // Compute allocatable = capacity − reserved for each resource.
-        let mut allocatable: HashMap<String, String> = HashMap::new();
-        for (resource, cap_str) in &capacity {
-            let result_str = if let Some(res_str) = reserved.get(resource) {
-                match (Quantity::parse(cap_str), Quantity::parse(res_str)) {
-                    (Ok(cap_q), Ok(res_q)) => match cap_q.sub(&res_q) {
-                        // Clamp to zero when reserved exceeds capacity — a
-                        // negative allocatable is nonsensical and would break
-                        // scheduler quantity comparisons (upstream
-                        // getNodeAllocatableAbsolute clamps to 0).
-                        Some(result_q) if result_q.is_negative() => "0".to_string(),
-                        Some(result_q) => result_q.canonical_string(),
-                        None => {
-                            warn!(
-                                "Node {} allocatable overflow for resource {}: {} - {}",
-                                node_name, resource, cap_str, res_str
-                            );
-                            cap_str.clone()
-                        }
-                    },
-                    _ => {
-                        warn!(
-                            "Node {} could not parse capacity/reserved for resource {}: cap={:?} res={:?}",
-                            node_name, resource, cap_str, res_str
-                        );
-                        cap_str.clone()
-                    }
-                }
-            } else {
-                cap_str.clone()
-            };
-            allocatable.insert(resource.clone(), result_str);
-        }
-
-        // Only write if allocatable actually changed or was previously unset.
-        let current = node.status.as_ref().and_then(|s| s.allocatable.as_ref());
-        if current.map(|c| c == &allocatable).unwrap_or(false) {
-            return Ok(()); // already up to date
-        }
-
-        let key = build_key("nodes", None, node_name);
-        let mut updated_node: Node = self.storage.get(&key).await?;
-        if let Some(ref mut status) = updated_node.status {
-            status.allocatable = Some(allocatable);
-            self.storage.update(&key, &updated_node).await?;
-            debug!("Computed allocatable for node {}", node_name);
-        }
-        Ok(())
-    }
-
-    /// Evict all pods from a failed node
-    async fn evict_pods_from_node(&self, node_name: &str) -> Result<()> {
-        info!("Evicting pods from node {}", node_name);
-
-        // List all pods across all namespaces
-        let pods: Vec<Pod> = self.storage.list("/registry/pods/").await?;
-
-        // Filter pods running on this node
-        let pods_on_node: Vec<&Pod> = pods
-            .iter()
-            .filter(|pod| {
-                pod.spec
-                    .as_ref()
-                    .and_then(|s| s.node_name.as_ref())
-                    .map(|n| n == node_name)
-                    .unwrap_or(false)
-            })
-            .collect();
-
-        info!("Found {} pods on node {}", pods_on_node.len(), node_name);
-
-        // Delete each pod
-        for pod in pods_on_node {
-            let namespace = pod
-                .metadata
-                .namespace
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Pod has no namespace"))?;
-            let pod_name = &pod.metadata.name;
-
-            let pod_key = build_key("pods", Some(namespace), pod_name);
-
-            match self.storage.delete(&pod_key).await {
-                Ok(_) => {
-                    info!(
-                        "Evicted pod {}/{} from node {}",
-                        namespace, pod_name, node_name
-                    );
-                }
-                Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                    // Pod already deleted
-                    debug!("Pod {}/{} already deleted", namespace, pod_name);
-                }
-                Err(e) => {
-                    warn!("Failed to evict pod {}/{}: {}", namespace, pod_name, e);
-                }
-            }
-        }
-
-        Ok(())
-    }
-}
-
-/// Parse a comma-separated `resource=quantity` list (the format used by the
-/// kubelet `--kube-reserved` / `--system-reserved` flags and mirrored in the
-/// `node.alpha.kubernetes.io/kube-reserved` annotation).
-///
-/// Returns a map of resource name → quantity string.  Malformed entries are
-/// silently skipped (upstream ignores unknown resources gracefully).
-fn parse_resource_list(input: &str) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for entry in input.split(',') {
-        let entry = entry.trim();
-        if let Some((k, v)) = entry.split_once('=') {
-            let k = k.trim();
-            let v = v.trim();
-            if !k.is_empty() && !v.is_empty() {
-                map.insert(k.to_string(), v.to_string());
-            }
-        }
-    }
-    map
 }

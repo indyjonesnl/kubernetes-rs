@@ -165,6 +165,8 @@ pub struct Convert {
 pub struct Negotiated {
     pub wire: Wire,
     pub convert: Option<Convert>,
+    /// The accepted clause's `pretty=1` (negotiate.go:229-231).
+    pub pretty: bool,
 }
 
 /// `AllowsMediaTypeTransform` (rest.go:128-157) for an endpoint with a table
@@ -219,14 +221,21 @@ fn accept_media_type_options(
 /// `NegotiateMediaTypeOptions` (negotiate.go:249-275). An empty header
 /// accepts the first served media type.
 pub fn negotiate(header: &str) -> Option<Negotiated> {
+    negotiate_serving(header, |_| true)
+}
+
+/// [`negotiate`] for an endpoint whose serializers are restricted to those
+/// `serves` allows (`StandardSerializers`).
+pub fn negotiate_serving(header: &str, serves: impl Fn(Wire) -> bool) -> Option<Negotiated> {
     if header.is_empty() {
         return Some(Negotiated {
             wire: SERVED[0].2,
             convert: None,
+            pretty: false,
         });
     }
     for clause in parse_accept(header) {
-        for served in SERVED {
+        for served in SERVED.into_iter().filter(|s| serves(s.2)) {
             let matches = (clause.typ == served.0 && clause.sub == served.1)
                 || (clause.typ == served.0 && clause.sub == "*")
                 || (clause.typ == "*" && clause.sub == "*");
@@ -235,6 +244,7 @@ pub fn negotiate(header: &str) -> Option<Negotiated> {
                     return Some(Negotiated {
                         wire: served.2,
                         convert,
+                        pretty: clause.params.get("pretty").is_some_and(|v| v == "1"),
                     });
                 }
             }

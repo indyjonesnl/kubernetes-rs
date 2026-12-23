@@ -892,17 +892,38 @@ async fn async_main() -> Result<()> {
 
     // The API server task blocks on its listener — wait for it or ctrl-c
     let shutdown_ctx = kubernetes_rs_common::signal::setup_signal_context();
+    serve_until_shutdown(
+        api_handle,
+        shutdown_ctx.cancelled(),
+        kubernetes_rs_api_server::pre_shutdown_hooks::global(),
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Wait for the api-server to stop or for the stop signal. On the signal, run
+/// the pre-shutdown hooks while the api-server still serves, as every
+/// apiserver's `[graceful-termination]` does (`RunPreShutdownHooks`,
+/// genericapiserver.go:545-556): they take this apiserver out of the
+/// `kubernetes` endpoints and delete its identity Lease. A failed hook is
+/// `Run`'s error (genericapiserver.go:715-719).
+async fn serve_until_shutdown(
+    api_handle: tokio::task::JoinHandle<()>,
+    stop: impl std::future::Future<Output = ()>,
+    pre_shutdown_hooks: &kubernetes_rs_api_server::pre_shutdown_hooks::PreShutdownHooks,
+) -> Result<()> {
     tokio::select! {
         result = api_handle => {
             if let Err(e) = result {
                 error!("API server task panicked: {}", e);
             }
         }
-        _ = shutdown_ctx.cancelled() => {
+        _ = stop => {
             info!("Received shutdown signal, stopping kubernetes-rs");
+            pre_shutdown_hooks.run().await.map_err(anyhow::Error::msg)?;
         }
     }
-
     Ok(())
 }
 
@@ -1044,6 +1065,48 @@ mod pv_recycler_flag_tests {
         assert!(err.to_string().starts_with(
             "failed to probe volume plugins when starting persistentvolume controller: failed to read file path /nonexistent/pod.yaml: "
         ), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use kubernetes_rs_api_server::pre_shutdown_hooks::PreShutdownHooks;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// genericapiserver.go:545-556: the hooks run on the stop signal, before
+    /// the server is gone.
+    #[tokio::test]
+    async fn the_stop_signal_runs_the_pre_shutdown_hooks() {
+        let api = tokio::spawn(std::future::pending::<()>());
+        let server = api.abort_handle();
+        let ran_while_serving = Arc::new(AtomicBool::new(false));
+        let ran = ran_while_serving.clone();
+        let hooks = PreShutdownHooks::default();
+        hooks
+            .add("probe", move || async move {
+                ran.store(!server.is_finished(), Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+        serve_until_shutdown(api, std::future::ready(()), &hooks)
+            .await
+            .unwrap();
+        assert!(ran_while_serving.load(Ordering::SeqCst));
+    }
+
+    /// genericapiserver.go:715-719.
+    #[tokio::test]
+    async fn a_failed_pre_shutdown_hook_fails_the_shutdown() {
+        let api = tokio::spawn(std::future::pending::<()>());
+        let hooks = PreShutdownHooks::default();
+        hooks
+            .add("probe", || async { Err("boom".to_string()) })
+            .unwrap();
+        let err = serve_until_shutdown(api, std::future::ready(()), &hooks)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "PreShutdownHook \"probe\" failed: boom");
     }
 }
 

@@ -48,7 +48,6 @@ async fn a_disabled_resource_is_watched_from_storage() {
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     ));
     state.watch_cache.configure(WatchCacheOptions::new(
         true,

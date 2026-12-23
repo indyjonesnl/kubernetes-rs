@@ -729,8 +729,8 @@ COPY --from=binaries /kubelet /app/kubelet
 RUN ln -s /app/kubelet /usr/local/bin/kubelet
 
 # Upstream (Go) kubectl, release-1.35 binary from dl.k8s.io, sha256-verified.
-# It reaches the api-server with the kubelet's own client kubeconfig, mounted at
-# /root/.kubernetes-rs/certs (compose), via kubectl's default ~/.kube/config.
+# It reaches the api-server with the kubelet's own client kubeconfig, which the
+# entrypoint links to kubectl's default ~/.kube/config.
 ARG KUBECTL_VERSION=v1.35.9
 RUN ARCH=$(dpkg --print-architecture) && \
     curl -fSL --retry 5 --retry-all-errors --retry-delay 5 \
@@ -738,8 +738,7 @@ RUN ARCH=$(dpkg --print-architecture) && \
     curl -fSL --retry 5 --retry-all-errors --retry-delay 5 \
         "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl.sha256" -o /tmp/kubectl.sha256 && \
     echo "$(cat /tmp/kubectl.sha256)  /usr/local/bin/kubectl" | sha256sum -c - && \
-    chmod +x /usr/local/bin/kubectl && rm /tmp/kubectl.sha256 && \
-    mkdir -p /root/.kube && ln -s /root/.kubernetes-rs/certs/kubelet.conf /root/.kube/config
+    chmod +x /usr/local/bin/kubectl && rm /tmp/kubectl.sha256
 
 # Entrypoint installs a route to the pod CIDR via the containerd container so
 # the kubelet can dial pod IPs for probes + HTTP lifecycle hooks (mirrors the

@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 // Thin shim over the shared harness: returns just the JSON body (this file
 // asserts on the body, not the status). `TestApiServer` boots build_router on
-// MemoryStorage with --skip-auth; `api.storage` is the backing store the
+// MemoryStorage with no credentials (anonymous, `AlwaysAllow`); `api.storage` is the backing store the
 // PrepareForUpdate assertions read directly.
 async fn send_json(api: &TestApiServer, method: &str, uri: &str, body: Option<&Value>) -> Value {
     let content_type = body.map(|_| "application/json");

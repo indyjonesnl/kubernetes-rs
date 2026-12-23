@@ -29,7 +29,7 @@ use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::json;
 
 // Harness: `TestApiServer` (kubernetes-rs-test-support) — `build_router` on
-// `MemoryStorage` with `--skip-auth`, driven via `tower::oneshot`.
+// `MemoryStorage` with no credentials (anonymous, `AlwaysAllow`), driven via `tower::oneshot`.
 
 /// DELETE marks the namespace Terminating and keeps it (the `kubernetes`
 /// finalizer added on create blocks immediate removal) — the controller has

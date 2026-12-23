@@ -1177,7 +1177,6 @@ pub fn build_router_with_lifecycle(
     // Every Service write allocates through the router's own handlers, so
     // the allocators' loopback is installed where the finished state lands.
     crate::endpoints::ipaddress_loopback::install(&state);
-    let skip_auth = state.skip_auth;
 
     // Health, metrics and OIDC discovery routes. They are merged into
     // `protected_routes` below, so every request runs the whole filter chain
@@ -1378,7 +1377,7 @@ pub fn build_router_with_lifecycle(
             },
         ));
 
-    // Routes that require authentication (unless skip_auth is enabled)
+    // Routes that require authentication
     let mut protected_routes = Router::new()
         .route(
             "/apis/admissionregistration.k8s.io/v1/watch/validatingwebhookconfigurations",
@@ -1476,255 +1475,129 @@ pub fn build_router_with_lifecycle(
         );
     }
 
-    // Conditionally apply authentication middleware
-    if skip_auth {
-        // In skip-auth mode, inject a default admin user context
-        protected_routes = protected_routes
-            // Added first, so it runs LAST before the handler — after auth,
-            // matching upstream, where admission runs after authn/authz.
-            // Rejects creating content in a Terminating namespace (#1846).
-            .layer(axum_middleware::from_fn(
-                crate::admission::namespace_plugins::namespace_lifecycle_gate,
-            ))
-            // Decodes DeleteOptions once for every DELETE, so no handler has to
-            // read the body itself and none can forget to. Upstream does this
-            // in the endpoint handler, before the registry
-            // (endpoints/handlers/delete.go:86).
-            .layer(axum_middleware::from_fn(
-                middleware::delete_options_middleware,
-            ))
-            // Runs after normalize_content_type (added below) so the body is
-            // always JSON here: synthesise metadata.name from generateName for
-            // every create handler in one place (#1052).
-            .layer(axum_middleware::from_fn(
-                middleware::generate_name_middleware,
-            ));
-        // WithPriorityAndFairness sits after authentication, audit and
-        // impersonation, before authorization (server/config.go:1015-1043).
-        // Added before the audit layer so it runs inside it; absent unless
-        // --enable-priority-and-fairness installed it.
-        // `InstrumentRouteFunc` wraps the route itself (inside APF), so it
-        // counts every request the handler chain serves.
-        protected_routes = protected_routes.layer(axum_middleware::from_fn(
-            crate::apiserver_request_metrics::instrument_request,
+    // Authentication
+    protected_routes = protected_routes
+        // Added first, so it runs LAST before the handler — after auth,
+        // matching upstream, where admission runs after authn/authz.
+        // Rejects creating content in a Terminating namespace (#1846).
+        .layer(axum_middleware::from_fn(
+            crate::admission::namespace_plugins::namespace_lifecycle_gate,
+        ))
+        // Decodes DeleteOptions once for every DELETE, so no handler has to
+        // read the body itself and none can forget to. Upstream does this
+        // in the endpoint handler, before the registry
+        // (endpoints/handlers/delete.go:86).
+        .layer(axum_middleware::from_fn(
+            middleware::delete_options_middleware,
+        ))
+        // Runs after normalize_content_type (added below) so the body is
+        // always JSON here: synthesise metadata.name from generateName for
+        // every create handler in one place (#1052).
+        .layer(axum_middleware::from_fn(
+            middleware::generate_name_middleware,
         ));
-        // `AddWarningsHandler` (installer.go:814): a deprecated route's
-        // `Warning:` header, added once the request reached the route.
-        protected_routes = protected_routes.layer(axum_middleware::from_fn(
-            crate::deprecation::warnings::add_endpoint_warnings,
-        ));
-        // The legacy `v1.` APIService's `/api` proxy: reached after
-        // authentication and authorization, before local handling.
-        protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
-            state.clone(),
-            handlers::aggregator::legacy_api_proxy,
-        ));
-        // A write to a webhook configuration invalidates the admission
-        // webhook configuration cache at once, so the next request sees it
-        // without waiting for the cache's watch event.
-        protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
-            state.clone(),
-            invalidate_webhook_config_cache,
-        ));
-        // WithAuthorization is the innermost filter: after authentication,
-        // audit, impersonation and priority-and-fairness, around the handler
-        // (server/config.go:1015-1043).
-        protected_routes = protected_routes
-            .layer(axum_middleware::from_fn(filter_latency_completed))
-            .layer(axum_middleware::from_fn_with_state(
-                state.authorizer.clone(),
-                crate::authorization_filter::with_authorization,
-            ))
-            .layer(filter_latency_started!("authorization"));
-        if let Some(apf) = crate::flow_control_filter::installed() {
-            protected_routes = protected_routes
-                .layer(axum_middleware::from_fn(filter_latency_completed))
-                .layer(axum_middleware::from_fn_with_state(
-                    apf,
-                    crate::flow_control_filter::priority_and_fairness::<
-                        kubernetes_rs_storage::StorageBackend,
-                    >,
-                ))
-                .layer(filter_latency_started!("priorityandfairness"));
-        }
-        // `c.FlowControl == nil`: WithMaxInFlightLimit stands in for APF
-        // (server/config.go:1033).
-        else if let Some(limits) = crate::max_in_flight_filter::installed() {
-            protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
-                limits,
-                crate::max_in_flight_filter::with_max_in_flight_limit,
-            ));
-        }
-        protected_routes = protected_routes
-            // WithAudit sits after authentication and before the handler's
-            // authorization/admission (server/config.go DefaultBuildHandlerChain).
-            .layer(axum_middleware::from_fn(filter_latency_completed))
-            .layer(axum_middleware::from_fn(crate::audit::audit_middleware))
-            .layer(filter_latency_started!("audit"))
-            // The field manager names an Update's manager after the user agent
-            // (handlers/create.go:259-282 `managerOrUserAgent`).
-            .layer(axum_middleware::from_fn(
-                crate::fieldmanager::user_agent_middleware,
-            ))
-            .layer(axum_middleware::from_fn(
-                middleware::normalize_content_type_middleware,
-            ))
-            .layer(axum_middleware::from_fn(
-                crate::request_scope::request_scope_gvk_middleware,
-            ))
-            // The request body size and watch event metrics of the endpoint
-            // handlers, outside content negotiation.
-            .layer(axum_middleware::from_fn(
-                crate::apiserver_request_metrics::endpoint_metrics_filter,
-            ))
-            // `NegotiateOutputMediaType`'s PrettySerializer
-            // (negotiate.go:59-61), on the negotiated (e.g. Table) body.
-            .layer(axum_middleware::from_fn(
-                kubernetes_rs_middleware::pretty::pretty_response_middleware,
-            ))
-            // `SerializeObject` negotiates gzip for every API response
-            // (responsewriters/writers.go:104-110); outside the content
-            // negotiation above so it sees the final body.
-            .layer(axum_middleware::from_fn(
-                kubernetes_rs_middleware::compression::gzip_response_middleware,
-            ))
-            .layer(axum_middleware::from_fn(filter_latency_completed))
-            .layer(axum_middleware::from_fn(middleware::skip_auth_middleware))
-            .layer(filter_latency_started!("authentication"))
-            .layer(axum_middleware::from_fn(
-                crate::apiserver_request_metrics::with_latency_trackers_filter,
-            ))
-            // namespace_lifecycle_middleware reads the namespace; the
-            // normal-auth branch below already layers this for auth.
-            .layer(Extension(state.storage.clone()))
-            // The impersonation gate inside skip_auth_middleware authorizes the
-            // `impersonate` verb against this authorizer.
-            .layer(Extension(state.unfiltered_authorizer.clone()));
-    } else {
-        // In normal mode, apply full authentication
-        protected_routes = protected_routes
-            // Added first, so it runs LAST before the handler — after auth,
-            // matching upstream, where admission runs after authn/authz.
-            // Rejects creating content in a Terminating namespace (#1846).
-            .layer(axum_middleware::from_fn(
-                crate::admission::namespace_plugins::namespace_lifecycle_gate,
-            ))
-            // Decodes DeleteOptions once for every DELETE, so no handler has to
-            // read the body itself and none can forget to. Upstream does this
-            // in the endpoint handler, before the registry
-            // (endpoints/handlers/delete.go:86).
-            .layer(axum_middleware::from_fn(
-                middleware::delete_options_middleware,
-            ))
-            // Runs after normalize_content_type (added below) so the body is
-            // always JSON here: synthesise metadata.name from generateName for
-            // every create handler in one place (#1052).
-            .layer(axum_middleware::from_fn(
-                middleware::generate_name_middleware,
-            ));
-        // WithPriorityAndFairness sits after authentication, audit and
-        // impersonation, before authorization (server/config.go:1015-1043).
-        // Added before the audit layer so it runs inside it; absent unless
-        // --enable-priority-and-fairness installed it.
-        // `InstrumentRouteFunc` wraps the route itself (inside APF), so it
-        // counts every request the handler chain serves.
-        protected_routes = protected_routes.layer(axum_middleware::from_fn(
-            crate::apiserver_request_metrics::instrument_request,
-        ));
-        // `AddWarningsHandler` (installer.go:814): a deprecated route's
-        // `Warning:` header, added once the request reached the route.
-        protected_routes = protected_routes.layer(axum_middleware::from_fn(
-            crate::deprecation::warnings::add_endpoint_warnings,
-        ));
-        // The legacy `v1.` APIService's `/api` proxy: reached after
-        // authentication and authorization, before local handling.
-        protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
-            state.clone(),
-            handlers::aggregator::legacy_api_proxy,
-        ));
-        // A write to a webhook configuration invalidates the admission
-        // webhook configuration cache at once, so the next request sees it
-        // without waiting for the cache's watch event.
-        protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
-            state.clone(),
-            invalidate_webhook_config_cache,
-        ));
-        // WithAuthorization is the innermost filter: after authentication,
-        // audit, impersonation and priority-and-fairness, around the handler
-        // (server/config.go:1015-1043).
+    // WithPriorityAndFairness sits after authentication, audit and
+    // impersonation, before authorization (server/config.go:1015-1043).
+    // Added before the audit layer so it runs inside it; absent unless
+    // --enable-priority-and-fairness installed it.
+    // `InstrumentRouteFunc` wraps the route itself (inside APF), so it
+    // counts every request the handler chain serves.
+    protected_routes = protected_routes.layer(axum_middleware::from_fn(
+        crate::apiserver_request_metrics::instrument_request,
+    ));
+    // `AddWarningsHandler` (installer.go:814): a deprecated route's
+    // `Warning:` header, added once the request reached the route.
+    protected_routes = protected_routes.layer(axum_middleware::from_fn(
+        crate::deprecation::warnings::add_endpoint_warnings,
+    ));
+    // The legacy `v1.` APIService's `/api` proxy: reached after
+    // authentication and authorization, before local handling.
+    protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
+        state.clone(),
+        handlers::aggregator::legacy_api_proxy,
+    ));
+    // A write to a webhook configuration invalidates the admission
+    // webhook configuration cache at once, so the next request sees it
+    // without waiting for the cache's watch event.
+    protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
+        state.clone(),
+        invalidate_webhook_config_cache,
+    ));
+    // WithAuthorization is the innermost filter: after authentication,
+    // audit, impersonation and priority-and-fairness, around the handler
+    // (server/config.go:1015-1043).
+    protected_routes = protected_routes
+        .layer(axum_middleware::from_fn(filter_latency_completed))
+        .layer(axum_middleware::from_fn_with_state(
+            state.authorizer.clone(),
+            crate::authorization_filter::with_authorization,
+        ))
+        .layer(filter_latency_started!("authorization"));
+    if let Some(apf) = crate::flow_control_filter::installed() {
         protected_routes = protected_routes
             .layer(axum_middleware::from_fn(filter_latency_completed))
             .layer(axum_middleware::from_fn_with_state(
-                state.authorizer.clone(),
-                crate::authorization_filter::with_authorization,
+                apf,
+                crate::flow_control_filter::priority_and_fairness::<
+                    kubernetes_rs_storage::StorageBackend,
+                >,
             ))
-            .layer(filter_latency_started!("authorization"));
-        if let Some(apf) = crate::flow_control_filter::installed() {
-            protected_routes = protected_routes
-                .layer(axum_middleware::from_fn(filter_latency_completed))
-                .layer(axum_middleware::from_fn_with_state(
-                    apf,
-                    crate::flow_control_filter::priority_and_fairness::<
-                        kubernetes_rs_storage::StorageBackend,
-                    >,
-                ))
-                .layer(filter_latency_started!("priorityandfairness"));
-        }
-        // `c.FlowControl == nil`: WithMaxInFlightLimit stands in for APF
-        // (server/config.go:1033).
-        else if let Some(limits) = crate::max_in_flight_filter::installed() {
-            protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
-                limits,
-                crate::max_in_flight_filter::with_max_in_flight_limit,
-            ));
-        }
-        protected_routes = protected_routes
-            // WithAudit sits after authentication and before the handler's
-            // authorization/admission (server/config.go DefaultBuildHandlerChain).
-            .layer(axum_middleware::from_fn(filter_latency_completed))
-            .layer(axum_middleware::from_fn(crate::audit::audit_middleware))
-            .layer(filter_latency_started!("audit"))
-            // The field manager names an Update's manager after the user agent
-            // (handlers/create.go:259-282 `managerOrUserAgent`).
-            .layer(axum_middleware::from_fn(
-                crate::fieldmanager::user_agent_middleware,
-            ))
-            .layer(axum_middleware::from_fn(
-                middleware::normalize_content_type_middleware,
-            ))
-            .layer(axum_middleware::from_fn(
-                crate::request_scope::request_scope_gvk_middleware,
-            ))
-            // The request body size and watch event metrics of the endpoint
-            // handlers, outside content negotiation.
-            .layer(axum_middleware::from_fn(
-                crate::apiserver_request_metrics::endpoint_metrics_filter,
-            ))
-            // `NegotiateOutputMediaType`'s PrettySerializer
-            // (negotiate.go:59-61), on the negotiated (e.g. Table) body.
-            .layer(axum_middleware::from_fn(
-                kubernetes_rs_middleware::pretty::pretty_response_middleware,
-            ))
-            // `SerializeObject` negotiates gzip for every API response
-            // (responsewriters/writers.go:104-110); outside the content
-            // negotiation above so it sees the final body.
-            .layer(axum_middleware::from_fn(
-                kubernetes_rs_middleware::compression::gzip_response_middleware,
-            ))
-            .layer(axum_middleware::from_fn(filter_latency_completed))
-            .layer(axum_middleware::from_fn(middleware::auth_middleware))
-            .layer(filter_latency_started!("authentication"))
-            // `WithLatencyTrackers` wraps authentication (server/config.go:1084).
-            .layer(axum_middleware::from_fn(
-                crate::apiserver_request_metrics::with_latency_trackers_filter,
-            ))
-            .layer(Extension(state.token_manager.clone()))
-            .layer(Extension(state.storage.clone()))
-            .layer(Extension(state.unfiltered_authorizer.clone()))
-            // `--anonymous-auth`, read by auth_middleware so an unauthenticated
-            // request is admitted as `system:anonymous` only when it is allowed.
-            .layer(Extension(state.anonymous_enabled));
+            .layer(filter_latency_started!("priorityandfairness"));
     }
+    // `c.FlowControl == nil`: WithMaxInFlightLimit stands in for APF
+    // (server/config.go:1033).
+    else if let Some(limits) = crate::max_in_flight_filter::installed() {
+        protected_routes = protected_routes.layer(axum_middleware::from_fn_with_state(
+            limits,
+            crate::max_in_flight_filter::with_max_in_flight_limit,
+        ));
+    }
+    protected_routes = protected_routes
+        // WithAudit sits after authentication and before the handler's
+        // authorization/admission (server/config.go DefaultBuildHandlerChain).
+        .layer(axum_middleware::from_fn(filter_latency_completed))
+        .layer(axum_middleware::from_fn(crate::audit::audit_middleware))
+        .layer(filter_latency_started!("audit"))
+        // The field manager names an Update's manager after the user agent
+        // (handlers/create.go:259-282 `managerOrUserAgent`).
+        .layer(axum_middleware::from_fn(
+            crate::fieldmanager::user_agent_middleware,
+        ))
+        .layer(axum_middleware::from_fn(
+            middleware::normalize_content_type_middleware,
+        ))
+        .layer(axum_middleware::from_fn(
+            crate::request_scope::request_scope_gvk_middleware,
+        ))
+        // The request body size and watch event metrics of the endpoint
+        // handlers, outside content negotiation.
+        .layer(axum_middleware::from_fn(
+            crate::apiserver_request_metrics::endpoint_metrics_filter,
+        ))
+        // `NegotiateOutputMediaType`'s PrettySerializer
+        // (negotiate.go:59-61), on the negotiated (e.g. Table) body.
+        .layer(axum_middleware::from_fn(
+            kubernetes_rs_middleware::pretty::pretty_response_middleware,
+        ))
+        // `SerializeObject` negotiates gzip for every API response
+        // (responsewriters/writers.go:104-110); outside the content
+        // negotiation above so it sees the final body.
+        .layer(axum_middleware::from_fn(
+            kubernetes_rs_middleware::compression::gzip_response_middleware,
+        ))
+        .layer(axum_middleware::from_fn(filter_latency_completed))
+        .layer(axum_middleware::from_fn(middleware::auth_middleware))
+        .layer(filter_latency_started!("authentication"))
+        // `WithLatencyTrackers` wraps authentication (server/config.go:1084).
+        .layer(axum_middleware::from_fn(
+            crate::apiserver_request_metrics::with_latency_trackers_filter,
+        ))
+        .layer(Extension(state.token_manager.clone()))
+        .layer(Extension(state.storage.clone()))
+        .layer(Extension(state.unfiltered_authorizer.clone()))
+        // `--anonymous-auth`, read by auth_middleware so an unauthenticated
+        // request is admitted as `system:anonymous` only when it is allowed.
+        .layer(Extension(state.anonymous_enabled));
 
     // Combine routes and add shared state.
     let app = Router::new().merge(protected_routes);

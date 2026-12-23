@@ -39,7 +39,7 @@
     { title: 'API Reference', section: 'Reference', url: 'api-reference.html', keywords: 'api endpoint resource type group version route handler' },
     { title: 'Conformance', section: 'Reference', url: 'conformance.html', keywords: 'conformance test sonobuoy e2e pass fail kubernetes' },
     // Auth
-    { title: 'Authentication', section: 'Operations', url: 'authentication.html', keywords: 'authentication authorization rbac jwt token mTLS client certificate skip-auth security serviceaccount' },
+    { title: 'Authentication', section: 'Operations', url: 'authentication.html', keywords: 'authentication authorization rbac jwt token mTLS client certificate security serviceaccount' },
   ];
 
   var input, resultsContainer;

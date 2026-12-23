@@ -18,7 +18,6 @@ async fn run_seeds_cluster_admin_rbac_before_serving() {
     drop(listener);
     let config = ApiServerConfig {
         bind_address: addr.to_string(),
-        skip_auth: false,
         ..ApiServerConfig::default()
     };
     let server = tokio::spawn(run(storage, config));

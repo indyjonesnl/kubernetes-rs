@@ -15,7 +15,10 @@ ExecStart=/usr/local/bin/api-server --bind-address 0.0.0.0:6443 \
   --requestheader-username-headers X-Remote-User \
   --requestheader-group-headers X-Remote-Group \
   --requestheader-extra-headers-prefix X-Remote-Extra- \
-  --skip-auth --log-level info
+  --authorization-mode=Node,RBAC \
+  --kubelet-client-certificate /etc/kubernetes-rs/pki/apiserver-kubelet-client.crt \
+  --kubelet-client-key /etc/kubernetes-rs/pki/apiserver-kubelet-client.key \
+  --log-level info
 Restart=always
 [Install]
 WantedBy=multi-user.target

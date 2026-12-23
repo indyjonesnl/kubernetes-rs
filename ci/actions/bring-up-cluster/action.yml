@@ -104,36 +104,14 @@ runs:
         echo "CERTS_PATH=$GITHUB_WORKSPACE/.kubernetes-rs/certs" >> "$GITHUB_ENV"
 
     - name: Write kubeconfig
-      # The repo doesn't ship a kubeconfig — it's user-maintained
-      # locally at ~/.kube/kubernetes-rs-config. Construct a minimal
-      # one for the runner. Inside the runner pod (which shares its
-      # network namespace with the dind sidecar), the api-server's
-      # published port 6443 is reachable on localhost. `--skip-auth`
-      # on the api-server (compose.sqlite.yml) means any bearer token is
-      # accepted, so the placeholder works.
+      # The administrator kubeconfig generate-certs.sh wrote, as kubeadm's
+      # admin.conf (group kubeadm:cluster-admins). Inside
+      # the runner pod (which shares its network namespace with the dind
+      # sidecar) the api-server's published port 6443 is reachable on localhost.
       id: kubeconfig
       shell: bash
       run: |
-        mkdir -p "$HOME/.kube"
-        cat > "$HOME/.kube/kubernetes-rs-config" <<'EOF'
-        apiVersion: v1
-        kind: Config
-        clusters:
-          - name: kubernetes-rs
-            cluster:
-              insecure-skip-tls-verify: true
-              server: https://localhost:6443
-        contexts:
-          - name: kubernetes-rs
-            context:
-              cluster: kubernetes-rs
-              user: admin
-        current-context: kubernetes-rs
-        users:
-          - name: admin
-            user:
-              token: anonymous
-        EOF
+        install -D -m 600 .kubernetes-rs/certs/admin.conf "$HOME/.kube/kubernetes-rs-config"
         echo "KUBECONFIG=$HOME/.kube/kubernetes-rs-config" >> "$GITHUB_ENV"
         echo "path=$HOME/.kube/kubernetes-rs-config" >> "$GITHUB_OUTPUT"
 
@@ -323,6 +301,12 @@ runs:
         curl -kv --max-time 5 https://127.0.0.1:6443/healthz || true
         curl -kv --max-time 5 https://localhost:6443/healthz || true
         exit 1
+
+    - name: Ensure administrator RBAC
+      # kubeadm creates the kubeadm:cluster-admins binding as soon as the
+      # control plane answers; admin.conf may list nothing before that.
+      shell: bash
+      run: bash scripts/ensure-admin-rbac.sh
 
     - name: Fail early on node disk pressure
       # The kubelet marks a node DiskPressure=True when nodefs or imagefs free space

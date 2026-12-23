@@ -15,7 +15,7 @@
 //! Harness mirrors `list_empty_items_router_test.rs`:
 //!   * `Arc<MemoryStorage>` backend (its `current_revision()` is a unix
 //!     timestamp, always > 0).
-//!   * `AlwaysAllowAuthorizer` + `skip_auth=true`.
+//!   * anonymous requests + `AlwaysAllowAuthorizer`.
 //!   * `tower::ServiceExt::oneshot` per request.
 
 use axum::http::StatusCode;
@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 // Harness: `TestApiServer` (kubernetes-rs-test-support) boots the real
 // `build_router` on `MemoryStorage` (whose `current_revision()` is a unix
-// timestamp, always > 0) with `--skip-auth`, driven via `tower::oneshot`.
+// timestamp, always > 0) with no credentials (anonymous, `AlwaysAllow`), driven via `tower::oneshot`.
 // `send_raw` returns the raw bytes so the wire-level resourceVersion check
 // below can inspect them.
 

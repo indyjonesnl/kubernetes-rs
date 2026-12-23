@@ -57,7 +57,6 @@ fn state(op: Result<Opinion>) -> ApiServerState {
         Arc::new(TokenManager::new(b"secret")),
         Arc::new(Fake(op)),
         Arc::new(MetricsRegistry::new()),
-        false,
     )
 }
 

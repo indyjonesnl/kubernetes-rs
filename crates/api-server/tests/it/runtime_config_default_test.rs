@@ -37,7 +37,6 @@ async fn beta_versions_are_off_unless_runtime_config_enables_them() {
         Arc::new(TokenManager::new(b"runtime-config-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     let app = build_router(Arc::new(state));
 

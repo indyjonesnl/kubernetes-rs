@@ -33,7 +33,6 @@ where
         Arc::new(TokenManager::new(b"secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     let kind = GroupVersionKind {
         group: group.into(),

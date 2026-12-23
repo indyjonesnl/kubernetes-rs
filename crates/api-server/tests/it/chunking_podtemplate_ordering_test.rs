@@ -26,7 +26,7 @@ use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::{json, Value};
 
 // Harness: `TestApiServer` (kubernetes-rs-test-support) — `build_router` on
-// `MemoryStorage` with `--skip-auth`, driven via `tower::oneshot`.
+// `MemoryStorage` with no credentials (anonymous, `AlwaysAllow`), driven via `tower::oneshot`.
 
 async fn post_podtemplate(state: &TestApiServer, namespace: &str, name: &str) {
     let body = json!({

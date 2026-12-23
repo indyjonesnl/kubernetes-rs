@@ -111,7 +111,14 @@ services:
       - "X-Remote-Group"
       - "--requestheader-extra-headers-prefix"
       - "X-Remote-Extra-"
-      - "--skip-auth"
+      # kubeadm's default chain (cmd/kubeadm/app/apis/kubeadm, AuthorizationModes
+      # Node,RBAC); kube-apiserver's own default is AlwaysAllow.
+      - "--authorization-mode=Node,RBAC"
+      # The identity the api-server presents to the kubelets (kubeadm manifests.go).
+      - "--kubelet-client-certificate"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.crt"
+      - "--kubelet-client-key"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.key"
       - "--log-level"
       - "info"
 
@@ -145,7 +152,7 @@ services:
     # evict every running pod — including calico-node — into Failed, and the
     # DaemonSet controller then GCs and recreates them in a tight loop. kind
     # disables eviction the same way for local clusters.
-    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--metrics-port", "10250", "--sync-interval", "3", "--pod-manifest-path", "/etc/kubernetes-rs/manifests", "--eviction-hard", ""]
+    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-1.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--metrics-port", "10250", "--sync-interval", "3", "--pod-manifest-path", "/etc/kubernetes-rs/manifests", "--eviction-hard", ""]
 
   # Worker node.
   node-2:
@@ -170,7 +177,7 @@ services:
       - CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
       - KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH}/node-2
     # See node-1: eviction disabled because the shared host disk is ~99% full.
-    command: ["--hostname-override", "node-2", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--metrics-port", "10250", "--sync-interval", "3", "--eviction-hard", ""]
+    command: ["--hostname-override", "node-2", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-2.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--metrics-port", "10250", "--sync-interval", "3", "--eviction-hard", ""]
 
   # kube-proxy per node, in that node's network namespace, so its Service
   # iptables apply where the node's pods live (Calico pod network).

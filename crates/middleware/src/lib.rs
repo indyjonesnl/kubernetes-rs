@@ -786,48 +786,6 @@ async fn apply_impersonation(
     ))
 }
 
-/// Middleware that adds a default admin AuthContext when skip_auth is enabled
-#[allow(
-    clippy::result_large_err,
-    reason = "axum middleware early-returns a Response as the Err; it is never propagated further"
-)]
-pub async fn skip_auth_middleware(
-    Extension(authorizer): Extension<Arc<dyn Authorizer>>,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, Response> {
-    debug!(
-        "skip_auth_middleware called for: {} {}",
-        request.method(),
-        request.uri()
-    );
-
-    // Create an admin user context
-    let admin_user = UserInfo {
-        username: "admin".to_string(),
-        uid: "system:admin".to_string(),
-        groups: vec!["system:masters".to_string()],
-        extra: std::collections::HashMap::new(),
-    };
-
-    // Honor inbound impersonation headers even in skip-auth mode so that
-    // SubjectReview / SelfSubjectReview reflect the impersonated identity.
-    let impersonation_started = std::time::Instant::now();
-    let (user, impersonator) =
-        apply_impersonation(request.headers(), admin_user, &authorizer).await?;
-    filter_latency::track_impersonation_completed(&request, impersonation_started);
-
-    // Insert AuthContext into request extensions
-    request.extensions_mut().insert(AuthContext { user });
-    if let Some(u) = impersonator {
-        request.extensions_mut().insert(AuthImpersonator(u));
-    }
-
-    debug!("AuthContext inserted into request extensions");
-
-    Ok(next.run(request).await)
-}
-
 /// Domain validation for a service-account token whose signature, issuer and
 /// audience are already verified: picks the validator the way
 /// `pkg/kubeapiserver/authenticator/config.go:141-154` does, by issuer. A token
@@ -1334,8 +1292,7 @@ pub async fn auth_middleware(
     } else if let Some(user) = cert_user {
         // The client presented a certificate that verifies against
         // --client-ca-file. Map CN→user / O→groups (x509 authn, #1129). This
-        // is how the in-cluster system:kube-scheduler cert is honored once
-        // --skip-auth is dropped.
+        // is how the in-cluster system:kube-scheduler cert is honored.
         debug!("Authenticated user (client cert): {}", user.username);
         user
     } else if let Some(token) = auth_header.strip_prefix("Bearer ") {

@@ -15,7 +15,7 @@
 # (crates/kubernetes-rs/src/main.rs, node_ipam: None) and Flannel needs
 # node.spec.podCIDR.
 #
-# Authentication is ON, as in upstream conformance runs: no --skip-auth,
+# Authentication is ON, as in upstream conformance runs:
 # --authorization-mode=Node,RBAC (kubeadm default), x509 client certs for the
 # admin, kubelet (system:node:<name>), scheduler, controller-manager, kube-proxy.
 #
@@ -209,8 +209,9 @@ image-endpoint: unix://$CONTAINERD_SOCK
 EOF
 }
 
-# Client PKI, kubeadm parity (cmd/kubeadm/app/constants: AdminKubeConfig is
-# CN=kubernetes-admin/O=system:masters; the kubelet is CN=system:node:<name>/
+# Client PKI, kubeadm parity (getKubeConfigSpecsBase: admin.conf is
+# CN=kubernetes-admin/O=kubeadm:cluster-admins, super-admin.conf is
+# CN=kubernetes-super-admin/O=system:masters; the kubelet is CN=system:node:<name>/
 # O=system:nodes, which the Node authorizer + NodeRestriction admission key on).
 # Signed by the cluster CA from scripts/generate-certs.sh. Scheduler,
 # controller-manager and kube-proxy reuse the kubeconfigs generate-certs.sh
@@ -219,7 +220,8 @@ EOF
 issue_client_cert() {  # issue_client_cert <file-stem> <CN> <O>
   local stem="$PKI_DIR/$1"
   mkdir -p "$PKI_DIR"
-  openssl ecparam -name prime256v1 -genkey -noout -out "$stem.key"
+  (umask 077 && openssl ecparam -name prime256v1 -genkey -noout -out "$stem.key")
+  chmod 600 "$stem.key"
   openssl req -new -key "$stem.key" -subj "/CN=$2/O=$3" -out "$stem.csr"
   openssl x509 -req -in "$stem.csr" -CA "$CERT_DIR/ca.crt" -CAkey "$CERT_DIR/ca.key" -CAcreateserial \
     -out "$stem.crt" -days 365 -extfile <(printf 'extendedKeyUsage = clientAuth\n') 2>/dev/null
@@ -243,8 +245,14 @@ EOF
   chmod 600 "$1"
 }
 write_client_credentials() {
-  [ -f "$PKI_DIR/admin.crt" ] || issue_client_cert admin kubernetes-admin system:masters
+  # admin.conf and super-admin.conf (cmd/kubeadm/app/phases/kubeconfig/kubeconfig.go);
+  # an admin certificate with another group is from an earlier layout.
+  if [ ! -f "$PKI_DIR/admin.crt" ] || ! openssl x509 -in "$PKI_DIR/admin.crt" -noout -subject | grep -q "O *= *kubeadm:cluster-admins"; then
+    issue_client_cert admin kubernetes-admin kubeadm:cluster-admins
+  fi
   write_kubeconfig "$KUBECONFIG_OUT" kubernetes-admin "$PKI_DIR/admin.crt" "$PKI_DIR/admin.key"
+  [ -f "$PKI_DIR/super-admin.crt" ] || issue_client_cert super-admin kubernetes-super-admin system:masters
+  write_kubeconfig "$STACK_DIR/super-admin.conf" kubernetes-super-admin "$PKI_DIR/super-admin.crt" "$PKI_DIR/super-admin.key"
   # The CN embeds the node name, so reissue when NODE_NAME changed.
   if [ ! -f "$PKI_DIR/kubelet.crt" ] || ! openssl x509 -in "$PKI_DIR/kubelet.crt" -noout -subject | grep -q "CN *= *system:node:$NODE_NAME\\b"; then
     issue_client_cert kubelet "system:node:$NODE_NAME" system:nodes
@@ -327,6 +335,7 @@ cmd_up() {
     --authorization-mode Node,RBAC --log-level info
   write_client_credentials
   wait_for "api-server /readyz" 120 kc get --raw /readyz
+  KUBECONFIG="$KUBECONFIG_OUT" SUPER_ADMIN_KUBECONFIG="$STACK_DIR/super-admin.conf" bash "$SCRIPT_DIR/ensure-admin-rbac.sh"
 
   start_proc scheduler "$BIN_DIR/scheduler" --api-server-url "$API" --kubeconfig "$CERT_DIR/scheduler.conf" --interval 1
 

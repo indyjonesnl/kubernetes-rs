@@ -103,24 +103,22 @@
     <main class="doc-content">
       <h1>Authentication &amp; Authorization</h1>
       <p class="lead">
-        How to secure your kubernetes-rs cluster. By default, kubernetes-rs runs with <code>--skip-auth</code>
-        which bypasses all authentication and authorization. This guide shows you how to enable
-        proper security with JWT tokens, RBAC, and client certificate (mTLS) authentication.
+        How kubernetes-rs authenticates and authorizes requests, with JWT tokens, RBAC and
+        client certificate (mTLS) authentication.
       </p>
 
       <div class="admonition warning">
-        <div class="admonition-title">WARNING: --skip-auth</div>
+        <div class="admonition-title">WARNING: AlwaysAllow</div>
         <p>
-          By default, the all-in-one binary runs with <code>--skip-auth=true</code>.
-          Every request is treated as coming from <code>admin</code> in the <code>system:masters</code> group.
-          No tokens are required. All RBAC checks are bypassed. <strong>Do not expose the API server
-          to any network with <code>--skip-auth</code> enabled.</strong>
+          Every shipped stack runs with <code>--authorization-mode=Node,RBAC</code>. The binaries' own
+          default, as in kube-apiserver, is <code>AlwaysAllow</code> with anonymous requests accepted:
+          <strong>do not expose such a server to any network.</strong>
         </p>
       </div>
 
       <h2>Authentication Flow</h2>
 
-      <p>When <code>--skip-auth</code> is disabled, the API server authenticates requests through these steps:</p>
+      <p>The API server authenticates requests through these steps:</p>
 
       <pre>
         <div class="code-header">
@@ -164,7 +162,7 @@ openssl rsa -in .kubernetes-rs/certs/sa.key \
 
       <h3>2. Create an admin ServiceAccount</h3>
 
-      <p>While still running with <code>--skip-auth</code>, create an admin user:</p>
+      <p>With the administrator kubeconfig (<code>.kubernetes-rs/certs/admin.conf</code>), create another admin user:</p>
 
       <pre>
         <div class="code-header">
@@ -212,7 +210,7 @@ echo "$TOKEN"</code>
 kubectl config set-context kubernetes-rs --user=kubernetes-rs-admin</code>
       </pre>
 
-      <h3>4. Restart without --skip-auth</h3>
+      <h3>4. Run with Node,RBAC</h3>
 
       <pre>
         <div class="code-header">
@@ -221,7 +219,7 @@ kubectl config set-context kubernetes-rs --user=kubernetes-rs-admin</code>
           <span class="code-dot green"></span>
           <span class="code-lang">Terminal</span>
         </div>
-        <code>kubernetes-rs --skip-auth=false --authorization-mode=Node,RBAC --data-dir ./cluster.db
+        <code>kubernetes-rs --tls --client-ca-file ca.crt --authorization-mode=Node,RBAC --data-dir ./cluster.db
 
 <span class="c"># Verify authentication works</span>
 kubectl get pods                      <span class="c"># should work with token</span>
@@ -248,14 +246,16 @@ openssl req -new -x509 -key ca.key -out ca.crt \
 <span class="c"># Generate admin client cert (CN=username, O=group)</span>
 openssl genrsa -out admin.key 2048
 openssl req -new -key admin.key -out admin.csr \
-  -subj "/CN=admin/O=system:masters"
+  -subj "/CN=admin/O=kubeadm:cluster-admins"
+# (authorized by the kubeadm:cluster-admins ClusterRoleBinding, see
+# scripts/ensure-admin-rbac.sh)
 openssl x509 -req -in admin.csr -CA ca.crt -CAkey ca.key \
   -CAcreateserial -out admin.crt -days 365
 
 <span class="c"># Start with mTLS</span>
 kubernetes-rs \
   --tls --tls-cert-file server.crt --tls-key-file server.key \
-  --client-ca-file ca.crt --authorization-mode=Node,RBAC --skip-auth=false
+  --client-ca-file ca.crt --authorization-mode=Node,RBAC
 
 <span class="c"># Configure kubectl with client cert</span>
 kubectl config set-credentials admin \
@@ -297,7 +297,7 @@ kubectl config set-credentials admin \
       <p>Before exposing a kubernetes-rs cluster to any network:</p>
 
       <ul>
-        <li>Remove <code>--skip-auth</code> from the API server command</li>
+        <li>Pass <code>--authorization-mode=Node,RBAC</code></li>
         <li>Generate RSA signing keys for ServiceAccount tokens</li>
         <li>Enable TLS (<code>--tls</code> with cert/key or <code>--tls-self-signed</code>)</li>
         <li>Create an admin ServiceAccount and ClusterRoleBinding</li>
@@ -319,9 +319,9 @@ kubectl config set-credentials admin \
         </thead>
         <tbody>
           <tr>
-            <td><code>--skip-auth</code></td>
-            <td><code>true</code> (all-in-one) / <code>false</code> (standalone)</td>
-            <td>Skip authentication and authorization</td>
+            <td><code>--authorization-mode</code></td>
+            <td><code>AlwaysAllow</code></td>
+            <td>Ordered authorizers; pass <code>Node,RBAC</code></td>
           </tr>
           <tr>
             <td><code>--jwt-secret</code></td>

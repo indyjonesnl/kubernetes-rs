@@ -29,7 +29,7 @@
 //!
 //! Harness: `Arc<MemoryStorage>` + `build_router(...)` + `oneshot`, same as
 //! `tests/integration_configmap_lifecycle.rs`. The authorizer is
-//! `AlwaysAllow` and `skip_auth=true`, so no bearer token is required.
+//! `AlwaysAllow`, so no bearer token is required.
 //!
 //! Status: ConfigMap LIST handler (`crates/api-server/src/handlers/configmap.rs`)
 //! does NOT currently wire `?limit`/`?continue` — it calls `storage.list()`

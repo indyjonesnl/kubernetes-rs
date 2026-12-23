@@ -25,9 +25,9 @@
 //! Harness
 //! -------
 //! Two harnesses are used:
-//!   * `spawn_state()` — `skip_auth = true` + `AlwaysAllowAuthorizer`, drives
+//!   * `spawn_state()` — `AlwaysAllowAuthorizer`, drives
 //!     the namespace POST / pod POST paths only.
-//!   * `spawn_authn_state()` — `skip_auth = false` + `RBACAuthorizer`,
+//!   * `spawn_authn_state()` — `RBACAuthorizer`,
 //!     exercises the real bearer-token auth pipeline and per-SA RBAC.
 //!
 //! Test 1 drives the production
@@ -56,18 +56,18 @@ use std::sync::Arc;
 
 const TOKEN_SECRET: &[u8] = b"integration-sa-token-secret";
 
-/// `skip_auth = true` + `AlwaysAllow` authorizer. Used by tests 1 and 2.
+/// `AlwaysAllow` authorizer. Used by tests 1 and 2.
 fn spawn_state() -> TestApiServer {
     TestApiServer::builder().secret(TOKEN_SECRET).build()
 }
 
-/// `skip_auth = false` + real `RBACAuthorizer`. Used by test 3 to exercise the
+/// A real `RBACAuthorizer`. Used by test 3 to exercise the
 /// real bearer-token pipeline.
 fn spawn_authn_state() -> TestApiServer {
     TestApiServer::builder()
         .secret(TOKEN_SECRET)
         .rbac()
-        .skip_auth(false)
+        .no_client_credentials()
         .build()
 }
 
@@ -458,8 +458,8 @@ async fn grant_sa_pods_verbs(
     state.storage.create(&key, &binding).await.unwrap();
 }
 
-/// Seed a Namespace directly through storage (used by tests that disable
-/// `skip_auth` and have no privileged client to talk through the HTTP API).
+/// Seed a Namespace directly through storage (used by tests that run
+/// RBAC and have no privileged client to talk through the HTTP API).
 async fn seed_namespace(state: &TestApiServer, name: &str) {
     let ns = Namespace {
         type_meta: TypeMeta {

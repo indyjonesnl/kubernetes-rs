@@ -1460,7 +1460,7 @@ async fn self_subject_review_reflects_the_impersonated_identity() {
         "impersonated non-anonymous user must be system:authenticated: {groups:?}"
     );
 
-    // The admin identity (the original caller in skip-auth mode) must NOT leak
+    // The admin identity (the original caller) must NOT leak
     // into the impersonated review — the switch must be complete.
     assert_ne!(
         body["status"]["userInfo"]["username"], "admin",

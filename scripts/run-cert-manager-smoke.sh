@@ -161,20 +161,7 @@ done
 if [ ! -f "${KUBECONFIG_FILE}" ]; then
     echo "Writing kubeconfig at ${KUBECONFIG_FILE}..."
     mkdir -p "$(dirname "${KUBECONFIG_FILE}")"
-    cat >"${KUBECONFIG_FILE}" <<'EOF'
-apiVersion: v1
-kind: Config
-clusters:
-  - name: kubernetes-rs
-    cluster: {insecure-skip-tls-verify: true, server: https://localhost:6443}
-contexts:
-  - name: kubernetes-rs
-    context: {cluster: kubernetes-rs, user: admin}
-current-context: kubernetes-rs
-users:
-  - name: admin
-    user: {token: anonymous}
-EOF
+    install -m 600 "${PROJECT_ROOT}/.kubernetes-rs/certs/admin.conf" "${KUBECONFIG_FILE}"
 fi
 export KUBECONFIG="${KUBECONFIG_FILE}"
 

@@ -10,7 +10,7 @@
 //!   * `TlsConfig::into_mtls_server_config(--client-ca-file)` (client cert
 //!     OPTIONAL via `allow_unauthenticated`)
 //!   * served through `PeerCertAcceptor` (the acceptor `main.rs` installs when
-//!     `--client-ca-file` is set), `skip_auth = false`
+//!     `--client-ca-file` is set)
 //!   * the identity is read back via `SelfSubjectReview`, which echoes the
 //!     authenticated `AuthContext` user into `status.userInfo`.
 //!
@@ -82,7 +82,7 @@ impl TestCa {
     }
 }
 
-/// Build the api-server state with real authn (`skip_auth = false`) and an
+/// Build the api-server state with real authn and an
 /// allow-all authorizer (this test isolates *authentication* — who you are —
 /// not authorization).
 fn build_state(
@@ -94,7 +94,6 @@ fn build_state(
         token_manager,
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        false, // skip_auth OFF — exercise auth_middleware
     ))
 }
 

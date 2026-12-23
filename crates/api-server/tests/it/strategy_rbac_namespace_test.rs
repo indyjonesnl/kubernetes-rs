@@ -23,7 +23,7 @@
 //! Each `#[tokio::test]` follows the same recipe (mirrors
 //! `tests/integration_dryrun_all_resources.rs:82-100`):
 //!   1. `spawn_router()` builds an `ApiServerState` over `MemoryStorage` with
-//!      `skip_auth=true` and `AlwaysAllowAuthorizer`.
+//!      anonymous requests and `AlwaysAllowAuthorizer`.
 //!   2. The test POSTs / PUTs JSON via `tower::ServiceExt::oneshot`.
 //!   3. Both the HTTP response body **and** the registry entry at
 //!      `/registry/<resource>/[<ns>/]<name>` are asserted, mirroring upstream's

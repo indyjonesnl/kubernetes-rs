@@ -43,7 +43,6 @@ mod finalizer_drain_put_tests {
             Arc::new(TokenManager::new(b"test-secret")),
             Arc::new(AlwaysAllowAuthorizer) as Arc<dyn kubernetes_rs_common::authz::Authorizer>,
             Arc::new(MetricsRegistry::new()),
-            true,
         ))
     }
 

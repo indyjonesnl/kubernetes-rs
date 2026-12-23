@@ -59,8 +59,8 @@ spec:
     # bootstrap-cluster.sh "control-plane image resolution".
     image: "@CONTROL_PLANE_IMAGE@"
     imagePullPolicy: IfNotPresent
-    # The api-server runs with --skip-auth, so the kubeconfig only needs the CA
-    # to validate the server's TLS cert (see scripts/generate-certs.sh). The
+    # The kubeconfig carries the
+    # scheduler's client certificate and the cluster CA. The
     # static pod joins kubernetes-rs-network, where `api-server` resolves to the
     # api-server container (cert SANs include `api-server`).
     args:

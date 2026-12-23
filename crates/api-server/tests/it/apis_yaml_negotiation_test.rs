@@ -23,7 +23,6 @@ async fn apis_serves_the_group_list_as_yaml() {
         Arc::new(TokenManager::new(b"apis-yaml-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     let app = build_router(Arc::new(state));
     for path in ["/apis", "/apis/"] {

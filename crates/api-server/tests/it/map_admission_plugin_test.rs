@@ -203,7 +203,6 @@ fn state_on(
         Arc::new(TokenManager::new(b"secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     match plugin {
         Some(p) => s.with_mutating_admission_policy(p),

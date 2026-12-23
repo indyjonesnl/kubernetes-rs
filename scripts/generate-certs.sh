@@ -18,6 +18,23 @@ KEY_FILE="${CERT_DIR}/api-server.key"
 CA_CERT="${CERT_DIR}/ca.crt"
 CA_KEY="${CERT_DIR}/ca.key"
 
+# File modes as kubeadm writes them: private keys and kubeconfigs 0600
+# (client-go util/keyutil WriteKey, tools/clientcmd WriteToFile), certificates
+# and public keys 0644 (util/cert WriteCert). umask covers the time a file is
+# being written; restrict_modes also fixes files an earlier version wrote.
+mkdir -p "$CERT_DIR"
+umask 077
+restrict_modes() {
+    local f
+    for f in "$CERT_DIR"/*.key "$CERT_DIR"/*.conf; do
+        if [ -f "$f" ]; then chmod 600 "$f"; fi
+    done
+    for f in "$CERT_DIR"/*.crt "$CERT_DIR"/*.pub; do
+        if [ -f "$f" ]; then chmod 644 "$f"; fi
+    done
+}
+trap restrict_modes EXIT
+
 # Generate SA signing key pair (always — even if TLS certs exist)
 SA_KEY="${CERT_DIR}/sa.key"
 SA_PUB="${CERT_DIR}/sa.pub"
@@ -83,264 +100,103 @@ generate_front_proxy_certs() {
 }
 generate_front_proxy_certs
 
-# Generate the kube-scheduler client cert + kubeconfig for the in-cluster
-# static pod (Task 3 of the scheduler-in-cluster plan). Runs whether or not the
-# api-server TLS cert already exists, so it is idempotently produced on reruns.
+# Client identities, kubeadm parity: each component authenticates with its own
+# x509 client certificate (CommonName = user, each Organization = group) signed
+# by the cluster CA, and the api-server authorizes it with
+# --authorization-mode=Node,RBAC against the bootstrap policy
+# (plugin/pkg/auth/authorizer/rbac/bootstrappolicy/policy.go ClusterRoleBindings).
 #
-# AUTHN (crates/api-server + crates/middleware): the api-server now supports BOTH
-# `Authorization: Bearer <token>` (SA JWT / bootstrap token) AND x509 client-cert
-# authentication (#1129). With `--client-ca-file` set, the api-server serves via
-# crates/api-server/src/peer_cert_acceptor.rs, which surfaces the rustls-verified
-# peer cert to the auth middleware; `auth_middleware` maps the cert's Subject
-# CommonName → user and each Organization → group (CommonNameUserConversion
-# parity). The client cert is OPTIONAL at the TLS layer (into_mtls_server_config
-# uses allow_unauthenticated), so bearer-token clients still connect.
-#
-# Separately, compose still runs the api-server with `--skip-auth`, which injects
-# an admin AuthContext (`system:masters`) for EVERY request and bypasses the
-# authorizer entirely. So under the current compose stack the scheduler cert is
-# still not strictly required — but it IS now honored the moment --skip-auth is
-# dropped and --client-ca-file is set.
-#
-# Consequences for the scheduler static pod:
-#   * Under --skip-auth: client credentials are not consulted (every request is
-#     admin). The kubeconfig still only needs the CA to VALIDATE the api-server's
-#     serving cert.
-#   * With --skip-auth dropped + --client-ca-file set: the CN=system:kube-scheduler
-#     cert below authenticates the scheduler as user `system:kube-scheduler`, and
-#     the ClusterRole/ClusterRoleBinding of the same name (bootstrap-cluster.yaml)
-#     grant it the verbs it issues.
-#
-# We emit a CN=system:kube-scheduler / O=system:kube-scheduler client cert
-# (kubeadm parity: CN → user, O → group) and embed it in scheduler.conf.
-generate_scheduler_kubeconfig() {
-    local sched_key="${CERT_DIR}/kube-scheduler.key"
-    local sched_crt="${CERT_DIR}/kube-scheduler.crt"
-    local sched_conf="${CERT_DIR}/scheduler.conf"
-    local ca_crt="${CERT_DIR}/ca.crt"
-
-    # The CA is the api-server's self-signed serving cert (CA:TRUE in cert.conf).
-    # If it does not exist yet (first run), this function is re-invoked after the
-    # api-server cert is generated below.
-    if [ ! -f "$ca_crt" ]; then
-        return 0
+# issue_client_cert <stem> <subject>: <stem>.{crt,key} in CERT_DIR. PKCS#8 keys,
+# which every TLS identity loader in the stack accepts. A certificate with
+# another subject, from an earlier layout, is issued again.
+issue_client_cert() {
+    local stem="${CERT_DIR}/$1"
+    if [ -f "${stem}.crt" ] && [ -f "${stem}.key" ]; then
+        local have
+        have="$(openssl x509 -in "${stem}.crt" -noout -subject -nameopt compat)"
+        have="${have#subject=}"
+        [ "${have# }" = "$2" ] && return 0
     fi
-
-    if [ ! -f "$sched_crt" ] || [ ! -f "$sched_conf" ]; then
-        echo "Generating kube-scheduler client cert + kubeconfig..."
-        openssl ecparam -name prime256v1 -genkey -noout -out "$sched_key"
-        # CSR with CN=system:kube-scheduler, O=system:kube-scheduler (kubeadm
-        # parity: CN → user, O → group).
-        openssl req -new -key "$sched_key" -out "${CERT_DIR}/kube-scheduler.csr" \
-            -subj "/CN=system:kube-scheduler/O=system:kube-scheduler"
-        # Sign with the api-server CA (clientAuth EKU).
-        openssl x509 -req -in "${CERT_DIR}/kube-scheduler.csr" \
-            -CA "$CA_CERT" -CAkey "$CA_KEY" -CAcreateserial \
-            -out "$sched_crt" -days 3650 \
-            -extfile <(printf "extendedKeyUsage = clientAuth\n") 2>/dev/null
-        rm -f "${CERT_DIR}/kube-scheduler.csr"
-
-        local ca_b64 cert_b64 key_b64
-        ca_b64=$(base64 -w0 < "$ca_crt")
-        cert_b64=$(base64 -w0 < "$sched_crt")
-        key_b64=$(base64 -w0 < "$sched_key")
-
-        # kubeconfig pointing at the in-cluster api-server compose DNS name.
-        cat > "$sched_conf" <<KUBECONFIG
-apiVersion: v1
-kind: Config
-current-context: kube-scheduler@kubernetes-rs
-clusters:
-- name: kubernetes-rs
-  cluster:
-    server: https://api-server:6443
-    certificate-authority-data: ${ca_b64}
-users:
-- name: system:kube-scheduler
-  user:
-    client-certificate-data: ${cert_b64}
-    client-key-data: ${key_b64}
-contexts:
-- name: kube-scheduler@kubernetes-rs
-  context:
-    cluster: kubernetes-rs
-    user: system:kube-scheduler
-    namespace: kube-system
-KUBECONFIG
-        echo "  Scheduler cert:       $sched_crt (CN=system:kube-scheduler)"
-        echo "  Scheduler kubeconfig: $sched_conf"
-    fi
+    openssl ecparam -name prime256v1 -genkey -noout \
+        | openssl pkcs8 -topk8 -nocrypt -out "${stem}.key"
+    openssl req -new -key "${stem}.key" -subj "$2" -out "${stem}.csr"
+    openssl x509 -req -in "${stem}.csr" \
+        -CA "$CA_CERT" -CAkey "$CA_KEY" -CAcreateserial \
+        -out "${stem}.crt" -days 3650 \
+        -extfile <(printf "extendedKeyUsage = clientAuth\n") 2>/dev/null
+    rm -f "${stem}.csr"
+    echo "  Client cert: ${stem}.crt ($2)"
 }
 
-# kube-controller-manager kubeconfig for the in-cluster static pod. Identical
-# rationale to the scheduler one above (CA-only is sufficient under
-# --skip-auth; a CN=system:kube-controller-manager client cert is emitted for
-# kubeadm parity / forward-compat but unused by today's authenticator).
-generate_controller_manager_kubeconfig() {
-    local cm_key="${CERT_DIR}/kube-controller-manager.key"
-    local cm_crt="${CERT_DIR}/kube-controller-manager.crt"
-    local cm_conf="${CERT_DIR}/controller-manager.conf"
-    local ca_crt="${CERT_DIR}/ca.crt"
-
-    if [ ! -f "$ca_crt" ]; then
-        return 0
-    fi
-
-    if [ ! -f "$cm_crt" ] || [ ! -f "$cm_conf" ]; then
-        echo "Generating kube-controller-manager client cert + kubeconfig..."
-        openssl ecparam -name prime256v1 -genkey -noout -out "$cm_key"
-        openssl req -new -key "$cm_key" -out "${CERT_DIR}/kube-controller-manager.csr" \
-            -subj "/CN=system:kube-controller-manager/O=system:kube-controller-manager"
-        openssl x509 -req -in "${CERT_DIR}/kube-controller-manager.csr" \
-            -CA "$CA_CERT" -CAkey "$CA_KEY" -CAcreateserial \
-            -out "$cm_crt" -days 3650 \
-            -extfile <(printf "extendedKeyUsage = clientAuth\n") 2>/dev/null
-        rm -f "${CERT_DIR}/kube-controller-manager.csr"
-
-        local ca_b64 cert_b64 key_b64
-        ca_b64=$(base64 -w0 < "$ca_crt")
-        cert_b64=$(base64 -w0 < "$cm_crt")
-        key_b64=$(base64 -w0 < "$cm_key")
-
-        cat > "$cm_conf" <<KUBECONFIG
+# write_kubeconfig <conf> <stem> <user> <server>: a self-contained kubeconfig
+# embedding the CA and the <stem> client certificate.
+write_kubeconfig() {
+    local conf="${CERT_DIR}/$1" stem="${CERT_DIR}/$2" user="$3" server="$4"
+    [ -f "$conf" ] && [ "$conf" -nt "${stem}.crt" ] && return 0
+    cat > "$conf" <<KUBECONFIG
 apiVersion: v1
 kind: Config
-current-context: kube-controller-manager@kubernetes-rs
+current-context: ${user}@kubernetes-rs
 clusters:
 - name: kubernetes-rs
   cluster:
-    server: https://api-server:6443
-    certificate-authority-data: ${ca_b64}
+    server: ${server}
+    certificate-authority-data: $(base64 -w0 < "$CA_CERT")
 users:
-- name: system:kube-controller-manager
+- name: ${user}
   user:
-    client-certificate-data: ${cert_b64}
-    client-key-data: ${key_b64}
+    client-certificate-data: $(base64 -w0 < "${stem}.crt")
+    client-key-data: $(base64 -w0 < "${stem}.key")
 contexts:
-- name: kube-controller-manager@kubernetes-rs
+- name: ${user}@kubernetes-rs
   context:
     cluster: kubernetes-rs
-    user: system:kube-controller-manager
-    namespace: kube-system
+    user: ${user}
 KUBECONFIG
-        echo "  Controller-manager cert:       $cm_crt (CN=system:kube-controller-manager)"
-        echo "  Controller-manager kubeconfig: $cm_conf"
-    fi
+    echo "  Kubeconfig:  $conf"
 }
 
-# kubelet kubeconfig for the in-cluster kubelets (node-1, node-2). On the
-# compose network they reach the api-server by its DNS alias. One shared
-# CA-only kubeconfig serves both nodes (sufficient under --skip-auth; a real
-# per-node CN=system:node:<name> cert is needed only once authn is enabled,
-# #1129).
-generate_kubelet_kubeconfig() {
-    local kl_key="${CERT_DIR}/kubelet.key"
-    local kl_crt="${CERT_DIR}/kubelet.crt"
-    local kl_conf="${CERT_DIR}/kubelet.conf"
-    local ca_crt="${CERT_DIR}/ca.crt"
+# Runs whether or not the api-server TLS cert already exists, so it is
+# idempotently produced on reruns. Does nothing until the CA exists.
+generate_client_kubeconfigs() {
+    [ -f "$CA_CERT" ] && [ -f "$CA_KEY" ] || return 0
 
-    if [ ! -f "$ca_crt" ]; then
-        return 0
-    fi
+    # The administrators, as kubeadm's getKubeConfigSpecsBase
+    # (cmd/kubeadm/app/phases/kubeconfig/kubeconfig.go), pointing at the
+    # api-server port published on the host. admin.conf is authorized through
+    # the kubeadm:cluster-admins binding scripts/ensure-admin-rbac.sh creates;
+    # super-admin.conf (system:masters) is the credential that creates it and
+    # the one to use when RBAC is broken.
+    issue_client_cert admin "/CN=kubernetes-admin/O=kubeadm:cluster-admins"
+    write_kubeconfig admin.conf admin kubernetes-admin https://localhost:6443
+    issue_client_cert super-admin "/CN=kubernetes-super-admin/O=system:masters"
+    write_kubeconfig super-admin.conf super-admin kubernetes-super-admin https://localhost:6443
 
-    if [ ! -f "$kl_crt" ] || [ ! -f "$kl_conf" ]; then
-        echo "Generating kubelet client cert + kubeconfig..."
-        openssl ecparam -name prime256v1 -genkey -noout -out "$kl_key"
-        openssl req -new -key "$kl_key" -out "${CERT_DIR}/kubelet.csr" \
-            -subj "/CN=system:node:kubernetes-rs/O=system:nodes"
-        openssl x509 -req -in "${CERT_DIR}/kubelet.csr" \
-            -CA "$CA_CERT" -CAkey "$CA_KEY" -CAcreateserial \
-            -out "$kl_crt" -days 3650 \
-            -extfile <(printf "extendedKeyUsage = clientAuth\n") 2>/dev/null
-        rm -f "${CERT_DIR}/kubelet.csr"
+    # --kubelet-client-certificate/-key of the api-server (kubeadm certlist.go
+    # KubeadmCertKubeletClient: no organization; ensure-admin-rbac.sh binds the
+    # user to system:kubelet-api-admin).
+    issue_client_cert apiserver-kubelet-client "/CN=kube-apiserver-kubelet-client"
 
-        local ca_b64 cert_b64 key_b64
-        ca_b64=$(base64 -w0 < "$ca_crt")
-        cert_b64=$(base64 -w0 < "$kl_crt")
-        key_b64=$(base64 -w0 < "$kl_key")
+    issue_client_cert kube-scheduler "/CN=system:kube-scheduler"
+    write_kubeconfig scheduler.conf kube-scheduler system:kube-scheduler https://api-server:6443
 
-        cat > "$kl_conf" <<KUBECONFIG
-apiVersion: v1
-kind: Config
-current-context: kubelet@kubernetes-rs
-clusters:
-- name: kubernetes-rs
-  cluster:
-    server: https://api-server:6443
-    certificate-authority-data: ${ca_b64}
-users:
-- name: kubelet
-  user:
-    client-certificate-data: ${cert_b64}
-    client-key-data: ${key_b64}
-contexts:
-- name: kubelet@kubernetes-rs
-  context:
-    cluster: kubernetes-rs
-    user: kubelet
-    namespace: default
-KUBECONFIG
-        echo "  Kubelet cert:       $kl_crt (CN=system:node:kubernetes-rs)"
-        echo "  Kubelet kubeconfig: $kl_conf"
-    fi
-}
+    issue_client_cert kube-controller-manager "/CN=system:kube-controller-manager"
+    write_kubeconfig controller-manager.conf kube-controller-manager \
+        system:kube-controller-manager https://api-server:6443
 
-# kube-proxy kubeconfig for the in-cluster compose service. kube-proxy runs
-# host-network, so its kubeconfig points at the host-published api-server port
-# (https://localhost:6443; cert SANs include localhost/127.0.0.1). CA-only
-# suffices under --skip-auth; a CN=system:kube-proxy client cert is emitted for
-# kubeadm parity (unused by today's authenticator).
-generate_kube_proxy_kubeconfig() {
-    local kp_key="${CERT_DIR}/kube-proxy.key"
-    local kp_crt="${CERT_DIR}/kube-proxy.crt"
-    local kp_conf="${CERT_DIR}/kube-proxy.conf"
-    local ca_crt="${CERT_DIR}/ca.crt"
+    issue_client_cert kube-proxy "/CN=system:kube-proxy"
+    write_kubeconfig kube-proxy.conf kube-proxy system:kube-proxy https://api-server:6443
 
-    if [ ! -f "$ca_crt" ]; then
-        return 0
-    fi
-
-    if [ ! -f "$kp_crt" ] || [ ! -f "$kp_conf" ]; then
-        echo "Generating kube-proxy client cert + kubeconfig..."
-        openssl ecparam -name prime256v1 -genkey -noout -out "$kp_key"
-        openssl req -new -key "$kp_key" -out "${CERT_DIR}/kube-proxy.csr" \
-            -subj "/CN=system:kube-proxy/O=system:node-proxier"
-        openssl x509 -req -in "${CERT_DIR}/kube-proxy.csr" \
-            -CA "$CA_CERT" -CAkey "$CA_KEY" -CAcreateserial \
-            -out "$kp_crt" -days 3650 \
-            -extfile <(printf "extendedKeyUsage = clientAuth\n") 2>/dev/null
-        rm -f "${CERT_DIR}/kube-proxy.csr"
-
-        local ca_b64 cert_b64 key_b64
-        ca_b64=$(base64 -w0 < "$ca_crt")
-        cert_b64=$(base64 -w0 < "$kp_crt")
-        key_b64=$(base64 -w0 < "$kp_key")
-
-        # Host-network kube-proxy reaches the api-server at the published port.
-        cat > "$kp_conf" <<KUBECONFIG
-apiVersion: v1
-kind: Config
-current-context: kube-proxy@kubernetes-rs
-clusters:
-- name: kubernetes-rs
-  cluster:
-    server: https://localhost:6443
-    certificate-authority-data: ${ca_b64}
-users:
-- name: system:kube-proxy
-  user:
-    client-certificate-data: ${cert_b64}
-    client-key-data: ${key_b64}
-contexts:
-- name: kube-proxy@kubernetes-rs
-  context:
-    cluster: kubernetes-rs
-    user: system:kube-proxy
-    namespace: kube-system
-KUBECONFIG
-        echo "  Kube-proxy cert:       $kp_crt (CN=system:kube-proxy)"
-        echo "  Kube-proxy kubeconfig: $kp_conf"
-    fi
+    # One identity per node: the Node authorizer and the NodeRestriction
+    # admission plugin key on CN=system:node:<nodeName>, O=system:nodes
+    # (pkg/auth/nodeidentifier/default.go).
+    local node
+    # KUBELET_NODE_NAMES: stacks whose nodes are named differently.
+    for node in ${KUBELET_NODE_NAMES:-node-1 node-2}; do
+        issue_client_cert "kubelet-${node}" "/CN=system:node:${node}/O=system:nodes"
+        write_kubeconfig "kubelet-${node}.conf" "kubelet-${node}" "system:node:${node}" \
+            https://api-server:6443
+    done
 }
 
 # Check if TLS certificates already exist
@@ -348,12 +204,9 @@ if [ -f "$CERT_FILE" ] && [ -f "$KEY_FILE" ]; then
     echo "Certificates already exist at:"
     echo "  Cert: $CERT_FILE"
     echo "  Key:  $KEY_FILE"
-    # Still (re)generate the scheduler + controller-manager kubeconfigs — they
-    # depend on the existing CA, not on regenerating the api-server cert.
-    generate_scheduler_kubeconfig
-    generate_controller_manager_kubeconfig
-    generate_kube_proxy_kubeconfig
-    generate_kubelet_kubeconfig
+    # Still (re)generate the client kubeconfigs — they depend on the existing CA,
+    # not on regenerating the api-server cert.
+    generate_client_kubeconfigs
     echo ""
     echo "To regenerate certificates, delete them first:"
     echo "  rm $CERT_FILE $KEY_FILE"
@@ -474,13 +327,9 @@ rm "${CERT_DIR}/cert.conf" "${CERT_DIR}/api-server.csr"
 # single-cert model). CoreDNS SA-volume CA prestaging was dropped upstream as
 # dead (f3bbb1fa), so there is nothing further to distribute here.
 
-# Now that the api-server cert + CA exist, emit the kube-scheduler,
-# kube-controller-manager (static pods) and kube-proxy (host-network compose
-# service) client certs + kubeconfigs for the in-cluster components.
-generate_scheduler_kubeconfig
-generate_controller_manager_kubeconfig
-generate_kube_proxy_kubeconfig
-generate_kubelet_kubeconfig
+# Now that the api-server cert + CA exist, emit every component's client
+# certificate + kubeconfig.
+generate_client_kubeconfigs
 
 echo ""
 echo "Certificates generated successfully:"

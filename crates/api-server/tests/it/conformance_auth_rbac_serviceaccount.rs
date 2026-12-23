@@ -785,7 +785,7 @@ async fn token_review_rejects_invalid_token() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 ///
 /// SelfSubjectReview must echo back the calling user's UserInfo. With
-/// `skip_auth = true` the middleware injects `system:anonymous`, so we assert
+/// no credentials the request is `system:anonymous`, so we assert
 /// the response status.userInfo.username matches that principal.
 #[tokio::test]
 async fn self_subject_review_returns_calling_user_info() {

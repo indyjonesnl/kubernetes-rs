@@ -209,7 +209,6 @@ mod connect_admission_step_metrics_tests {
             Arc::new(TokenManager::new(b"secret")),
             Arc::new(AlwaysAllowAuthorizer),
             Arc::new(MetricsRegistry::new()),
-            true,
         );
         let user = kubernetes_rs_common::admission::UserInfo {
             username: "u".into(),

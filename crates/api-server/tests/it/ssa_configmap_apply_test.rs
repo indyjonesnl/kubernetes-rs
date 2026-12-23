@@ -11,7 +11,7 @@
 //!      HTTP 200, value overwritten, ownership transferred.
 //!
 //! Harness mirrors `integration_configmap_lifecycle.rs`: `MemoryStorage` +
-//! `build_router` + `tower::ServiceExt::oneshot`. `skip_auth=true` so no
+//! `build_router` + `tower::ServiceExt::oneshot`. `AlwaysAllow`, so no
 //! bearer token is required.
 
 use axum::http::StatusCode;

@@ -3,7 +3,7 @@
 # latest PUBLISHED kubernetes-rs image. No cargo build: the image is pulled,
 # started, and asked for what it serves.
 #
-#   1. start the image (--skip-auth, plain HTTP on a local port)
+#   1. start the image (plain HTTP, default AlwaysAllow on a local port)
 #   2. apply every CustomResourceDefinition found in the validated manifests
 #   3. export the CRDs back from the image  -> JSON schemas (openapi2jsonschema.py)
 #   4. export /openapi/v2 from the image     -> JSON schemas (openapi2kubeconform.py)
@@ -41,7 +41,7 @@ docker pull -q "$IMAGE"
 echo "image=$IMAGE digest=$(docker image inspect "$IMAGE" -f '{{ index .RepoDigests 0 }}')" \
   "revision=$(docker image inspect "$IMAGE" -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
 docker run -d --name "$NAME" -p "127.0.0.1:$PORT:6443" "$IMAGE" \
-  --skip-auth --disable-proxy --disable-dns --bind-address 0.0.0.0:6443 >/dev/null
+  --disable-proxy --bind-address 0.0.0.0:6443 >/dev/null
 for _ in $(seq 1 60); do
   [ "$(curl -s -m2 "$API/readyz" || true)" = ok ] && break
   sleep 1

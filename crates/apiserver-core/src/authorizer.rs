@@ -141,30 +141,27 @@ pub fn validate_authorization_modes(modes: &[String], policy_file: &str) -> Vec<
     errs
 }
 
-/// Build the authorizer chain: `AlwaysAllow` when `skip_auth`, otherwise the
-/// `system:masters` superuser authorizer first (reload.go:97-99) followed by
+/// Build the authorizer chain: the `system:masters` superuser authorizer first (reload.go:97-99) followed by
 /// the configured `modes` in order (reload.go:101-176), after Complete and
 /// Validate. ABAC reads `policy_file` once here (reload.go:118-123 reuses the
 /// list loaded at startup; no hot reload). Webhook: see [`build_authorizer_with_webhook`].
 pub fn build_authorizer<S: AuthzStorage + Storage + 'static>(
     storage: Arc<S>,
-    skip_auth: bool,
     modes: &[String],
     policy_file: &str,
 ) -> anyhow::Result<Arc<dyn Authorizer>> {
-    build_authorizer_with_webhook(storage, skip_auth, modes, policy_file, &Default::default())
+    build_authorizer_with_webhook(storage, modes, policy_file, &Default::default())
 }
 
 /// [`build_authorizer`] with the `--authorization-webhook-*` options, for the
 /// `Webhook` mode (reload.go:124-167).
 pub fn build_authorizer_with_webhook<S: AuthzStorage + Storage + 'static>(
     storage: Arc<S>,
-    skip_auth: bool,
     modes: &[String],
     policy_file: &str,
     webhook: &crate::authorization_webhook::AuthorizationWebhookArgs,
 ) -> anyhow::Result<Arc<dyn Authorizer>> {
-    build_authorizer_with_config(storage, skip_auth, modes, policy_file, webhook, "", false)
+    build_authorizer_with_config(storage, modes, policy_file, webhook, "", false)
 }
 
 /// The `--authorization-config` branch of `BuiltInAuthorizationOptions.Validate`
@@ -203,7 +200,6 @@ pub fn load_authorization_config(
 /// tokio runtime).
 pub fn build_authorizer_with_config<S: AuthzStorage + Storage + 'static>(
     storage: Arc<S>,
-    skip_auth: bool,
     modes: &[String],
     policy_file: &str,
     webhook: &crate::authorization_webhook::AuthorizationWebhookArgs,
@@ -242,10 +238,6 @@ pub fn build_authorizer_with_config<S: AuthzStorage + Storage + 'static>(
         load_authorization_config(config_file, legacy_flags_set)
             .map_err(|e| anyhow::anyhow!("invalid authorization options: {e}"))?
     };
-    if skip_auth {
-        return Ok(Arc::new(AlwaysAllowAuthorizer));
-    }
-
     // Config.New (config.go:84-145): authorizers that persist across reloads.
     let mut factory = ChainFactory {
         node: None,

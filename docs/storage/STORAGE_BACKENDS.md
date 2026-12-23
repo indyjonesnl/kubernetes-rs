@@ -308,7 +308,6 @@ Every component binary accepts these storage flags:
 | `--scheduler-interval` | `2` | Scheduler interval (seconds) |
 | `--kubelet-sync-interval` | `3` | Kubelet sync interval (seconds) |
 | `--proxy-sync-interval` | `1` | Kube-proxy sync interval (seconds) |
-| `--skip-auth` | `true` | Skip authentication (insecure) |
 | `--disable-proxy` | `false` | Disable kube-proxy |
 | `--log-level` | `info` | Log level (trace/debug/info/warn/error) |
 

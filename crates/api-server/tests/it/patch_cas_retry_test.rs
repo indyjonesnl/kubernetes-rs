@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 
 /// Thin shim over the shared harness, preserving this file's `(u16, Value)`
 /// return. `TestApiServer::new()` boots `build_router` on `MemoryStorage` with
-/// `--skip-auth`; `api.storage` is the backing store whose `inject_conflicts`
+/// no credentials (anonymous, `AlwaysAllow`); `api.storage` is the backing store whose `inject_conflicts`
 /// primes the CAS mismatch these tests exercise. `patch` uses
 /// `application/merge-patch+json`.
 async fn patch_json(api: &TestApiServer, uri: &str, body: &Value) -> (u16, Value) {

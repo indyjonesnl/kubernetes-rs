@@ -1,131 +1,41 @@
 # kubernetes-rs Authentication & Authorization Guide
 
-This guide covers how to configure authentication and authorization in kubernetes-rs, how to create user tokens, and how to move from insecure development mode to a properly secured cluster.
+This guide covers how to configure authentication and authorization in kubernetes-rs, how to create user tokens, and what the shipped stacks configure.
 
-## The Problem: `--skip-auth`
+## Defaults
 
-By default, kubernetes-rs runs with `--skip-auth` enabled. This means:
+Authentication and authorization are always on; there is no switch that bypasses them (kube-apiserver has none).
 
-- Every request is treated as coming from `admin` in the `system:masters` group
-- No tokens are required
-- All RBAC checks are bypassed (AlwaysAllowAuthorizer)
-- kubectl and any network client have full cluster access
-
-**This is intentional for development but must not be used in any environment where the API server is network-accessible.**
+- Every shipped stack (the compose files, the microcompose units) runs the api-server with `--client-ca-file` and `--authorization-mode=Node,RBAC`, kubeadm's default. Each component has its own client certificate.
+- The binaries' own default for `--authorization-mode` is `AlwaysAllow` and anonymous requests are accepted, as in upstream kube-apiserver. Without `--authorization-mode=Node,RBAC` every user, including `system:anonymous`, may do anything: do not expose such a server to a network.
+- The all-in-one binary's in-process components authenticate with the api-server's loopback token, which exists only with `--tls`. To run it with `Node,RBAC`, pass `--tls` and `--client-ca-file` as well.
 
 ## How Authentication Works
 
-When `--skip-auth` is disabled, the API server authenticates requests through the `auth_middleware`:
+A request is authenticated by the first of: a client certificate signed by `--client-ca-file` (CN is the user name, each O a group), a front-proxy request header, a bearer token (token file, loopback, ServiceAccount JWT, bootstrap token, webhook or OIDC when configured), and otherwise `system:anonymous` in `system:unauthenticated`. The authorizer chain of `--authorization-mode` then decides.
 
-```
-Request with Authorization: Bearer <token>
-    │
-    ├── Try ServiceAccount JWT validation (TokenManager)
-    │     └── Valid? → Extract UserInfo from JWT claims
-    │
-    ├── Try Bootstrap Token validation (BootstrapTokenManager)
-    │     └── Valid? → Extract UserInfo from bootstrap token
-    │
-    └── No token or invalid token?
-          └── Anonymous user (system:anonymous)
-```
+## Credentials
 
-After authentication, requests pass through the RBAC authorizer, which checks Roles, ClusterRoles, RoleBindings, and ClusterRoleBindings.
+`scripts/generate-certs.sh` writes the cluster CA and one kubeconfig per identity into `.kubernetes-rs/certs/`:
 
-## Enabling Authentication
+| File | Identity |
+|------|----------|
+| `admin.conf` | `kubernetes-admin`, group `kubeadm:cluster-admins` |
+| `super-admin.conf` | `kubernetes-super-admin`, group `system:masters` |
+| `scheduler.conf` | `system:kube-scheduler` |
+| `controller-manager.conf` | `system:kube-controller-manager` |
+| `kube-proxy.conf` | `system:kube-proxy` |
+| `kubelet-<node>.conf` | `system:node:<node>`, group `system:nodes` |
 
-### Step 1: Generate signing keys
+As with kubeadm, `admin.conf` is authorized by the `kubeadm:cluster-admins` ClusterRoleBinding, which can be removed, and `super-admin.conf` bypasses RBAC: keep it for breaking the glass. The api-server presents `apiserver-kubelet-client.crt` (user `kube-apiserver-kubelet-client`, no group) to the kubelets; the `kubeadm:apiserver-kubelet-client` binding grants it `system:kubelet-api-admin`. `scripts/ensure-admin-rbac.sh` creates both bindings; `scripts/bootstrap-cluster.sh` runs it, so until a new cluster is bootstrapped `admin.conf` may do nothing.
 
-The API server needs an RSA key pair for signing and validating JWT tokens. These are the same keys used for ServiceAccount token signing.
+`KUBELET_NODE_NAMES` changes the node names (default `node-1 node-2`).
 
 ```bash
-# Generate RSA key pair
-mkdir -p .kubernetes-rs/certs
-openssl genrsa -out .kubernetes-rs/certs/sa.key 2048
-openssl rsa -in .kubernetes-rs/certs/sa.key -pubout -out .kubernetes-rs/certs/sa.pub
+export KUBECONFIG=$PWD/.kubernetes-rs/certs/admin.conf
+# or write ~/.kube/kubernetes-rs-config with the same identity
+bash scripts/generate-kubeconfig.sh
 ```
-
-The API server searches for keys in these locations (in order):
-1. `/etc/kubernetes/pki/sa.key` + `sa.pub`
-2. `~/.kubernetes-rs/certs/sa.key` + `sa.pub`
-3. `~/.kubernetes-rs/keys/sa-signing-key.pem` + `sa-signing-key.pub`
-
-If no RSA keys are found, it falls back to HMAC-SHA256 using the `--jwt-secret` value.
-
-### Step 2: Create an admin user (while still in skip-auth mode)
-
-Before disabling skip-auth, create an admin ServiceAccount so you can authenticate after the switch.
-
-```bash
-export KUBECONFIG=~/.kube/kubernetes-rs-config
-
-# Create an admin ServiceAccount
-kubectl create serviceaccount cluster-admin -n kube-system
-
-# Create a ClusterRoleBinding granting cluster-admin permissions
-cat <<EOF | kubectl apply -f -
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: cluster-admin-binding
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: cluster-admin
-subjects:
-- kind: ServiceAccount
-  name: cluster-admin
-  namespace: kube-system
-EOF
-
-# Create a long-lived token Secret for the ServiceAccount
-cat <<EOF | kubectl apply -f -
-apiVersion: v1
-kind: Secret
-metadata:
-  name: cluster-admin-token
-  namespace: kube-system
-  annotations:
-    kubernetes.io/service-account.name: cluster-admin
-type: kubernetes.io/service-account-token
-EOF
-```
-
-After the controller-manager generates the token, retrieve it:
-
-```bash
-kubectl get secret cluster-admin-token -n kube-system -o jsonpath='{.data.token}' | base64 -d
-```
-
-### Step 3: Configure kubectl
-
-Update your kubeconfig to use the token:
-
-```bash
-TOKEN=$(kubectl get secret cluster-admin-token -n kube-system -o jsonpath='{.data.token}' | base64 -d)
-
-kubectl config set-credentials kubernetes-rs-admin --token="$TOKEN"
-kubectl config set-context kubernetes-rs --user=kubernetes-rs-admin
-```
-
-### Step 4: Restart without `--skip-auth`
-
-Now restart the API server without `--skip-auth`, with `--authorization-mode=Node,RBAC`. All requests will require a valid token. The default `--authorization-mode` is `AlwaysAllow` (as in upstream kube-apiserver), so without that flag every authenticated user is authorized for everything.
-
-**Compose cluster:** Edit the compose file, replace the `--skip-auth` line in the api-server command with `--authorization-mode=Node,RBAC`, then:
-
-```bash
-podman compose build api-server
-podman compose up -d api-server
-```
-
-**All-in-one binary:**
-
-```bash
-kubernetes-rs --skip-auth=false --authorization-mode=Node,RBAC --data-dir ./cluster.db
-```
-
-**Verify:** `curl -k https://localhost:6443/api/v1/pods` should return 401/403.
 
 ## Token Types
 
@@ -165,14 +75,14 @@ subjects:
 
 ## RBAC Authorization
 
-When auth is enabled, the RBAC authorizer checks permissions for every request:
+With `RBAC` in `--authorization-mode`, the RBAC authorizer checks permissions for every request:
 
 1. Extracts the user, groups, and resource being accessed from the request
 2. Searches for matching RoleBindings (namespaced) and ClusterRoleBindings (cluster-wide)
 3. Checks if any bound Role or ClusterRole contains a matching rule
 4. Returns Allow or Deny
 
-The `system:masters` group always gets full access (like the `admin` user in skip-auth mode).
+The `system:masters` group always gets full access.
 
 ### Built-in ClusterRoles
 
@@ -214,55 +124,16 @@ subjects:
 
 Before exposing a kubernetes-rs cluster to a network:
 
-- [ ] Remove `--skip-auth` from the API server command and pass `--authorization-mode=Node,RBAC` (the default is `AlwaysAllow`)
+- [ ] Pass `--authorization-mode=Node,RBAC` (the default is `AlwaysAllow`)
+- [ ] Pass `--anonymous-auth=false` if nothing needs anonymous access
 - [ ] Generate RSA signing keys for ServiceAccount tokens
-- [ ] Enable TLS (`--tls` with cert/key files or `--tls-self-signed`)
-- [ ] Create an admin ServiceAccount and ClusterRoleBinding
-- [ ] Verify you can authenticate with `kubectl get pods --token=<token>`
-- [ ] Verify anonymous access is denied: `curl -k https://localhost:6443/api/v1/pods` returns 403
-- [ ] Create limited-scope ServiceAccounts for non-admin users
-
-## Client Certificate Authentication (mTLS)
-
-kubernetes-rs supports mutual TLS for client certificate authentication, just like real Kubernetes. When `--client-ca-file` is set, the TLS layer requires clients to present a certificate signed by the specified CA.
-
-### Setup
-
-```bash
-# Generate a CA
-openssl genrsa -out ca.key 2048
-openssl req -new -x509 -key ca.key -out ca.crt -days 3650 -subj "/CN=kubernetes-rs-ca"
-
-# Generate a client certificate for an admin user
-# CN becomes the username, O becomes a group
-openssl genrsa -out admin.key 2048
-openssl req -new -key admin.key -out admin.csr -subj "/CN=admin/O=system:masters"
-openssl x509 -req -in admin.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out admin.crt -days 365
-
-# Start the API server with client CA
-kubernetes-rs \
-  --tls \
-  --tls-cert-file server.crt \
-  --tls-key-file server.key \
-  --client-ca-file ca.crt \
-  --authorization-mode=Node,RBAC \
-  --skip-auth=false
-
-# Configure kubectl
-kubectl config set-credentials admin \
-  --client-certificate=admin.crt \
-  --client-key=admin.key
-```
-
-The `--client-ca-file` flag tells the API server to require client certificates and verify them against the provided CA. The TLS layer rejects connections from clients without a valid certificate.
-
-**Current limitation:** The TLS layer enforces that clients present valid certificates, but the CN/O fields are not yet extracted into the authentication middleware's UserInfo. This means mTLS currently acts as a network-level access control (only holders of certs signed by the CA can connect), but RBAC decisions still use JWT token identity. Full CN/O-to-UserInfo extraction is planned.
+- [ ] Enable TLS (`--tls` with cert/key files) and set `--client-ca-file`
+- [ ] Create limited-scope identities for non-admin users
 
 ## CLI Flags Reference
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--skip-auth` | `true` (all-in-one) / `false` (standalone) | Skip authentication and authorization |
 | `--authorization-mode` | `AlwaysAllow` | Ordered, comma-delimited authorizers: AlwaysAllow,AlwaysDeny,ABAC,Webhook,RBAC,Node. Pass `Node,RBAC` for a secured cluster |
 | `--jwt-secret` | `kubernetes-rs-secret-change-in-production` | HMAC secret for JWT signing (fallback when no RSA keys) |
 | `--tls` | `false` | Enable TLS/HTTPS |

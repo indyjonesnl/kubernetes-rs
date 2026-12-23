@@ -22,7 +22,6 @@ async fn status(path: &str) -> StatusCode {
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     build_router(Arc::new(state))
         .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())

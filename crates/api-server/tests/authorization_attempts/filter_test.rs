@@ -611,7 +611,7 @@ async fn router_authorizes_through_the_filter() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
         body["message"],
-        "pods is forbidden: User \"admin\" cannot list resource \"pods\" in API group \"\" in the namespace \"default\": RBAC: nope"
+        "pods is forbidden: User \"system:apiserver\" cannot list resource \"pods\" in API group \"\" in the namespace \"default\": RBAC: nope"
     );
     assert_eq!(body["details"]["kind"], "pods");
     assert_eq!(attempts("denied"), before + 1);

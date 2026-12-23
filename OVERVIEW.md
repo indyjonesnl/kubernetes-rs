@@ -172,7 +172,6 @@ kubernetes-rs-api-server [OPTIONS]
 | `--tls-self-signed` | `false` | Generate a self-signed cert if no files given |
 | `--tls-san` | `localhost,127.0.0.1` | SANs for the self-signed cert (comma-separated) |
 | `--client-ca-file` | — | Client CA for mTLS client-certificate auth |
-| `--skip-auth` | `false` | **INSECURE** — skip authn/authz (development only) |
 | `--authorization-mode` | `AlwaysAllow` | Ordered authorizers (AlwaysAllow,AlwaysDeny,ABAC,Webhook,RBAC,Node); pass `Node,RBAC` to enforce RBAC |
 
 The api-server serves no metrics API of its own, as kube-apiserver does not. For
@@ -339,7 +338,6 @@ Selected flags (run `kubernetes-rs --help` for the complete list):
 | `--network` | `kubernetes-rs-network` | Container network name |
 | `--tls` / `--tls-cert-file` / `--tls-key-file` / `--tls-san` | `false` / — / — / `localhost,127.0.0.1` | TLS controls |
 | `--client-ca-file` | — | Client CA for mTLS |
-| `--skip-auth` | `true` | Skip authn/authz (development default for this binary) |
 | `--kubernetes-service-host` | *(env `KUBERNETES_SERVICE_HOST_OVERRIDE`)* | API host injected into pod env |
 | `--disable-proxy` | `false` | Disable the in-process kube-proxy (when iptables is unavailable) |
 | `--cluster-cidr` | *(none)* | Pod CIDR(s), as kube-proxy's `--cluster-cidr` |

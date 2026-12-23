@@ -49,3 +49,9 @@ fn rejects_disable_dns() {
 fn rejects_dns_bind() {
     rejects_flag("--dns-bind=0.0.0.0:53");
 }
+
+/// kube-apiserver has no switch that bypasses authentication and authorization.
+#[test]
+fn rejects_skip_auth() {
+    rejects_flag("--skip-auth");
+}

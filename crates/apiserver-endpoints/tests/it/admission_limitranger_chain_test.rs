@@ -56,7 +56,6 @@ async fn state() -> ApiServerState {
         Arc::new(TokenManager::new(b"secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     )
 }
 

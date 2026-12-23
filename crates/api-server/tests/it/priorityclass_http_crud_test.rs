@@ -13,7 +13,7 @@
 //!
 //! Harness mirrors `list_empty_items_router_test.rs`:
 //!   * `Arc<MemoryStorage>` backend.
-//!   * `AlwaysAllowAuthorizer` + `skip_auth=true` so no bearer token is needed.
+//!   * anonymous requests + `AlwaysAllowAuthorizer` so no bearer token is needed.
 //!   * `tower::ServiceExt::oneshot` per request.
 
 use axum::http::StatusCode;

@@ -329,7 +329,7 @@ mod attest {
         let api = TestApiServer::builder()
             .secret(SECRET)
             .rbac()
-            .skip_auth(false)
+            .no_client_credentials()
             .build();
         let uid = "uid-ctb-user".to_string();
         let sa = ServiceAccount {

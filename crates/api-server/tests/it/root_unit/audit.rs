@@ -1157,7 +1157,6 @@ rules:
             Arc::new(kubernetes_rs_common::authz::AlwaysAllowAuthorizer)
                 as Arc<dyn kubernetes_rs_common::authz::Authorizer>,
             Arc::new(MetricsRegistry::new()),
-            true,
         ))
     }
 

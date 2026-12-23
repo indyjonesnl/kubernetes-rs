@@ -60,10 +60,10 @@ impl Authorizer for Recorder {
     }
 }
 
-fn admin_token(uid: &str) -> String {
+fn sa_token(name: &str, uid: &str) -> String {
     let now = chrono::Utc::now();
     let claims = kubernetes_rs_common::auth::ServiceAccountClaims {
-        sub: "system:serviceaccount:kube-system:test-admin".into(),
+        sub: format!("system:serviceaccount:kube-system:{name}"),
         namespace: "kube-system".into(),
         uid: uid.into(),
         iat: now.timestamp(),
@@ -73,7 +73,7 @@ fn admin_token(uid: &str) -> String {
         kubernetes: Some(kubernetes_rs_common::auth::KubernetesClaims {
             namespace: "kube-system".into(),
             svcacct: kubernetes_rs_common::auth::KubeRef {
-                name: "test-admin".into(),
+                name: name.into(),
                 uid: uid.into(),
             },
             pod: None,
@@ -100,7 +100,6 @@ async fn controllers_work_with_their_own_service_accounts() {
     let server = TestApiServer::builder()
         .secret(SECRET)
         .rbac()
-        .skip_auth(false)
         .wrap_authorizer(move |inner| {
             Arc::new(Recorder {
                 inner,
@@ -147,7 +146,7 @@ async fn controllers_work_with_their_own_service_accounts() {
     let router = server.router.clone();
     let serve = tokio::spawn(async move { axum::serve(listener, router).await });
 
-    let token = admin_token("admin-uid");
+    let token = sa_token("test-admin", "admin-uid");
     // The controller-manager's own identity, as its client certificate would
     // give it.
     let root = kubernetes_rs_client::http::ApiClient::new(&url, false, Some(token.clone()))
@@ -352,6 +351,77 @@ async fn controllers_work_with_their_own_service_accounts() {
     );
     let denied = denied.lock().unwrap();
     assert!(denied.is_empty(), "refused:\n{denied:#?}");
+}
+
+/// The HPA's role may write `*/scale` and no workload object
+/// (rbac/bootstrappolicy/controller_policy.go), so it has to scale through the
+/// subresource, as `Scales(ns).Update` does
+/// (pkg/controller/podautoscaler/horizontal.go:903).
+#[tokio::test(flavor = "multi_thread")]
+async fn hpa_scales_its_target_with_its_own_service_account() {
+    let server = TestApiServer::builder().secret(SECRET).rbac().build();
+    let storage = server.storage.clone();
+    kubernetes_rs_apiserver_bootstrap::bootstrap_default_rbac(Arc::new(StorageBackend::Memory(
+        storage.clone(),
+    )))
+    .await
+    .unwrap();
+    let name = "horizontal-pod-autoscaler";
+    storage
+        .create(
+            &build_key("serviceaccounts", Some("kube-system"), name),
+            &json!({"apiVersion": "v1", "kind": "ServiceAccount",
+                    "metadata": {"name": name, "namespace": "kube-system", "uid": "hpa-uid"}}),
+        )
+        .await
+        .unwrap();
+    let template = json!({"metadata": {"labels": {"app": "d"}},
+                          "spec": {"containers": [{"name": "c", "image": "registry.k8s.io/pause:3.10"}]}});
+    let targets = [
+        ("Deployment", "deployments"),
+        ("ReplicaSet", "replicasets"),
+        ("StatefulSet", "statefulsets"),
+    ];
+    for (kind, resource) in targets {
+        storage
+            .create(
+                &build_key(resource, Some("default"), "d"),
+                &json!({"apiVersion": "apps/v1", "kind": kind,
+                        "metadata": {"name": "d", "namespace": "default", "uid": resource},
+                        "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "d"}},
+                                 "template": template}}),
+            )
+            .await
+            .unwrap();
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let router = server.router.clone();
+    let serve = tokio::spawn(async move { axum::serve(listener, router).await });
+    let client =
+        kubernetes_rs_client::http::ApiClient::new(&url, false, Some(sa_token(name, "hpa-uid")))
+            .unwrap();
+    let hpa =
+        kubernetes_rs_controller_manager::controllers::hpa::HorizontalPodAutoscalerController::new(
+            Arc::new(kubernetes_rs_storage::api_storage::ApiStorage::new(
+                Arc::new(client),
+            )),
+        );
+    for (kind, resource) in targets {
+        let target =
+            serde_json::from_value(json!({"apiVersion": "apps/v1", "kind": kind, "name": "d"}))
+                .unwrap();
+        hpa.scale_target("default", &target, 3)
+            .await
+            .unwrap_or_else(|e| panic!("{kind}: {e:#}"));
+        let got: Value = storage
+            .get(&build_key(resource, Some("default"), "d"))
+            .await
+            .unwrap();
+        assert_eq!(got["spec"]["replicas"], 3, "{kind}");
+    }
+    serve.abort();
 }
 
 async fn wait_for(

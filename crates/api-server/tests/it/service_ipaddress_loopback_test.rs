@@ -154,7 +154,6 @@ async fn a_webhook_on_ipaddresses_sees_the_repair_create() {
         Arc::new(TokenManager::new(b"secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     ));
     let cfg: kubernetes_rs_common::resources::ValidatingWebhookConfiguration =
         serde_json::from_value(json!({

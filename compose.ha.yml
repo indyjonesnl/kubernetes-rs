@@ -134,6 +134,9 @@ services:
         condition: service_healthy
     networks:
       - kubernetes-rs-net
+    volumes:
+      # Cluster CA and the api-server's kubelet client identity (generate-certs.sh).
+      - ./.kubernetes-rs/certs:/etc/kubernetes/pki:ro
     environment:
       - RUST_LOG=info
     command:
@@ -154,7 +157,16 @@ services:
       - "--tls-self-signed"
       - "--tls-san"
       - "localhost,127.0.0.1,api-server-1,haproxy"
-      - "--skip-auth"
+      # kubeadm's default chain (cmd/kubeadm/app/apis/kubeadm, AuthorizationModes
+      # Node,RBAC); kube-apiserver's own default is AlwaysAllow.
+      - "--authorization-mode=Node,RBAC"
+      - "--client-ca-file"
+      - "/etc/kubernetes/pki/ca.crt"
+      # The identity the api-server presents to the kubelets (kubeadm manifests.go).
+      - "--kubelet-client-certificate"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.crt"
+      - "--kubelet-client-key"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.key"
 
   api-server-2:
     build:
@@ -173,6 +185,9 @@ services:
         condition: service_healthy
     networks:
       - kubernetes-rs-net
+    volumes:
+      # Cluster CA and the api-server's kubelet client identity (generate-certs.sh).
+      - ./.kubernetes-rs/certs:/etc/kubernetes/pki:ro
     environment:
       - RUST_LOG=info
     command:
@@ -193,7 +208,16 @@ services:
       - "--tls-self-signed"
       - "--tls-san"
       - "localhost,127.0.0.1,api-server-2,haproxy"
-      - "--skip-auth"
+      # kubeadm's default chain (cmd/kubeadm/app/apis/kubeadm, AuthorizationModes
+      # Node,RBAC); kube-apiserver's own default is AlwaysAllow.
+      - "--authorization-mode=Node,RBAC"
+      - "--client-ca-file"
+      - "/etc/kubernetes/pki/ca.crt"
+      # The identity the api-server presents to the kubelets (kubeadm manifests.go).
+      - "--kubelet-client-certificate"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.crt"
+      - "--kubelet-client-key"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.key"
 
   api-server-3:
     build:
@@ -212,6 +236,9 @@ services:
         condition: service_healthy
     networks:
       - kubernetes-rs-net
+    volumes:
+      # Cluster CA and the api-server's kubelet client identity (generate-certs.sh).
+      - ./.kubernetes-rs/certs:/etc/kubernetes/pki:ro
     environment:
       - RUST_LOG=info
     command:
@@ -232,7 +259,16 @@ services:
       - "--tls-self-signed"
       - "--tls-san"
       - "localhost,127.0.0.1,api-server-3,haproxy"
-      - "--skip-auth"
+      # kubeadm's default chain (cmd/kubeadm/app/apis/kubeadm, AuthorizationModes
+      # Node,RBAC); kube-apiserver's own default is AlwaysAllow.
+      - "--authorization-mode=Node,RBAC"
+      - "--client-ca-file"
+      - "/etc/kubernetes/pki/ca.crt"
+      # The identity the api-server presents to the kubelets (kubeadm manifests.go).
+      - "--kubelet-client-certificate"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.crt"
+      - "--kubelet-client-key"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.key"
 
   # Scheduler cluster - 2 instances with leader election
   scheduler-1:

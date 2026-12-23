@@ -55,9 +55,8 @@ spec:
     image: "@CONTROL_PLANE_IMAGE@"
     imagePullPolicy: IfNotPresent
     # API mode: every controller's Storage calls proxy to the api-server via
-    # ApiStorage (no direct storage handle). The api-server runs with
-    # --skip-auth, so the kubeconfig only needs the CA to validate the server's
-    # TLS cert. The static pod joins kubernetes-rs-network, where `api-server`
+    # ApiStorage (no direct storage handle). The kubeconfig carries the
+    # controller-manager's client certificate and the cluster CA. The static pod joins kubernetes-rs-network, where `api-server`
     # resolves to the api-server container (cert SANs include `api-server`).
     # Node IPAM (--allocate-node-cidrs etc.) is opt-in: bootstrap-cluster.sh
     # replaces the placeholder line at the end of args (the NODE_IPAM_ARGS token)

@@ -21,8 +21,8 @@
 //! Harness: `Arc<MemoryStorage>` + `build_router(...)` + `tower::ServiceExt::oneshot`,
 //! matching the pattern in
 //! `crates/api-server/tests/conformance_apimachinery_admission_webhooks.rs`
-//! and `crates/api-server/tests/patch_cas_retry_test.rs`. `skip_auth = true`
-//! routes through `skip_auth_middleware`, so no bearer token is required.
+//! and `crates/api-server/tests/patch_cas_retry_test.rs`. Requests are anonymous
+//! under `AlwaysAllow`, so no bearer token is required.
 //!
 //! Part of the /batch landing upstream integration-test mirrors as RED-state
 //! TDD pins.
@@ -32,7 +32,7 @@ use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::json;
 
 // Harness: `TestApiServer` (kubernetes-rs-test-support) — `build_router` on
-// `MemoryStorage` with `--skip-auth`, driven via `tower::oneshot`. The verb
+// `MemoryStorage` with no credentials (anonymous, `AlwaysAllow`), driven via `tower::oneshot`. The verb
 // helpers map to `state.{post,get,put,patch,delete}` (patch =
 // application/merge-patch+json).
 

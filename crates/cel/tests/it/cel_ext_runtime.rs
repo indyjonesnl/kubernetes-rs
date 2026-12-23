@@ -46,3 +46,76 @@ fn lists_extension_evaluates() {
         assert!(eval(expr), "{expr}");
     }
 }
+
+/// The compile paths outside the checker word a macro's variable errors as
+/// cel-go does (`parser/macro.go`, `cel/library.go`).
+#[test]
+fn macro_variable_errors_are_cel_gos() {
+    use kubernetes_rs_cel::cel::parse_failure;
+    use kubernetes_rs_cel::cel_struct::compile;
+    for (expr, want) in [
+        ("[1].map(1, x)", "argument is not an identifier"),
+        ("[1].filter(1, true)", "argument is not an identifier"),
+        ("[1].all(1, true)", "argument must be a simple name"),
+        (
+            "optional.of(1).optMap(1, 2)",
+            "optMap() variable name must be a simple identifier",
+        ),
+        (
+            "[1].all(__result__, true)",
+            "iteration variable overwrites accumulator variable",
+        ),
+    ] {
+        let err = compile(expr).err().expect(expr);
+        assert!(err.contains(want), "{expr}: {err}");
+        let err = parse_failure(expr).expect(expr);
+        assert!(err.contains(want), "{expr}: {err}");
+    }
+}
+
+/// `sortBy` and the two-variable macros are expanded, and so report their
+/// errors, only from 1.34 and 1.32 (`environment/base.go`).
+#[test]
+fn gated_macro_errors_follow_the_compatibility_version() {
+    use kubernetes_rs_cel::cel_versions::{compile_failure, EnvSet, EnvType};
+    use kubernetes_rs_common::feature_gates::Version;
+    for (expr, minor, want) in [
+        ("[1].sortBy(1, x)", 34, "argument is not an identifier"),
+        ("[1].all(1, x, true)", 32, "argument must be a simple name"),
+    ] {
+        let failure = |minor: u32, env| {
+            let set = EnvSet::must_base_env_set(Version::major_minor(1, minor));
+            compile_failure(expr, &set, env).unwrap_or_default()
+        };
+        let new = EnvType::NewExpressions;
+        assert!(failure(minor, new).contains(want), "{expr}");
+        assert!(!failure(minor - 1, new).contains(want), "{expr}");
+        let stored = failure(minor - 1, EnvType::StoredExpressions);
+        assert!(stored.contains(want), "{expr}");
+    }
+}
+
+/// A two-argument `existsOne` is no macro in cel-go (`parser/macro.go` has
+/// `exists_one` only), so no compile path may expand it.
+#[test]
+fn one_variable_exists_one_camel_case_is_not_expanded() {
+    use kubernetes_rs_cel::cel::parse_failure;
+    use kubernetes_rs_cel::cel_struct::compile;
+    use kubernetes_rs_cel::cel_versions::{compile_failure, EnvSet, EnvType};
+    use kubernetes_rs_common::feature_gates::Version;
+    let expr = "[1].existsOne(x, true)";
+    assert!(compile(expr).is_ok(), "a plain call parses");
+    assert!(CELEvaluator::new()
+        .evaluate(expr, &CELContext::new())
+        .is_err());
+    // `parse_failure` tolerates the undeclared `x`; the library check after it
+    // reports the call.
+    assert_eq!(parse_failure(expr), None);
+    let set = EnvSet::must_base_env_set(Version::major_minor(1, 34));
+    let failure = compile_failure(expr, &set, EnvType::NewExpressions).unwrap_or_default();
+    assert!(
+        failure.contains("undeclared reference to 'existsOne'"),
+        "{failure}"
+    );
+    assert!(eval("[1].exists_one(x, true)"));
+}

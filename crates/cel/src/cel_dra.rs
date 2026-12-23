@@ -89,7 +89,7 @@ pub enum SelectorCompilation {
 pub fn compile_selector(expression: &str) -> SelectorCompilation {
     let source = expression.to_string();
     let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cel::Program::compile(&source)
+        crate::cel_struct::compile_program(&source)
     }));
     let Ok(Ok(program)) = parsed else {
         return SelectorCompilation::Ok { max_cost: 0 };

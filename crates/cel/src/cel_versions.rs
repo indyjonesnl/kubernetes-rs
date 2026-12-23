@@ -388,18 +388,40 @@ pub fn default_compatibility_version() -> Version {
 
 /// The checker's `undeclared reference` for the first call in `expression`
 /// that resolves in no library of `env`, as the `Detail` of the compilation
-/// error, or `None`. Syntax errors are not reported here.
+/// error, or `None`. Of the syntax errors only those of the macros `env`
+/// enables by version are reported here.
 pub fn compile_failure(expression: &str, set: &EnvSet, env: EnvType) -> Option<String> {
-    let result = probe_failure(expression, set, env);
+    let result =
+        gated_macro_failure(expression, set, env).or_else(|| probe_failure(expression, set, env));
     // Default-off shadow run of the checker port; never changes `result`.
     crate::cel_checker_shadow::observe(expression, set, env, &result);
     result
 }
 
+/// The error of a `sortBy` or two-variable macro, when `env` expands it
+/// (`environment/base.go`: 1.34 and 1.32). Errors the macros of every version
+/// have are the caller's earlier checks' to report.
+fn gated_macro_failure(expression: &str, set: &EnvSet, env: EnvType) -> Option<String> {
+    let (env_set, env_type) = crate::cel_checker_shadow::checker_env_set(set, env);
+    // The antlr4rust parser panics on some invalid expressions.
+    let error = std::panic::catch_unwind(|| {
+        kubernetes_rs_cel_checker::parser::parser(false, false)
+            .parse(expression)
+            .ok()?;
+        env_set.parser(env_type).parse(expression).err()
+    })
+    .ok()??;
+    // cel-go renders the snippet lines as `\n | `.
+    Some(format!(
+        "compilation failed: {}",
+        error.to_string().replace("\n| ", "\n | ")
+    ))
+}
+
 pub fn probe_failure(expression: &str, set: &EnvSet, env: EnvType) -> Option<String> {
     let source = expression.to_string();
     let program = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cel::Program::compile(&source)
+        crate::cel_struct::compile_program(&source)
     }))
     .ok()?
     .ok()?;
@@ -422,7 +444,12 @@ fn first_undeclared(e: &IdedExpr, set: &EnvSet, env: EnvType) -> Option<String> 
             if let Some(n) = c.args.iter().find_map(|a| first_undeclared(a, set, env)) {
                 return Some(n);
             }
-            // The `cel` crate's parser has no two-variable macros, so
+            // `existsOne` is only a two-variable macro: with one variable no
+            // library declares it.
+            if c.target.is_some() && c.args.len() == 2 && c.func_name == "existsOne" {
+                return Some(c.func_name.clone());
+            }
+            // The compile has no two-variable macros, so
             // `all`/`exists`/`existsOne` with an iteration and a value
             // variable (comprehensions.go:56-75, three arguments) stay plain
             // calls; they are the `TwoVarComprehensions` library's.

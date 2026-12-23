@@ -15,20 +15,9 @@ use kubernetes_rs_cel_checker::{
     SourceLocator, VariableDecl, Version,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-
-/// Corpus entries whose result is a known, explained divergence from the
-/// oracle. Each is a gap to fix, not an expectation: the checker must match
-/// cel-go, and an entry here is removed once the gap closes.
-const KNOWN_DIVERGENCES: &[(&str, &str)] = &[
-    (
-        "[1, 2].sortBy(1, x)",
-        "the sortBy macro is the cel crate's (`extensions::lists`, which reuses its `map` expander): its error is 'argument must be a simple name', cel-go's sortByMacro (ext/lists.go) says 'argument is not an identifier'. Only the message differs; the location matches. Not fixed: the message comes from the crate's `map_macro_expander` (`pub(crate)`), so replacing the macro would mean re-implementing the `map` comprehension expansion here, more than a small function",
-    ),
-];
 
 fn parse_type(s: &str) -> DType {
     let s = s.trim();
@@ -209,7 +198,6 @@ fn describe(
 
 #[test]
 fn checker_matches_goldens() {
-    let known: BTreeMap<&str, &str> = KNOWN_DIVERGENCES.iter().copied().collect();
     let mut mismatches = Vec::new();
     let mut located_cases = 0;
     for (req, resp) in goldens() {
@@ -262,15 +250,9 @@ fn checker_matches_goldens() {
             same &= locs == want_locs
                 && (display.is_empty() || Some(display.as_str()) == resp["display"].as_str());
         }
-        let key = format!("{expr} @ {req}");
-        match (same, known.contains_key(expr)) {
-            (true, false) => {}
-            (true, true) => mismatches.push(format!(
-                "{key}: listed in KNOWN_DIVERGENCES but now matches, remove it"
-            )),
-            (false, true) => {}
-            (false, false) => mismatches.push(format!(
-                "{key}\n    oracle: {}\n    ours:   {}",
+        if !same {
+            mismatches.push(format!(
+                "{expr} @ {req}\n    oracle: {}\n    ours:   {}",
                 describe(want_ok, &want_errors, &want_out, &want_cost)
                     + &resp
                         .get("locations")
@@ -283,7 +265,7 @@ fn checker_matches_goldens() {
                     + &located
                         .map(|(l, d)| format!(" locations={l:?}\n{d}"))
                         .unwrap_or_default()
-            )),
+            ));
         }
     }
     assert!(

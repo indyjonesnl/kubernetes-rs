@@ -23,9 +23,8 @@ CEL_ORACLE=/tmp/celoracle cargo nextest run -p kubernetes-rs-cel-checker --run-i
 ```
 
 Normal test runs compare the Rust checker with the checked-in goldens
-(`goldens::checker_matches_goldens`) and need no Go. Divergences that are not
-fixed yet are listed, with reasons, in `KNOWN_DIVERGENCES` in
-`crates/cel-checker/tests/it/goldens.rs`.
+(`goldens::checker_matches_goldens`) and need no Go. Every entry must match:
+there is no list of accepted divergences.
 
 A request with a `schema` (a structural OpenAPI v3 schema) is a CRD rule: the
 oracle compiles `expr` as its `x-kubernetes-validations` rule with

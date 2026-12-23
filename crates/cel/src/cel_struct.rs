@@ -57,7 +57,7 @@ use cel::objects::{Key, OptionalValue};
 use cel::{Context, Env, ExecutionError, StructType, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 const OBJECT_TYPE_NAME: &str = "Object";
 const JSON_PATCH_TYPE_NAME: &str = "JSONPatch";
@@ -384,6 +384,24 @@ fn check_string_keys(v: &Value) -> Result<(), ExecutionError> {
     }
 }
 
+/// [`cel::Program::compile`] with the macros of the checker's parser
+/// (`kubernetes_rs_cel_checker::parser`) instead of the `cel` crate's, which
+/// word their errors differently, accept the accumulator as an iteration
+/// variable and expand a two-argument `existsOne`. The caller has no
+/// environment, so only the macros every compatibility version has are
+/// expanded; the errors of the others are `cel_versions::compile_failure`'s.
+pub(crate) fn compile_program(source: &str) -> Result<cel::Program, cel::ParseErrors> {
+    static ENV: LazyLock<Env> = LazyLock::new(|| {
+        // No optional syntax, as with `Program::compile`.
+        let mut env = Env::default().with_optional_support(false);
+        for m in kubernetes_rs_cel_checker::parser::macros(false, false) {
+            env.add_macro(m).expect("distinct macros");
+        }
+        env
+    });
+    ENV.compile(source)
+}
+
 /// Parse `source`, check its struct initializers and collect the struct types
 /// it constructs. Never panics.
 pub fn compile(source: &str) -> Result<CompiledExpression, String> {
@@ -391,13 +409,17 @@ pub fn compile(source: &str) -> Result<CompiledExpression, String> {
     // `OptionalTypes()` is in the base env (apiserver
     // `pkg/cel/environment/base.go:99-101`): `.?field` and `[?index]` parse,
     // and the `optMap` / `optFlatMap` receiver macros expand
-    // (`cel-go/cel/library.go` `optMap`, `optFlatMap`). `Env::stdlib().parser()`
-    // carries the standard macros plus the optional library's, with the
-    // optional syntax on; a bare `Parser::new()` has no `optMap`/`optFlatMap`,
-    // so `o.optMap(x, x + 1)` failed with "Undeclared reference to 'x'".
-    let mut expr = catch_unwind(AssertUnwindSafe(|| base_env().parser().parse(source)))
-        .map_err(|_| format!("invalid CEL expression '{source}'"))?
-        .map_err(|e| e.to_string())?;
+    // (`cel-go/cel/library.go` `optMap`, `optFlatMap`).
+    let mut expr = catch_unwind(AssertUnwindSafe(|| {
+        // Evaluation is in `StoredExpressions`, which has every library.
+        // The two-variable comprehensions are only checked, not evaluated
+        // (#5987); the expansions are the checker parser's, not those of the
+        // `cel` crate that `base_env` has.
+        kubernetes_rs_cel_checker::parser::parser(true, true).parse(source)?;
+        kubernetes_rs_cel_checker::parser::parser(true, false).parse(source)
+    }))
+    .map_err(|_| format!("invalid CEL expression '{source}'"))?
+    .map_err(|e| e.to_string())?;
     let mut struct_types = BTreeSet::new();
     rewrite(&mut expr, None, &mut struct_types)?;
     Ok(CompiledExpression { expr, struct_types })

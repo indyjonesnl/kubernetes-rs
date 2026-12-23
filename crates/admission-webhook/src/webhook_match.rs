@@ -16,6 +16,7 @@
 //! * a skipped webhook observes `ObserveMatchConditionExclusion`; the
 //!   all-`true` path observes nothing.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use kubernetes_rs_cel::cel::{CELContext, CELEvaluator};
@@ -23,6 +24,7 @@ use kubernetes_rs_cel::cel_cost::{
     charge_budget, CostOptions, RUNTIME_CEL_COST_BUDGET_MATCH_CONDITIONS,
 };
 use kubernetes_rs_common::admission::AdmissionReviewRequest;
+use kubernetes_rs_common::authz::Authorizer;
 use kubernetes_rs_common::resources::admission_webhook::MatchCondition;
 use kubernetes_rs_common::resources::FailurePolicy;
 
@@ -30,6 +32,7 @@ use crate::admission_metrics::{
     observe_match_condition_eval_error, observe_match_condition_evaluation_time,
     observe_match_condition_exclusion, operation_label, KIND_WEBHOOK,
 };
+use crate::cel_evaluators::{bind_authorizer, VapAuthorizer};
 
 /// `matching.Matcher.MatchObjectSelector`
 /// (`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/object/matcher.go:46-59`,
@@ -93,6 +96,7 @@ pub fn match_webhook_conditions(
     conditions: &[MatchCondition],
     failure_policy: Option<&FailurePolicy>,
     request: &AdmissionReviewRequest,
+    authorizer: Option<&Arc<dyn Authorizer>>,
 ) -> WebhookMatch {
     if conditions.is_empty() {
         return WebhookMatch::Matches;
@@ -111,6 +115,7 @@ pub fn match_webhook_conditions(
         conditions,
         policy,
         request,
+        authorizer,
         &observe_time,
         t,
     );
@@ -253,7 +258,13 @@ fn aggregate(errors: &[String]) -> String {
 
 /// The activation of `matcher.Match` (matchconditions/matcher.go:86):
 /// `object`, `oldObject` and the whole `CreateAdmissionRequest`.
-fn match_context(request: &AdmissionReviewRequest) -> Result<CELContext, anyhow::Error> {
+/// `matcher.Match`'s `authz` becomes `OptionalVariableBindings.Authorizer`
+/// (matchconditions/matcher.go:86-89); `activation.go:52-55` binds `authorizer`
+/// and `authorizer.requestResource` from the request's user and attributes.
+fn match_context(
+    request: &AdmissionReviewRequest,
+    authorizer: Option<&Arc<dyn Authorizer>>,
+) -> Result<CELContext, anyhow::Error> {
     let mut context = CELContext::new();
     for (name, value) in [
         ("object", &request.object),
@@ -263,6 +274,39 @@ fn match_context(request: &AdmissionReviewRequest) -> Result<CELContext, anyhow:
     }
     context.add_json_variable("request", &request.cel_request())?;
     context.add_json_variable("params", &serde_json::Value::Null)?;
+    if let Some(authorizer) = authorizer {
+        // The attributes are those of the original request, not of the
+        // equivalent resource the webhook is sent.
+        let resource = request
+            .request_resource
+            .as_ref()
+            .unwrap_or(&request.resource);
+        let user = &request.user_info;
+        let authz = VapAuthorizer {
+            user: kubernetes_rs_common::auth::UserInfo {
+                username: user.username.clone(),
+                uid: user.uid.clone(),
+                groups: user.groups.clone(),
+                extra: user.extra.clone(),
+            },
+            authorizer: authorizer.clone(),
+            subresource: request
+                .request_sub_resource
+                .clone()
+                .or_else(|| request.sub_resource.clone())
+                .unwrap_or_default(),
+            resource: resource.clone(),
+            dry_run: request.dry_run.unwrap_or(false),
+        };
+        bind_authorizer(
+            &mut context,
+            &authz,
+            &resource.group,
+            &resource.resource,
+            request.namespace.as_deref().unwrap_or(""),
+            &request.name,
+        );
+    }
     Ok(context)
 }
 
@@ -272,17 +316,19 @@ enum Inner {
     Error(String),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn match_inner(
     name: &str,
     step_type: &str,
     conditions: &[MatchCondition],
     policy: &FailurePolicy,
     request: &AdmissionReviewRequest,
+    authorizer: Option<&Arc<dyn Authorizer>>,
     observe_time: &dyn Fn(Instant),
     t: Instant,
 ) -> Inner {
     let op = operation_label(&request.operation);
-    let context = match match_context(request) {
+    let context = match match_context(request, authorizer) {
         Ok(c) => c,
         Err(e) => {
             // matcher.go:88-103: the filter itself failing is not an
@@ -506,6 +552,7 @@ mod tests {
             &conds,
             Some(&FailurePolicy::Fail),
             &request(),
+            None,
         );
         let WebhookMatch::Forbidden(msg) = r else {
             panic!("expected Forbidden, got {r:?}")
@@ -517,6 +564,7 @@ mod tests {
             &conds[..1],
             Some(&FailurePolicy::Fail),
             &request(),
+            None,
         );
         let WebhookMatch::Forbidden(msg) = one else {
             panic!("expected Forbidden")

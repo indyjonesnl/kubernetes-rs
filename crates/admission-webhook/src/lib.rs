@@ -1074,6 +1074,9 @@ pub struct AdmissionWebhookManager<S: Storage> {
     /// `GetObjectDefaulter()` for the built-in kinds, run on the object after
     /// each applied patch (dispatcher.go:390).
     post_patch_defaulter: Option<post_patch_defaulting::SharedPostPatchDefaulter>,
+    /// The webhook plugins' `SetAuthorizer` (generic/webhook.go:136-138),
+    /// bound in webhook `matchConditions`.
+    authorizer: Option<Arc<dyn kubernetes_rs_common::authz::Authorizer>>,
 }
 
 /// Watch-backed cache of the raw webhook configurations, per storage prefix.
@@ -1147,6 +1150,12 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         self
     }
 
+    /// The authorizer behind `authorizer` in webhook `matchConditions`.
+    pub fn with_authorizer(mut self, a: Arc<dyn kubernetes_rs_common::authz::Authorizer>) -> Self {
+        self.authorizer = Some(a);
+        self
+    }
+
     /// Default a patched built-in object with `d` (dispatcher.go:390).
     pub fn with_post_patch_defaulter(
         mut self,
@@ -1172,6 +1181,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             equivalence: None,
             config_cache: Arc::new(ConfigCache::default()),
             post_patch_defaulter: None,
+            authorizer: None,
         }
     }
 
@@ -1585,6 +1595,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 conditions,
                                 webhook.failure_policy.as_ref(),
                                 &request,
+                                self.authorizer.as_ref(),
                             ) {
                                 crate::webhook_match::WebhookMatch::Matches => {}
                                 crate::webhook_match::WebhookMatch::Excluded => {
@@ -2332,6 +2343,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 conditions,
                                 webhook.failure_policy.as_ref(),
                                 &request,
+                                self.authorizer.as_ref(),
                             ) {
                                 crate::webhook_match::WebhookMatch::Matches => {}
                                 crate::webhook_match::WebhookMatch::Excluded => {

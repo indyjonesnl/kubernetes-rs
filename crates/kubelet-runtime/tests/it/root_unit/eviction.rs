@@ -365,15 +365,11 @@ mod tests {
         );
 
         let t0 = Instant::now();
-        // Tick 1 @ t=0s: pressure observed for the first time, BUT within
-        // HARD_MIN_OBSERVATION → not yet reported.
+        // Tick 1 @ t=0s: a hard threshold has no grace period.
         let signals = mgr.check_eviction_needed_at(&pressure_stats(), t0);
-        assert!(
-            signals.is_empty(),
-            "first observation should be gated by observation window"
-        );
+        assert_eq!(signals, vec![EvictionSignal::MemoryAvailable]);
 
-        // Tick 2 @ t=11s: pressure still observed, past observation window.
+        // Tick 2 @ t=11s: pressure still observed.
         let signals = mgr.check_eviction_needed_at(&pressure_stats(), t0 + Duration::from_secs(11));
         assert_eq!(signals, vec![EvictionSignal::MemoryAvailable]);
 
@@ -437,7 +433,6 @@ mod tests {
         // 100 ticks across 1 second (well below PRESSURE_LOG_INTERVAL of 60s).
         for i in 0..100 {
             let now = t0 + Duration::from_millis(i * 10) + Duration::from_secs(11);
-            // Past the observation window from t0.
             mgr.check_eviction_needed_at(&pressure_stats(), now);
             if mgr.last_pressure_log != last_seen {
                 log_advances += 1;
@@ -468,6 +463,53 @@ mod tests {
         )
     }
 
+    /// `TestMemoryPressure` (eviction_manager_test.go), soft memory pressure:
+    /// the node condition is set at once, the eviction waits for the grace
+    /// period, and a hard threshold waits for nothing.
+    #[test]
+    fn a_soft_threshold_sets_its_condition_before_the_grace_period() {
+        let mib = 1024 * 1024;
+        let mut mgr = EvictionManager::with_config(
+            vec![EvictionThreshold {
+                signal: EvictionSignal::MemoryAvailable,
+                hard: Some(EvictionValue::bytes(10 * mib)),
+                soft: Some(EvictionValue::bytes(100 * mib)),
+                grace_period: Some(Duration::from_secs(120)),
+            }],
+            Duration::from_secs(5),
+        );
+        let sig = EvictionSignal::MemoryAvailable;
+        let t0 = Instant::now();
+
+        // `pressure_stats` has less than the soft, not the hard threshold.
+        let conditions = mgr.check_eviction_needed_at(&pressure_stats(), t0);
+        assert_eq!(conditions, vec![sig]);
+        assert!(mgr.eviction_signals().is_empty());
+
+        mgr.check_eviction_needed_at(&pressure_stats(), t0 + Duration::from_secs(120));
+        assert_eq!(mgr.eviction_signals(), [sig]);
+
+        // Recovered: the condition outlives it by the transition period.
+        let t1 = t0 + Duration::from_secs(123);
+        assert_eq!(
+            mgr.check_eviction_needed_at(&healthy_stats(), t1),
+            vec![sig]
+        );
+        assert!(mgr.eviction_signals().is_empty());
+        let t2 = t0 + Duration::from_secs(126);
+        assert!(mgr
+            .check_eviction_needed_at(&healthy_stats(), t2)
+            .is_empty());
+
+        // A hard threshold evicts on the first observation.
+        let starved = NodeStats {
+            memory_available_bytes: 5 * mib,
+            ..pressure_stats()
+        };
+        mgr.check_eviction_needed_at(&starved, t2);
+        assert_eq!(mgr.eviction_signals(), [sig]);
+    }
+
     #[test]
     fn soft_eviction_uses_max_pod_grace_period() {
         let mut mgr = EvictionManager::with_config(
@@ -481,9 +523,8 @@ mod tests {
         )
         .with_max_pod_grace_period(5);
         let t0 = Instant::now();
-        assert!(mgr
-            .check_eviction_needed_at(&pressure_stats(), t0)
-            .is_empty());
+        mgr.check_eviction_needed_at(&pressure_stats(), t0);
+        assert!(mgr.eviction_signals().is_empty(), "within the grace period");
         let signals = mgr.check_eviction_needed_at(&pressure_stats(), t0 + Duration::from_secs(3));
         assert_eq!(signals, vec![EvictionSignal::MemoryAvailable]);
         let sig = EvictionSignal::MemoryAvailable;
@@ -517,9 +558,9 @@ mod tests {
     }
 
     #[test]
-    fn hard_breach_inside_observation_window_is_not_soft_graced() {
+    fn breach_of_both_thresholds_is_not_soft_graced() {
         // Hard and soft thresholds on the same signal: the soft grace period
-        // has elapsed but the hard observation window (10s) has not. Upstream
+        // has elapsed and the hard one is met as well. Upstream
         // classifies via isHardEvictionThreshold(thresholdToReclaim), so the
         // kill uses immediateEvictionGracePeriodSeconds, not the soft max.
         let mut mgr = EvictionManager::with_config(
@@ -687,17 +728,13 @@ mod tests {
         };
 
         let t0 = Instant::now();
-        // First observation gated.
+        // A hard threshold is reported on the first observation.
         let signals = manager.check_eviction_needed_at(&low_memory_stats, t0);
-        assert!(signals.is_empty());
-        // After observation window: signal reported.
-        let signals =
-            manager.check_eviction_needed_at(&low_memory_stats, t0 + Duration::from_secs(11));
         assert!(signals.contains(&EvictionSignal::MemoryAvailable));
     }
 
     #[test]
-    fn test_disk_pressure_detection_after_observation_window() {
+    fn test_disk_pressure_detection() {
         let mut manager = EvictionManager::new();
 
         let low_disk_stats = NodeStats {

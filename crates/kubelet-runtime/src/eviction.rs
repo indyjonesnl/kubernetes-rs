@@ -227,12 +227,6 @@ pub fn resolve_transition_period(
         .unwrap_or(DEFAULT_TRANSITION_PERIOD))
 }
 
-/// Minimum observation window before a hard threshold actually trips eviction.
-/// Mirrors upstream `thresholdsMetGracePeriod` for hard thresholds (which is 0
-/// by default but is gated by `thresholdsFirstObservedAt`). We use a small
-/// non-zero window so transient blips don't immediately trigger.
-const HARD_MIN_OBSERVATION: Duration = Duration::from_secs(10);
-
 /// Upstream `immediateEvictionGracePeriodSeconds` (eviction_manager.go:62).
 pub const IMMEDIATE_EVICTION_GRACE_PERIOD_SECONDS: i64 = 1;
 
@@ -245,9 +239,6 @@ pub struct EvictionManager {
     pub thresholds: Vec<EvictionThreshold>,
     /// Last time soft thresholds were exceeded (for grace period tracking)
     pub soft_threshold_exceeded: HashMap<EvictionSignal, Instant>,
-    /// First time each hard signal was observed exceeded (cleared when not exceeded).
-    /// Mirrors upstream `thresholdsFirstObservedAt`.
-    pub hard_observations: HashMap<EvictionSignal, Instant>,
     /// Last time each hard signal was observed exceeded. Used to enforce
     /// the `EvictionPressureTransitionPeriod`: a signal stays in the active
     /// set until `transition_period` has elapsed since this timestamp.
@@ -334,7 +325,6 @@ impl EvictionManager {
         Self {
             thresholds,
             soft_threshold_exceeded: HashMap::new(),
-            hard_observations: HashMap::new(),
             last_observed_at: HashMap::new(),
             transition_period,
             max_pod_grace_period_seconds: 0,
@@ -436,15 +426,16 @@ impl EvictionManager {
 
     /// Check if eviction is needed based on current node statistics.
     ///
-    /// Returns the set of signals that should be reported as active pressure,
-    /// applying the upstream `EvictionPressureTransitionPeriod` gate:
-    /// - A signal that just started exceeding its hard threshold is only
-    ///   reported after `HARD_MIN_OBSERVATION` has elapsed (or if it was
-    ///   already in the previous active set).
-    /// - A signal that has stopped exceeding its hard threshold is kept in
-    ///   the active set until `transition_period` has elapsed since the
-    ///   last pressure transition. This dampens flapping that would
-    ///   otherwise generate watch-event storms.
+    /// Returns the signals whose node condition is set (`m.nodeConditions`,
+    /// eviction_manager.go `synchronize`):
+    /// - a met threshold, hard or soft, sets its condition at once: conditions
+    ///   come from the thresholds met before grace periods (:330-336);
+    /// - a condition stays until `transition_period` has passed since a
+    ///   threshold last met it (`nodeConditionsObservedSince`).
+    ///
+    /// Only eviction waits for the grace period (`thresholdsMetGracePeriod`,
+    /// helpers.go), which a hard threshold does not have: see
+    /// [`Self::eviction_signals`].
     pub fn check_eviction_needed(&mut self, stats: &NodeStats) -> Vec<EvictionSignal> {
         self.check_eviction_needed_at(stats, Instant::now())
     }
@@ -495,55 +486,30 @@ impl EvictionManager {
             }
         }
 
-        // Phase 2: maintain `hard_observations` — first time each signal was
-        // observed crossing the threshold (cleared when it stops) — and
-        // `last_observed_at`, the most recent time the signal was exceeded.
-        for signal in &hard_currently_exceeded {
-            self.hard_observations.entry(*signal).or_insert(now);
+        // Phase 2: the thresholds met before grace periods, and
+        // `last_observed_at`, when each signal was last one of them.
+        let observed: HashSet<EvictionSignal> = hard_currently_exceeded
+            .iter()
+            .chain(&soft_breached)
+            .copied()
+            .collect();
+        for signal in &observed {
             self.last_observed_at.insert(*signal, now);
         }
-        let to_clear: Vec<EvictionSignal> = self
-            .hard_observations
-            .keys()
-            .copied()
-            .filter(|s| !hard_currently_exceeded.contains(s))
-            .collect();
-        for signal in to_clear {
-            self.hard_observations.remove(&signal);
-        }
 
-        // Phase 3: compute the *reported* active set with transition gating.
-        let mut active: HashSet<EvictionSignal> = HashSet::new();
-
-        // (a) Newly exceeded signals: include if observation window elapsed
-        //     OR if already in the previous active set.
-        for signal in &hard_currently_exceeded {
-            let first_seen = self.hard_observations.get(signal).copied().unwrap_or(now);
-            let observed_long_enough =
-                now.saturating_duration_since(first_seen) >= HARD_MIN_OBSERVATION;
-            if observed_long_enough || self.last_pressure_signals.contains(signal) {
-                active.insert(*signal);
-            }
-        }
-
-        // (b) Previously-active signals that have recovered: keep them in
-        //     the active set until `transition_period` has elapsed since
-        //     the LAST observation that the signal was actually exceeded.
-        //     Mirrors upstream `nodeConditionsObservedSince` in
-        //     `pkg/kubelet/eviction/helpers.go`.
+        // Phase 3: the node conditions. `nodeConditionsObservedSince`: what was
+        // observed now, plus what was observed within the transition period.
+        let mut active = observed.clone();
         for signal in &self.last_pressure_signals {
-            if !hard_currently_exceeded.contains(signal) {
-                if let Some(last_seen) = self.last_observed_at.get(signal).copied() {
-                    let elapsed_since_last_seen = now.saturating_duration_since(last_seen);
-                    if elapsed_since_last_seen < self.transition_period {
-                        active.insert(*signal);
-                    }
+            if let Some(last_seen) = self.last_observed_at.get(signal).copied() {
+                if now.saturating_duration_since(last_seen) < self.transition_period {
+                    active.insert(*signal);
                 }
             }
         }
 
-        // (c) Add soft thresholds that have outlasted their grace period.
-        // Hard thresholds have none, so they are met as soon as exceeded.
+        // `thresholdsMetGracePeriod`: soft thresholds that have outlasted their
+        // grace period. Hard thresholds have none.
         let mut thresholds_met: HashSet<(EvictionSignal, bool)> =
             hard_currently_exceeded.iter().map(|s| (*s, true)).collect();
         for signal in &soft_breached {
@@ -556,7 +522,6 @@ impl EvictionManager {
             {
                 if now.saturating_duration_since(exceeded_at) >= grace {
                     thresholds_met.insert((*signal, false));
-                    active.insert(*signal);
                 }
             }
         }
@@ -567,8 +532,8 @@ impl EvictionManager {
         // threshold (`isHardEvictionThreshold(thresholdToReclaim)`,
         // eviction_manager.go:423-427; `thresholds` there come from
         // `thresholdsMetGracePeriod`, helpers.go:1031). The transition period
-        // only affects node conditions (`nodeConditionsObservedSince`), so
-        // neither it nor HARD_MIN_OBSERVATION may make a signal "hard".
+        // only affects node conditions (`nodeConditionsObservedSince`), so it
+        // may not make a signal "hard".
         self.hard_pressure_signals = hard_currently_exceeded.clone();
 
         // Phase 4: detect transitions and log accordingly.
@@ -584,7 +549,7 @@ impl EvictionManager {
             if !entered.is_empty() {
                 info!(
                     signals = ?entered,
-                    "Hard eviction threshold exceeded (entered pressure)"
+                    "Eviction threshold met (entered pressure)"
                 );
             }
             if !cleared.is_empty() {
@@ -619,7 +584,7 @@ impl EvictionManager {
             .last_observed_at
             .iter()
             .filter(|(s, t)| {
-                !hard_currently_exceeded.contains(*s)
+                !observed.contains(*s)
                     && now.saturating_duration_since(**t) >= self.transition_period
             })
             .map(|(s, _)| *s)

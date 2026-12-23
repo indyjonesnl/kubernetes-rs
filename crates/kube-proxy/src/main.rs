@@ -447,11 +447,15 @@ fn resolve_client_connection(
                 base_url,
                 token: cfg.get_token()?.filter(|t| !t.is_empty()),
                 bearer_token_file: token_file,
-                ca_pem: cfg
-                    .get_ca_cert_pem()
-                    .ok()
-                    .flatten()
-                    .map(|b| String::from_utf8_lossy(&b).into_owned()),
+                // An insecure flag override clears the kubeconfig's CA, so it
+                // is neither read nor in conflict (clientcmd
+                // client_config.go:586-590).
+                ca_pem: if insecure_flag {
+                    None
+                } else {
+                    cfg.get_ca_cert_pem()?
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                },
                 client_cert_pem: cfg.get_client_cert_pem().ok().flatten(),
                 client_key_pem: cfg.get_client_key_pem().ok().flatten(),
                 insecure_skip_tls_verify: insecure_flag
@@ -906,6 +910,27 @@ mod client_connection_tests {
         )
         .unwrap();
         dir
+    }
+
+    /// The insecure flag override clears the kubeconfig's CA without reading
+    /// it (clientcmd client_config.go:586-590); without it an unreadable CA
+    /// is an error.
+    #[test]
+    fn insecure_flag_ignores_an_unreadable_ca() {
+        let dir = tempfile::tempdir().unwrap();
+        let kc = dir.path().join("kc");
+        std::fs::write(
+            &kc,
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: https://kc.example:6443\n    certificate-authority: missing.crt\nusers:\n- name: u\n  user:\n    token: t\ncontexts:\n- name: x\n  context:\n    cluster: c\n    user: u\ncurrent-context: x\n",
+        )
+        .unwrap();
+        let kc = kc.to_str().unwrap();
+        let c = resolve_client_connection(Some(kc), None, true, false)
+            .unwrap()
+            .unwrap();
+        assert!(c.config.insecure_skip_tls_verify);
+        assert_eq!(c.config.ca_pem, None);
+        assert!(resolve_client_connection(Some(kc), None, false, false).is_err());
     }
 
     /// `options.go` Complete(): the config file's `clientConnection.kubeconfig`

@@ -211,8 +211,7 @@ async fn ip_literal_override_with_insecure_skip_verify_sends_no_sni() {
     let c = ApiClient::with_tls_server_name(
         &format!("https://localhost:{port}"),
         true,
-        // Ignored when insecure, as in the non-override path.
-        Some(b"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n".to_vec()),
+        None,
         None,
         None,
         None,
@@ -589,4 +588,67 @@ async fn redirect_onto_a_refused_cgi_proxy_fails() {
     let r = c.get_raw_with_headers("/version", &[]).await;
     let error = format!("{:#}", r.map(|r| r.status).unwrap_err());
     assert!(error.contains("CGI environment"), "{error}");
+}
+
+/// `TLSConfigFor` (client-go transport/transport.go:81-82).
+#[test]
+fn ca_with_insecure_fails_construction() {
+    let with_ca = |ca: &[u8]| {
+        ApiClient::with_tls(
+            "https://127.0.0.1:1",
+            true,
+            Some(ca.to_vec()),
+            None,
+            None,
+            None,
+        )
+    };
+    assert_eq!(
+        with_ca(b"ca").err().unwrap().to_string(),
+        "specifying a root certificates file with the insecure flag is not allowed"
+    );
+    // `HasCA` is true for a configured CA file that is empty.
+    assert!(with_ca(b"").is_err());
+}
+
+/// `HasCA` from a kubeconfig: a configured CA file counts whatever it holds,
+/// an unreadable one is an error, and an empty value is unset.
+#[test]
+fn kubeconfig_ca_presence() {
+    use kubernetes_rs_client::kubeconfig::KubeConfig;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("empty.crt"), "").unwrap();
+    let load = |cluster: &str| {
+        let path = dir.path().join("kc");
+        std::fs::write(
+            &path,
+            format!(
+                "apiVersion: v1\nkind: Config\ncurrent-context: x\nclusters:\n- name: c\n  cluster:\n    server: https://127.0.0.1:1\n    {cluster}\ncontexts:\n- name: x\n  context:\n    cluster: c\n    user: u\nusers:\n- name: u\n  user: {{}}\n"
+            ),
+        )
+        .unwrap();
+        KubeConfig::load_from_file_resolved(path.to_str().unwrap()).unwrap()
+    };
+    let ca = load("certificate-authority: empty.crt")
+        .get_ca_cert_pem()
+        .unwrap();
+    assert_eq!(ca, Some(Vec::new()));
+    assert!(ApiClient::with_tls("https://127.0.0.1:1", true, ca, None, None, None).is_err());
+    let missing = load("certificate-authority: missing.crt");
+    assert!(missing.get_ca_cert_pem().is_err());
+    // The insecure flag override ignores an unreadable file, and only that.
+    assert!(missing.get_ca_cert_pem_under_override(false).is_err());
+    assert_eq!(missing.get_ca_cert_pem_under_override(true).unwrap(), None);
+    assert!(load("certificate-authority-data: '!!!'")
+        .get_ca_cert_pem_under_override(true)
+        .is_err());
+    let mut no_context = load("certificate-authority: missing.crt");
+    no_context.current_context = "absent".into();
+    assert!(no_context.get_ca_cert_pem_under_override(true).is_err());
+    assert_eq!(
+        load("certificate-authority-data: \"\"")
+            .get_ca_cert_pem()
+            .unwrap(),
+        None
+    );
 }

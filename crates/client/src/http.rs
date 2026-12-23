@@ -980,8 +980,9 @@ impl ApiClient {
     /// Build a client, optionally trusting a kubeconfig-supplied CA certificate
     /// and presenting a client certificate for mTLS auth (#1578).
     ///
-    /// TLS precedence mirrors upstream kubectl:
-    ///   1. `insecure_skip_tls_verify` — accept any cert (skips CA entirely).
+    /// TLS settings, as upstream `TLSConfigFor`:
+    ///   1. `insecure_skip_tls_verify` — accept any cert. Giving a CA as well
+    ///      is an error.
     ///   2. `ca_pem` present — verify against that CA (added to the default
     ///      roots), which is how we trust the api-server's self-signed cert.
     ///   3. neither — verify against the system roots only.
@@ -1067,6 +1068,14 @@ impl ApiClient {
         token: Option<String>,
         opts: &TransportOptions,
     ) -> Result<Self> {
+        // `TLSConfigFor` (client-go transport/transport.go:81-82): a CA and
+        // the insecure flag conflict. `HasCA` (transport/config.go) is "a CA
+        // is configured", so `Some` counts even when the CA file was empty.
+        if insecure_skip_tls_verify && ca_pem.is_some() {
+            anyhow::bail!(
+                "specifying a root certificates file with the insecure flag is not allowed"
+            );
+        }
         let tls_server_name = opts.tls_server_name.as_deref();
         let mut pinned: Option<Arc<OriginalHostResolver>> = None;
         let mut verify_name: Option<rustls::pki_types::ServerName<'static>> = None;

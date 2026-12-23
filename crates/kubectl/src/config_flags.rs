@@ -647,9 +647,8 @@ fn bearer_token(a: &AuthInfo) -> Option<String> {
 
 /// Build the HTTP client from a resolved kubeconfig: CA, client certificate
 /// and key (data or file), bearer token (or token file), basic auth, and the
-/// impersonation headers. `--insecure-skip-tls-verify` ignores the CA, as
-/// `getServerIdentificationPartialConfig` does; the client identity is
-/// presented regardless.
+/// impersonation headers. A CA together with `insecure-skip-tls-verify` is an
+/// error; the client identity is presented regardless.
 ///
 /// `--request-timeout` sets the per-request timeout. `--tls-server-name`
 /// overrides the SNI and certificate-verification name
@@ -666,15 +665,11 @@ pub fn build_api_client(
     } else {
         c.server.clone()
     };
-    let ca = if c.insecure_skip_tls_verify {
-        None
-    } else {
-        data_or_file(
-            &c.certificate_authority_data,
-            &c.certificate_authority,
-            "certificate-authority-data",
-        )?
-    };
+    let ca = data_or_file(
+        &c.certificate_authority_data,
+        &c.certificate_authority,
+        "certificate-authority-data",
+    )?;
     let cert = data_or_file(
         &a.client_certificate_data,
         &a.client_certificate,

@@ -823,6 +823,31 @@ pub async fn execute_enhanced_with(
         }
     }
 
+    // get.go:484 `!o.IsHumanReadablePrinter` -> printGeneric.
+    let watching = matches!(stop, Some(Stop::Watch(..)));
+    if !watching && !is_human_output(output)? {
+        // `IntoSingleItemImplied`: exactly one object was asked for by name.
+        let single_implied = !is_all
+            && resource_types.len() == 1
+            && (name.is_some() || parse_resource_slash(resource_types[0].trim()).1.is_some());
+        // A request that failed before anything was fetched prints no List.
+        if stop.is_none() || !fetched.is_empty() {
+            print_generic(
+                fetched,
+                output,
+                no_headers,
+                sort_by,
+                ignore_not_found,
+                single_implied,
+                extras.show_managed_fields,
+            )?;
+        }
+        return match stop {
+            Some(Stop::Err(e)) => Err(e),
+            _ => Ok(()),
+        };
+    }
+
     // get.go:815-826 multipleGVKsRequested(infos): the kind prefix is used only
     // when the objects returned span more than one GVK.
     let mut gvks: Vec<(&str, &str, &str)> = Vec::new();
@@ -864,7 +889,6 @@ pub async fn execute_enhanced_with(
             sort_by,
             leading_separator,
             with_kind,
-            ignore_not_found,
             extras,
         )?;
         printed_any = printed_any || printed;
@@ -954,6 +978,96 @@ fn is_human_output(output: Option<&str>) -> Result<bool> {
     ))
 }
 
+/// `printGeneric` (cmd/get/get.go:714-805): every fetched object, of every
+/// requested type, goes into one `v1.List`, unless a single object was asked
+/// for by name.
+fn print_generic(
+    fetched: Vec<(crate::discovery::ResourceMapping, Fetched)>,
+    output: Option<&str>,
+    no_headers: bool,
+    sort_by: Option<&str>,
+    ignore_not_found: bool,
+    single_implied: bool,
+    show_managed_fields: bool,
+) -> Result<()> {
+    use serde_json::Value;
+
+    let format = output
+        .map(OutputFormat::from_str)
+        .transpose()?
+        .unwrap_or(OutputFormat::Table);
+
+    let mut objects: Vec<Value> = Vec::new();
+    for (mapping, f) in fetched {
+        match f {
+            Fetched::Single(object) => objects.push(object),
+            Fetched::Items(items) => {
+                // Items of a typed list carry no apiVersion/kind; client-go's
+                // unstructured decoder fills them in from the list's.
+                let api_version = if mapping.group.is_empty() {
+                    mapping.version.clone()
+                } else {
+                    format!("{}/{}", mapping.group, mapping.version)
+                };
+                objects.extend(items.into_iter().map(|mut item| {
+                    if let Some(o) = item.as_object_mut() {
+                        o.entry("apiVersion")
+                            .or_insert_with(|| api_version.clone().into());
+                        o.entry("kind")
+                            .or_insert_with(|| mapping.kind.clone().into());
+                    }
+                    item
+                }));
+            }
+            // Only the human-readable path asks the server for a Table.
+            Fetched::Table(_) => {}
+        }
+    }
+
+    // get.go:729.
+    if objects.is_empty() && (ignore_not_found || single_implied) {
+        return Ok(());
+    }
+    if let Some(expr) = sort_by {
+        sort_by_jsonpath(&mut objects, expr);
+    }
+    if omit_managed_fields_for(&format, show_managed_fields) {
+        objects.iter_mut().for_each(omit_managed_fields);
+    }
+
+    // `NamePrinter` prints each item of a list.
+    if matches!(format, OutputFormat::Name) {
+        for object in &objects {
+            print!(
+                "{}",
+                crate::commands::create_common::print_obj(
+                    object,
+                    "name",
+                    crate::commands::create_common::DryRunStrategy::None,
+                )?
+            );
+        }
+        return Ok(());
+    }
+
+    let object = if single_implied && objects.len() == 1 {
+        objects.remove(0)
+    } else {
+        serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "List",
+            "metadata": {"resourceVersion": ""},
+            "items": objects,
+        })
+    };
+    match format {
+        OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_) => {
+            print_custom_columns(&object, &format, no_headers)
+        }
+        _ => format_output(&object, &format),
+    }
+}
+
 /// Fetch a single resolved resource kind (no printing).
 #[allow(clippy::too_many_arguments)]
 async fn fetch_kind(
@@ -1029,14 +1143,12 @@ fn render_kind(
     sort_by: Option<&str>,
     leading_separator: bool,
     with_kind: bool,
-    ignore_not_found: bool,
     extras: &GetPrintExtras,
 ) -> Result<bool> {
     use crate::printers::table::{HumanReadablePrinter, PrintOptions, Table};
 
     // `printers.PrintOptions` for the human-readable path. `with_kind` is
     // get.go's `multipleGVKs` (kind/name prefix when several types print).
-    let human = is_human_output(output)?;
     let print_opts = PrintOptions {
         no_headers,
         with_namespace: all_namespaces,
@@ -1057,30 +1169,15 @@ fn render_kind(
         .transpose()?
         .unwrap_or(OutputFormat::Table);
 
-    let omit = omit_managed_fields_for(&format, extras.show_managed_fields);
     match fetched {
-        Fetched::Single(mut value) => {
-            if omit {
-                omit_managed_fields(&mut value);
-            }
+        Fetched::Single(value) => {
             if leading_separator {
                 println!();
             }
-            if human {
-                let mut printer = HumanReadablePrinter::new(print_opts);
-                match Table::from_value(&value) {
-                    Some(t) => print!("{}", printer.print_table(t, "")?),
-                    None => print!("{}", printer.print_object(&value, "")?),
-                }
-            } else {
-                if matches!(
-                    format,
-                    OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
-                ) {
-                    print_custom_columns(&value, &format, no_headers)?;
-                } else {
-                    format_output(&value, &format)?;
-                }
+            let mut printer = HumanReadablePrinter::new(print_opts);
+            match Table::from_value(&value) {
+                Some(t) => print!("{}", printer.print_table(t, "")?),
+                None => print!("{}", printer.print_object(&value, "")?),
             }
         }
         Fetched::Table(table) => {
@@ -1104,16 +1201,7 @@ fn render_kind(
             print!("{}", printer.print_table(table, "")?);
         }
         Fetched::Items(mut items) => {
-            // A non-human-readable printer gets a `v1.List` even with zero items
-            // (`printGeneric`, cmd/get/get.go:739-757), so custom-columns still
-            // prints its header for an empty collection.
-            let custom_columns = matches!(
-                format,
-                OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
-            );
-            // get.go:729 `len(infos) == 0 && o.IgnoreNotFound` returns before
-            // printGeneric, so custom-columns prints no header under the flag.
-            if items.is_empty() && (!custom_columns || ignore_not_found) {
+            if items.is_empty() {
                 // Nothing to print; the caller prints "No resources found" once if
                 // no kind printed anything (get.go:566).
                 return Ok(false);
@@ -1121,9 +1209,6 @@ fn render_kind(
 
             if let Some(sort_expr) = sort_by {
                 sort_by_jsonpath(&mut items, sort_expr);
-            }
-            if omit {
-                items.iter_mut().for_each(omit_managed_fields);
             }
 
             // Emit the inter-kind separator only now that we know this kind prints.
@@ -1227,21 +1312,8 @@ fn render_kind(
                         print!("{}", printer.print_object(item, "")?);
                     }
                 }
-                _ => {
-                    // Generic Value output: works for all formats and any kind.
-                    if matches!(
-                        format,
-                        OutputFormat::CustomColumns(_) | OutputFormat::CustomColumnsFile(_)
-                    ) {
-                        print_custom_columns(
-                            &serde_json::Value::Array(items.clone()),
-                            &format,
-                            no_headers,
-                        )?;
-                    } else {
-                        format_output(&items, &format)?;
-                    }
-                }
+                // `render_kind` is only reached for table and wide output.
+                _ => {}
             }
         }
     }

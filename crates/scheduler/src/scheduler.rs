@@ -1003,7 +1003,6 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     }
                     crate::debugger::dump_all(
                         &this.cache,
-                        nodes.as_deref().ok(),
                         |n| q.nominated_pods_for_node(n),
                         &pending,
                         &summary,
@@ -1401,6 +1400,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// `preCheckForNode` is nil with QueueingHints enabled
     /// (eventhandlers.go:727-736).
     fn on_node_event(&self, queue: &PriorityQueue, seen: &mut SeenObjects, node: Node) {
+        self.cache.add_node(&node);
         let name = node.metadata.name.clone();
         match seen.nodes.insert(name, node.clone()) {
             None => {
@@ -1438,6 +1438,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             return;
         }
         debug!(node = %node.metadata.name, "Delete event for node");
+        if let Err(e) = self.cache.remove_node(node) {
+            error!(error = %e, "Scheduler cache RemoveNode failed");
+        }
         queue.move_all_to_active_or_backoff_queue(
             &ClusterEvent::new(EventResource::Node, ActionType::DELETE),
             Some(Arc::new(node.clone())),

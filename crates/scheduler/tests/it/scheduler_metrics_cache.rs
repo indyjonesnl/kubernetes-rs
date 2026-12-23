@@ -30,6 +30,8 @@ fn scheduler_metrics_cache_size_reported_by_cleanup() {
     let (a, b) = (pod("a"), pod("b"));
     c.assume_pod(&a).unwrap();
     c.add_pod(&b).unwrap();
+    // An empty node counts; the pods' node "n1" counts without being added.
+    c.add_node(&serde_json::from_value(serde_json::json!({"metadata": {"name": "n2"}})).unwrap());
     // Nothing is recorded until the sweep runs (updateMetrics is deferred in
     // cleanupAssumedPods).
     assert_eq!(size("pods"), 0.0);
@@ -37,6 +39,7 @@ fn scheduler_metrics_cache_size_reported_by_cleanup() {
     c.cleanup_assumed_pods(now);
     assert_eq!(size("pods"), 2.0);
     assert_eq!(size("assumed_pods"), 1.0);
+    assert_eq!(size("nodes"), 2.0);
 
     // The assumed pod expires after its binding finished and the deadline
     // passed; the metrics reflect the state after the removal.

@@ -13,17 +13,19 @@
 //! `durationToExpireAssumedPod`, scheduler.go:66) an assumed pod never
 //! expires.
 //!
-//! Not ported here: `NodeInfo` / `Snapshot` (`UpdateSnapshot`, node tree,
-//! image states). The node snapshot is rebuilt from the lister every cycle,
-//! so nothing consumes per-node accounting from the cache yet; only the pod
-//! state is kept, plus [`SchedulerCache::pods_on_node`] to observe placement.
+//! The nodes map (`AddNode` :612, `UpdateNode` :631, `RemoveNode` :656) holds
+//! the node objects; [`SchedulerCache::dump`] joins them with the pods.
+//!
+//! Not ported here: the rest of `NodeInfo` / `Snapshot` (`UpdateSnapshot`,
+//! node tree, image states). The node snapshot is rebuilt from the lister
+//! every cycle, so nothing consumes per-node accounting from the cache.
 //!
 //! Deviation: where upstream calls `klog.FlushAndExit` on a corrupted cache
 //! (`UpdatePod`, `RemovePod`, `cleanupAssumedPods`) this returns an error and
 //! leaves the state untouched.
 
-use kubernetes_rs_common::resources::Pod;
-use std::collections::{HashMap, HashSet};
+use kubernetes_rs_common::resources::{Node, Pod};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -74,6 +76,18 @@ struct Inner {
     /// Keys of the assumed pods; each is also in `pod_states`.
     assumed_pods: HashSet<String>,
     pod_states: HashMap<String, PodState>,
+    /// The `Node()` of each cached `NodeInfo` that has one. A `NodeInfo`
+    /// without one exists only while pods are recorded on the name.
+    nodes: HashMap<String, Node>,
+}
+
+/// What `Dump()` returns for one node name.
+#[derive(Debug, Default, Clone)]
+pub struct NodeDump {
+    /// `NodeInfo.Node()`: `None` for a removed (or never added) node that
+    /// still holds pods.
+    pub node: Option<Node>,
+    pub pods: Vec<Pod>,
 }
 
 impl Inner {
@@ -102,9 +116,16 @@ impl Inner {
         Ok(())
     }
 
-    /// `updateMetrics` (cache.go:765-770): the `scheduler_cache_size` gauge for
-    /// assumed pods and pods. The `nodes` series needs the cache's nodes map,
-    /// which this cache does not have yet (backlog task `scheduler-P1-02g2`).
+    /// The names `cache.nodes` would hold upstream.
+    fn node_names(&self) -> HashSet<&str> {
+        self.nodes
+            .keys()
+            .map(String::as_str)
+            .chain(self.pod_states.values().map(|s| node_of(&s.pod)))
+            .collect()
+    }
+
+    /// `updateMetrics` (cache.go:765-770): the `scheduler_cache_size` gauges.
     fn update_metrics(&self) {
         let m = crate::metrics::metrics();
         m.cache_size
@@ -113,6 +134,9 @@ impl Inner {
         m.cache_size
             .with_label_values(&["pods"])
             .set(self.pod_states.len() as f64);
+        m.cache_size
+            .with_label_values(&["nodes"])
+            .set(self.node_names().len() as f64);
     }
 
     /// `updatePod` (cache.go:460-469).
@@ -341,6 +365,51 @@ impl SchedulerCache {
         g.update_metrics();
     }
 
+    /// `AddNode` and `UpdateNode` (cache.go:612-654): both leave the cache
+    /// holding the given object.
+    pub fn add_node(&self, node: &Node) {
+        self.lock()
+            .nodes
+            .insert(node.metadata.name.clone(), node.clone());
+    }
+
+    /// `RemoveNode` (cache.go:656-681). Pods whose Delete events have not
+    /// arrived yet keep the name in the cache, without a node.
+    pub fn remove_node(&self, node: &Node) -> Result<(), String> {
+        let name = node.metadata.name.as_str();
+        let mut g = self.lock();
+        if g.nodes.remove(name).is_none() && !g.node_names().contains(name) {
+            return Err(format!("node {name} is not found"));
+        }
+        Ok(())
+    }
+
+    /// `Dump` (cache.go:173-188): every cached node with its pods.
+    pub fn dump(&self) -> BTreeMap<String, NodeDump> {
+        let g = self.lock();
+        let mut out: BTreeMap<String, NodeDump> = g
+            .nodes
+            .iter()
+            .map(|(name, node)| {
+                let entry = NodeDump {
+                    node: Some(node.clone()),
+                    pods: Vec::new(),
+                };
+                (name.clone(), entry)
+            })
+            .collect();
+        for s in g.pod_states.values() {
+            let entry = out.entry(node_of(&s.pod).to_string()).or_default();
+            entry.pods.push(s.pod.clone());
+        }
+        for entry in out.values_mut() {
+            entry
+                .pods
+                .sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
+        }
+        out
+    }
+
     /// Pods recorded on `node` (assumed or confirmed), sorted by name.
     pub fn pods_on_node(&self, node: &str) -> Vec<Pod> {
         let mut v: Vec<Pod> = self
@@ -361,16 +430,6 @@ impl SchedulerCache {
         g.assumed_pods
             .iter()
             .filter_map(|k| g.pod_states.get(k).map(|s| s.pod.clone()))
-            .collect()
-    }
-
-    /// All pods recorded in the cache (assumed or confirmed), as `Dump()`
-    /// (cache.go) exposes them through its per-node `NodeInfo`s.
-    pub fn all_pods(&self) -> Vec<Pod> {
-        self.lock()
-            .pod_states
-            .values()
-            .map(|s| s.pod.clone())
             .collect()
     }
 

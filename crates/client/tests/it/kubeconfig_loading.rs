@@ -518,7 +518,7 @@ fn kubeconfig_loading_null_elements_are_zero_values() {
     )
     .unwrap();
     assert_eq!(config.clusters[0].name, "");
-    assert_eq!(config.contexts[0].context.namespace, "default");
+    assert_eq!(config.contexts[0].context.namespace, "");
     assert_eq!(config.users[1].name, "");
     let user = &config.users[0].user;
     assert_eq!(user.impersonate_groups, [""]);

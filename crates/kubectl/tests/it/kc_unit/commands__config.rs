@@ -787,8 +787,9 @@ users:
         assert_eq!(user.user.client_key_data, Some("a2V5LWRhdGE=".to_string()));
     }
 
+    // set_context.go:135 sets the namespace only when the flag is given.
     #[tokio::test]
-    async fn test_set_context_defaults_namespace_to_default() {
+    async fn test_set_context_without_namespace_writes_none() {
         let (_f, path) = create_test_kubeconfig();
         execute(
             ConfigCommands::SetContext {
@@ -807,6 +808,6 @@ users:
             .iter()
             .find(|c| c.name == "minimal-ctx")
             .unwrap();
-        assert_eq!(ctx.context.namespace, "default");
+        assert_eq!(ctx.context.namespace, "");
     }
 }

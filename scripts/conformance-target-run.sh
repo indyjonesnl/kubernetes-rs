@@ -200,11 +200,30 @@ capture_component_logs() {
     local runtime="${CONTAINER_RUNTIME:-docker}"
     command -v "$runtime" >/dev/null 2>&1 || return 0
 
+    # One wall-clock budget for every runtime call: this runs after hydrophone's
+    # own bound, inside the caller's cleanup allowance, so a wedged runtime must
+    # not hold the run open (#5821). No upstream equivalent; CI harness only.
+    local budget="${COMPONENT_LOG_BUDGET:-90}"
+    local deadline=$(( $(date +%s) + budget ))
+    log_budget_left() { [ "$(date +%s)" -lt "$deadline" ]; }
+    log_runtime() {
+        local left=$(( deadline - $(date +%s) ))
+        [ "$left" -gt 0 ] || return 124
+        # Never run the runtime without a bound: with no timeout(1) this fails.
+        timeout --kill-after=1 "$left" "$runtime" "$@"
+    }
+    # The CLI preflight requires timeout(1); scripts that source this file as a
+    # library do not pass through it, so say why the runtime logs are missing.
+    command -v timeout >/dev/null 2>&1 \
+        || echo "[conformance-target-run] 'timeout' not on PATH; container runtime logs are not collected" >&2
+
     # k3s is one container: its log holds every component (api-server, kubelet,
     # controller-manager, scheduler, kube-proxy). Nothing else to collect.
     if [ "${CLUSTER_KIND:-kubernetes-rs}" = k3s ]; then
-        if "$runtime" logs "${K3S_CONTAINER:-k3s-baseline}" >"$out/component-k3s.log" 2>&1 && [ -s "$out/component-k3s.log" ]; then
+        if log_runtime logs "${K3S_CONTAINER:-k3s-baseline}" >"$out/component-k3s.log" 2>&1 && [ -s "$out/component-k3s.log" ]; then
             echo "[conformance-target-run] captured k3s log -> $out/component-k3s.log"
+        elif ! log_budget_left; then
+            echo "[conformance-target-run] log collection budget (${budget}s) used up; k3s log is partial" >&2
         else
             rm -f "$out/component-k3s.log"
         fi
@@ -217,18 +236,21 @@ capture_component_logs() {
     local svc
     for svc in api-server rhino etcd kubelet kubelet2 kube-proxy; do
         local dest="$out/component-$svc.log"
-        if "$runtime" compose -f "$COMPOSE_STACK" logs --no-color --tail="$tail" "$svc" \
+        if log_runtime compose -f "$COMPOSE_STACK" logs --no-color --tail="$tail" "$svc" \
              >"$dest" 2>/dev/null && [ -s "$dest" ]; then
             echo "[conformance-target-run] captured $svc log -> $dest"
-        elif "$runtime" logs --tail="$tail" "kubernetes-rs-$svc" \
+        elif log_budget_left && log_runtime logs --tail="$tail" "kubernetes-rs-$svc" \
              >"$dest" 2>&1 && [ -s "$dest" ]; then
             echo "[conformance-target-run] captured $svc log (direct) -> $dest"
+        elif ! log_budget_left && [ -s "$dest" ]; then
+            echo "[conformance-target-run] kept partial $svc log -> $dest" >&2
         else
             rm -f "$dest"
         fi
     done
 
-    capture_static_pod_logs "$out" "$runtime"
+    capture_static_pod_logs "$out" log_runtime
+    log_budget_left || echo "[conformance-target-run] log collection budget (${budget}s) used up; some logs are missing or partial" >&2
     return 0
 }
 
@@ -521,6 +543,8 @@ case "$CLUSTER_KIND" in kubernetes-rs|k3s) ;; *) die "--cluster-kind must be kub
 # the run logs the offending request body. Only our components know the variable.
 [ "$CLUSTER_KIND" != kubernetes-rs ] || export KUBERNETES_RS_DUMP_PAYLOADS=1
 command -v jq >/dev/null 2>&1 || die "jq required"
+# Bounds hydrophone, the conformance pod calls and the component-log collection.
+command -v timeout >/dev/null 2>&1 || die "coreutils 'timeout' required"
 [ -f "$MANIFEST" ] || die "targets manifest not found: $MANIFEST"
 
 # Resolve focus/skip from the manifest unless overridden on the CLI.
@@ -627,11 +651,15 @@ hydro_cmd=("$HYDROPHONE_BIN"
     --kubeconfig "$KUBECONFIG_PATH"
     --conformance-image "$CONFORMANCE_IMAGE"
     ${REPO_LIST_ARGS[@]+"${REPO_LIST_ARGS[@]}"})
+# v0.8.0 added a progress watcher, on by default, that execs into the pod and
+# log.Fatals when e2e.log has no spec count yet (pkg/conformance/client/logs.go
+# watchStatus). Switch it off; v0.7.0 does not know the flag.
+case "$("$HYDROPHONE_BIN" --help 2>&1 || true)" in
+    *--disable-progress-status*) hydro_cmd+=(--disable-progress-status) ;;
+esac
 if [ "$HYDROPHONE_TIMEOUT" = "0" ]; then
     hydro_bound=()   # explicit opt-out
 else
-    command -v timeout >/dev/null 2>&1 \
-        || die "coreutils 'timeout' not on PATH; install it or set HYDROPHONE_TIMEOUT=0 to run unbounded"
     hydro_bound=(timeout --signal=TERM --kill-after="$HYDROPHONE_KILL_AFTER" "$HYDROPHONE_TIMEOUT")
 fi
 # hydrophone runs in the background so the done-marker watcher (#3024) has its

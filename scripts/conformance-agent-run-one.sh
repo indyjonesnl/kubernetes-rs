@@ -76,7 +76,7 @@ fi
 
 # Make sure hydrophone is present inside the dind. agent-run.sh installs
 # it on first call; replicate that here so this script can stand alone.
-HYDROPHONE_VERSION="${HYDROPHONE_VERSION:-v0.7.0}"
+HYDROPHONE_VERSION="${HYDROPHONE_VERSION:-v0.8.0}"
 docker exec "$DIND_NAME" sh -c '
   set -e
   if command -v hydrophone >/dev/null; then exit 0; fi

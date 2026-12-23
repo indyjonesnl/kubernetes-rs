@@ -16,7 +16,7 @@ inputs:
   hydrophone-version:
     description: Hydrophone release tag
     required: false
-    default: v0.7.0
+    default: v0.8.0
   kubectl-version:
     description: kubectl release tag (match the conformance image)
     required: false

@@ -239,6 +239,7 @@ RUN set -eux; \
         crates/controller-manager/src/main.rs \
         crates/kubelet/src/main.rs \
         crates/kube-proxy/src/main.rs \
+        crates/kubectl/src/bin/kubectl-convert.rs \
         crates/kubectl/src/main.rs \
         crates/common/benches/regex_cache.rs \
         crates/storage/benches/watch_latency.rs \

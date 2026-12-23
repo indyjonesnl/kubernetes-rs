@@ -43,6 +43,10 @@ def crates():
             mains.append(target.get("path", default))
         if package.get("autobins", True) and (directory / "src/main.rs").is_file():
             mains.append("src/main.rs")
+        # Auto-discovered binaries (src/bin/x.rs and src/bin/x/main.rs).
+        if package.get("autobins", True):
+            found = [*directory.glob("src/bin/*.rs"), *directory.glob("src/bin/*/main.rs")]
+            mains += [p.relative_to(directory).as_posix() for p in found]
         for target in manifest.get("bench", []):
             benches.append(target.get("path", f"benches/{target['name']}.rs"))
         yield member, directory, libs, sorted(set(mains)), benches

@@ -19,7 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/conformance-agent-common.sh"
 
 CONFORMANCE_IMAGE="${CONFORMANCE_IMAGE:-registry.k8s.io/conformance:v1.35.0}"
-HYDROPHONE_VERSION="${HYDROPHONE_VERSION:-v0.7.0}"
+HYDROPHONE_VERSION="${HYDROPHONE_VERSION:-v0.8.0}"
 FOCUS=""
 
 while [[ $# -gt 0 ]]; do

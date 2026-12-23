@@ -116,7 +116,7 @@ for a in "$@"; do
   [ "$prev" = "--output-dir" ] && out="$a"
   prev="$a"
 done
-case " $* " in *" --cleanup "*) exit 0 ;; esac
+case " $* " in *" --cleanup "*|*" --help "*) exit 0 ;; esac
 mode="${FAKE_MODE:-pass}"
 [ -n "$out" ] && mkdir -p "$out"
 case "$mode" in
@@ -665,6 +665,72 @@ EOF
 got=$(slowest_specs "$TMP/times.xml" 2 | tr '\n' '|')
 [ "$got" = $'42.25\t[It] slow & steady|7.0\t[It] middling|' ] \
     && ok "slowest_specs: longest real specs first, skipped and suite-level nodes excluded" || bad "slowest_specs got: $got"
+
+# --- hydrophone's progress watcher is switched off (#5803) ------------------
+# v0.8.0 adds it, on by default, and it can log.Fatal when e2e.log has no spec
+# count yet. v0.7.0 does not know the flag and would reject it.
+for has_flag in yes no; do
+    stub="$TMP/hydro-help-$has_flag"
+    { echo '#!/usr/bin/env bash'
+      echo 'if [ "${1:-}" = --help ]; then'
+      [ "$has_flag" = yes ] && echo '  echo "      --disable-progress-status   disable updates"'
+      echo '  exit 0; fi'
+      echo 'echo "$*" >> "$ARGS_LOG"'
+      echo "exec '$FAKE' \"\$@\""
+    } > "$stub"; chmod +x "$stub"
+    : > "$TMP/args-$has_flag"
+    ARGS_LOG="$TMP/args-$has_flag" FAKE_MODE=pass run_cli --target sig-node --kubeconfig "$KC" \
+        --hydrophone "$stub" --output-dir "$TMP/ohelp-$has_flag" >/dev/null 2>&1 || true
+done
+grep -q -- '--focus .*--disable-progress-status' "$TMP/args-yes" \
+    && ok "hydrophone with the progress watcher: it is disabled" || bad "--disable-progress-status not passed: $(cat "$TMP/args-yes")"
+grep -q -- '--focus' "$TMP/args-no" && ! grep -q -- '--disable-progress-status' "$TMP/args-no" \
+    && ok "hydrophone without the flag: it is not passed" || bad "older hydrophone argv: $(cat "$TMP/args-no")"
+
+# Every CI path installs the same hydrophone release.
+pins="$( { grep -hE '^  HYDROPHONE_VERSION: v' "$REPO_ROOT/.github/workflows/conformance-target.yml"
+           grep -hE 'hydrophone_version="v' "$REPO_ROOT/.github/workflows/vanilla-swap-module.yml"
+           grep -hA3 -E '^  hydrophone-version:' "$REPO_ROOT"/ci/actions/bring-up-*/action.yml | grep 'default:'
+           grep -hE '^HYDROPHONE_VERSION=' "$REPO_ROOT"/scripts/conformance-agent-run{,-one}.sh
+         } | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+')"
+[ "$(echo "$pins" | wc -l)" -eq 6 ] && [ "$(echo "$pins" | sort -u)" = v0.8.0 ] \
+    && ok "all 6 install paths pin hydrophone v0.8.0" || bad "hydrophone pins: $(echo "$pins" | tr '\n' ' ')"
+
+# --- component-log collection is bounded (#5821) ----------------------------
+# It runs after hydrophone's own bound, inside the cleanup allowance, so a
+# wedged container runtime must not hold the run open.
+printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$TMP/slowrt"; chmod +x "$TMP/slowrt"
+mkdir -p "$TMP/oslow"
+t0=$(date +%s)
+out_slow="$(CONTAINER_RUNTIME="$TMP/slowrt" COMPONENT_LOG_BUDGET=3 capture_component_logs "$TMP/oslow" 2>&1)"; rc=$?
+elapsed=$(( $(date +%s) - t0 ))
+[ "$rc" -eq 0 ] && [ "$elapsed" -lt 15 ] \
+    && ok "wedged runtime: log collection stops at its budget (took ${elapsed}s)" \
+    || bad "log collection not bounded: rc=$rc took ${elapsed}s"
+echo "$out_slow" | grep -q 'log collection budget' \
+    && ok "an exhausted log budget is named in the log" || bad "budget exhaustion not reported: $out_slow"
+
+# Without timeout(1) a runtime call cannot be bounded, so none may be made and
+# the CLI refuses to start. The PATH below holds only what these paths need.
+NOTIMEOUT="$TMP/no-timeout-bin"; mkdir -p "$NOTIMEOUT"
+for tool in bash sh env sleep date rm cat dirname jq; do
+    ln -s "$(command -v "$tool")" "$NOTIMEOUT/$tool"
+done
+mkdir -p "$TMP/onotimeout"
+t0=$(date +%s)
+out_nt="$(PATH="$NOTIMEOUT" CONTAINER_RUNTIME="$TMP/slowrt" COMPONENT_LOG_BUDGET=3 KUBELET_VOLUMES_PATH='' \
+    capture_component_logs "$TMP/onotimeout" 2>&1)"; rc=$?
+elapsed=$(( $(date +%s) - t0 ))
+[ "$rc" -eq 0 ] && [ "$elapsed" -lt 15 ] \
+    && ok "no timeout(1): the container runtime is not run unbounded (took ${elapsed}s)" \
+    || bad "unbounded runtime call without timeout(1): rc=$rc took ${elapsed}s"
+echo "$out_nt" | grep -q "'timeout' not on PATH" \
+    && ok "no timeout(1): the missing logs are explained" || bad "missing timeout not reported: $out_nt"
+set +e
+out_cli="$(PATH="$NOTIMEOUT" HYDROPHONE_TIMEOUT=0 run_cli --target sig-node --kubeconfig "$KC" --hydrophone "$FAKE" 2>&1)"; rc=$?
+set -e
+[ "$rc" -eq 2 ] && echo "$out_cli" | grep -q "'timeout' required" \
+    && ok "no timeout(1): preflight exits 2" || bad "preflight without timeout(1): rc=$rc $out_cli"
 
 echo
 if [ "$failcnt" -eq 0 ]; then echo "PASS: conformance-target-run ($pass checks)"; else echo "FAILED: $failcnt of $((pass + failcnt))" >&2; exit 1; fi

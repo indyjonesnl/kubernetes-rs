@@ -8,17 +8,15 @@
 //! `iptables.rs`; only the part that depends on the Service and Endpoints
 //! maps lives here, as a pure function over [`ServicePortMap`] /
 //! [`EndpointsMap`] so it can be tested like `TestOverallIPTablesRules`.
-//! Not ported here: partial syncs
-//! (`doFullSync`, every call renders everything), the nfacct
-//! localhost-nodeport counter rule.
+//! Not ported here: the nfacct localhost-nodeport counter rule.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::IpAddr;
 
 use sha2::{Digest, Sha256};
 
-use crate::endpointslice_cache::{EndpointInfo, EndpointsMap};
+use crate::endpointslice_cache::{EndpointInfo, EndpointsMap, NamespacedName};
 use crate::iptables::{port_proto_hash, MARK_MASQ_CHAIN};
 use crate::localdetector::{DetectLocal, LocalTrafficDetector};
 use crate::service_map::{BaseServicePortInfo, IpNet, ServicePortMap};
@@ -91,6 +89,9 @@ pub struct RenderInput<'a> {
     pub recent_available: bool,
     /// `proxier.largeClusterMode`: drop the per-endpoint rule comments.
     pub large_cluster_mode: bool,
+    /// A partial sync (`!doFullSync`): only these services' chains are
+    /// written. `None` is a full sync.
+    pub updated_services: Option<&'a BTreeSet<NamespacedName>>,
 }
 
 /// The no-local-endpoints counts published by `sync_proxy_rules_no_local_endpoints_total`.
@@ -109,6 +110,11 @@ pub struct ServiceRules {
     pub nat_rules: String,
     /// `filterRules`.
     pub filter_rules: String,
+    /// `skippedNatChains`: chain lines of the unchanged services a partial
+    /// sync leaves out. Those chains are still active.
+    pub skipped_nat_chains: String,
+    /// `skippedNatRules.Lines()`.
+    pub skipped_nat_rules: usize,
     /// `serviceNoLocalEndpointsTotalInternal` (proxier.go:991).
     pub no_local_endpoints_internal: usize,
     /// `serviceNoLocalEndpointsTotalExternal` (proxier.go:992).
@@ -384,6 +390,9 @@ pub fn render_service_rules(
             );
         }
 
+        // Everything below writes the service's own chains.
+        let (own_chains, own_rules) = (r.nat_chains.len(), r.nat_rules.len());
+
         // Set up internal traffic handling (proxier.go:1131-1155).
         if has_internal_endpoints {
             if input.masquerade_all {
@@ -520,6 +529,19 @@ pub fn render_service_rules(
                 "{line} -m {protocol} -p {protocol} -j DNAT --to-destination {}",
                 ep.endpoint()
             );
+        }
+
+        // "If the SVC/SVL/EXT/FW/SEP chains have not changed since the last
+        // sync then we can omit them from the restore input"
+        // (proxier.go:1119-1127).
+        if input
+            .updated_services
+            .is_some_and(|updated| !updated.contains(&svc_name.namespaced_name))
+        {
+            r.skipped_nat_chains.push_str(&r.nat_chains[own_chains..]);
+            r.nat_chains.truncate(own_chains);
+            r.skipped_nat_rules += r.nat_rules[own_rules..].lines().count();
+            r.nat_rules.truncate(own_rules);
         }
     }
     r

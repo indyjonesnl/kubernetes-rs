@@ -73,6 +73,7 @@ mod service_rules {
             masquerade_all: false,
             recent_available: true,
             large_cluster_mode: false,
+            updated_services: None,
         };
         let r = render_service_rules(&input, &svc_map, &ep_map);
         let mut nat: Vec<String> = r
@@ -407,6 +408,7 @@ mod service_rules {
             masquerade_all: false,
             recent_available: true,
             large_cluster_mode: false,
+            updated_services: None,
         };
         let r = render_service_rules(&input, &svc_map, &ep_map);
         assert_eq!(r.no_local_endpoints_internal, 1);

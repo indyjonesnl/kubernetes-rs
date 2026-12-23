@@ -59,6 +59,7 @@ use kubernetes_rs_cel::cel_cost::{
 use kubernetes_rs_common::admission::AdmissionRequest;
 use kubernetes_rs_common::resources::MatchCondition;
 use serde_json::Value;
+use std::time::{Duration, Instant};
 
 /// Outcome of evaluating a policy's `matchConditions[]` against a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -432,6 +433,28 @@ pub fn validate_with_budget(
     variables: &VariableDefs,
     runtime_cel_cost_budget: i64,
 ) -> Result<Vec<ValidationOutcome>, String> {
+    validate_timed(
+        items,
+        evaluator,
+        context,
+        message_context,
+        variables,
+        runtime_cel_cost_budget,
+        &mut Vec::new(),
+    )
+}
+
+/// [`validate_with_budget`] that also pushes to `elapsed` how long each
+/// validation expression took (`EvaluationResult.Elapsed`, condition.go).
+pub(crate) fn validate_timed(
+    items: &[ValidationItem<'_>],
+    evaluator: &mut CELEvaluator,
+    context: &CELContext,
+    message_context: &CELContext,
+    variables: &VariableDefs,
+    runtime_cel_cost_budget: i64,
+    elapsed: &mut Vec<Duration>,
+) -> Result<Vec<ValidationOutcome>, String> {
     let mut remaining = runtime_cel_cost_budget;
     // One activation per `ForInput`: the validations share their lazily
     // evaluated variables; the messageExpressions (`messageFilter.ForInput`,
@@ -440,6 +463,7 @@ pub fn validate_with_budget(
     let activation = new_activation(variables, context);
     let mut results = Vec::with_capacity(items.len());
     for item in items {
+        let started = Instant::now();
         let (value, left) = evaluate_charged(
             evaluator,
             item.expression.trim(),
@@ -448,6 +472,7 @@ pub fn validate_with_budget(
             remaining,
         )
         .map_err(|e| e.detail)?;
+        elapsed.push(started.elapsed());
         remaining = left;
         results.push(value);
     }
@@ -533,13 +558,26 @@ pub fn audit_annotations_budgeted(
     context: &CELContext,
     variables: &VariableDefs,
 ) -> Result<Vec<AuditAnnotationOutcome>, String> {
+    audit_annotations_timed(items, evaluator, context, variables, &mut Vec::new())
+}
+
+/// [`audit_annotations_budgeted`] that also pushes each expression's time.
+pub(crate) fn audit_annotations_timed(
+    items: &[(&str, &str)],
+    evaluator: &mut CELEvaluator,
+    context: &CELContext,
+    variables: &VariableDefs,
+    elapsed: &mut Vec<Duration>,
+) -> Result<Vec<AuditAnnotationOutcome>, String> {
     let mut remaining = RUNTIME_CEL_COST_BUDGET;
     let activation = new_activation(variables, context);
     let mut out = Vec::with_capacity(items.len());
     for (key, expr) in items {
         let expr = expr.trim();
+        let started = Instant::now();
         let (value, left) = evaluate_charged(evaluator, expr, context, &activation, remaining)
             .map_err(|e| e.detail)?;
+        elapsed.push(started.elapsed());
         remaining = left;
         out.push(match value {
             Ok(cel::Value::Null) => AuditAnnotationOutcome::Skip,

@@ -58,48 +58,56 @@ mod tests {
         .unwrap()
     }
 
-    /// processPod (node_lifecycle_controller.go:1153-1158): a pod on a node
-    /// whose Ready != True gets its Ready condition set False.
-    #[tokio::test]
-    async fn process_pod_marks_pod_not_ready_on_unready_node() {
+    async fn pod_ready_after_process_pod(
+        monitored_status: Option<&str>,
+        stored_status: &str,
+    ) -> String {
         let storage = Arc::new(MemoryStorage::new());
         let c = NodeController::new(storage.clone());
+        let nk = build_key("nodes", None, "n1");
         storage
-            .create(
-                &build_key("nodes", None, "n1"),
-                &ready_node("n1", "Unknown"),
-            )
+            .create(&nk, &ready_node("n1", stored_status))
             .await
             .unwrap();
+        if let Some(status) = monitored_status {
+            c.try_update_node_health(&ready_node("n1", status))
+                .await
+                .unwrap();
+        }
         let pk = build_key("pods", Some("default"), "p");
         storage.create(&pk, &pod_on("n1")).await.unwrap();
         c.process_pod("pods/default/p").await.unwrap();
         let got: Pod = storage.get(&pk).await.unwrap();
-        let ready = got
-            .status
-            .unwrap()
-            .conditions
-            .unwrap()
-            .into_iter()
-            .find(|c| c.condition_type == "Ready")
-            .unwrap();
-        assert_eq!(ready.status, "False");
+        got.status.unwrap().conditions.unwrap()[0].status.clone()
     }
 
-    /// Ready node: the pod is left alone (:1153 guard).
+    /// processPod (node_lifecycle_controller.go:1115-1160): readiness comes
+    /// from nodeHealthMap, not from the stored Node.
     #[tokio::test]
-    async fn process_pod_leaves_pod_on_ready_node() {
+    async fn process_pod_judges_readiness_from_the_health_map() {
+        assert_eq!(
+            pod_ready_after_process_pod(Some("Unknown"), "True").await,
+            "False"
+        );
+        assert_eq!(
+            pod_ready_after_process_pod(Some("True"), "Unknown").await,
+            "True"
+        );
+        // "Node data is not gathered yet" (:1130-1133).
+        assert_eq!(pod_ready_after_process_pod(None, "Unknown").await, "True");
+    }
+
+    /// processPod requeues on any node lookup error, NotFound included.
+    #[tokio::test]
+    async fn process_pod_fails_when_the_node_is_not_found() {
         let storage = Arc::new(MemoryStorage::new());
         let c = NodeController::new(storage.clone());
-        storage
-            .create(&build_key("nodes", None, "n1"), &ready_node("n1", "True"))
+        c.try_update_node_health(&ready_node("n1", "Unknown"))
             .await
             .unwrap();
         let pk = build_key("pods", Some("default"), "p");
         storage.create(&pk, &pod_on("n1")).await.unwrap();
-        c.process_pod("pods/default/p").await.unwrap();
-        let got: Pod = storage.get(&pk).await.unwrap();
-        assert_eq!(got.status.unwrap().conditions.unwrap()[0].status, "True");
+        assert!(c.process_pod("pods/default/p").await.is_err());
     }
 
     /// The health monitor is its own pass over all nodes (:506-512), not a
@@ -1066,27 +1074,116 @@ mod tests {
         assert!(taint_keys(&storage, "ok").await.is_empty());
     }
 
-    /// #3009: upstream's `doNodeProcessingPassWorker`
-    /// (node_lifecycle_controller.go:516-540) has no startup-grace gate of its
-    /// own after `doNoScheduleTaintingPass`; the only grace is the nodeHealthMap
-    /// one inside `monitorNodeHealth`. A freshly observed node reporting
-    /// `Ready=False reason=NodeShutdown` must therefore get its shutdown taint
-    /// on the first pass, without `seed_first_seen_for_test`.
+    /// TestReconcileNodeLabels (node_lifecycle_controller_test.go:3380).
     #[tokio::test]
-    async fn process_node_has_no_second_startup_grace_gate() {
+    async fn process_node_reconciles_the_beta_os_and_arch_labels() {
+        const OS: &str = "kubernetes.io/os";
+        const ARCH: &str = "kubernetes.io/arch";
+        const BETA_OS: &str = "beta.kubernetes.io/os";
+        const BETA_ARCH: &str = "beta.kubernetes.io/arch";
+        type Labels = &'static [(&'static str, &'static str)];
+        let cases: &[(Labels, Labels)] = &[
+            (&[], &[]),
+            (
+                &[("topology.kubernetes.io/region", "r")],
+                &[("topology.kubernetes.io/region", "r")],
+            ),
+            (
+                &[(OS, "linux"), (ARCH, "amd64")],
+                &[
+                    (OS, "linux"),
+                    (ARCH, "amd64"),
+                    (BETA_OS, "linux"),
+                    (BETA_ARCH, "amd64"),
+                ],
+            ),
+            (
+                &[
+                    (OS, "linux"),
+                    (ARCH, "amd64"),
+                    (BETA_OS, "windows"),
+                    (BETA_ARCH, "arm"),
+                ],
+                &[
+                    (OS, "linux"),
+                    (ARCH, "amd64"),
+                    (BETA_OS, "linux"),
+                    (BETA_ARCH, "amd64"),
+                ],
+            ),
+        ];
+        let map = |l: Labels| -> HashMap<String, String> {
+            l.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        for (have, want) in cases {
+            let storage = Arc::new(MemoryStorage::new());
+            let c = NodeController::new(storage.clone());
+            let mut node = ready_node("n1", "True");
+            node.metadata.labels = Some(map(have));
+            let key = build_key("nodes", None, "n1");
+            storage.create(&key, &node).await.unwrap();
+            c.process_node(&node).await.unwrap();
+            let got: Node = storage.get(&key).await.unwrap();
+            assert_eq!(got.metadata.labels.unwrap_or_default(), map(want));
+        }
+    }
+
+    /// `status.allocatable` is the kubelet's (pkg/kubelet/nodestatus), and no
+    /// `node.kubernetes.io/shutdown` taint exists upstream.
+    #[tokio::test]
+    async fn process_node_leaves_kubelet_owned_fields_alone() {
+        let storage = Arc::new(MemoryStorage::new());
+        let c = NodeController::new(storage.clone());
+        let node: Node = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Node",
+            "metadata": {
+                "name": "n1",
+                "annotations": {"node.alpha.kubernetes.io/kube-reserved": "cpu=1"}
+            },
+            "spec": {},
+            "status": {
+                "capacity": {"cpu": "4"},
+                "conditions": [{"type": "Ready", "status": "False", "reason": "NodeShutdown"}]
+            }
+        }))
+        .unwrap();
+        let key = build_key("nodes", None, "n1");
+        storage.create(&key, &node).await.unwrap();
+        c.process_node(&node).await.unwrap();
+        let got: Node = storage.get(&key).await.unwrap();
+        assert_eq!(got.status.unwrap().allocatable, None);
+        let taints = got.spec.unwrap().taints.unwrap_or_default();
+        assert!(
+            !taints
+                .iter()
+                .any(|t| t.key == "node.kubernetes.io/shutdown"),
+            "{taints:?}"
+        );
+    }
+
+    /// Eviction belongs to the taint-eviction controller: the node lifecycle
+    /// controller only taints, it never deletes pods.
+    #[tokio::test]
+    async fn monitoring_a_long_not_ready_node_deletes_no_pods() {
         let storage = Arc::new(MemoryStorage::new());
         let c = NodeController::with_eviction_config(storage.clone(), fast_config());
-        let mut n = znode("fresh", "zone1", "False", 0);
-        n.status.as_mut().unwrap().conditions.as_mut().unwrap()[0].reason =
-            Some("NodeShutdown".to_string());
-        // Not `put`: that backdates the node's health-map entry.
-        put_raw(&storage, &n).await;
-        c.process_node(&n).await.unwrap();
-        assert!(
-            taint_keys(&storage, "fresh")
-                .await
-                .contains(&noschedule("node.kubernetes.io/shutdown")),
-            "shutdown taint withheld by a startup grace upstream does not have"
-        );
+        let mut node = znode("n1", "z", "False", 0);
+        node.status.as_mut().unwrap().conditions.as_mut().unwrap()[0].last_transition_time =
+            Some(Utc::now() - Duration::hours(1));
+        put(&storage, &c, &node).await;
+        // A healthy peer: an all-NotReady cluster stops evictions.
+        put(&storage, &c, &znode("n2", "z", "True", 0)).await;
+        let pk = build_key("pods", Some("default"), "p");
+        storage.create(&pk, &pod_on("n1")).await.unwrap();
+        c.monitor_node_health().await.unwrap();
+        c.do_no_execute_tainting_pass().await;
+        assert!(taint_keys(&storage, "n1")
+            .await
+            .contains(&noexec("node.kubernetes.io/not-ready")));
+        c.monitor_node_health().await.unwrap();
+        let got: Pod = storage.get(&pk).await.expect("pod must not be deleted");
+        assert_eq!(got.metadata.deletion_timestamp, None);
     }
 }

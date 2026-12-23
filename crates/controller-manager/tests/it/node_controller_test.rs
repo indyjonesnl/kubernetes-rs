@@ -2,16 +2,9 @@
 //!
 //! Extended coverage mirroring upstream `kubernetes/test/e2e/node/lifecycle.go`:
 //!
-//! - Shutdown taint (`node.kubernetes.io/shutdown`) applied on graceful shutdown
 //! - Multi-condition monitoring (Ready / MemoryPressure / DiskPressure /
-//!   PIDPressure / NetworkUnavailable) with `lastTransitionTime` handling
+//!   PIDPressure / NetworkUnavailable)
 //! - `coordination.k8s.io/v1` Lease heartbeat semantics
-//! - `status.allocatable = status.capacity - reserved`
-//!
-//! Tests that exercise behaviour not yet implemented in
-//! `crates/controller-manager/src/controllers/node.rs` are pinned with
-//! `#[ignore = "RED-state: ..."]`; lifting the ignore marker is the unit of
-//! work to GREEN them.
 
 use chrono::{Duration, Timelike, Utc};
 use kubernetes_rs_common::resources::node::Taint;
@@ -21,7 +14,6 @@ use kubernetes_rs_common::resources::{
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
 use kubernetes_rs_controller_manager::controllers::node::NodeController;
 use kubernetes_rs_storage::{build_key, memory::MemoryStorage, Storage};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -306,138 +298,10 @@ fn make_node(name: &str, conditions: Option<Vec<NodeCondition>>) -> Node {
 }
 
 // ----------------------------------------------------------------------------
-// Shutdown taint
-//
-// Upstream behaviour (k8s.io/kubernetes/pkg/controller/nodelifecycle):
-// when the kubelet enters graceful shutdown it sets a Ready=False condition
-// with reason "NodeShutdown"; the node lifecycle controller then applies the
-// taint `node.kubernetes.io/shutdown` (effect NoSchedule by default; some
-// configs use NoExecute) so the scheduler stops admitting new pods to the
-// shutting-down node.
-//
-// kubernetes-rs' `NodeController` currently only knows about the
-// `node.kubernetes.io/not-ready` taint (see `add_not_ready_taint`). It does
-// not consult the Ready condition's `reason` to distinguish a shutdown from
-// a generic NotReady, and so it never produces the shutdown taint.
-// ----------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_node_shutdown_taint_applied_on_graceful_shutdown() {
-    let storage = Arc::new(MemoryStorage::new());
-    let controller = NodeController::new(storage.clone());
-
-    let now = Utc::now();
-    let stale = now - Duration::seconds(1);
-
-    // Kubelet reports Ready=False with reason "NodeShutdown" as soon as it
-    // starts the graceful-shutdown sequence (see
-    // kubelet/nodeshutdown/nodeshutdown_manager_linux.go in upstream).
-    let node = make_node(
-        "test-node-shutdown",
-        Some(vec![NodeCondition {
-            condition_type: "Ready".to_string(),
-            status: "False".to_string(),
-            last_heartbeat_time: Some(stale),
-            last_transition_time: Some(stale),
-            reason: Some("NodeShutdown".to_string()),
-            message: Some("node is shutting down".to_string()),
-        }]),
-    );
-
-    let key = build_key("nodes", None, "test-node-shutdown");
-    storage.create(&key, &node).await.unwrap();
-
-    controller.seed_first_seen_for_test("test-node-shutdown");
-    controller.reconcile_all().await.unwrap();
-
-    let updated: Node = storage.get(&key).await.unwrap();
-    let taints = updated
-        .spec
-        .as_ref()
-        .and_then(|s| s.taints.as_ref())
-        .cloned()
-        .unwrap_or_default();
-
-    assert!(
-        taints
-            .iter()
-            .any(|t| t.key == "node.kubernetes.io/shutdown"),
-        "shutdown taint not applied; taints present: {:?}",
-        taints.iter().map(|t| &t.key).collect::<Vec<_>>()
-    );
-
-    storage.delete(&key).await.unwrap();
-}
-
-#[tokio::test]
-async fn test_node_shutdown_taint_removed_on_recovery() {
-    let storage = Arc::new(MemoryStorage::new());
-    let controller = NodeController::new(storage.clone());
-
-    let now = Utc::now();
-
-    // A recovered node: Ready=True with a fresh heartbeat and no NodeShutdown
-    // reason, but still carrying a stale shutdown taint from a prior graceful
-    // shutdown. The controller must clear it so scheduling resumes.
-    let mut node = make_node(
-        "test-node-recovered",
-        Some(vec![NodeCondition {
-            condition_type: "Ready".to_string(),
-            status: "True".to_string(),
-            last_heartbeat_time: Some(now),
-            last_transition_time: Some(now),
-            reason: Some("KubeletReady".to_string()),
-            message: Some("kubelet is posting ready status".to_string()),
-        }]),
-    );
-    node.spec
-        .get_or_insert(kubernetes_rs_common::resources::NodeSpec {
-            pod_cidr: None,
-            pod_cidrs: None,
-            provider_id: None,
-            unschedulable: None,
-            taints: None,
-            ..Default::default()
-        })
-        .taints = Some(vec![kubernetes_rs_common::resources::node::Taint {
-        key: "node.kubernetes.io/shutdown".to_string(),
-        value: Some("".to_string()),
-        effect: "NoSchedule".to_string(),
-        time_added: None,
-    }]);
-
-    let key = build_key("nodes", None, "test-node-recovered");
-    storage.create(&key, &node).await.unwrap();
-
-    controller.seed_first_seen_for_test("test-node-recovered");
-    controller.reconcile_all().await.unwrap();
-
-    let updated: Node = storage.get(&key).await.unwrap();
-    let taints = updated
-        .spec
-        .as_ref()
-        .and_then(|s| s.taints.as_ref())
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        !taints
-            .iter()
-            .any(|t| t.key == "node.kubernetes.io/shutdown"),
-        "shutdown taint should be removed once the node recovers; taints: {:?}",
-        taints.iter().map(|t| &t.key).collect::<Vec<_>>()
-    );
-
-    storage.delete(&key).await.unwrap();
-}
-
-// ----------------------------------------------------------------------------
 // Multi-condition monitoring
 //
-// `NodeCondition.lastTransitionTime` is the API contract: it only updates when
-// `status` flips, not on every heartbeat. We exercise that for the Ready
-// condition (which the controller manages) and leave the pressure conditions
-// pinned `#[ignore]` because kubernetes-rs doesn't yet evaluate MemoryPressure /
-// DiskPressure / PIDPressure / NetworkUnavailable.
+// `NodeCondition.lastTransitionTime` only moves when `status` flips. The
+// controller owns that for Ready; the pressure conditions are the kubelet's.
 // ----------------------------------------------------------------------------
 
 #[tokio::test]
@@ -495,7 +359,7 @@ async fn test_node_ready_condition_last_transition_time_preserved_on_no_flip() {
 }
 
 #[tokio::test]
-async fn test_node_pressure_condition_transitions_observed() {
+async fn test_node_pressure_conditions_survive_reconcile() {
     let storage = Arc::new(MemoryStorage::new());
     let controller = NodeController::new(storage.clone());
 
@@ -588,51 +452,6 @@ async fn test_node_pressure_condition_transitions_observed() {
                 .collect::<Vec<_>>()
         );
     }
-
-    // And a MemoryPressure flip should bump only its own lastTransitionTime,
-    // not Ready's. Drop the controller back into the storage with a False→True
-    // flip and reconcile.
-    let mut node2: Node = storage.get(&key).await.unwrap();
-    if let Some(status) = node2.status.as_mut() {
-        if let Some(conditions) = status.conditions.as_mut() {
-            if let Some(mp) = conditions
-                .iter_mut()
-                .find(|c| c.condition_type == "MemoryPressure")
-            {
-                mp.status = "True".to_string();
-                mp.last_heartbeat_time = Some(Utc::now());
-                // lastTransitionTime intentionally left stale: a real
-                // controller must update it on flip.
-            }
-        }
-    }
-    storage.update(&key, &node2).await.unwrap();
-    controller.reconcile_all().await.unwrap();
-
-    let after: Node = storage.get(&key).await.unwrap();
-    let mp_after = after
-        .status
-        .as_ref()
-        .and_then(|s| s.conditions.as_ref())
-        .and_then(|cs| cs.iter().find(|c| c.condition_type == "MemoryPressure"))
-        .cloned()
-        .expect("MemoryPressure condition expected");
-    assert_eq!(mp_after.status, "True");
-    // The pre-flip lastTransitionTime is an hour old (see `stale` above). A
-    // correct controller bumps it when it observes the False -> True flip.
-    // Strict ordering against a timestamp that far back stays expressible at
-    // the second precision `metav1.Time` has on the wire — comparing against
-    // `Utc::now()` would not, since the reconcile lands inside the same
-    // second and truncation makes the two equal.
-    let updated_ltt = mp_after
-        .last_transition_time
-        .expect("MemoryPressure lastTransitionTime must be set");
-    assert!(
-        updated_ltt > stale,
-        "lastTransitionTime must be refreshed on MemoryPressure flip: pre={:?}, post={:?}",
-        stale,
-        updated_ltt
-    );
 
     storage.delete(&key).await.unwrap();
 }
@@ -799,82 +618,6 @@ async fn test_node_lease_is_not_renewed_by_the_controller() {
 // kubernetes-rs' NodeController does not yet compute this; the kubelet stub
 // also doesn't write Allocatable. Pin the invariant for the future.
 // ----------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_node_allocatable_equals_capacity_minus_reserved() {
-    let storage = Arc::new(MemoryStorage::new());
-    let controller = NodeController::new(storage.clone());
-
-    // 4 CPUs, 8Gi memory; reserve 500m CPU + 1Gi via the upstream-style
-    // annotations the kubelet would surface.
-    let mut capacity = HashMap::new();
-    capacity.insert("cpu".to_string(), "4".to_string());
-    capacity.insert("memory".to_string(), "8Gi".to_string());
-    capacity.insert("pods".to_string(), "110".to_string());
-
-    let mut annotations = HashMap::new();
-    // Upstream uses these CLI flags on the kubelet; we use annotations as a
-    // proxy for the reservation inputs so the test doesn't depend on
-    // kubelet-side flag plumbing.
-    annotations.insert(
-        "node.alpha.kubernetes.io/kube-reserved".to_string(),
-        "cpu=500m,memory=1Gi".to_string(),
-    );
-
-    let now = Utc::now();
-    let mut node = make_node(
-        "test-node-allocatable",
-        Some(vec![NodeCondition {
-            condition_type: "Ready".to_string(),
-            status: "True".to_string(),
-            last_heartbeat_time: Some(now),
-            last_transition_time: Some(now),
-            reason: Some("KubeletReady".to_string()),
-            message: Some("kubelet is posting ready status".to_string()),
-        }]),
-    );
-    node.metadata.annotations = Some(annotations);
-    if let Some(status) = node.status.as_mut() {
-        status.capacity = Some(capacity.clone());
-        // Allocatable intentionally left unset — the controller must derive it.
-        status.allocatable = None;
-    }
-
-    let key = build_key("nodes", None, "test-node-allocatable");
-    storage.create(&key, &node).await.unwrap();
-
-    controller.seed_first_seen_for_test("test-node-allocatable");
-    controller.reconcile_all().await.unwrap();
-
-    let updated: Node = storage.get(&key).await.unwrap();
-    let allocatable = updated
-        .status
-        .as_ref()
-        .and_then(|s| s.allocatable.as_ref())
-        .cloned()
-        .expect("allocatable must be derived after reconcile");
-
-    // 4 - 0.5 = 3500m CPU; 8Gi - 1Gi = 7Gi memory; pods unchanged.
-    assert_eq!(
-        allocatable.get("cpu").map(String::as_str),
-        Some("3500m"),
-        "cpu allocatable mismatch: {:?}",
-        allocatable
-    );
-    assert_eq!(
-        allocatable.get("memory").map(String::as_str),
-        Some("7Gi"),
-        "memory allocatable mismatch: {:?}",
-        allocatable
-    );
-    assert_eq!(
-        allocatable.get("pods").map(String::as_str),
-        Some("110"),
-        "pods allocatable should equal capacity"
-    );
-
-    storage.delete(&key).await.unwrap();
-}
 
 // ----------------------------------------------------------------------------
 // Sanity: NodeSpec / Taint plumbing the new tests depend on.

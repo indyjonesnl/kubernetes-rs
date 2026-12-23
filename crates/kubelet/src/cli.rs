@@ -1172,6 +1172,7 @@ pub async fn run_cli() -> Result<()> {
     );
 
     kubelet.register_pod_certificate_metrics(&plugin_metrics.registry);
+    kubelet.register_admission_metrics(&plugin_metrics.registry);
 
     // Plugin manager (`pkg/kubelet/pluginmanager`): watch
     // `<root>/plugins_registry` for CSI node-driver-registrar sockets and run

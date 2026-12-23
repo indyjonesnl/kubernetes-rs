@@ -293,7 +293,7 @@ impl ResizeLifecycle {
     ///
     /// A pod with no checkpointed allocation that is already running was
     /// admitted by a previous kubelet; `AddPod` would checkpoint it as-is, so
-    /// that is done here (admission of pending pods stays in
+    /// that is done here (admission stays in
     /// `Kubelet::can_admit_pod`, which checkpoints on admit).
     pub async fn handle_pods_added(&self, added: &[Arc<Pod>]) {
         if !self.gates.in_place_pod_vertical_scaling || added.is_empty() {

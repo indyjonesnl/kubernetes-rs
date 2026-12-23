@@ -223,6 +223,26 @@ fn sync_pod_rejects_pending_pod_when_shutdown_manager_rejects() {
     });
 }
 
+/// `allocationManager.AddPod`: the allocation is checkpointed only when every
+/// admit handler, the shutdown manager included, admits the pod.
+#[test]
+#[serial_test::serial]
+fn a_pod_the_shutdown_manager_rejects_is_not_checkpointed() {
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let admitted = pod("default", "web-0", "uid-1");
+        store(&t, &admitted).await;
+        assert!(t.kubelet.admit_pod(&admitted).await);
+        assert!(t.kubelet.resize.manager.has_allocation("uid-1"));
+
+        *t.kubelet.shutdown_manager.lock().unwrap() = Arc::new(FailingManager);
+        let rejected = pod("default", "web-1", "uid-2");
+        store(&t, &rejected).await;
+        assert!(!t.kubelet.admit_pod(&rejected).await);
+        assert!(!t.kubelet.resize.manager.has_allocation("uid-2"));
+    });
+}
+
 // ---- the callbacks handed to the shutdown manager --------------------------
 
 use kubernetes_rs_common::resources::PodStatus;

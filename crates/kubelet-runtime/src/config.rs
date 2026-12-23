@@ -279,6 +279,28 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_default_eviction_settings: Option<bool>,
 
+    /// `clusterDNS` (v1beta1/types.go:301): DNS server IPs for `ClusterFirst`
+    /// pods.
+    #[serde(
+        default,
+        rename = "clusterDNS",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cluster_dns: Option<Vec<String>>,
+
+    /// `clusterDomain` (v1beta1/types.go:295).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_domain: Option<String>,
+
+    /// `resolvConf` (v1beta1/types.go:496), default `/etc/resolv.conf`
+    /// (v1beta1/defaults.go:202). Empty disables the host base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolv_conf: Option<String>,
+
+    /// `allowedUnsafeSysctls` (v1beta1/types.go:749).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_unsafe_sysctls: Option<Vec<String>>,
+
     /// `containerLogMonitorInterval` (`metav1.Duration`, Go duration string).
     #[serde(
         default,
@@ -1116,6 +1138,10 @@ impl Default for KubeletConfiguration {
             eviction_soft_grace_period: None,
             eviction_minimum_reclaim: None,
             merge_default_eviction_settings: None,
+            cluster_dns: None,
+            cluster_domain: None,
+            resolv_conf: None,
+            allowed_unsafe_sysctls: None,
             container_log_monitor_interval: None,
             container_log_max_size: None,
             container_log_max_files: None,

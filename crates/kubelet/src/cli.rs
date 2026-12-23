@@ -17,6 +17,7 @@ use eviction::{
 use kubelet::Kubelet;
 use kubernetes_rs_common::observability::MetricsRegistry;
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
+use kubernetes_rs_validation_base::sloppy::parse_ip_sloppy;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -149,12 +150,12 @@ pub struct Args {
     /// resolution configuration (upstream `--resolv-conf`, default
     /// `/etc/resolv.conf`). Empty disables the host base: pods get a localhost
     /// nameserver.
-    #[arg(long, default_value = "/etc/resolv.conf")]
-    pub resolv_conf: String,
+    #[arg(long)]
+    pub resolv_conf: Option<String>,
 
-    /// Cluster domain suffix
-    #[arg(long, default_value = "cluster.local")]
-    pub cluster_domain: String,
+    /// Cluster domain suffix, default `cluster.local`
+    #[arg(long)]
+    pub cluster_domain: Option<String>,
 
     /// Container network to connect pods to
     #[arg(long, default_value = "kubernetes-rs-network")]
@@ -446,6 +447,66 @@ pub fn build_eviction_manager(
     );
     Ok(EvictionManager::with_config(thresholds, transition_period)
         .with_max_pod_grace_period(max_pod_grace))
+}
+
+/// The pod DNS and sysctl settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DnsSettings {
+    /// `None`: neither source names one, so the kube-dns Service is looked up.
+    pub cluster_dns: Option<String>,
+    pub cluster_domain: String,
+    pub resolv_conf: String,
+    pub allowed_unsafe_sysctls: Vec<String>,
+}
+
+pub fn resolve_dns_settings(
+    args: &Args,
+    config_file: Option<&KubeletConfiguration>,
+) -> DnsSettings {
+    // A set flag replaces the file value (`kubeletConfigFlagPrecedence`,
+    // cmd/kubelet/app/server.go:405-431).
+    let cluster_dns = match &args.cluster_dns {
+        Some(flag) => Some(flag.split(',').map(str::to_string).collect()),
+        None => config_file
+            .and_then(|c| c.cluster_dns.clone())
+            .filter(|list| !list.is_empty()),
+    };
+    // `NewMainKubelet` (pkg/kubelet/kubelet.go:576-584).
+    let cluster_dns = cluster_dns.map(|list: Vec<String>| {
+        list.iter()
+            .filter_map(|entry| {
+                let ip = parse_ip_sloppy(entry.trim());
+                if ip.is_none() {
+                    info!("Invalid clusterDNS IP {entry:?}");
+                }
+                ip.map(|ip| ip.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    let file_string = |get: fn(&KubeletConfiguration) -> &Option<String>| {
+        config_file.and_then(|c| get(c).clone())
+    };
+    DnsSettings {
+        cluster_dns,
+        cluster_domain: args
+            .cluster_domain
+            .clone()
+            .or_else(|| file_string(|c| &c.cluster_domain))
+            .unwrap_or_else(|| "cluster.local".to_string()),
+        resolv_conf: args
+            .resolv_conf
+            .clone()
+            .or_else(|| file_string(|c| &c.resolv_conf))
+            .unwrap_or_else(|| "/etc/resolv.conf".to_string()),
+        allowed_unsafe_sysctls: if args.allowed_unsafe_sysctls.is_empty() {
+            config_file
+                .and_then(|c| c.allowed_unsafe_sysctls.clone())
+                .unwrap_or_default()
+        } else {
+            args.allowed_unsafe_sysctls.clone()
+        },
+    }
 }
 
 /// A Go `time.Duration` flag value (`fs.DurationVar`).
@@ -754,6 +815,7 @@ pub async fn run_cli() -> Result<()> {
         .as_ref()
         .is_none_or(|c| c.debug_flags_handler_enabled());
 
+    let dns_settings = resolve_dns_settings(&args, config_file.as_ref());
     let logging_args = args.logging.clone();
     let runtime_config = RuntimeConfig::build(
         args.root_dir,
@@ -900,7 +962,7 @@ pub async fn run_cli() -> Result<()> {
     };
 
     // Discover cluster DNS IP if not provided
-    let cluster_dns = match args.cluster_dns {
+    let cluster_dns = match dns_settings.cluster_dns.clone() {
         Some(dns) => {
             info!("Using provided cluster DNS: {}", dns);
             dns
@@ -989,13 +1051,13 @@ pub async fn run_cli() -> Result<()> {
             runtime_config.sync_frequency,
             runtime_config.volume_dir.to_string_lossy().to_string(),
             cluster_dns,
-            args.cluster_domain,
+            dns_settings.cluster_domain.clone(),
             args.network,
             runtime_config.kubernetes_service_host.clone(),
             runtime_config.root_dir.clone(),
             eviction_manager,
             runtime_config.metrics_bind_port,
-            args.allowed_unsafe_sysctls.clone(),
+            dns_settings.allowed_unsafe_sysctls.clone(),
             node_ips,
             external_cloud_provider,
             // Standalone kubelet: tokens come from the api-server's
@@ -1006,7 +1068,7 @@ pub async fn run_cli() -> Result<()> {
         .with_image_pull_manager(&config_file.clone().unwrap_or_default())
         .await?
         .with_hostname(&hostname)
-        .with_resolv_conf(&args.resolv_conf)
+        .with_resolv_conf(&dns_settings.resolv_conf)
         .with_pod_manifest_path(args.pod_manifest_path.clone())
         .with_event_storage(event_storage.clone())
         .with_heartbeat_storage(heartbeat_storage.clone())

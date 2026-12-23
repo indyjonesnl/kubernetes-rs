@@ -14,22 +14,20 @@ mod tests {
 
     #[test]
     fn test_parse_copy_spec_from_pod() {
-        let (is_upload, pod, pod_path, local) =
-            parse_copy_spec("my-pod:/var/log/app.log", "/tmp/app.log").unwrap();
-        assert!(!is_upload);
-        assert_eq!(pod, "my-pod");
-        assert_eq!(pod_path, "/var/log/app.log");
-        assert_eq!(local, "/tmp/app.log");
+        let spec = parse_copy_spec("my-pod:/var/log/app.log", "/tmp/app.log").unwrap();
+        assert!(!spec.upload);
+        assert_eq!(spec.pod, "my-pod");
+        assert_eq!(spec.pod_path, "/var/log/app.log");
+        assert_eq!(spec.local_path, "/tmp/app.log");
     }
 
     #[test]
     fn test_parse_copy_spec_to_pod() {
-        let (is_upload, pod, pod_path, local) =
-            parse_copy_spec("/tmp/config.yaml", "my-pod:/etc/config").unwrap();
-        assert!(is_upload);
-        assert_eq!(pod, "my-pod");
-        assert_eq!(pod_path, "/etc/config");
-        assert_eq!(local, "/tmp/config.yaml");
+        let spec = parse_copy_spec("/tmp/config.yaml", "my-pod:/etc/config").unwrap();
+        assert!(spec.upload);
+        assert_eq!(spec.pod, "my-pod");
+        assert_eq!(spec.pod_path, "/etc/config");
+        assert_eq!(spec.local_path, "/tmp/config.yaml");
     }
 
     #[test]
@@ -49,40 +47,83 @@ mod tests {
     #[test]
     fn test_parse_copy_spec_pod_with_namespace_colon() {
         // Pod name with path containing deeper directories
-        let (is_upload, pod, pod_path, local) =
-            parse_copy_spec("my-pod:/var/log/nested/deep/file.txt", "/tmp/out").unwrap();
-        assert!(!is_upload);
-        assert_eq!(pod, "my-pod");
-        assert_eq!(pod_path, "/var/log/nested/deep/file.txt");
-        assert_eq!(local, "/tmp/out");
+        let spec = parse_copy_spec("my-pod:/var/log/nested/deep/file.txt", "/tmp/out").unwrap();
+        assert!(!spec.upload);
+        assert_eq!(spec.pod, "my-pod");
+        assert_eq!(spec.pod_path, "/var/log/nested/deep/file.txt");
+        assert_eq!(spec.local_path, "/tmp/out");
     }
 
     #[test]
     fn test_parse_copy_spec_upload_relative_local() {
-        let (is_upload, pod, pod_path, local) =
-            parse_copy_spec("./local-file.txt", "my-pod:/tmp/dest").unwrap();
-        assert!(is_upload);
-        assert_eq!(pod, "my-pod");
-        assert_eq!(pod_path, "/tmp/dest");
-        assert_eq!(local, "./local-file.txt");
+        let spec = parse_copy_spec("./local-file.txt", "my-pod:/tmp/dest").unwrap();
+        assert!(spec.upload);
+        assert_eq!(spec.pod, "my-pod");
+        assert_eq!(spec.pod_path, "/tmp/dest");
+        assert_eq!(spec.local_path, "./local-file.txt");
     }
 
     #[test]
     fn test_parse_copy_spec_root_path() {
-        let (is_upload, pod, pod_path, local) = parse_copy_spec("my-pod:/", "/tmp/backup").unwrap();
-        assert!(!is_upload);
-        assert_eq!(pod, "my-pod");
-        assert_eq!(pod_path, "/");
-        assert_eq!(local, "/tmp/backup");
+        let spec = parse_copy_spec("my-pod:/", "/tmp/backup").unwrap();
+        assert!(!spec.upload);
+        assert_eq!(spec.pod, "my-pod");
+        assert_eq!(spec.pod_path, "/");
+        assert_eq!(spec.local_path, "/tmp/backup");
     }
 
     #[test]
     fn test_parse_copy_spec_empty_pod_path() {
-        // Colon with empty path after it
-        let (is_upload, pod, pod_path, _local) = parse_copy_spec("my-pod:", "/tmp/out").unwrap();
-        assert!(!is_upload);
-        assert_eq!(pod, "my-pod");
-        assert_eq!(pod_path, "");
+        // Colon with empty path after it (`TestExtractFileSpec`, cp.go Run).
+        let err = parse_copy_spec("my-pod:", "/tmp/out").unwrap_err();
+        assert_eq!(err.to_string(), "filepath can not be empty");
+    }
+
+    /// `TestExtractFileSpec` (cp_test.go:58-119).
+    #[test]
+    fn test_extract_file_spec() {
+        for (spec, namespace, pod, file) in [
+            (
+                "namespace/pod:/some/file",
+                Some("namespace"),
+                Some("pod"),
+                "/some/file",
+            ),
+            ("pod:/some/file", None, Some("pod"), "/some/file"),
+            ("/some/file", None, None, "/some/file"),
+            (
+                "pod:/some/filenamewith:in",
+                None,
+                Some("pod"),
+                "/some/filenamewith:in",
+            ),
+        ] {
+            let parsed = extract_file_spec(spec).unwrap();
+            assert_eq!(parsed.namespace.as_deref(), namespace, "{spec}");
+            assert_eq!(parsed.pod.as_deref(), pod, "{spec}");
+            assert_eq!(parsed.file, file, "{spec}");
+        }
+        for spec in [
+            ":file:not:exist:in:local:filesystem",
+            "namespace/pod/invalid:/some/file",
+        ] {
+            assert!(extract_file_spec(spec).is_err(), "{spec}");
+        }
+    }
+
+    /// `newLocalPath` / `newRemotePath` (filespec.go): a trailing slash is
+    /// dropped, and remote separators are `/`.
+    #[test]
+    fn test_extract_file_spec_normalizes_paths() {
+        for (spec, file) in [
+            ("/tmp/config.yaml/", "/tmp/config.yaml"),
+            (r"dir\name/", r"dir\name"),
+            (r"pod:\var\log\app.log", "/var/log/app.log"),
+            ("pod:/var/log/", "/var/log"),
+            ("pod:/", "/"),
+        ] {
+            assert_eq!(extract_file_spec(spec).unwrap().file, file, "{spec}");
+        }
     }
 
     #[test]

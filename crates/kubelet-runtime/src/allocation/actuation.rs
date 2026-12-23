@@ -369,7 +369,7 @@ pub trait ContainerResizer: Send + Sync {
     /// `container.name` of the pod, from `container.resources`.
     async fn update_container_resources(
         &self,
-        pod_uid: &str,
+        pod: &Pod,
         container: &Container,
         container_id: Option<&str>,
     ) -> Result<(), String>;
@@ -469,7 +469,7 @@ async fn update_pod_container_resources(
         // `updateContainerResources`: runtime first, the actuated record
         // only once the runtime accepted the values.
         resizer
-            .update_container_resources(&pod.metadata.uid, &container, info.container_id.as_deref())
+            .update_container_resources(pod, &container, info.container_id.as_deref())
             .await?;
         set_actuated_container_resources(actuated, &pod.metadata.uid, &container)
             .map_err(|e| e.to_string())?;

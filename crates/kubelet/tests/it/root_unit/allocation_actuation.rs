@@ -53,7 +53,7 @@ struct FakeRuntime {
 impl ContainerResizer for FakeRuntime {
     async fn update_container_resources(
         &self,
-        _pod_uid: &str,
+        _pod: &Pod,
         container: &Container,
         container_id: Option<&str>,
     ) -> Result<(), String> {

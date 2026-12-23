@@ -527,7 +527,7 @@ mod tests {
                 requests: requests.map(map),
                 claims: None,
             });
-            linux_resources(&c).unwrap()
+            linux_resources(&pod_with(PodSpec::default()), &c).unwrap()
         };
 
         // CPU request drives shares; limit drives quota/period.
@@ -3417,5 +3417,37 @@ mod tests {
                 .any(|l| l.page_size == "2MB" && l.limit == 4 * 1024 * 1024),
             "{limits:?}"
         );
+    }
+
+    /// `getCPULimit` / `getMemoryLimit`: a container without a limit is capped
+    /// by the pod-level one.
+    #[test]
+    fn container_without_limits_takes_the_pod_level_limits() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p"},
+            "spec": {
+                "resources": {"limits": {"cpu": "2", "memory": "1Gi"}},
+                "containers": [
+                    {"name": "bare", "image": "i"},
+                    {"name": "own", "image": "i",
+                     "resources": {"limits": {"cpu": "500m", "memory": "64Mi"}}},
+                    {"name": "requests", "image": "i",
+                     "resources": {"requests": {"cpu": "250m"}}},
+                ],
+            },
+        }))
+        .unwrap();
+        let containers = &pod.spec.as_ref().unwrap().containers;
+        let of = |i: usize| linux_resources(&pod, &containers[i]).unwrap();
+        let bare = of(0);
+        assert_eq!(bare.cpu_quota, 200_000);
+        assert_eq!(bare.cpu_shares, 2048);
+        assert_eq!(bare.memory_limit_in_bytes, 1 << 30);
+        let own = of(1);
+        assert_eq!(own.cpu_quota, 50_000);
+        assert_eq!(own.memory_limit_in_bytes, 64 << 20);
+        let requests = of(2);
+        assert_eq!(requests.cpu_shares, 256);
+        assert_eq!(requests.cpu_quota, 200_000);
     }
 }

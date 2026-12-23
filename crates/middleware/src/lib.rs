@@ -21,6 +21,7 @@ pub mod response;
 pub mod secure_serving;
 pub mod slis;
 pub mod table;
+pub mod table_include_object;
 pub mod tokenfile;
 pub mod warning;
 
@@ -1716,6 +1717,9 @@ pub async fn normalize_content_type_middleware(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    // `TableOptions.includeObject`, reported once the response is to be
+    // transformed (`optionsForTransform`).
+    let include_object = table_include_object::parse_include_object(request.uri().query());
     let is_watch_request = accept_header.contains("stream=watch")
         || request.uri().path().contains("/watch/")
         || request
@@ -2040,7 +2044,23 @@ pub async fn normalize_content_type_middleware(
     // `Accept: application/vnd.kubernetes.protobuf;as=PartialObjectMetadata;
     // g=meta.k8s.io;v=v1` requests (see
     // `staging/src/k8s.io/apimachinery/pkg/runtime/serializer/protobuf`).
-    if let Some(neg) = parse_accept_as_target(&accept_header) {
+    // A proxied response is written by the backend: upstream's proxy handlers
+    // never reach `transformResponseObject`.
+    let proxied = response
+        .extensions()
+        .get::<crate::pretty::ProxiedResponse>()
+        .is_some();
+    if let Some(neg) = parse_accept_as_target(&accept_header).filter(|_| !proxied) {
+        let group_version = neg.group_version();
+        // `optionsForTransform`: invalid Table options fail the request
+        // before anything is converted.
+        let policy = match include_object {
+            Ok(policy) => policy,
+            Err(msg) if neg.target == AsTarget::Table && response.status().is_success() => {
+                return Ok(kubernetes_rs_common::error::Error::BadRequest(msg).into_response());
+            }
+            Err(_) => table_include_object::IncludeObject::Metadata,
+        };
         // A WATCH response is an open-ended stream and must NEVER be buffered
         // below: `axum::body::to_bytes` on it blocks until the stream ends (or
         // the 10 MiB cap), so a metadata-only informer (`Accept: ...;as=
@@ -2057,23 +2077,31 @@ pub async fn normalize_content_type_middleware(
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|ct| ct.starts_with("application/json"))
         {
-            // `doTransformObject`: PartialObjectMetadata converts every
-            // non-Status event object. PartialObjectMetadataList can never
+            // `doTransformObject` on each event object (a Status is left
+            // alone by the body). PartialObjectMetadataList can never
             // describe a single event object (`asPartialObjectMetadataList`
-            // returns NotAcceptable, `doEncode` then keeps the object as is),
-            // and Table watch events are not converted yet (tracked in #1628).
-            if neg.target == AsTarget::PartialObjectMetadata {
-                let (mut parts, body) = response.into_parts();
-                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                return Ok(Response::from_parts(
-                    parts,
-                    Body::new(WatchEventTransformBody::new(
-                        body,
-                        convert_to_partial_object_metadata,
+            // returns NotAcceptable, `doEncode` then keeps the object as is).
+            let transform: Box<dyn FnMut(serde_json::Value) -> serde_json::Value + Send> =
+                match neg.target {
+                    AsTarget::PartialObjectMetadata => {
+                        Box::new(move |v| convert_to_partial_object_metadata(v, group_version))
+                    }
+                    AsTarget::Table => Box::new(table_include_object::watch_table_transform(
+                        group_version,
+                        policy,
+                        response
+                            .extensions()
+                            .get::<table_include_object::WatchTableConvertor>()
+                            .cloned(),
                     )),
-                ));
-            }
-            return Ok(response);
+                    AsTarget::PartialObjectMetadataList => return Ok(response),
+                };
+            let (mut parts, body) = response.into_parts();
+            parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+            return Ok(Response::from_parts(
+                parts,
+                Body::new(WatchEventTransformBody::new(body, transform)),
+            ));
         }
         if response.status() == StatusCode::OK {
             let response_ct = response
@@ -2109,24 +2137,48 @@ pub async fn normalize_content_type_middleware(
                                 // carries ObjectMeta and must convert, never
                                 // 406.
                                 let body_is_table = body_kind == "Table";
+                                // `doTransformObject`: a `*metav1.Status` is
+                                // returned as it is.
+                                if body_kind == "Status"
+                                    && v.get("apiVersion").and_then(|a| a.as_str()) == Some("v1")
+                                {
+                                    return Ok(Response::from_parts(parts, Body::from(json_bytes)));
+                                }
                                 // `TrackTransformResponseObjectLatency`
                                 // (handlers/response.go:335) times
                                 // `doTransformObject`.
+                                let mut table_error: Option<String> = None;
                                 let converted = kubernetes_rs_common::latency_trackers::track_transform_response_object_latency_sync(|| match neg.target {
                                     // A handler that already produced a Table
                                     // (its list path branches on `wants_table`)
                                     // is passed through verbatim — re-running
                                     // `convert_to_table` would wrap the whole
                                     // Table as a single row of a generic table.
-                                    AsTarget::Table if body_is_table => v,
-                                    AsTarget::Table => convert_to_table(v),
+                                    AsTarget::Table => {
+                                        let mut table =
+                                            if body_is_table { v } else { convert_to_table(v) };
+                                        // `asTable` row loop (response.go:372-410).
+                                        if let Err(msg) = table_include_object::as_table(
+                                            &mut table,
+                                            group_version,
+                                            policy,
+                                        ) {
+                                            table_error = Some(msg);
+                                        }
+                                        table
+                                    }
                                     AsTarget::PartialObjectMetadata => {
-                                        convert_to_partial_object_metadata(v)
+                                        convert_to_partial_object_metadata(v, group_version)
                                     }
                                     AsTarget::PartialObjectMetadataList => {
-                                        convert_to_partial_object_metadata_list(v)
+                                        convert_to_partial_object_metadata_list(v, group_version)
                                     }
                                 });
+                                // `errors.NewInternalError` from `asTable`.
+                                if let Some(msg) = table_error {
+                                    return Ok(kubernetes_rs_common::error::Error::Internal(msg)
+                                        .into_response());
+                                }
                                 // `TrackSerializeResponseObjectLatency`
                                 // (responsewriters/writers.go:354).
                                 let mut yaml_error: Option<String> = None;
@@ -2137,8 +2189,9 @@ pub async fn normalize_content_type_middleware(
                                     AsWire::Json => (
                                         converted_json,
                                         format!(
-                                            "application/json;as={};v=v1;g=meta.k8s.io",
-                                            neg.target.name()
+                                            "application/json;as={};v={};g=meta.k8s.io",
+                                            neg.target.name(),
+                                            neg.version
                                         ),
                                     ),
                                     AsWire::Yaml => (
@@ -2153,8 +2206,9 @@ pub async fn normalize_content_type_middleware(
                                             }
                                         },
                                         format!(
-                                            "application/yaml;as={};v=v1;g=meta.k8s.io",
-                                            neg.target.name()
+                                            "application/yaml;as={};v={};g=meta.k8s.io",
+                                            neg.target.name(),
+                                            neg.version
                                         ),
                                     ),
                                     AsWire::Protobuf => {
@@ -2178,7 +2232,7 @@ pub async fn normalize_content_type_middleware(
                                             AsTarget::Table => {
                                                 wrap_json_in_protobuf_with_type_meta(
                                                     &converted_json,
-                                                    "meta.k8s.io/v1",
+                                                    group_version,
                                                     neg.target.name(),
                                                 )
                                             }
@@ -2186,8 +2240,9 @@ pub async fn normalize_content_type_middleware(
                                         (
                                             pb,
                                             format!(
-                                                "application/vnd.kubernetes.protobuf;as={};v=v1;g=meta.k8s.io",
-                                                neg.target.name()
+                                                "application/vnd.kubernetes.protobuf;as={};v={};g=meta.k8s.io",
+                                                neg.target.name(),
+                                                neg.version
                                             ),
                                         )
                                     }
@@ -2307,6 +2362,17 @@ enum AsWire {
 struct AsNegotiation {
     target: AsTarget,
     wire: AsWire,
+    /// The `meta.k8s.io` version of the conversion: `v1` or `v1beta1`.
+    version: &'static str,
+}
+
+impl AsNegotiation {
+    fn group_version(self) -> &'static str {
+        match self.version {
+            "v1beta1" => "meta.k8s.io/v1beta1",
+            _ => "meta.k8s.io/v1",
+        }
+    }
 }
 
 /// The `as=<Target>` conversion the negotiated Accept clause asks for.
@@ -2316,7 +2382,12 @@ struct AsNegotiation {
 /// `v1beta1`, and Table has no protobuf form.
 fn parse_accept_as_target(accept: &str) -> Option<AsNegotiation> {
     let n = crate::accept::negotiate(accept)?;
-    let target = match n.convert?.kind.as_str() {
+    let convert = n.convert?;
+    let version = match convert.version.as_str() {
+        "v1beta1" => "v1beta1",
+        _ => "v1",
+    };
+    let target = match convert.kind.as_str() {
         "Table" => AsTarget::Table,
         "PartialObjectMetadata" => AsTarget::PartialObjectMetadata,
         "PartialObjectMetadataList" => AsTarget::PartialObjectMetadataList,
@@ -2327,7 +2398,11 @@ fn parse_accept_as_target(accept: &str) -> Option<AsNegotiation> {
         crate::accept::Wire::Yaml => AsWire::Yaml,
         crate::accept::Wire::Protobuf => AsWire::Protobuf,
     };
-    Some(AsNegotiation { target, wire })
+    Some(AsNegotiation {
+        target,
+        wire,
+        version,
+    })
 }
 
 /// Convert a single object or List into a `meta.k8s.io/v1.Table`.
@@ -2337,7 +2412,7 @@ fn parse_accept_as_target(accept: &str) -> Option<AsNegotiation> {
 /// so a single-resource GET (which lands here) renders identically to its LIST
 /// — including the `-o wide` columns. Kinds without a rich printer fall back to
 /// the minimal NAME/AGE table.
-fn convert_to_table(value: serde_json::Value) -> serde_json::Value {
+pub(crate) fn convert_to_table(value: serde_json::Value) -> serde_json::Value {
     use crate::table;
 
     let (items, list_metadata) = extract_items(&value);
@@ -2411,7 +2486,7 @@ fn generic_table_cells(obj: &serde_json::Value) -> Vec<serde_json::Value> {
 /// or join them, so the body is re-framed on newlines before transforming.
 pub struct WatchEventTransformBody {
     pub inner: Body,
-    pub transform: fn(serde_json::Value) -> serde_json::Value,
+    pub transform: Box<dyn FnMut(serde_json::Value) -> serde_json::Value + Send>,
     /// Bytes of the current, not yet newline-terminated event.
     pub partial: Vec<u8>,
     /// Transformed events waiting to be handed to the client.
@@ -2420,10 +2495,13 @@ pub struct WatchEventTransformBody {
 }
 
 impl WatchEventTransformBody {
-    pub fn new(inner: Body, transform: fn(serde_json::Value) -> serde_json::Value) -> Self {
+    pub fn new(
+        inner: Body,
+        transform: impl FnMut(serde_json::Value) -> serde_json::Value + Send + 'static,
+    ) -> Self {
         Self {
             inner,
-            transform,
+            transform: Box::new(transform),
             partial: Vec::new(),
             ready: std::collections::VecDeque::new(),
             inner_done: false,
@@ -2433,7 +2511,7 @@ impl WatchEventTransformBody {
     /// One event line (no trailing newline) in, the transformed line (with
     /// newline) out. Anything that is not a JSON watch event is forwarded
     /// verbatim.
-    fn transform_line(&self, line: &[u8]) -> bytes::Bytes {
+    fn transform_line(&mut self, line: &[u8]) -> bytes::Bytes {
         let rewritten = serde_json::from_slice::<serde_json::Value>(line)
             .ok()
             .and_then(|mut event| {
@@ -2502,15 +2580,18 @@ impl http_body::Body for WatchEventTransformBody {
     }
 }
 
-/// Convert a single object into a `meta.k8s.io/v1.PartialObjectMetadata`
+/// Convert a single object into a `meta.k8s.io` `PartialObjectMetadata`
 /// by keeping only TypeMeta + ObjectMeta and dropping `spec` / `status`.
 /// If the input is a List, the caller should use
 /// [`convert_to_partial_object_metadata_list`] instead — but if it ends
 /// up here we transparently downgrade to the List form so behaviour
 /// matches upstream regardless of the URL.
-pub fn convert_to_partial_object_metadata(value: serde_json::Value) -> serde_json::Value {
+pub fn convert_to_partial_object_metadata(
+    value: serde_json::Value,
+    group_version: &str,
+) -> serde_json::Value {
     if value.get("items").is_some() {
-        return convert_to_partial_object_metadata_list(value);
+        return convert_to_partial_object_metadata_list(value, group_version);
     }
     let metadata = value
         .get("metadata")
@@ -2518,27 +2599,30 @@ pub fn convert_to_partial_object_metadata(value: serde_json::Value) -> serde_jso
         .unwrap_or_else(|| serde_json::json!({}));
     serde_json::json!({
         "kind": "PartialObjectMetadata",
-        "apiVersion": "meta.k8s.io/v1",
+        "apiVersion": group_version,
         "metadata": metadata,
     })
 }
 
-/// Convert a List response into a `meta.k8s.io/v1.PartialObjectMetadataList`.
-fn convert_to_partial_object_metadata_list(value: serde_json::Value) -> serde_json::Value {
+/// Convert a List response into a `meta.k8s.io` `PartialObjectMetadataList`.
+fn convert_to_partial_object_metadata_list(
+    value: serde_json::Value,
+    group_version: &str,
+) -> serde_json::Value {
     let (items, list_metadata) = extract_items(&value);
     let stripped: Vec<serde_json::Value> = items
         .into_iter()
         .map(|obj| {
             serde_json::json!({
                 "kind": "PartialObjectMetadata",
-                "apiVersion": "meta.k8s.io/v1",
+                "apiVersion": group_version,
                 "metadata": obj.get("metadata").cloned().unwrap_or_else(|| serde_json::json!({})),
             })
         })
         .collect();
     serde_json::json!({
         "kind": "PartialObjectMetadataList",
-        "apiVersion": "meta.k8s.io/v1",
+        "apiVersion": group_version,
         "metadata": list_metadata,
         "items": stripped,
     })
@@ -2556,7 +2640,13 @@ fn extract_items(value: &serde_json::Value) -> (Vec<serde_json::Value>, serde_js
             .unwrap_or_else(|| serde_json::json!({}));
         (items.clone(), metadata)
     } else {
-        (vec![value.clone()], serde_json::json!({}))
+        // `meta.CommonAccessor`: a single object's own resourceVersion
+        // (printers/tablegenerator.go, rest/table.go).
+        let mut metadata = serde_json::json!({});
+        if let Some(rv) = value.pointer("/metadata/resourceVersion") {
+            metadata["resourceVersion"] = rv.clone();
+        }
+        (vec![value.clone()], metadata)
     }
 }
 

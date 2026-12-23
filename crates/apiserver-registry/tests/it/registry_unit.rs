@@ -1,5 +1,6 @@
 //! Unit tests moved out of `src/` so the lib is not compiled a second time as a test target.
 #![allow(non_snake_case)]
+mod registry__generic__managed_fields_timestamps;
 mod registry__generic__store;
 mod registry__metadata;
 mod registry__policy__poddisruptionbudget;

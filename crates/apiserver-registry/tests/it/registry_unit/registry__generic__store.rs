@@ -604,6 +604,120 @@ mod tests {
         );
     }
 
+    fn with_managed_fields(mut obj: ConfigMap, entries: serde_json::Value) -> ConfigMap {
+        obj.metadata.managed_fields = Some(serde_json::from_value(entries).unwrap());
+        obj
+    }
+
+    fn mf_entry(manager: &str, time: &str) -> serde_json::Value {
+        serde_json::json!({"manager": manager, "operation": "Update", "apiVersion": "v1",
+            "time": time, "fieldsType": "FieldsV1", "fieldsV1": {"f:data": {}}})
+    }
+
+    fn mf_time(obj: &ConfigMap, i: usize) -> String {
+        serde_json::to_value(obj.metadata.managed_fields.as_ref().unwrap()).unwrap()[i]["time"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// `IgnoreManagedFieldsTimestampsTransformer` (equality.go:112-197), called
+    /// at store.go:757-761: an update that differs only in managedFields times
+    /// gets the stored times back and so is not written.
+    #[tokio::test]
+    async fn a_timestamp_only_update_is_reverted_and_not_written() {
+        use kubernetes_rs_middleware::timestamp_comparison::timestamp_comparison_count;
+        let registry = store(TestStrategy::default());
+        let t1 = "2020-01-01T00:00:00Z";
+        let created = create(
+            &registry,
+            with_managed_fields(cm("foo"), serde_json::json!([mf_entry("m", t1)])),
+        )
+        .await;
+        let before = timestamp_comparison_count("equal_objects");
+
+        let mut again = created.clone();
+        again = with_managed_fields(
+            again,
+            serde_json::json!([mf_entry("m", "2021-06-06T06:06:06Z")]),
+        );
+        let (out, _) = update(&registry, again).await.unwrap();
+
+        assert_eq!(mf_time(&out, 0), t1, "the old time is put back");
+        let stored = registry
+            .get(&ctx(), "foo", &GetOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(mf_time(&stored, 0), t1);
+        assert_eq!(
+            stored.metadata.resource_version, created.metadata.resource_version,
+            "no write, no resourceVersion bump"
+        );
+        assert!(timestamp_comparison_count("equal_objects") > before);
+    }
+
+    /// The rest of the object differs: the new timestamps are kept
+    /// (`unequal_objects_slow`).
+    #[tokio::test]
+    async fn a_real_change_keeps_the_new_timestamp() {
+        let registry = store(TestStrategy::default());
+        let created = create(
+            &registry,
+            with_managed_fields(
+                cm("foo"),
+                serde_json::json!([mf_entry("m", "2020-01-01T00:00:00Z")]),
+            ),
+        )
+        .await;
+        let t2 = "2021-06-06T06:06:06Z";
+        let changed = with_managed_fields(
+            with_node(created.clone(), "machine2"),
+            serde_json::json!([mf_entry("m", t2)]),
+        );
+        let (out, _) = update(&registry, changed).await.unwrap();
+        assert_eq!(mf_time(&out, 0), t2);
+        assert_ne!(
+            out.metadata.resource_version,
+            created.metadata.resource_version
+        );
+    }
+
+    /// An entry added or removed returns early ("we want to retain user
+    /// expectation that even if they write to a field whose value did not
+    /// change, they will still result as the field manager"), and so does an
+    /// entry that differs in more than its time.
+    #[tokio::test]
+    async fn changed_managed_fields_entries_keep_the_new_object() {
+        let registry = store(TestStrategy::default());
+        let t1 = "2020-01-01T00:00:00Z";
+        let t2 = "2021-06-06T06:06:06Z";
+        let created = create(
+            &registry,
+            with_managed_fields(cm("foo"), serde_json::json!([mf_entry("m", t1)])),
+        )
+        .await;
+
+        // another manager takes a field
+        let added = with_managed_fields(
+            created.clone(),
+            serde_json::json!([mf_entry("m", t1), mf_entry("other", t2)]),
+        );
+        let (out, _) = update(&registry, added).await.unwrap();
+        assert_eq!(mf_time(&out, 1), t2);
+
+        // same count, but the manager differs, not only the time
+        let renamed = with_managed_fields(
+            out.clone(),
+            serde_json::json!([mf_entry("renamed", t2), mf_entry("other", t2)]),
+        );
+        let (out2, _) = update(&registry, renamed).await.unwrap();
+        assert_eq!(mf_time(&out2, 0), t2);
+        assert_ne!(
+            out2.metadata.resource_version,
+            out.metadata.resource_version
+        );
+    }
+
     /// A write that loses a race is retried against the current object, and the
     /// transformers run again (`TestStoreUpdateHooksInnerRetry`,
     /// store_test.go:1180).

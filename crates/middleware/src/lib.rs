@@ -22,6 +22,7 @@ pub mod secure_serving;
 pub mod slis;
 pub mod table;
 pub mod table_include_object;
+pub mod timestamp_comparison;
 pub mod tokenfile;
 pub mod warning;
 

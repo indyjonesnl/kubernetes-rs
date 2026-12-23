@@ -1030,6 +1030,7 @@ pub fn new_store(
     );
     store.storage_prefix = storage_prefix(&crd.spec.group, &crd.spec.names.plural);
     store.decode_value = Some(drop_invalid_root_metadata);
+    store.unstructured = true;
     store.begin_update = Some(Arc::new(DecodeRepair {
         strategy: strategy.clone(),
     }));

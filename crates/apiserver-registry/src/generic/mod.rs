@@ -1,5 +1,6 @@
 //! Port of `staging/src/k8s.io/apiserver/pkg/registry/generic/`.
 
+pub mod managed_fields_timestamps;
 pub mod store;
 
 pub use store::{page_for_delete_collection, reject_compacted_continue};

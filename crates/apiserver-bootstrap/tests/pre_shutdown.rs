@@ -10,7 +10,7 @@ use kubernetes_rs_apiserver_bootstrap::{
     wait_at_most, AdvertiseAddress, ENDPOINTSLICE_KEY, ENDPOINTS_KEY,
 };
 use kubernetes_rs_apiserver_core::post_start_hooks;
-use kubernetes_rs_apiserver_core::pre_shutdown_hooks;
+use kubernetes_rs_apiserver_core::pre_shutdown_hooks::PreShutdownHooks;
 use kubernetes_rs_common::resources::{EndpointSlice, Endpoints};
 use kubernetes_rs_storage::{Storage, StorageBackend};
 
@@ -56,7 +56,9 @@ async fn the_pre_shutdown_hook_removes_this_apiserver() {
     reconcile_kubernetes_endpoint(storage.as_ref(), "10.1.2.3", 6443)
         .await
         .unwrap();
+    let hooks = PreShutdownHooks::default();
     spawn_endpoint_reconciler(
+        &hooks,
         storage.clone(),
         6443,
         "10.96.0.1".parse().unwrap(),
@@ -71,7 +73,7 @@ async fn the_pre_shutdown_hook_removes_this_apiserver() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    pre_shutdown_hooks::global().run().await.unwrap();
+    hooks.run().await.unwrap();
 
     let endpoints: Endpoints = storage.get(ENDPOINTS_KEY).await.unwrap();
     assert!(endpoints.subsets.is_empty());

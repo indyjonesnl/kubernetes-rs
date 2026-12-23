@@ -1039,6 +1039,7 @@ mod post_start_hook_registration_tests {
     async fn controller_hooks_register_and_finish() {
         let storage = Arc::new(StorageBackend::new_memory());
         spawn_endpoint_reconciler(
+            &Default::default(),
             storage.clone(),
             6443,
             kubernetes_rs_api_server::bootstrap::test_service_ip(),

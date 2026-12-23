@@ -68,7 +68,14 @@ pub async fn register_post_start_hooks(
     storage_readiness_hook::spawn_for_backend(storage.clone());
     // Keep the kubernetes endpoint tracking the live api-server IP across
     // container recreates / IP changes (upstream EndpointReconciler, #1188).
-    bootstrap::spawn_endpoint_reconciler(storage.clone(), api_port, service_ip, advertise);
+    let pre_shutdown_hooks = &crate::lifecycle::lifecycle().pre_shutdown_hooks;
+    bootstrap::spawn_endpoint_reconciler(
+        pre_shutdown_hooks,
+        storage.clone(),
+        api_port,
+        service_ip,
+        advertise,
+    );
 
     // Aggregation layer: probe aggregated APIService backends and set their
     // Available condition (upstream kube-aggregator availability controller,
@@ -124,7 +131,7 @@ pub async fn register_post_start_hooks(
     // start-legacy-token-tracking-controller (server.go:319-322).
     legacy_token_tracking::spawn_legacy_token_tracking_controller(storage.clone());
     // start-kube-apiserver-identity-lease-{controller,garbage-collector} (server.go:295,:304).
-    apiserver_identity::spawn_identity_hooks(storage.clone());
+    apiserver_identity::spawn_identity_hooks(pre_shutdown_hooks, storage.clone());
 
     // The `kubernetes` ServiceCIDR, owned by the apiserver-side
     // default-ServiceCIDR controller (upstream

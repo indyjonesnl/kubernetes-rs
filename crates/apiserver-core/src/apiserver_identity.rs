@@ -17,6 +17,7 @@
 //! annotation (server.go:349-353) is not written; the GC reads storage
 //! directly instead of a label-filtered informer.
 
+use crate::pre_shutdown_hooks::PreShutdownHooks;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -336,26 +337,24 @@ pub async fn gc_expired_leases(storage: &StorageBackend, identity: &str, now: Da
 
 /// `start-kube-apiserver-identity-lease-controller` (server.go:295-297).
 pub fn spawn_identity_lease_controller(
+    pre_shutdown_hooks: &PreShutdownHooks,
     storage: Arc<StorageBackend>,
     hostname: String,
 ) -> tokio::task::JoinHandle<()> {
+    let id = apiserver_id(&hostname);
+    // holderIdentity = APIServerID + "_" + uuid (server.go:279)
+    let holder = format!("{id}_{}", uuid::Uuid::new_v4());
+    let controller = LeaseController::new(storage, id, holder, hostname);
+    let cancel = controller.cancel_signal();
+    let controller = Arc::new(tokio::sync::Mutex::new(controller));
+    let stopping = controller.clone();
+    // Registered while the server is built, before it can stop
+    // (server.go:298-301).
+    pre_shutdown_hooks.add_or_die(STOP_IDENTITY_LEASE_CONTROLLER_HOOK, || async move {
+        LeaseController::stop(&stopping, &cancel).await;
+        Ok(())
+    });
     crate::post_start_hooks::spawn_starting_hook(IDENTITY_LEASE_CONTROLLER_HOOK, move || {
-        let id = apiserver_id(&hostname);
-        // holderIdentity = APIServerID + "_" + uuid (server.go:279)
-        let holder = format!("{id}_{}", uuid::Uuid::new_v4());
-        let controller = LeaseController::new(storage, id, holder, hostname);
-        let cancel = controller.cancel_signal();
-        let controller = Arc::new(tokio::sync::Mutex::new(controller));
-        let stopping = controller.clone();
-        if let Err(e) = crate::pre_shutdown_hooks::global().add(
-            STOP_IDENTITY_LEASE_CONTROLLER_HOOK,
-            || async move {
-                LeaseController::stop(&stopping, &cancel).await;
-                Ok(())
-            },
-        ) {
-            error!("{e}");
-        }
         tokio::spawn(async move {
             info!("Starting kube-apiserver identity lease controller");
             controller.lock().await.delete_old_lease().await;
@@ -389,8 +388,8 @@ pub fn hostname() -> String {
         .unwrap_or_else(|| "localhost".to_string())
 }
 
-pub fn spawn_identity_hooks(storage: Arc<StorageBackend>) {
+pub fn spawn_identity_hooks(pre_shutdown_hooks: &PreShutdownHooks, storage: Arc<StorageBackend>) {
     let hostname = hostname();
-    spawn_identity_lease_controller(storage.clone(), hostname);
+    spawn_identity_lease_controller(pre_shutdown_hooks, storage.clone(), hostname);
     spawn_identity_lease_gc(storage);
 }

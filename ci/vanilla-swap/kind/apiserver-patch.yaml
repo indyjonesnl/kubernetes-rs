@@ -64,6 +64,8 @@ template: |
           - "--kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname"
           # kubeadm front-proxy PKI (front-proxy-ca.crt / front-proxy-client, CN
           # front-proxy-client), same flag set kubeadm passes the vanilla apiserver (#3423).
+          - "--proxy-client-cert-file=/etc/kubernetes/pki/front-proxy-client.crt"
+          - "--proxy-client-key-file=/etc/kubernetes/pki/front-proxy-client.key"
           - "--requestheader-client-ca-file=/etc/kubernetes/pki/front-proxy-ca.crt"
           - "--requestheader-allowed-names=front-proxy-client"
           - "--requestheader-username-headers=X-Remote-User"

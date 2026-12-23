@@ -343,6 +343,138 @@ mod tests {
         );
     }
 
+    /// A pod for the claim tests, optionally controlled by `owner_uid`.
+    fn claim_pod(name: &str, app: Option<&str>, owner_uid: Option<&str>) -> Pod {
+        let owners = owner_uid.map(|uid| {
+            serde_json::json!([{"apiVersion": "apps/v1", "kind": "StatefulSet",
+                "name": "web", "uid": uid, "controller": true}])
+        });
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": name, "namespace": "default", "uid": format!("uid-{name}"),
+                "labels": app.map(|a| serde_json::json!({"app": a})),
+                "ownerReferences": owners},
+            "spec": {"containers": [{"name": "c", "image": "i"}]},
+            "status": {"phase": "Running"},
+        }))
+        .unwrap()
+    }
+
+    async fn controller_uid_of(storage: &Arc<MemoryStorage>, pod: &str) -> Option<String> {
+        let pod: Pod = storage
+            .get(&build_key("pods", Some("default"), pod))
+            .await
+            .unwrap();
+        pod.metadata
+            .owner_references
+            .iter()
+            .flatten()
+            .find(|r| r.controller == Some(true))
+            .map(|r| r.uid.clone())
+    }
+
+    async fn reconciled(pods: &[Pod]) -> (Arc<MemoryStorage>, StatefulSet) {
+        let storage = Arc::new(MemoryStorage::new());
+        let mut set = make_statefulset("web", "default", 3, "nginx");
+        set.metadata.uid = "set-uid".to_string();
+        let key = build_key("statefulsets", Some("default"), "web");
+        storage.create(&key, &set).await.unwrap();
+        for pod in pods {
+            let key = build_key("pods", Some("default"), &pod.metadata.name);
+            storage.create(&key, pod).await.unwrap();
+        }
+        StatefulSetController::new(storage.clone())
+            .reconcile(&mut set)
+            .await
+            .unwrap();
+        (storage, set)
+    }
+
+    /// `TestGetPodsForStatefulSetAdopt` (stateful_set_test.go:547): an orphan
+    /// matching both selector and name is adopted; wrong labels or a wrong
+    /// name leave it alone.
+    #[tokio::test]
+    async fn matching_orphan_pods_are_adopted() {
+        let (storage, _) = reconciled(&[
+            claim_pod("web-0", Some("web"), None),
+            claim_pod("web-1", None, None),
+            claim_pod("xweb-2", Some("web"), None),
+        ])
+        .await;
+        assert_eq!(
+            controller_uid_of(&storage, "web-0").await.as_deref(),
+            Some("set-uid")
+        );
+        assert_eq!(controller_uid_of(&storage, "web-1").await, None);
+        assert_eq!(controller_uid_of(&storage, "xweb-2").await, None);
+    }
+
+    /// `TestGetPodsForStatefulSetRelease` (stateful_set_test.go:631): an owned
+    /// pod with the wrong name or labels is released.
+    #[tokio::test]
+    async fn owned_pods_that_stop_matching_are_released() {
+        let (storage, _) = reconciled(&[
+            claim_pod("web-0", Some("web"), Some("set-uid")),
+            claim_pod("xweb-1", Some("web"), Some("set-uid")),
+            claim_pod("web-2", Some("other"), Some("set-uid")),
+        ])
+        .await;
+        assert_eq!(
+            controller_uid_of(&storage, "web-0").await.as_deref(),
+            Some("set-uid")
+        );
+        assert_eq!(controller_uid_of(&storage, "xweb-1").await, None);
+        assert_eq!(controller_uid_of(&storage, "web-2").await, None);
+    }
+
+    /// `TestAdoptOrphanRevisions` (stateful_set_test.go:588): an orphaned
+    /// ControllerRevision the selector matches gets the controller reference.
+    /// Revisions carry the template labels, so the selector finds them
+    /// (`newRevision`, stateful_set_utils.go).
+    #[tokio::test]
+    async fn matching_orphan_revisions_are_adopted() {
+        let storage = Arc::new(MemoryStorage::new());
+        let mut set = make_statefulset("web", "default", 0, "nginx");
+        set.metadata.uid = "set-uid".to_string();
+        let key = build_key("statefulsets", Some("default"), "web");
+        storage.create(&key, &set).await.unwrap();
+        for (name, app) in [("web-old", "web"), ("unrelated", "other")] {
+            let revision = serde_json::json!({
+                "apiVersion": "apps/v1", "kind": "ControllerRevision",
+                "metadata": {"name": name, "namespace": "default",
+                    "uid": format!("uid-{name}"), "labels": {"app": app}},
+                "revision": 1
+            });
+            let key = build_key("controllerrevisions", Some("default"), name);
+            storage.create(&key, &revision).await.unwrap();
+        }
+        StatefulSetController::new(storage.clone())
+            .reconcile(&mut set)
+            .await
+            .unwrap();
+
+        let get = |name: &str| {
+            let key = build_key("controllerrevisions", Some("default"), name);
+            let storage = storage.clone();
+            async move { storage.get::<serde_json::Value>(&key).await.unwrap() }
+        };
+        assert_eq!(
+            get("web-old").await["metadata"]["ownerReferences"][0]["uid"],
+            "set-uid"
+        );
+        assert!(get("unrelated").await["metadata"]["ownerReferences"].is_null());
+
+        let all: Vec<serde_json::Value> = storage
+            .list("/registry/controllerrevisions/default/")
+            .await
+            .unwrap();
+        let created = all
+            .iter()
+            .find(|r| r["metadata"]["labels"]["controller.kubernetes.io/hash"].is_string())
+            .expect("the current template's revision");
+        assert_eq!(created["metadata"]["labels"]["app"], "web");
+    }
+
     /// Make a pod look like it's Running and Ready
     async fn make_pod_ready(storage: &Arc<MemoryStorage>, namespace: &str, pod_name: &str) {
         let key = format!("/registry/pods/{}/{}", namespace, pod_name);

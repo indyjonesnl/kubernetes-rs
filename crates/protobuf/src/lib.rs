@@ -14711,6 +14711,14 @@ fn encode_object_meta_value(m: &serde_json::Value) -> Vec<u8> {
             }
         }
     }
+    // `managedFields = 17` (apimachinery/pkg/apis/meta/v1/generated.proto).
+    if let Some(arr) = m.get("managedFields").and_then(|v| v.as_array()) {
+        for entry in arr {
+            if let Some(v) = PROTO_REGISTRY.encode_message("ManagedFieldsEntry", entry) {
+                push_length_delimited_field(&mut buf, 17, &v);
+            }
+        }
+    }
     buf
 }
 
@@ -14797,6 +14805,18 @@ pub fn encode_partial_object_metadata_k8s(value: &serde_json::Value, kind: &str)
     out.extend_from_slice(b"k8s\0");
     out.extend_from_slice(&unknown);
     out
+}
+
+/// `meta/v1.WatchEvent` as the protobuf stream serializer writes it (the raw
+/// serializer, so no `k8s\0` envelope): type(1), object(2) = `RawExtension`
+/// raw(1), the embedded object in its own envelope.
+pub fn encode_watch_event(event_type: &str, object: &[u8]) -> Vec<u8> {
+    let mut extension = Vec::with_capacity(object.len() + 8);
+    push_length_delimited_field(&mut extension, 1, object);
+    let mut event = Vec::with_capacity(extension.len() + event_type.len() + 8);
+    push_string_field(&mut event, 1, event_type.as_bytes());
+    push_length_delimited_field(&mut event, 2, &extension);
+    event
 }
 
 fn encode_status_details_native(d: &kubernetes_rs_common::types::StatusDetails) -> Vec<u8> {

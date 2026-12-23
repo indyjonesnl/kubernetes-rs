@@ -510,6 +510,161 @@ mod tests {
         assert_eq!(out[1]["object"]["code"], 410);
     }
 
+    /// The protobuf stream serializer: each frame is a 4-byte big-endian
+    /// length and a bare `WatchEvent`, whose `RawExtension` object is the
+    /// `k8s\0` envelope.
+    #[test]
+    fn watch_event_transform_writes_protobuf_frames() {
+        fn field(buf: &[u8], tag: u8) -> (&[u8], &[u8]) {
+            assert_eq!(buf[0], tag);
+            let (mut len, mut i) = (0usize, 1);
+            loop {
+                len |= usize::from(buf[i] & 0x7f) << (7 * (i - 1));
+                i += 1;
+                if buf[i - 1] < 0x80 {
+                    break;
+                }
+            }
+            (&buf[i..i + len], &buf[i + len..])
+        }
+        let mut body = WatchEventTransformBody::new(Body::empty(), |v| {
+            convert_to_partial_object_metadata(v, "meta.k8s.io/v1")
+        })
+        .with_protobuf();
+        let added = r#"{"type":"ADDED","object":{"kind":"Secret","apiVersion":"v1","metadata":{"name":"a"},"data":{"k":"dg=="}}}"#;
+        let err = r#"{"type":"ERROR","object":{"kind":"Status","apiVersion":"v1","code":410}}"#;
+        body.absorb(format!("{added}\n{err}\n").as_bytes());
+        let frames: Vec<_> = body.ready.iter().collect();
+        assert_eq!(frames.len(), 2);
+        for (frame, event_type) in frames.iter().zip(["ADDED", "ERROR"]) {
+            let (length, message) = frame.split_at(4);
+            assert_eq!(
+                u32::from_be_bytes(length.try_into().unwrap()) as usize,
+                message.len()
+            );
+            let (kind, rest) = field(message, 0x0a);
+            assert_eq!(kind, event_type.as_bytes());
+            let (extension, rest) = field(rest, 0x12);
+            assert!(rest.is_empty());
+            let (object, _) = field(extension, 0x0a);
+            assert!(object.starts_with(b"k8s\0"));
+        }
+        assert!(
+            !frames[0].windows(4).any(|w| w == b"dg=="),
+            "data is dropped"
+        );
+    }
+
+    /// A protobuf Table watch never reaches the event encoder:
+    /// `AllowsMediaTypeTransform` (endpoints/handlers/rest.go) serves `Table`
+    /// as JSON or YAML only. Alone it is a 406; with a JSON clause after it,
+    /// that clause wins and the events stay JSON.
+    #[tokio::test]
+    async fn protobuf_table_watch_is_not_served_as_protobuf() {
+        async fn watch(accept: &str) -> (StatusCode, String, String) {
+            let app = axum::Router::new()
+                .route(
+                    "/api/v1/pods",
+                    axum::routing::get(|| async {
+                        (
+                            [("content-type", "application/json")],
+                            "{\"type\":\"ADDED\",\"object\":{\"kind\":\"Pod\",\"apiVersion\":\"v1\",\"metadata\":{\"name\":\"a\"}}}\n",
+                        )
+                    }),
+                )
+                .layer(axum::middleware::from_fn(
+                    kubernetes_rs_middleware::normalize_content_type_middleware,
+                ));
+            let request = Request::builder()
+                .uri("/api/v1/pods?watch=true")
+                .header("accept", accept)
+                .body(Body::empty())
+                .unwrap();
+            let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+            let status = response.status();
+            let content_type = response.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .to_string();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (
+                status,
+                content_type,
+                String::from_utf8_lossy(&body).into_owned(),
+            )
+        }
+        let proto = "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io";
+
+        let (status, _, body) = watch(proto).await;
+        assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "{body}");
+
+        let (status, content_type, body) = watch(&format!(
+            "{proto},application/json;as=Table;v=v1;g=meta.k8s.io"
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            content_type.starts_with("application/json"),
+            "{content_type}"
+        );
+        let event: serde_json::Value = serde_json::from_str(body.trim()).unwrap();
+        assert_eq!(event["object"]["kind"], "Table", "{body}");
+        assert_eq!(event["object"]["rows"][0]["cells"][0], "a", "{body}");
+    }
+
+    /// `as=PartialObjectMetadataList` on a protobuf watch: a `Status` is
+    /// written, and the first object ends the stream unwritten, because the
+    /// meta.k8s.io codecs cannot encode it (`watchEmbeddedEncoder.doEncode`,
+    /// endpoints/handlers/response.go).
+    #[tokio::test]
+    async fn protobuf_list_metadata_watch_ends_at_the_first_object() {
+        let app = axum::Router::new()
+            .route(
+                "/api/v1/pods",
+                axum::routing::get(|| async {
+                    let status = r#"{"type":"ERROR","object":{"kind":"Status","apiVersion":"v1","code":410}}"#;
+                    let added = r#"{"type":"ADDED","object":{"kind":"Pod","apiVersion":"v1","metadata":{"name":"a"}}}"#;
+                    (
+                        [("content-type", "application/json")],
+                        format!("{status}\n{added}\n{status}\n"),
+                    )
+                }),
+            )
+            .layer(axum::middleware::from_fn(
+                kubernetes_rs_middleware::normalize_content_type_middleware,
+            ));
+        let request = Request::builder()
+            .uri("/api/v1/pods?watch=true")
+            .header(
+                "accept",
+                "application/vnd.kubernetes.protobuf;as=PartialObjectMetadataList;v=v1;g=meta.k8s.io",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/vnd.kubernetes.protobuf;stream=watch"
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let status: kubernetes_rs_common::types::Status = serde_json::from_value(
+            serde_json::json!({"kind":"Status","apiVersion":"v1","code":410}),
+        )
+        .unwrap();
+        let message = kubernetes_rs_protobuf::encode_watch_event(
+            "ERROR",
+            &kubernetes_rs_protobuf::encode_status_protobuf(&status),
+        );
+        let mut frame = u32::try_from(message.len()).unwrap().to_be_bytes().to_vec();
+        frame.extend(message);
+        assert_eq!(body.as_ref(), frame.as_slice());
+    }
+
     #[test]
     fn test_is_watch_request_detection() {
         // Watch requests should be detected via query param watch=true, watch=1, or /watch/ in path.

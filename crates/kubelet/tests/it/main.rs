@@ -87,6 +87,7 @@ mod pod_overhead_test;
 mod podresources_test;
 mod pods_endpoint_test;
 mod qos_policy;
+mod readiness_probe_lifecycle;
 mod reservation_test;
 mod root_unit;
 mod runtime_prestop_exit_test;

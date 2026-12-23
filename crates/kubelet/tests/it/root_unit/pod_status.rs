@@ -107,12 +107,49 @@ mod tests {
             vec![
                 "example.com/gate",
                 "DisruptionTarget",
+                "Initialized",
                 "Ready",
+                "ContainersReady",
                 "PodScheduled"
             ]
         );
-        // The stale kubelet-owned Ready=False is replaced by the fresh one.
-        assert_eq!(c[2].status, "True");
+        // The stale Ready=False and the caller's Ready=True are both replaced
+        // by the generated one: no container statuses, so not ready.
+        assert_eq!(c[3].reason.as_deref(), Some("UnknownContainerStatuses"));
+    }
+
+    /// `TestGeneratePodInitializedCondition` (status/generate_test.go): a
+    /// write whose init container is not done regenerates Initialized=False
+    /// over a stale True.
+    #[test]
+    fn initialized_is_regenerated_from_the_written_statuses() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "uid": "u"},
+            "spec": {"initContainers": [{"name": "1234"}], "containers": []},
+            "status": {"phase": "Pending", "conditions": [
+                {"type": "Initialized", "status": "True"}]}
+        }))
+        .unwrap();
+        let mut i = input(Phase::Pending);
+        i.init_container_statuses = Some(vec![serde_json::from_value(serde_json::json!(
+            {"name": "1234", "ready": false, "restartCount": 0}
+        ))
+        .unwrap()]);
+        let s = generate_api_pod_status(&pod, i);
+        let conditions = s.conditions.unwrap();
+        let initialized = conditions
+            .iter()
+            .find(|c| c.condition_type == "Initialized")
+            .unwrap();
+        assert_eq!(initialized.status, "False");
+        assert_eq!(
+            initialized.reason.as_deref(),
+            Some("ContainersNotInitialized")
+        );
+        assert_eq!(
+            initialized.message.as_deref(),
+            Some("containers with incomplete status: [1234]")
+        );
     }
 
     #[test]
@@ -279,7 +316,16 @@ mod tests {
             .collect();
         // generateAPIPodStatus always appends PodScheduled last
         // (kubelet_pods.go:2012-2016).
-        assert_eq!(types, vec!["DisruptionTarget", "Ready", "PodScheduled"]);
+        assert_eq!(
+            types,
+            vec![
+                "DisruptionTarget",
+                "Initialized",
+                "Ready",
+                "ContainersReady",
+                "PodScheduled"
+            ]
+        );
     }
 
     #[test]
@@ -391,7 +437,14 @@ mod tests {
         // kubelet-owned ones, PodScheduled last.
         assert_eq!(
             types,
-            ["Custom", "PodResizePending", "Ready", "PodScheduled"]
+            [
+                "Custom",
+                "PodResizePending",
+                "Initialized",
+                "Ready",
+                "ContainersReady",
+                "PodScheduled"
+            ]
         );
     }
 }

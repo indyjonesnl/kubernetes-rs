@@ -1345,9 +1345,12 @@ mod fake_cri_tests {
             (false, None, false)
         );
 
-        // The probe workers read the published status.
+        // The probe workers read the published status, `UpdatePodStatus` applied.
+        rt.add_probe_workers(&pod);
+        let mut statuses = rt.get_init_container_statuses(&pod).await.unwrap();
+        rt.apply_readiness_results(&pod, &mut statuses);
         pod.status = Some(kubernetes_rs_common::resources::PodStatus {
-            init_container_statuses: rt.get_init_container_statuses(&pod).await,
+            init_container_statuses: Some(statuses),
             ..Default::default()
         });
         rt.check_liveness(&pod).await.unwrap();

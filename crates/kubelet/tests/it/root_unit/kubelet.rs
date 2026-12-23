@@ -2909,46 +2909,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn merge_pod_conditions_preserves_time_when_status_unchanged() {
-        let stamp_old = chrono::Utc::now() - chrono::Duration::seconds(60);
-        let existing = vec![
-            cond("Ready", "True", stamp_old),
-            cond("Initialized", "True", stamp_old),
-        ];
-        // Incoming carries a fresh "now" — must be discarded for matching entries.
-        let stamp_new = chrono::Utc::now();
-        let incoming = vec![
-            cond("Ready", "True", stamp_new),
-            cond("Initialized", "True", stamp_new),
-        ];
-
-        let merged = Kubelet::merge_pod_conditions(&existing, incoming);
-
-        assert_eq!(merged[0].last_transition_time, Some(stamp_old));
-        assert_eq!(merged[1].last_transition_time, Some(stamp_old));
-    }
-
-    #[test]
-    fn merge_pod_conditions_keeps_fresh_time_on_status_flip() {
-        let stamp_old = chrono::Utc::now() - chrono::Duration::seconds(60);
-        let stamp_new = chrono::Utc::now();
-        let existing = vec![cond("Ready", "False", stamp_old)];
-        let incoming = vec![cond("Ready", "True", stamp_new)];
-
-        let merged = Kubelet::merge_pod_conditions(&existing, incoming);
-
-        assert_eq!(merged[0].last_transition_time, Some(stamp_new));
-    }
-
-    #[test]
-    fn merge_pod_conditions_passes_new_conditions_through() {
-        let stamp_new = chrono::Utc::now();
-        let merged = Kubelet::merge_pod_conditions(&[], vec![cond("Ready", "True", stamp_new)]);
-        assert_eq!(merged.len(), 1);
-        assert_eq!(merged[0].last_transition_time, Some(stamp_new));
-    }
-
     // --- running_branch_api_status (per-sync Running-branch readiness write) ---
 
     fn running_prior_status(conditions: Vec<PodCondition>) -> PodStatus {
@@ -4194,6 +4154,19 @@ mod tests {
         }
     }
 
+    fn init_failed_conditions(pod: &Pod) -> Vec<PodCondition> {
+        kubernetes_rs_kubelet::pod_conditions::generate_pod_conditions(
+            pod,
+            &[],
+            None,
+            pod.status
+                .as_ref()
+                .and_then(|s| s.init_container_statuses.as_deref()),
+            &Phase::Pending,
+            chrono::Utc::now(),
+        )
+    }
+
     fn restartalways_pod_with_two_inits() -> Pod {
         // init1 failed (exit 1), init2 never ran (Waiting/PodInitializing)
         let init_statuses = vec![
@@ -4265,7 +4238,7 @@ mod tests {
             "both init1 (Terminated with non-zero exit) and init2 (Waiting) must be marked incomplete"
         );
 
-        let conditions = Kubelet::init_failed_pod_conditions(&incomplete);
+        let conditions = init_failed_conditions(&pod);
         let initialized = conditions
             .iter()
             .find(|c| c.condition_type == "Initialized")
@@ -4322,13 +4295,21 @@ mod tests {
                 ),
             ]);
         }
+        // The prober manager reports an exit-0 init container ready.
+        if let Some(cs) = pod
+            .status
+            .as_mut()
+            .and_then(|s| s.init_container_statuses.as_mut())
+        {
+            cs[0].ready = true;
+        }
         let incomplete = incomplete_init_names(&pod);
         assert_eq!(
             incomplete,
             vec!["init2".to_string()],
             "successfully terminated (exit 0) init containers must not appear in incomplete list"
         );
-        let conditions = Kubelet::init_failed_pod_conditions(&incomplete);
+        let conditions = init_failed_conditions(&pod);
         let initialized = conditions
             .iter()
             .find(|c| c.condition_type == "Initialized")
@@ -4344,7 +4325,7 @@ mod tests {
     fn test_init_failed_conditions_pod_initialized_is_false_with_correct_reason() {
         // RestartAlways pod whose init container fails must report
         // PodInitialized=False with reason ContainersNotInitialized.
-        let conditions = Kubelet::init_failed_pod_conditions(&["init1".to_string()]);
+        let conditions = init_failed_conditions(&restartalways_pod_with_two_inits());
         let initialized = conditions
             .iter()
             .find(|c| c.condition_type == "Initialized")
@@ -4509,15 +4490,6 @@ mod tests {
                 phase: Phase::Failed,
                 message: Some("Pod failed".to_string()),
                 container_statuses: Some(vec![cs]),
-                kubelet_conditions: Some(vec![kubernetes_rs_common::resources::PodCondition {
-                    condition_type: "Ready".to_string(),
-                    status: "False".to_string(),
-                    reason: Some("PodCompleted".to_string()),
-                    message: None,
-                    last_probe_time: None,
-                    last_transition_time: None,
-                    observed_generation: None,
-                }]),
                 ..Default::default()
             },
             |_| {},
@@ -4533,14 +4505,15 @@ mod tests {
         assert!(conds.iter().any(|c| c.condition_type == "DisruptionTarget"));
         let ready = conds.iter().find(|c| c.condition_type == "Ready").unwrap();
         assert_eq!(ready.status, "False");
+        assert_eq!(ready.reason.as_deref(), Some("PodFailed"));
     }
 
-    /// restartPolicy Never completion keeps the prior kubelet conditions and
-    /// the site's `adjust` marks Ready/ContainersReady False (PodCompleted);
-    /// the phase is the one computed from the exit codes (#3901).
+    /// restartPolicy Never completion regenerates the conditions from the
+    /// published statuses: PodCompleted, never Ready. The phase is the one
+    /// computed from the exit codes (#3901).
     #[tokio::test]
     #[serial_test::serial]
-    async fn never_completion_adjusts_ready_conditions() {
+    async fn never_completion_generates_completed_conditions() {
         use kubernetes_rs_kubelet::kubelet::TerminalStatus;
         use kubernetes_rs_storage::{Storage, StorageBackend};
         let dir = tempfile::tempdir().unwrap();
@@ -4551,36 +4524,40 @@ mod tests {
         pod.status.as_mut().unwrap().message = None;
         let key = "/registry/pods/default/n4";
         storage.create(key, &pod).await.unwrap();
+        let statuses = pod
+            .spec
+            .as_ref()
+            .unwrap()
+            .containers
+            .iter()
+            .map(|c| {
+                serde_json::from_value(
+                    serde_json::json!({"name": c.name, "ready": false, "restartCount": 0}),
+                )
+                .unwrap()
+            })
+            .collect();
 
         k.publish_terminal_status(
             &pod,
             TerminalStatus {
                 phase: Phase::Succeeded,
                 message: Some("Pod completed successfully".to_string()),
-                refresh_init_containers: true,
+                container_statuses: Some(statuses),
                 ..Default::default()
             },
-            |status| {
-                if let Some(ref mut conditions) = status.conditions {
-                    for c in conditions.iter_mut() {
-                        if c.condition_type == "Ready" || c.condition_type == "ContainersReady" {
-                            c.status = "False".to_string();
-                            c.reason = Some("PodCompleted".to_string());
-                        }
-                    }
-                }
-            },
+            |_| {},
         )
         .await;
 
         let st = storage.get::<Pod>(key).await.unwrap().status.unwrap();
         assert_eq!(st.phase, Some(Phase::Succeeded));
         assert_eq!(st.message.as_deref(), Some("Pod completed successfully"));
-        for c in st.conditions.unwrap() {
-            if c.condition_type == "Ready" || c.condition_type == "ContainersReady" {
-                assert_eq!(c.status, "False");
-                assert_eq!(c.reason.as_deref(), Some("PodCompleted"));
-            }
+        let conditions = st.conditions.unwrap();
+        for t in ["Ready", "ContainersReady"] {
+            let c = conditions.iter().find(|c| c.condition_type == t).unwrap();
+            assert_eq!(c.status, "False");
+            assert_eq!(c.reason.as_deref(), Some("PodCompleted"));
         }
     }
 
@@ -4784,6 +4761,177 @@ mod kubelet_admit_tests {
         write("memory.max", "max\n");
         let stats = kubernetes_rs_kubelet::eviction_notifier::cgroup_memory_stats(dir.path());
         assert_eq!(stats.available_bytes, None);
+    }
+
+    /// `UpdatePodStatus` inside `generateAPIPodStatus`: a status written for a
+    /// running container keeps a probe result already obtained, and is not
+    /// ready for a probe that has not succeeded for this container.
+    #[tokio::test]
+    async fn generated_status_reports_the_readiness_probe_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = kubelet(&dir, storage).await;
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{"name": "c", "image": "i",
+                "readinessProbe": {"exec": {"command": ["true"]}}}]}
+        }))
+        .unwrap();
+        k.runtime.add_probe_workers(&pod);
+        k.runtime.probe_states.lock().unwrap().insert(
+            "u/c/readiness".into(),
+            kubernetes_rs_kubelet::cri_runtime::runtime::ProbeState {
+                ready: true,
+                container_id: "1".into(),
+                ..Default::default()
+            },
+        );
+        for (id, ready) in [("containerd://1", true), ("containerd://2", false)] {
+            let mut input = kubernetes_rs_kubelet::pod_status::ApiPodStatusInput::from_prior(
+                &pod,
+                Phase::Running,
+                None,
+                None,
+                (None, None),
+                chrono::Utc::now(),
+            );
+            input.container_statuses = Some(vec![serde_json::from_value(serde_json::json!({
+                "name": "c", "containerID": id, "ready": !ready, "restartCount": 0,
+                "state": {"running": {}}
+            }))
+            .unwrap()]);
+            let status = k.generate_api_pod_status(&pod, input);
+            assert_eq!(status.container_statuses.unwrap()[0].ready, ready, "{id}");
+        }
+    }
+
+    /// `UpdatePodStatus` (prober_manager.go) sets `started` and `ready` on every
+    /// regular and init container status, probed or not.
+    #[tokio::test]
+    async fn every_container_status_gets_started_and_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = kubelet(&dir, storage).await;
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {
+                "initContainers": [{"name": "i", "image": "i"}],
+                "containers": [{"name": "c", "image": "i"}]
+            }
+        }))
+        .unwrap();
+        let apply = |name: &str, state: serde_json::Value| {
+            let mut st = [serde_json::from_value(serde_json::json!({
+                "name": name, "containerID": "containerd://1", "restartCount": 0,
+                // What the runtime conversion must not decide.
+                "ready": true, "started": true, "state": state
+            }))
+            .unwrap()];
+            k.runtime.apply_readiness_results(&pod, &mut st);
+            let [st]: [kubernetes_rs_common::resources::pod::ContainerStatus; 1] = st;
+            (st.started, st.ready)
+        };
+        let running = serde_json::json!({"running": {}});
+        let waiting = serde_json::json!({"waiting": {"reason": "ContainerCreating"}});
+        let done = serde_json::json!({"terminated": {"exitCode": 0}});
+        let failed = serde_json::json!({"terminated": {"exitCode": 1}});
+        assert_eq!(apply("c", running.clone()), (Some(true), true));
+        assert_eq!(apply("c", waiting), (Some(false), false));
+        assert_eq!(apply("c", done.clone()), (Some(false), false));
+        assert_eq!(apply("i", done), (Some(false), true));
+        assert_eq!(apply("i", failed), (Some(false), false));
+        assert_eq!(apply("i", running), (Some(true), false));
+    }
+
+    /// `isContainerStarted` (prober_manager.go): the startup result, else
+    /// whether a startup worker exists (`getWorker`).
+    #[tokio::test]
+    async fn started_follows_the_startup_worker_and_its_result() {
+        use kubernetes_rs_kubelet::cri_runtime::ProbeState;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = kubelet(&dir, storage).await;
+        let probe = serde_json::json!({"exec": {"command": ["true"]}});
+        let mut pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{
+                "name": "c", "image": "i",
+                "startupProbe": probe, "readinessProbe": probe
+            }]},
+            "status": {"phase": "Running"}
+        }))
+        .unwrap();
+        let apply = |pod: &Pod| {
+            let mut st = [serde_json::from_value(serde_json::json!({
+                "name": "c", "containerID": "containerd://1", "restartCount": 0,
+                "ready": false, "state": {"running": {}}
+            }))
+            .unwrap()];
+            k.runtime.apply_readiness_results(pod, &mut st);
+            let [st]: [kubernetes_rs_common::resources::pod::ContainerStatus; 1] = st;
+            (st.started, st.ready)
+        };
+        // Probes configured, no worker added.
+        assert_eq!(apply(&pod), (Some(true), true));
+        k.runtime.add_probe_workers(&pod);
+        assert_eq!(apply(&pod), (Some(false), false));
+        k.runtime.probe_states.lock().unwrap().insert(
+            "u/c/startup".into(),
+            ProbeState {
+                container_id: "1".into(),
+                started: true,
+                observed: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(apply(&pod), (Some(true), false));
+        // A deletion ends the startup worker of the running container, the
+        // readiness one stays.
+        k.runtime.probe_states.lock().unwrap().clear();
+        pod.status = serde_json::from_value(serde_json::json!({
+            "phase": "Running",
+            "containerStatuses": [{
+                "name": "c", "containerID": "containerd://1", "restartCount": 0,
+                "image": "i", "imageID": "i", "ready": false, "state": {"running": {}}
+            }]
+        }))
+        .unwrap();
+        pod.metadata.deletion_timestamp = Some(chrono::Utc::now());
+        assert_eq!(apply(&pod), (Some(true), false));
+        // A terminal pod ends every worker.
+        pod.status.as_mut().unwrap().phase = Some(kubernetes_rs_common::types::Phase::Failed);
+        assert_eq!(apply(&pod), (Some(true), true));
+    }
+
+    /// `convertToAPIContainerStatuses` keeps the published `Started` of a running
+    /// container, so it stays started without a new startup result.
+    #[tokio::test]
+    async fn a_published_started_container_stays_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = kubelet(&dir, storage).await;
+        let status = serde_json::json!({
+            "name": "c", "image": "i", "imageID": "", "containerID": "containerd://1",
+            "restartCount": 0, "ready": false, "started": true, "state": {"running": {}}
+        });
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{
+                "name": "c", "image": "i",
+                "startupProbe": {"exec": {"command": ["true"]}}
+            }]},
+            "status": {"phase": "Running", "containerStatuses": [status.clone()]}
+        }))
+        .unwrap();
+        k.runtime.add_probe_workers(&pod);
+        let mut st = [serde_json::from_value(status).unwrap()];
+        k.runtime.apply_readiness_results(&pod, &mut st);
+        let [st]: [kubernetes_rs_common::resources::pod::ContainerStatus; 1] = st;
+        assert_eq!((st.started, st.ready), (Some(true), true));
     }
 
     async fn kubelet(dir: &tempfile::TempDir, storage: std::sync::Arc<StorageBackend>) -> Kubelet {
@@ -5805,6 +5953,7 @@ mod sync_pod_fake_cri_tests {
                     "name": c.name,
                     "containerID": format!("containerd://{id}"),
                     "ready": false,
+                    "started": true,
                     "restartCount": 0,
                     "state": {"running": {}},
                 }))

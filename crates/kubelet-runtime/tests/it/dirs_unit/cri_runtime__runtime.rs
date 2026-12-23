@@ -799,10 +799,12 @@ mod tests {
         );
 
         statuses[1].container_id = Some("containerd://sidecar-1".to_string());
+        statuses[1].started = Some(true);
         pod.status = Some(kubernetes_rs_common::resources::PodStatus {
             init_container_statuses: Some(statuses.clone()),
             ..Default::default()
         });
+        runtime.add_probe_workers(&pod);
         runtime.apply_readiness(&pod, &mut statuses).await;
 
         assert!(
@@ -874,6 +876,7 @@ mod tests {
             );
             pod.status.as_mut().unwrap().container_statuses = Some(statuses.clone());
 
+            runtime.add_probe_workers(&pod);
             runtime.apply_readiness(&pod, &mut statuses).await;
 
             assert_eq!(statuses[0].started, Some(!change), "change={change}");
@@ -925,6 +928,243 @@ mod tests {
             .unwrap();
 
         assert!(healthy);
+    }
+
+    /// `worker.stop()` (prober/worker.go) only signals: a probing worker keeps
+    /// its registration until `doProbe` returns, then `run()` removes the
+    /// cached result and the registration.
+    #[tokio::test]
+    async fn a_stopped_probe_worker_is_removed_after_its_probe() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fake = kubernetes_rs_cri::fake::FakeCri::new();
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cri.sock");
+        fake.serve(&sock);
+        let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+            .await
+            .expect("connect to fake CRI");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{
+                "name": "c", "image": "i",
+                "startupProbe": {"httpGet": {"port": port}, "timeoutSeconds": 60}
+            }]},
+            "status": {"phase": "Running", "podIP": "127.0.0.1", "containerStatuses": [{
+                "name": "c", "containerID": "containerd://1", "restartCount": 0,
+                "image": "i", "imageID": "i",
+                "ready": false, "state": {"running": {}}
+            }]}
+        }))
+        .unwrap();
+        let started = || {
+            let mut statuses = pod
+                .status
+                .as_ref()
+                .unwrap()
+                .container_statuses
+                .clone()
+                .unwrap();
+            runtime.apply_readiness_results(&pod, &mut statuses);
+            statuses[0].started
+        };
+        runtime.add_probe_workers(&pod);
+
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = socket.read(&mut buf).await.unwrap();
+            // The probe is in flight: `CleanupPods` stops the worker.
+            runtime.retain_probe_states(&Default::default());
+            assert_eq!(started(), Some(false), "while stopping");
+            socket
+                .write_all(b"HTTP/1.1 500 x\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let (failures, ()) = tokio::join!(runtime.check_liveness(&pod), server);
+        assert!(failures.unwrap().is_empty());
+
+        assert!(runtime.probe_states.lock().unwrap().is_empty());
+        assert_eq!(started(), Some(true), "no worker after the exit");
+    }
+
+    /// Answer the next HTTP probe on `listener` with `status`.
+    async fn answer_probe(listener: &tokio::net::TcpListener, status: u16) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let accept = tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept());
+        let (mut socket, _) = accept.await.expect("a probe").unwrap();
+        let mut buf = [0_u8; 1024];
+        let _ = socket.read(&mut buf).await.unwrap();
+        let response =
+            format!("HTTP/1.1 {status} x\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    /// `UpdatePodStatus` sends on `manualTriggerCh` while the readiness result
+    /// is not a success, and `setReadyStateOnKubeletRestart` keeps a container
+    /// that predates the kubelet ready until a threshold gives it a result.
+    #[tokio::test]
+    async fn applying_a_status_triggers_the_readiness_worker() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fake = kubernetes_rs_cri::fake::FakeCri::new();
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cri.sock");
+        fake.serve(&sock);
+        let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+            .await
+            .expect("connect to fake CRI");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{
+                "name": "c", "image": "i",
+                "readinessProbe": {"httpGet": {"port": port}, "periodSeconds": 3600}
+            }]},
+            "status": {
+                "phase": "Running", "podIP": "127.0.0.1",
+                "conditions": [{"type": "Ready", "status": "True"}],
+                "containerStatuses": [{
+                    "name": "c", "containerID": "containerd://1", "restartCount": 0,
+                    "image": "i", "imageID": "i", "ready": true,
+                    "state": {"running": {"startedAt": "2020-01-01T00:00:00Z"}}
+                }]
+            }
+        }))
+        .unwrap();
+        let ready = || {
+            let mut statuses = pod
+                .status
+                .as_ref()
+                .unwrap()
+                .container_statuses
+                .clone()
+                .unwrap();
+            runtime.apply_readiness_results(&pod, &mut statuses);
+            statuses[0].ready
+        };
+        runtime.add_probe_workers(&pod);
+
+        assert!(ready(), "no result yet");
+        let (mut socket, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept())
+                .await
+                .expect("a probe")
+                .unwrap();
+        // Triggered again while the probe is blocked: queued. One failure is
+        // below the threshold, so there is still no result.
+        assert!(ready());
+        let mut buf = [0_u8; 1024];
+        let _ = socket.read(&mut buf).await.unwrap();
+        socket
+            .write_all(b"HTTP/1.1 500 x\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        // The queued run follows at once, inside the period and with no further
+        // status applied.
+        answer_probe(&listener, 200).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let states = runtime.probe_states.lock().unwrap();
+        assert!(states["u/c/readiness"].ready);
+    }
+
+    /// `isContainerStarted`: the startup result of the current container id
+    /// wins over the published `Started`, which a restarted container carries
+    /// over from the old one. Nothing latches it, so the new one is probed.
+    #[tokio::test]
+    async fn a_new_container_id_is_startup_probed_again() {
+        let fake = kubernetes_rs_cri::fake::FakeCri::new();
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cri.sock");
+        fake.serve(&sock);
+        let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+            .await
+            .expect("connect to fake CRI");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{
+                "name": "c", "image": "i",
+                "startupProbe": {"httpGet": {"port": port}, "periodSeconds": 1}
+            }]},
+            "status": {"phase": "Running", "podIP": "127.0.0.1", "containerStatuses": [{
+                "name": "c", "containerID": "containerd://1", "restartCount": 0,
+                "image": "i", "imageID": "i",
+                "ready": false, "started": false, "state": {"running": {}}
+            }]}
+        }))
+        .unwrap();
+        let publish = |pod: &mut Pod| {
+            let statuses = pod.status.as_ref().unwrap().container_statuses.clone();
+            let mut statuses = statuses.unwrap();
+            runtime.apply_readiness_results(pod, &mut statuses);
+            let started = statuses[0].started;
+            pod.status.as_mut().unwrap().container_statuses = Some(statuses);
+            started
+        };
+        runtime.add_probe_workers(&pod);
+
+        let (failures, ()) =
+            tokio::join!(runtime.check_liveness(&pod), answer_probe(&listener, 200));
+        assert!(failures.unwrap().is_empty());
+        assert_eq!(publish(&mut pod), Some(true));
+
+        // The restarted container is published with the old `Started`.
+        let status = pod.status.as_mut().unwrap();
+        status.container_statuses.as_mut().unwrap()[0].container_id =
+            Some("containerd://2".to_string());
+        assert!(runtime.check_liveness(&pod).await.unwrap().is_empty());
+        assert_eq!(publish(&mut pod), Some(false), "the initial result");
+
+        let (failures, ()) =
+            tokio::join!(runtime.check_liveness(&pod), answer_probe(&listener, 200));
+        assert!(failures.unwrap().is_empty());
+        assert_eq!(publish(&mut pod), Some(true));
+    }
+
+    /// `doProbe`: the workers of a terminal pod exit without probing, also
+    /// while the published status still has the container running.
+    #[tokio::test]
+    async fn a_terminal_pod_is_not_probed() {
+        let fake = kubernetes_rs_cri::fake::FakeCri::new();
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cri.sock");
+        fake.serve(&sock);
+        let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+            .await
+            .expect("connect to fake CRI");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for phase in ["Failed", "Succeeded"] {
+            let pod: Pod = serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": "p", "namespace": "default", "uid": phase},
+                "spec": {"containers": [{
+                    "name": "c", "image": "i",
+                    "livenessProbe": {"httpGet": {"port": port}}
+                }]},
+                "status": {"phase": phase, "podIP": "127.0.0.1", "containerStatuses": [{
+                    "name": "c", "containerID": "containerd://1", "restartCount": 0,
+                    "image": "i", "imageID": "i",
+                    "ready": true, "started": true, "state": {"running": {}}
+                }]}
+            }))
+            .unwrap();
+            runtime.add_probe_workers(&pod);
+            assert!(runtime.check_liveness(&pod).await.unwrap().is_empty());
+            let probe =
+                tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept());
+            assert!(probe.await.is_err(), "{phase} pod was probed");
+        }
     }
 
     async fn spawn_http_probe_redirect_server() -> u16 {

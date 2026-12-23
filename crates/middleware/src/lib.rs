@@ -296,35 +296,23 @@ pub fn observe_client_cert_expiration(der_chain: &[Vec<u8>]) {
     );
 }
 
-/// Map a verified client-certificate chain to a user, mirroring upstream's
+/// Authenticate a verified client-certificate chain:
 /// `CommonNameUserConversion`
-/// (staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go):
-/// the leaf cert's Subject CommonName is the username and each Subject
-/// Organization is a group. Returns `None` when the chain is empty, unparsable,
-/// or carries an empty CommonName — upstream treats an empty CN as "this
-/// authenticator did not authenticate", so the caller falls back to anonymous.
+/// (staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go:279-330,
+/// ported as [`secure_serving::authn::common_name_user_conversion`]) behind the
+/// `AuthenticatedGroupAdder`.
+///
+/// `Ok(None)` is "this authenticator did not authenticate" (empty chain or
+/// CommonName); `Err` is a certificate the conversion rejects, which the union
+/// reports unless a later authenticator succeeds.
 ///
 /// The chain MUST already be TLS-verified against the client CA; this does no
 /// verification of its own.
-pub fn user_from_client_cert_der(der_chain: &[Vec<u8>]) -> Option<UserInfo> {
-    let leaf = der_chain.first()?;
-    let (_, cert) = x509_parser::parse_x509_certificate(leaf).ok()?;
-    let common_name = cert
-        .subject()
-        .iter_common_name()
-        .next()
-        .and_then(|attr| attr.as_str().ok())
-        .map(str::to_string)?;
-    if common_name.is_empty() {
-        return None;
-    }
-    let organizations: Vec<String> = cert
-        .subject()
-        .iter_organization()
-        .filter_map(|attr| attr.as_str().ok())
-        .map(str::to_string)
-        .collect();
-    Some(UserInfo::from_cert_identity(&common_name, &organizations))
+pub fn user_from_client_cert_der(der_chain: &[Vec<u8>]) -> Result<Option<UserInfo>, String> {
+    Ok(
+        secure_serving::authn::common_name_user_conversion(der_chain)?
+            .map(|response| add_authenticated_group(response.user)),
+    )
 }
 
 /// `AuthenticatedGroupAdder.AuthenticateRequest`
@@ -1295,7 +1283,10 @@ pub async fn auth_middleware(
             .get::<PeerCertificates>()
             .and_then(|certs| {
                 observe_client_cert_expiration(&certs.0);
-                user_from_client_cert_der(&certs.0)
+                user_from_client_cert_der(&certs.0).unwrap_or_else(|e| {
+                    authn_error.get_or_insert(e);
+                    None
+                })
             })
     } else {
         None

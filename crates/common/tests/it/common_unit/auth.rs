@@ -124,43 +124,6 @@ mod tests {
     }
 
     #[test]
-    fn test_user_info_from_cert_identity() {
-        // CommonNameUserConversion parity: CN → username, each O → group, plus
-        // the union authenticator's system:authenticated; x509 carries no UID.
-        let user = UserInfo::from_cert_identity(
-            "system:kube-scheduler",
-            &["system:kube-scheduler".to_string()],
-        );
-        assert_eq!(user.username, "system:kube-scheduler");
-        assert!(user.uid.is_empty());
-        assert!(user.groups.contains(&"system:kube-scheduler".to_string()));
-        assert!(user.groups.contains(&"system:authenticated".to_string()));
-    }
-
-    #[test]
-    fn test_user_info_from_cert_identity_multiple_orgs() {
-        // Each Subject Organization maps to its own group, in order, followed by
-        // system:authenticated.
-        let user = UserInfo::from_cert_identity("dave", &["dev".to_string(), "ops".to_string()]);
-        assert_eq!(
-            user.groups,
-            vec![
-                "dev".to_string(),
-                "ops".to_string(),
-                "system:authenticated".to_string()
-            ]
-        );
-    }
-
-    #[test]
-    fn test_user_info_from_cert_identity_no_orgs() {
-        // No Organization → only the system:authenticated group is present.
-        let user = UserInfo::from_cert_identity("dave", &[]);
-        assert_eq!(user.username, "dave");
-        assert_eq!(user.groups, vec!["system:authenticated".to_string()]);
-    }
-
-    #[test]
     fn test_token_with_custom_audience() {
         let secret = b"test-secret-key";
         let manager = TokenManager::new(secret);

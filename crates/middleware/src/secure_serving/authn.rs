@@ -29,6 +29,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use hmac::{Hmac, Mac};
 use kubernetes_rs_common::auth::UserInfo;
+use kubernetes_rs_common::feature_gates::{self, Feature};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -643,9 +644,35 @@ fn subject_common_name(subject: &x509_parser::x509::X509Name) -> String {
         .unwrap_or_default()
 }
 
-/// `x509.UserConversion` = `CommonNameUserConversion` (x509.go:279-302),
-/// with `parseUIDFromCert` (gate `AllowParsingUserUIDFromCertAuth`, beta and on
-/// by default since 1.33).
+/// `parseUIDFromCert` (x509.go:305-330).
+fn parse_uid_from_cert(subject: &x509_parser::x509::X509Name) -> Result<String, String> {
+    if !feature_gates::enabled(Feature::AllowParsingUserUIDFromCertAuth) {
+        return Ok(String::new());
+    }
+    let mut uids = vec![];
+    for rdn in subject.iter() {
+        for atv in rdn.iter() {
+            if atv.attr_type().to_id_string() == X509_UID_OID {
+                match go_attr_string(atv) {
+                    Some(s) => uids.push(s),
+                    None => return Err("unable to parse UID into a string".into()),
+                }
+            }
+        }
+    }
+    match uids.len() {
+        0 => Ok(String::new()),
+        1 if uids[0].is_empty() => Err("UID cannot be an empty string".into()),
+        1 => Ok(uids.remove(0)),
+        // Go prints the slice with %v: `[a b]`.
+        _ => Err(format!(
+            "expected 1 UID, but found multiple: [{}]",
+            uids.join(" ")
+        )),
+    }
+}
+
+/// `x509.UserConversion` = `CommonNameUserConversion` (x509.go:279-302).
 pub fn common_name_user_conversion(chain: &[Vec<u8>]) -> AuthResult {
     use x509_parser::prelude::*;
     let Some(leaf) = chain.first() else {
@@ -664,30 +691,7 @@ pub fn common_name_user_conversion(chain: &[Vec<u8>]) -> AuthResult {
         .collect();
     let id = format!("X509SHA256={fp}");
 
-    // parseUIDFromCert (x509.go:305-330)
-    let mut uids = vec![];
-    for rdn in subject.iter() {
-        for atv in rdn.iter() {
-            if atv.attr_type().to_id_string() == X509_UID_OID {
-                match go_attr_string(atv) {
-                    Some(s) => uids.push(s),
-                    None => return Err("unable to parse UID into a string".into()),
-                }
-            }
-        }
-    }
-    let uid = match uids.len() {
-        0 => String::new(),
-        1 if uids[0].is_empty() => return Err("UID cannot be an empty string".into()),
-        1 => uids.remove(0),
-        // Go prints the slice with %v: `[a b]`.
-        _ => {
-            return Err(format!(
-                "expected 1 UID, but found multiple: [{}]",
-                uids.join(" ")
-            ))
-        }
-    };
+    let uid = parse_uid_from_cert(subject)?;
     let groups = subject
         .iter_organization()
         .filter_map(go_attr_string)

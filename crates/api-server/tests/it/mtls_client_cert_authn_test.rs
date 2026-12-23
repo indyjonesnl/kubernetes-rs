@@ -1,7 +1,7 @@
 //! End-to-end mTLS x509 client-certificate authentication (#1186).
 //!
 //! Follow-up to #1129 / PR #1184, which had unit coverage for the subject
-//! mapping (`UserInfo::from_cert_identity`, `user_from_client_cert_der`) but
+//! mapping (`user_from_client_cert_der`) but
 //! left the runtime seam untested: a REAL TLS handshake where
 //! [`PeerCertAcceptor`] injects the verified chain → `auth_middleware` reads the
 //! `PeerCertificates` extension → the resulting `AuthContext`.

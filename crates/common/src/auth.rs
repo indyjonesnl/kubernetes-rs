@@ -1399,28 +1399,6 @@ impl UserInfo {
             extra: std::collections::HashMap::new(),
         }
     }
-
-    /// Build a user from a verified client certificate's parsed identity,
-    /// mirroring upstream's `CommonNameUserConversion`
-    /// (staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go):
-    /// the Subject CommonName becomes the username and each Subject
-    /// Organization becomes a group. The union authenticator then layers on the
-    /// `system:authenticated` group (group.NewAuthenticatedGroupAdder), which we
-    /// add here. UID is left empty — x509 carries no stable UID upstream.
-    ///
-    /// Callers MUST only invoke this for a certificate the TLS layer already
-    /// verified against the configured client CA; this function does no
-    /// verification of its own.
-    pub fn from_cert_identity(common_name: &str, organizations: &[String]) -> Self {
-        let mut groups: Vec<String> = organizations.to_vec();
-        groups.push("system:authenticated".to_string());
-        Self {
-            username: common_name.to_string(),
-            uid: String::new(),
-            groups,
-            extra: std::collections::HashMap::new(),
-        }
-    }
 }
 
 /// Bootstrap Token Manager for node authentication

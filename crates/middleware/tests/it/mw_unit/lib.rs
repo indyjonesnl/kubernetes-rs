@@ -122,7 +122,9 @@ mod tests {
     #[test]
     fn client_cert_maps_cn_to_user_and_orgs_to_groups() {
         let der = cert_der_with_subject("system:kube-scheduler", &["system:kube-scheduler"]);
-        let user = user_from_client_cert_der(&[der]).expect("should authenticate");
+        let user = user_from_client_cert_der(&[der])
+            .unwrap()
+            .expect("should authenticate");
         assert_eq!(user.username, "system:kube-scheduler");
         assert!(user.uid.is_empty());
         assert!(user.groups.contains(&"system:kube-scheduler".to_string()));
@@ -132,11 +134,12 @@ mod tests {
     #[test]
     fn client_cert_org_differs_from_cn_becomes_group() {
         // rcgen's DistinguishedName is keyed by DnType, so a fixture can carry
-        // only one Organization; multi-O fan-out is covered purely in
-        // kubernetes_rs_common (UserInfo::from_cert_identity). Here we just prove
-        // the O is read independently of the CN.
+        // only one Organization; here we prove the O is read independently of
+        // the CN.
         let der = cert_der_with_subject("dave", &["system:masters"]);
-        let user = user_from_client_cert_der(&[der]).expect("should authenticate");
+        let user = user_from_client_cert_der(&[der])
+            .unwrap()
+            .expect("should authenticate");
         assert_eq!(user.username, "dave");
         assert!(user.groups.contains(&"system:masters".to_string()));
         assert!(user.groups.contains(&"system:authenticated".to_string()));
@@ -144,12 +147,12 @@ mod tests {
 
     #[test]
     fn client_cert_empty_chain_is_not_authenticated() {
-        assert!(user_from_client_cert_der(&[]).is_none());
+        assert!(user_from_client_cert_der(&[]).unwrap().is_none());
     }
 
     #[test]
-    fn client_cert_garbage_der_is_not_authenticated() {
-        assert!(user_from_client_cert_der(&[vec![0xde, 0xad, 0xbe, 0xef]]).is_none());
+    fn client_cert_garbage_der_is_an_error() {
+        assert!(user_from_client_cert_der(&[vec![0xde, 0xad, 0xbe, 0xef]]).is_err());
     }
 
     /// Reads `Unknown.Raw` (field 2) out of an envelope produced by

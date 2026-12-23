@@ -346,6 +346,10 @@ services:
       - "--fail-swap-on=false"
       - "--etcd-servers"
       - "http://etcd-1:2379,http://etcd-2:2379,http://etcd-3:2379"
+      - "--cluster-dns"
+      - "10.96.0.10"
+      - "--cluster-domain"
+      - "cluster.local"
 
   # Kube-proxy
   kube-proxy:

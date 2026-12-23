@@ -642,6 +642,7 @@ vs_swap_join_worker() {
     --kubeconfig /app/admin.conf \
     --api-server-url "https://${node_ip}:6443" \
     --cluster-dns "$clusterdns" \
+    --cluster-domain cluster.local \
     --insecure-skip-tls-verify \
     --metrics-port 10250 --sync-interval 3 >/dev/null
   docker cp "$kc" "${node_container}:/app/admin.conf" \

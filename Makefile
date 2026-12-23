@@ -145,7 +145,7 @@ run-controller: ## Run controller manager locally
 	cargo run --bin controller-manager -- --etcd-servers http://localhost:2379
 
 run-kubelet: ## Run kubelet locally
-	cargo run --bin kubelet -- --hostname-override node-1 --etcd-servers http://localhost:2379
+	cargo run --bin kubelet -- --hostname-override node-1 --etcd-servers http://localhost:2379 --cluster-dns 10.96.0.10 --cluster-domain cluster.local
 
 run-kube-proxy: ## Run kube-proxy locally
 	cargo run --bin kube-proxy -- --node-name node-1

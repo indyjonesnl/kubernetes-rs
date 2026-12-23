@@ -76,7 +76,7 @@ RUN ln -s /app/kubelet /usr/local/bin/kubelet
 # propagation explosion on kubelet restart. See #66 / services.Dockerfile.
 
 ENTRYPOINT ["/app/kubelet"]
-CMD ["--hostname-override", "node-1", "--etcd-servers", "http://etcd:2379"]
+CMD ["--hostname-override", "node-1", "--etcd-servers", "http://etcd:2379", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local"]
 
 # ---------------------------------------------------------------------
 # scheduler

@@ -178,14 +178,14 @@
           <tr>
             <td><code>--cluster-dns</code></td>
             <td>String</td>
-            <td><em>auto-discovered</em></td>
-            <td>Cluster DNS service IP. Auto-discovered from kube-dns Service if not set.</td>
+            <td><em>none</em></td>
+            <td>Cluster DNS server IPs. If not set, <code>ClusterFirst</code> pods use the node's DNS.</td>
           </tr>
           <tr>
             <td><code>--cluster-domain</code></td>
             <td>String</td>
-            <td><code>cluster.local</code></td>
-            <td>Cluster domain suffix for DNS</td>
+            <td><em>none</em></td>
+            <td>Cluster domain suffix for DNS. If not set, pods get no cluster search domains.</td>
           </tr>
           <tr>
             <td><code>--network</code></td>
@@ -381,7 +381,7 @@ Built-in defaults   <span class="comment"># lowest priority</span></code>
           </tr>
           <tr>
             <td>Cluster DNS</td>
-            <td><code>10.96.0.10</code> (auto-discovered from kube-dns)</td>
+            <td><em>none</em></td>
           </tr>
           <tr>
             <td>Cluster service CIDR</td>

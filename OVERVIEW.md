@@ -246,8 +246,8 @@ kubernetes-rs-kubelet [--hostname-override <NAME>] [OPTIONS]
 | `--volume-plugin-dir` | — | Directory where volume plugins are installed |
 | `--sync-interval` | — | Sync interval (seconds) |
 | `--metrics-port` | — | Metrics/read-only server port (`:10250` in compose) |
-| `--cluster-dns` | *(auto-discovered)* | Cluster DNS Service IP |
-| `--cluster-domain` | `cluster.local` | Cluster domain suffix |
+| `--cluster-dns` | *(none)* | Cluster DNS Service IP |
+| `--cluster-domain` | *(none)* | Cluster domain suffix |
 | `--network` | `kubernetes-rs-network` | Container network pods attach to |
 | `--eviction-hard` | — | Hard eviction thresholds (`<signal><op><value>`; empty disables) |
 | `--eviction-soft` | — | Soft eviction thresholds (same format) |

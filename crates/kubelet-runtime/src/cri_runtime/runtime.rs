@@ -1045,7 +1045,7 @@ impl CriContainerRuntime {
     /// Set the cluster DNS servers + domain used to populate `ClusterFirst*`
     /// pods' sandbox `DnsConfig`. `cluster_dns` is the raw `--cluster-dns` value
     /// (comma- or whitespace-separated IPs); empty leaves pods on node DNS. An
-    /// empty `cluster_domain` falls back to `cluster.local`.
+    /// empty `cluster_domain` adds no cluster search domains.
     #[must_use]
     pub fn with_cluster_dns(mut self, cluster_dns: &str, cluster_domain: &str) -> Self {
         self.cluster_dns = cluster_dns
@@ -1054,9 +1054,7 @@ impl CriContainerRuntime {
             .filter(|s| !s.is_empty())
             .map(String::from)
             .collect();
-        if !cluster_domain.is_empty() {
-            self.cluster_domain = cluster_domain.to_string();
-        }
+        self.cluster_domain = cluster_domain.to_string();
         self
     }
 

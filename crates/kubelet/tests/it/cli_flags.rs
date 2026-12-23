@@ -451,7 +451,7 @@ mod dns_config_file_tests {
             resolve(&[], ""),
             DnsSettings {
                 cluster_dns: None,
-                cluster_domain: "cluster.local".into(),
+                cluster_domain: "".into(),
                 resolv_conf: "/etc/resolv.conf".into(),
                 allowed_unsafe_sysctls: vec![],
             }

@@ -127,6 +127,7 @@ podman run -d \
   --fail-swap-on=false \
   --etcd-servers http://etcd:2379 \
   --cluster-dns 10.96.0.10 \
+  --cluster-domain cluster.local \
   --metrics-port 10250 \
   --sync-interval 3
 
@@ -147,6 +148,7 @@ podman run -d \
   --fail-swap-on=false \
   --etcd-servers http://etcd:2379 \
   --cluster-dns 10.96.0.10 \
+  --cluster-domain cluster.local \
   --metrics-port 10250 \
   --sync-interval 3
 

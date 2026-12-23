@@ -266,14 +266,45 @@ impl crate::volume_manager::populator::PodStateProvider for KubeletPodStateProvi
     /// `status.IsTerminated()` for a known pod, else `podsSynced`.
     fn should_pod_runtime_be_removed(&self, uid: &str) -> bool {
         let state = self.pod_states.lock().unwrap().get(uid).cloned();
-        match state {
-            Some(PodWorkerState::TerminatedPod) => true,
-            Some(PodWorkerState::SyncPod | PodWorkerState::TerminatingPod) => false,
-            None => match self.pod_manager.get_pod_by_uid(uid) {
-                Some(pod) => pod_volumes_released(&pod),
-                None => self.pods_synced.load(Ordering::SeqCst),
-            },
+        let pod = self.pod_manager.get_pod_by_uid(uid);
+        if state.is_none() && pod.is_none() {
+            return self.pods_synced.load(Ordering::SeqCst);
         }
+        pod_runtime_removable(state.as_ref(), pod.as_deref())
+    }
+}
+
+/// `convertToAPIContainerStatuses` (kubelet_pods.go): a container the runtime
+/// no longer has (it reads as never created) keeps its old terminated status.
+fn keep_terminated_statuses(statuses: &mut [ContainerStatus], old: Option<&PodStatus>) {
+    let Some(old) = old.and_then(|s| s.container_statuses.as_ref()) else {
+        return;
+    };
+    for status in statuses {
+        let never_created = status
+            .state
+            .as_ref()
+            .and_then(|s| s.waiting.as_ref())
+            .and_then(|w| w.reason.as_deref())
+            .is_some_and(|r| r == "ContainerCreating" || r == "PodInitializing");
+        if !never_created {
+            continue;
+        }
+        if let Some(kept) = old.iter().find(|o| {
+            o.name == status.name && o.state.as_ref().is_some_and(|s| s.terminated.is_some())
+        }) {
+            *status = kept.clone();
+        }
+    }
+}
+
+/// `podWorkers.ShouldPodRuntimeBeRemoved` (pod_workers.go:697-706): the worker
+/// has terminated the pod. With the arguments of [`pod_content_removable`].
+pub fn pod_runtime_removable(state: Option<&PodWorkerState>, pod: Option<&Pod>) -> bool {
+    match state {
+        Some(PodWorkerState::TerminatedPod) => true,
+        Some(PodWorkerState::SyncPod | PodWorkerState::TerminatingPod) => false,
+        None => pod.is_none_or(pod_volumes_released),
     }
 }
 
@@ -3856,6 +3887,19 @@ impl Kubelet {
     ///
     /// K8s ref: pkg/kubelet/kuberuntime/kuberuntime_gc.go — GarbageCollect
     pub async fn container_gc(&self) {
+        self.garbage_collect_containers(false).await;
+    }
+
+    /// `realContainerGC.DeleteAllUnusedContainers` (container_gc.go:85-88):
+    /// the same policy with `evictNonDeletedPods`, so a pod whose runtime
+    /// should be removed loses its dead containers and sandboxes too
+    /// (kuberuntime_gc.go:236-244, :312-323). The eviction manager runs it
+    /// under disk pressure.
+    pub async fn delete_all_unused_containers(&self) {
+        self.garbage_collect_containers(true).await;
+    }
+
+    async fn garbage_collect_containers(&self, evict_non_deleted_pods: bool) {
         // Snapshot before the pod list (see `pod_log_directories`).
         let log_dirs = self.runtime.pod_log_directories().unwrap_or_else(|e| {
             error!("Container GC: failed to read podLogsDirectory: {e}");
@@ -3897,18 +3941,34 @@ impl Kubelet {
         // `podStateProvider.ShouldPodContentBeRemoved`: a pod the workers do not
         // know is only removable once all sources are ready (`podsSynced`,
         // pod_workers.go:709-718).
-        let should_remove_content = |uid: &str| {
-            let Some(pods) = existing_pods.as_ref() else {
-                return false;
-            };
-            let state = known_pod_state(
+        let worker_state = |uid: &str| {
+            known_pod_state(
                 uid,
                 &self.pod_states.lock().unwrap(),
                 &self.worker_uids.lock().unwrap(),
                 |key| self.pod_workers.lock().unwrap().contains_key(key),
-            );
+            )
+        };
+        let should_remove_content = |uid: &str| {
+            let Some(pods) = existing_pods.as_ref() else {
+                return false;
+            };
+            let state = worker_state(uid);
             (state.is_some() || all_sources_ready)
                 && pod_content_removable(state.as_ref(), pods.get(uid))
+        };
+        // `ShouldPodRuntimeBeRemoved` (pod_workers.go:697-706), asked only for
+        // `evictNonDeletedPods`.
+        let should_remove_containers = |uid: &str| {
+            if should_remove_content(uid) {
+                return true;
+            }
+            let Some(pods) = existing_pods.as_ref().filter(|_| evict_non_deleted_pods) else {
+                return false;
+            };
+            let state = worker_state(uid);
+            (state.is_some() || all_sources_ready)
+                && pod_runtime_removable(state.as_ref(), pods.get(uid))
         };
 
         match self
@@ -3916,7 +3976,7 @@ impl Kubelet {
             .garbage_collect_containers(
                 &self.container_gc_policy,
                 all_sources_ready,
-                should_remove_content,
+                should_remove_containers,
             )
             .await
         {
@@ -7747,7 +7807,8 @@ impl Kubelet {
         adjust(&mut status);
         p.status = Some(status);
         if terminal.refresh_containers {
-            if let Ok(cs) = self.get_container_statuses(&p).await {
+            if let Ok(mut cs) = self.get_container_statuses(&p).await {
+                keep_terminated_statuses(&mut cs, original.status.as_ref());
                 if let Some(ref mut status) = p.status {
                     status.container_statuses = Some(cs);
                 }
@@ -8372,10 +8433,7 @@ struct KubeletNodeReclaimer<'a> {
 #[async_trait::async_trait]
 impl crate::eviction::NodeReclaimer for KubeletNodeReclaimer<'_> {
     async fn delete_all_unused_containers(&self) -> Result<()> {
-        // Deviation: upstream `DeleteAllUnusedContainers` GCs with
-        // MinAge=0, MaxPerPodContainer=-1, evictNonDeletedPods=true; this runs
-        // the regular container GC (tracked as a follow-up).
-        self.kubelet.container_gc().await;
+        self.kubelet.delete_all_unused_containers().await;
         Ok(())
     }
 

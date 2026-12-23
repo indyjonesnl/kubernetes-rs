@@ -142,6 +142,73 @@ async fn secrets_are_encrypted_in_etcd_and_plaintext_to_callers() {
     let listed: Vec<Value> = storage.list("/registry/secrets/").await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["data"]["password"], "cGFzc3dvcmQ=");
+    // `GetList` runs `TransformFromStorage` on a paged LIST too.
+    let (page, _) = storage
+        .list_paginated::<Value>("/registry/secrets/", 10, None)
+        .await
+        .unwrap();
+    assert_eq!(page[0]["data"]["password"], "cGFzc3dvcmQ=");
+}
+
+/// With `AllowUnsafeMalformedObjectDeletion` on, a value that cannot be
+/// transformed is collected and the LIST reads on (`GetList`,
+/// etcd3/store.go:816-822). Process-wide gate: nextest runs each test in its
+/// own process.
+#[tokio::test]
+async fn untransformable_values_are_collected_and_the_list_reads_on() {
+    let Some((_c, ep)) = start().await else {
+        return;
+    };
+    kubernetes_rs_common::feature_gates::set_from_map(&[(
+        "AllowUnsafeMalformedObjectDeletion".to_string(),
+        true,
+    )])
+    .unwrap();
+    let storage = EtcdStorage::new(vec![ep.clone()])
+        .await
+        .unwrap()
+        .with_transformers(secrets_encrypted(7));
+    let mut raw = etcd_client::Client::connect([ep], None).await.unwrap();
+    raw.put("/registry/secrets/default/a", "not encrypted", None)
+        .await
+        .unwrap();
+    for name in ["s1", "s2"] {
+        let _: Value = storage
+            .create(&format!("/registry/secrets/default/{name}"), &secret())
+            .await
+            .unwrap();
+    }
+    raw.put("/registry/secrets/default/z", "not encrypted", None)
+        .await
+        .unwrap();
+    for r in [
+        storage.list::<Value>("/registry/secrets/").await,
+        storage
+            .list_paginated::<Value>("/registry/secrets/", 1, None)
+            .await
+            .map(|p| p.0),
+    ] {
+        let Err(kubernetes_rs_common::Error::Status(status)) = r else {
+            panic!("{r:?}");
+        };
+        let causes = status.details.unwrap().causes.unwrap();
+        // `z` follows the two readable objects, so a page of one is full
+        // before it is evaluated.
+        assert_eq!(
+            causes[0].field.as_deref(),
+            Some("/registry/secrets/default/a")
+        );
+        assert!(causes[0]
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("data from the storage is not transformable"));
+    }
+    kubernetes_rs_common::feature_gates::set_from_map(&[(
+        "AllowUnsafeMalformedObjectDeletion".to_string(),
+        false,
+    )])
+    .unwrap();
 }
 
 #[tokio::test]

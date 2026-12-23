@@ -1,3 +1,4 @@
+use crate::corrupt_obj::{Corruption, ListErrorAggregator};
 use crate::{Storage, WatchEvent, WatchStream};
 use async_trait::async_trait;
 use etcd_client::{
@@ -280,6 +281,9 @@ pub const DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20)
 /// Keys fetched per `RangeRequest` when listing a prefix, chosen to stay well
 /// under the default 4MB gRPC message limit.
 const DEFAULT_LIST_PAGE_SIZE: i64 = 500;
+
+/// `maxLimit` (etcd3/store.go:61): the cap on a doubled LIST page.
+const MAX_LIMIT: i64 = 10000;
 
 /// Client-side gRPC message limits, ported from etcd's `clientv3`
 /// (`client/v3/options.go:34-40`):
@@ -725,6 +729,8 @@ impl EtcdStorage {
         let range_end = prefix_range_end(prefix.as_bytes());
         let mut results = Vec::new();
         let mut next_start: Vec<u8> = prefix.as_bytes().to_vec();
+        let mut aggregator = ListErrorAggregator::from_feature_gates();
+        let resource_key = from_etcd_key(&self.key_prefix, prefix);
 
         loop {
             let mut get_options = GetOptions::new()
@@ -750,8 +756,19 @@ impl EtcdStorage {
                     .key_str()
                     .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?;
 
-                let json =
-                    Self::decode_value(&self.transformers, &self.key_prefix, key_str, kv.value())?;
+                let json = match Self::decode_value(
+                    &self.transformers,
+                    &self.key_prefix,
+                    key_str,
+                    kv.value(),
+                ) {
+                    Ok(json) => json,
+                    Err(e) => {
+                        let corruption = corruption_of(&e, key_str, kv.mod_revision());
+                        aggregator.aggregate(&resource_key, key_str, corruption, e)?;
+                        continue;
+                    }
+                };
                 let json = json.as_str();
                 let mod_revision = kv.mod_revision();
                 self.sizes.update_key(key_str, json.len(), mod_revision);
@@ -775,7 +792,13 @@ impl EtcdStorage {
                         // fails the LIST rather than being left out of it.
                         crate::metrics::record_decode_error_for_key(key_str);
                         error!("Failed to deserialize value at {}: {}", key_str, e);
-                        return Err(Error::Serialization(e));
+                        aggregator.aggregate(
+                            &resource_key,
+                            key_str,
+                            Corruption::Undecodable(mod_revision),
+                            Error::Serialization(e),
+                        )?;
+                        continue;
                     }
                 }
             }
@@ -795,6 +818,7 @@ impl EtcdStorage {
             }
         }
 
+        aggregator.finish(&resource_key)?;
         Ok(results)
     }
 
@@ -833,8 +857,21 @@ fn token_base(prefix: &str) -> String {
 #[doc(hidden)]
 pub struct RawKv {
     pub key: String,
-    pub value: String,
+    /// `kv.Value`: the stored bytes, before `TransformFromStorage`.
+    pub value: Vec<u8>,
     pub mod_revision: i64,
+}
+
+/// Which `corruptObjectError` a value that did not come through
+/// [`EtcdStorage::decode_value`] is. A codec failure is a `DecodeListItem`
+/// error, so it is counted too (`recordDecodeError`, store.go:837).
+fn corruption_of(e: &Error, key: &str, mod_revision: i64) -> Corruption {
+    if crate::codec::is_decode_error(e) {
+        crate::metrics::record_decode_error_for_key(key);
+        Corruption::Undecodable(mod_revision)
+    } else {
+        Corruption::Untransformable
+    }
 }
 
 /// Assembles one `list_paginated` page from a ranged read. Ports the
@@ -844,9 +881,9 @@ pub struct RawKv {
 /// * a value that fails to decode aborts the LIST with that error
 ///   (`defaultListErrorAggregatorFactory` -> `abortOnFirstError`,
 ///   store.go:131-146, 835-839); the decode error is still recorded first
-///   (`recordDecodeError`, store.go:847). The
-///   `AllowUnsafeMalformedObjectDeletion` aggregator (`corruptObjErrAggregator`)
-///   is not ported in this repo, so only the default applies;
+///   (`recordDecodeError`, store.go:847). With the
+///   `AllowUnsafeMalformedObjectDeletion` gate on, [`ListErrorAggregator`]
+///   collects the errors instead;
 /// * the continue token is issued only when `hasMore` (`PrepareContinueToken`).
 #[doc(hidden)]
 pub fn build_list_page<T>(
@@ -854,6 +891,41 @@ pub fn build_list_page<T>(
     raw: Vec<RawKv>,
     more: bool,
     page_rv: i64,
+) -> Result<(Vec<T>, Option<String>)>
+where
+    T: DeserializeOwned,
+{
+    let mut aggregator = ListErrorAggregator::from_feature_gates();
+    let plain = |_: &str, raw: &[u8]| crate::codec::decode_value(raw);
+    let page = build_list_page_with(
+        prefix,
+        prefix,
+        raw,
+        more,
+        page_rv,
+        usize::MAX,
+        &plain,
+        &mut aggregator,
+    )?;
+    aggregator.finish(prefix)?;
+    Ok(page)
+}
+
+/// [`build_list_page`] leaving the errors the `aggregator` kept to the caller,
+/// which reads on to fill the page before it reports them. `transform` is
+/// `TransformFromStorage` for the bytes stored at a key, and `room` the number
+/// of objects the page can still take: no value is evaluated past it.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_list_page_with<T>(
+    prefix: &str,
+    resource_key: &str,
+    raw: Vec<RawKv>,
+    more: bool,
+    page_rv: i64,
+    room: usize,
+    transform: &dyn Fn(&str, &[u8]) -> Result<String>,
+    aggregator: &mut ListErrorAggregator,
 ) -> Result<(Vec<T>, Option<String>)>
 where
     T: DeserializeOwned,
@@ -867,10 +939,31 @@ where
     let mut out = Vec::with_capacity(raw.len());
     let mut num_evald = 0usize;
     let mut result = Ok(());
+    let mut has_more = more;
+    let mut last_key = None;
     for kv in &raw {
+        // `paging && v.Len() >= limit` (store.go:812-815).
+        if out.len() >= room {
+            has_more = true;
+            break;
+        }
+        last_key = Some(&kv.key);
+        // `TransformFromStorage`, then `DecodeListItem`; either failure goes to
+        // the aggregator (store.go:816-846).
+        let json = match transform(&kv.key, &kv.value) {
+            Ok(json) => json,
+            Err(e) => {
+                let corruption = corruption_of(&e, &kv.key, kv.mod_revision);
+                if let Err(e) = aggregator.aggregate(resource_key, &kv.key, corruption, e) {
+                    result = Err(e);
+                    break;
+                }
+                continue;
+            }
+        };
         let decoded = crate::latency::tracked_decode(|| {
             serde_json::from_str::<T>(&EtcdStorage::inject_resource_version(
-                &kv.value,
+                &json,
                 kv.mod_revision,
             ))
         });
@@ -882,19 +975,26 @@ where
             Err(e) => {
                 crate::metrics::record_decode_error_for_key(&kv.key);
                 error!("Failed to deserialize value at {}: {}", kv.key, e);
-                result = Err(Error::Serialization(e));
-                break;
+                if let Err(e) = aggregator.aggregate(
+                    resource_key,
+                    &kv.key,
+                    Corruption::Undecodable(kv.mod_revision),
+                    Error::Serialization(e),
+                ) {
+                    result = Err(e);
+                    break;
+                }
             }
         }
     }
     // Metrics are recorded even in error cases (store.go:782-786).
     crate::metrics::record_list_for_key(prefix, raw.len(), num_evald, out.len());
     result?;
-    let next = match (more, raw.last()) {
+    let next = match (has_more, last_key) {
         (true, Some(last)) => {
             // `EncodeContinue(lastKey+"\x00", keyPrefix, rv)` (continue.go:84).
             let base = token_base(prefix);
-            let rel = last.key.strip_prefix(&base).ok_or_else(|| {
+            let rel = last.strip_prefix(&base).ok_or_else(|| {
                 Error::Storage(
                     "unable to encode next field: the key and key prefix do not match".to_string(),
                 )
@@ -1264,6 +1364,9 @@ impl Storage for EtcdStorage {
         if limit == 0 {
             return Ok((Storage::list(self, prefix).await?, None));
         }
+        // `keyPrefix, err := s.prepareKey(key, opts.Recursive)` (`GetList`).
+        let prefix = self.etcd_key(prefix);
+        let prefix = prefix.as_ref();
         crate::metrics::timed("list", prefix, async {
             let decoded = match continue_token {
                 Some(t) => Some(crate::decode_default_token(t)?),
@@ -1287,50 +1390,84 @@ impl Storage for EtcdStorage {
                 }
             }
 
-            let mut options = GetOptions::new()
-                .with_range(prefix_range_end(prefix.as_bytes()))
-                .with_limit(limit as i64);
-            if let Some(rv) = pinned {
-                options = options.with_revision(rv);
-            }
-            let mut client = kv_client(&self.client);
-            let resp = match crate::latency::tracked(client.get(start, Some(options))).await {
-                Ok(r) => r,
-                Err(e) => {
-                    let err = Error::Storage(format!("Failed to list resources: {}", e));
-                    if let (Some(rv), Some(d)) = (pinned, &decoded) {
-                        if crate::is_compaction_error(&err) {
-                            return Err(crate::compacted_continue_error(&d.start_key, rv));
+            let mut aggregator = ListErrorAggregator::from_feature_gates();
+            let resource_key = from_etcd_key(&self.key_prefix, prefix);
+            let mut items = Vec::new();
+            // The size of the next range read; `limit` stays the page's.
+            let mut page_limit = limit as i64;
+            loop {
+                let mut options = GetOptions::new()
+                    .with_range(prefix_range_end(prefix.as_bytes()))
+                    .with_limit(page_limit);
+                if let Some(rv) = pinned {
+                    options = options.with_revision(rv);
+                }
+                let mut client = kv_client(&self.client);
+                let resp =
+                    match crate::latency::tracked(client.get(start.clone(), Some(options))).await {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let err = Error::Storage(format!("Failed to list resources: {}", e));
+                            if let (Some(rv), Some(d)) = (pinned, &decoded) {
+                                if crate::is_compaction_error(&err) {
+                                    return Err(crate::compacted_continue_error(&d.start_key, rv));
+                                }
+                            }
+                            return Err(err);
+                        }
+                    };
+                // The first page establishes the pin from its own response header.
+                let page_rv = pinned
+                    .or_else(|| resp.header().map(|h| h.revision()))
+                    .unwrap_or(0);
+
+                let kvs = resp.kvs();
+                let mut raw = Vec::with_capacity(kvs.len());
+                for kv in kvs {
+                    let key = kv
+                        .key_str()
+                        .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?
+                        .to_string();
+                    let value = kv.value().to_vec();
+                    let mod_revision = kv.mod_revision();
+                    self.sizes.update_key(&key, value.len(), mod_revision);
+                    raw.push(RawKv {
+                        key,
+                        value,
+                        mod_revision,
+                    });
+                }
+                let last_key = raw.last().map(|kv| kv.key.clone());
+                let (mut page, next) = build_list_page_with::<T>(
+                    prefix,
+                    &resource_key,
+                    raw,
+                    resp.more(),
+                    page_rv,
+                    limit - items.len(),
+                    &|key, raw| Self::decode_value(&self.transformers, &self.key_prefix, key, raw),
+                    &mut aggregator,
+                )?;
+                items.append(&mut page);
+                // `GetList` reads on until the page is full or the range ends; a
+                // value the aggregator kept does not count towards the limit.
+                match last_key {
+                    Some(last) if resp.more() && items.len() < limit => {
+                        start = last.into_bytes();
+                        start.push(0);
+                        pinned = Some(page_rv);
+                        // "Double page size to reduce total number of calls to
+                        // etcd" (store.go:873-880).
+                        if page_limit < MAX_LIMIT {
+                            page_limit = page_limit.saturating_mul(2).min(MAX_LIMIT);
                         }
                     }
-                    return Err(err);
+                    _ => {
+                        aggregator.finish(&resource_key)?;
+                        return Ok((items, next));
+                    }
                 }
-            };
-            // The first page establishes the pin from its own response header.
-            let page_rv = pinned
-                .or_else(|| resp.header().map(|h| h.revision()))
-                .unwrap_or(0);
-
-            let kvs = resp.kvs();
-            let mut raw = Vec::with_capacity(kvs.len());
-            for kv in kvs {
-                let key = kv
-                    .key_str()
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in key: {}", e)))?
-                    .to_string();
-                let value = kv
-                    .value_str()
-                    .map_err(|e| Error::Storage(format!("Invalid UTF-8 in value: {}", e)))?
-                    .to_string();
-                let mod_revision = kv.mod_revision();
-                self.sizes.update_key(&key, value.len(), mod_revision);
-                raw.push(RawKv {
-                    key,
-                    value,
-                    mod_revision,
-                });
             }
-            build_list_page::<T>(prefix, raw, resp.more(), page_rv)
         })
         .await
     }

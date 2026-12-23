@@ -194,7 +194,7 @@ pub fn builtin_group_of(resource: &str) -> Option<&'static str> {
 /// `transformerFromOverrides` selects on (`widgets.example.com`,
 /// `*.example.com`, `*.*`). Anything else (internal registries) gets the group
 /// `"?"`, which no named rule matches.
-fn group_resource_of_key(key: &str) -> Option<(String, String)> {
+pub(crate) fn group_resource_of_key(key: &str) -> Option<(String, String)> {
     let rest = key.strip_prefix("/registry/")?;
     let resource = rest.split('/').next().filter(|r| !r.is_empty())?;
     if let Some(group) = builtin_group_of(resource) {

@@ -716,7 +716,11 @@ impl<T: Object, S: Storage> Store<T, S> {
 
             // Guard the write with the revision that was read.
             updated.metadata_mut().resource_version = current.metadata().resource_version.clone();
-            if is_same_object(&updated, &current) {
+            // `!origState.stale && bytes.Equal(data, origState.data)`: a value
+            // under a non-primary key is rewritten even when nothing changed.
+            if is_same_object(&updated, &current)
+                && !self.storage.is_stale(key).await.map_err(Abort::Api)?
+            {
                 return Ok(current);
             }
             let ttl = self.calculate_ttl(&updated, 0, true)?;

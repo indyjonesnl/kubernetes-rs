@@ -328,6 +328,7 @@ impl Default for TestApiServer {
 /// `skip_auth=true`, `AlwaysAllowAuthorizer`, token secret `b"test-secret"`,
 /// no CA cert.
 pub struct TestApiServerBuilder {
+    backend: Option<Arc<StorageBackend>>,
     skip_auth: bool,
     rbac: bool,
     authorizer: Option<Arc<dyn Authorizer>>,
@@ -346,6 +347,7 @@ type AuthorizerWrapper = Box<dyn FnOnce(Arc<dyn Authorizer>) -> Arc<dyn Authoriz
 impl Default for TestApiServerBuilder {
     fn default() -> Self {
         Self {
+            backend: None,
             skip_auth: true,
             rbac: false,
             authorizer: None,
@@ -363,6 +365,13 @@ impl Default for TestApiServerBuilder {
 impl TestApiServerBuilder {
     /// Do not auto-create the namespace of namespaced creates and updates, so
     /// NamespaceLifecycle's NotFound for a missing namespace is observable.
+    /// Serve from `backend` instead of memory. `storage` then stays unused,
+    /// and nothing is seeded: the caller creates what its requests need.
+    pub fn backend(mut self, backend: Arc<StorageBackend>) -> Self {
+        self.backend = Some(backend);
+        self
+    }
+
     pub fn strict_namespaces(mut self) -> Self {
         self.strict_namespaces = true;
         self
@@ -438,7 +447,10 @@ impl TestApiServerBuilder {
     /// Build the configured [`TestApiServer`].
     pub fn build(self) -> TestApiServer {
         let mem = Arc::new(MemoryStorage::new());
-        let backend = Arc::new(StorageBackend::Memory(mem.clone()));
+        let custom_backend = self.backend.is_some();
+        let backend = self
+            .backend
+            .unwrap_or_else(|| Arc::new(StorageBackend::Memory(mem.clone())));
         let token_manager = Arc::new(
             self.token_manager
                 .unwrap_or_else(|| TokenManager::new(&self.secret)),
@@ -465,26 +477,28 @@ impl TestApiServerBuilder {
                 .with_service_cluster_ip_ranges(&ranges)
                 .with_apf_debug(self.apf_debug)
                 .with_ca_cert(self.ca_cert_pem);
-        // The `kubernetes` ServiceCIDR the ClusterIP allocator draws from:
-        // the api-server seeds it before serving (default_servicecidr
-        // controller `Start`), and the sync only touches storage.
-        let mut cidr_controller =
-            kubernetes_rs_api_server::bootstrap::DefaultServiceCIDRController::new(
-                state.storage.clone(),
-                ranges.cidrs(),
-            );
-        futures::FutureExt::now_or_never(cidr_controller.sync())
-            .expect("the default ServiceCIDR sync on MemoryStorage completes without waiting")
-            .expect("the default ServiceCIDR sync succeeds");
-        // The api-server is not ready before its first NodePort repair pass
-        // has initialised the allocation snapshot. On empty in-memory storage
-        // that pass never waits, so it completes on its first poll.
-        futures::FutureExt::now_or_never(
-            kubernetes_rs_api_server::bootstrap::repair_service_node_ports_once(&state),
-        )
-        .expect("the initial NodePort repair on MemoryStorage completes without waiting")
-        .expect("the initial NodePort repair succeeds");
-        TestApiServer::from_parts(mem, state, !self.strict_namespaces)
+        if !custom_backend {
+            // The `kubernetes` ServiceCIDR the ClusterIP allocator draws from:
+            // the api-server seeds it before serving (default_servicecidr
+            // controller `Start`), and the sync only touches storage.
+            let mut cidr_controller =
+                kubernetes_rs_api_server::bootstrap::DefaultServiceCIDRController::new(
+                    state.storage.clone(),
+                    ranges.cidrs(),
+                );
+            futures::FutureExt::now_or_never(cidr_controller.sync())
+                .expect("the default ServiceCIDR sync on MemoryStorage completes without waiting")
+                .expect("the default ServiceCIDR sync succeeds");
+            // The api-server is not ready before its first NodePort repair pass
+            // has initialised the allocation snapshot. On empty in-memory storage
+            // that pass never waits, so it completes on its first poll.
+            futures::FutureExt::now_or_never(
+                kubernetes_rs_api_server::bootstrap::repair_service_node_ports_once(&state),
+            )
+            .expect("the initial NodePort repair on MemoryStorage completes without waiting")
+            .expect("the initial NodePort repair succeeds");
+        }
+        TestApiServer::from_parts(mem, state, !self.strict_namespaces && !custom_backend)
     }
 }
 

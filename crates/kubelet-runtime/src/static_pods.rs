@@ -330,11 +330,12 @@ pub async fn reconcile_mirror_pods<S: Storage>(
                 // delete the mirror (grace 0, mirror_client.go:133-134), then
                 // recreate it. A client-deleted mirror must not stay Terminating.
                 //
-                // A mirror with a terminal phase is not right either: upstream
-                // never assigns one to a static pod (`getPhase`,
-                // kubelet_pods.go:1841; status_manager.go:784, TODO(#116484)),
-                // and the storage-side terminal-phase guards would otherwise
-                // keep refusing the static pod's real status (#5403).
+                // A mirror with a terminal phase is replaced too: a phase
+                // inherited from the stored mirror is not authoritative for the
+                // static pod (status_manager.go:784, TODO(#116484)); it is
+                // recomputed from runtime state, which can itself yield a
+                // terminal phase. The storage-side terminal-phase guards would
+                // otherwise keep refusing that status (#5403).
                 let terminal = matches!(
                     existing.status.as_ref().and_then(|s| s.phase.as_ref()),
                     Some(Phase::Succeeded | Phase::Failed)
@@ -406,10 +407,11 @@ pub fn merge_node_pods(storage_pods: &[Pod], static_pods: Vec<Pod>, node_name: &
     // (pkg/kubelet/pod/pod_manager.go:306); a mirror being deleted is skipped,
     // as `tryReconcileMirrorPods` replaces it (kubelet.go:3333).
     //
-    // A terminal phase is not inherited: upstream never assigns one to a
-    // static pod (`getPhase`, kubelet_pods.go:1841, and status_manager.go:784,
-    // TODO(#116484)), so the phase is recomputed from the runtime. The reason
-    // and message belong to that phase and go with it.
+    // A terminal phase inherited from the stored mirror is not authoritative
+    // (`getPhase`'s `podIsTerminal` branch and status_manager.go:784 leave
+    // static pods out, TODO(#116484)): the phase is recomputed from runtime
+    // state, which can itself yield a terminal one. The reason and message
+    // belong to the inherited phase and go with it.
     for mut pod in static_pods {
         let seeded = storage_pods
             .iter()

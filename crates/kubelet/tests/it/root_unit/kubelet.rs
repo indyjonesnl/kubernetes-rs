@@ -4979,10 +4979,10 @@ mod sync_pod_fake_cri_tests {
     #[serial_test::serial]
     fn static_pod_with_a_failed_mirror_in_storage_is_still_started() {
         // #5403: a static pod's storage key is its mirror. A terminal phase
-        // left on the mirror is not a concurrent terminal transition: upstream
-        // never gives a static pod a terminal phase (`getPhase`,
-        // kubelet_pods.go:1841, TODO(#116484)), so the stale-read guard must
-        // not stop a restartPolicy=Always static pod from starting.
+        // left on the mirror is not a concurrent terminal transition: it is
+        // not authoritative for the static pod (TODO(#116484)), so the
+        // stale-read guard must not stop a restartPolicy=Always static pod
+        // from starting.
         run(|| async {
             let t = new_test_kubelet().await;
             let mut p = pod("kube-system", "sch-node-test", "uid-1");
@@ -5020,7 +5020,7 @@ mod sync_pod_fake_cri_tests {
     fn update_pod_status_writes_over_a_terminal_mirror_of_a_static_pod() {
         // #5403: the generic status write must not refuse a static pod's
         // Running because its mirror still carries a terminal phase
-        // (`getPhase`, kubelet_pods.go:1841, TODO(#116484)); an ordinary pod
+        // (inherited, so not authoritative: TODO(#116484)); an ordinary pod
         // keeps the terminal-phase guard (kubelet_pods.go:1934-1942).
         run(|| async {
             use kubernetes_rs_common::types::Phase;

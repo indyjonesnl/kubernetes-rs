@@ -348,24 +348,8 @@ pub async fn list(
         .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
-            resource_version:
-                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
-                    params.get("resourceVersion").cloned(),
-                ),
-            timeout_seconds: params
-                .get("timeoutSeconds")
-                .and_then(|v| v.parse::<u64>().ok()),
-            label_selector: params.get("labelSelector").cloned(),
-            field_selector: params.get("fieldSelector").cloned(),
-            watch: Some(true),
-            allow_watch_bookmarks: params
-                .get("allowWatchBookmarks")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-            send_initial_events: params
-                .get("sendInitialEvents")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-        };
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
         return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Event>(
             state,
             auth_ctx,
@@ -429,24 +413,8 @@ pub async fn list_all(
         .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
-            resource_version:
-                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
-                    params.get("resourceVersion").cloned(),
-                ),
-            timeout_seconds: params
-                .get("timeoutSeconds")
-                .and_then(|v| v.parse::<u64>().ok()),
-            label_selector: params.get("labelSelector").cloned(),
-            field_selector: params.get("fieldSelector").cloned(),
-            watch: Some(true),
-            allow_watch_bookmarks: params
-                .get("allowWatchBookmarks")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-            send_initial_events: params
-                .get("sendInitialEvents")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-        };
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
         return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Event>(
             state,
             auth_ctx,
@@ -511,24 +479,8 @@ pub async fn list_events_v1(
         .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
-            resource_version:
-                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
-                    params.get("resourceVersion").cloned(),
-                ),
-            timeout_seconds: params
-                .get("timeoutSeconds")
-                .and_then(|v| v.parse::<u64>().ok()),
-            label_selector: params.get("labelSelector").cloned(),
-            field_selector: params.get("fieldSelector").cloned(),
-            watch: Some(true),
-            allow_watch_bookmarks: params
-                .get("allowWatchBookmarks")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-            send_initial_events: params
-                .get("sendInitialEvents")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-        };
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
         // The stored object is the core Event; the client asked for
         // `events.k8s.io/v1`. Convert every streamed object the way upstream's
         // codec does on the way out (`Convert_core_Event_To_v1_Event`,
@@ -599,24 +551,8 @@ pub async fn list_all_events_v1(
         .and_then(|v| kubernetes_rs_apiserver_handlers_core::watch::parse_k8s_bool(v))
         .unwrap_or(false)
     {
-        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
-            resource_version:
-                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
-                    params.get("resourceVersion").cloned(),
-                ),
-            timeout_seconds: params
-                .get("timeoutSeconds")
-                .and_then(|v| v.parse::<u64>().ok()),
-            label_selector: params.get("labelSelector").cloned(),
-            field_selector: params.get("fieldSelector").cloned(),
-            watch: Some(true),
-            allow_watch_bookmarks: params
-                .get("allowWatchBookmarks")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-            send_initial_events: params
-                .get("sendInitialEvents")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-        };
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
         return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Event>(
             state,
             auth_ctx,

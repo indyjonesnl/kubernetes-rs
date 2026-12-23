@@ -779,23 +779,7 @@ async fn custom_resource_fallback_inner(
                 // object to the requested API version before field-selector
                 // filtering (mirrors the LIST path), so a watch on a non-storage
                 // version selects/emits the requested-version layout.
-                let watch_params = crate::handlers::watch::WatchParams {
-                    resource_version: crate::handlers::watch::normalize_resource_version(
-                        query_params.get("resourceVersion").cloned(),
-                    ),
-                    timeout_seconds: query_params
-                        .get("timeoutSeconds")
-                        .and_then(|v| v.parse::<u64>().ok()),
-                    label_selector: query_params.get("labelSelector").cloned(),
-                    field_selector: query_params.get("fieldSelector").cloned(),
-                    watch: Some(true),
-                    allow_watch_bookmarks: query_params
-                        .get("allowWatchBookmarks")
-                        .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-                    send_initial_events: query_params
-                        .get("sendInitialEvents")
-                        .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-                };
+                let watch_params = crate::handlers::watch::watch_params_from_query(&query_params);
                 match handlers::custom_resource::watch_custom_resources(
                     state.clone(),
                     auth_ctx.clone(),

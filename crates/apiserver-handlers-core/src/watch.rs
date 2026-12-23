@@ -85,6 +85,36 @@ pub struct WatchParams {
         default
     )]
     pub send_initial_events: Option<bool>,
+
+    /// How `resourceVersion` applies; only checked, see [`Self::validate`].
+    #[serde(rename = "resourceVersionMatch", default)]
+    pub resource_version_match: Option<String>,
+
+    /// LIST pagination token; a watch never uses it beyond validation.
+    #[serde(rename = "continue", default)]
+    pub continue_token: Option<String>,
+}
+
+impl WatchParams {
+    /// `ValidateListOptions` for a watch, which `ListResource` runs before it
+    /// starts the stream (`apiserver/pkg/endpoints/handlers/get.go`;
+    /// `apimachinery/pkg/apis/meta/internalversion/validation/validation.go:28-76`).
+    pub fn validate(&self) -> Result<()> {
+        let mut q = std::collections::HashMap::from([("watch".to_string(), "true".to_string())]);
+        let mut set = |k: &str, v: &Option<String>| {
+            if let Some(v) = v {
+                q.insert(k.to_string(), v.clone());
+            }
+        };
+        set("resourceVersion", &self.resource_version);
+        set("resourceVersionMatch", &self.resource_version_match);
+        set("continue", &self.continue_token);
+        set(
+            "sendInitialEvents",
+            &self.send_initial_events.map(|b| b.to_string()),
+        );
+        kubernetes_rs_apiserver_core::list_revision::validate_synthesized_list_options(&q)
+    }
 }
 
 /// `--min-request-timeout` in seconds; `NewConfig`'s default
@@ -225,6 +255,8 @@ pub fn watch_params_from_query(params: &std::collections::HashMap<String, String
         send_initial_events: params
             .get("sendInitialEvents")
             .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
+        resource_version_match: params.get("resourceVersionMatch").cloned(),
+        continue_token: params.get("continue").cloned(),
     }
 }
 
@@ -649,6 +681,7 @@ where
             return Err(Error::Forbidden(reason));
         }
     }
+    params.validate()?;
 
     // Create watch stream via the shared watch cache (one etcd watch per prefix)
     let prefix = build_prefix(resource_type, Some(&namespace));
@@ -1277,6 +1310,7 @@ where
             return Err(Error::Forbidden(reason));
         }
     }
+    params.validate()?;
 
     // Create watch stream via the shared watch cache
     let prefix = build_prefix(resource_type, None);
@@ -2499,6 +2533,7 @@ pub async fn watch_cluster_scoped_json(
             return Err(Error::Forbidden(reason));
         }
     }
+    params.validate()?;
 
     let prefix = build_prefix(resource_type, None);
 
@@ -2766,6 +2801,7 @@ pub async fn watch_namespaced_json(
             return Err(Error::Forbidden(reason));
         }
     }
+    params.validate()?;
 
     let prefix = build_prefix(resource_type, Some(&namespace));
     let requested_rv = params.resource_version.clone();

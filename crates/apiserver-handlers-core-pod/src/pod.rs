@@ -713,25 +713,8 @@ pub async fn list(
     {
         info!("Starting watch for pods in namespace: {}", namespace);
         // Parse WatchParams from the query parameters
-        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
-            resource_version:
-                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
-                    params.get("resourceVersion").cloned(),
-                ),
-            timeout_seconds: params
-                .get("timeoutSeconds")
-                .and_then(|v| v.parse::<u64>().ok()),
-            label_selector: params.get("labelSelector").cloned(),
-            field_selector: params.get("fieldSelector").cloned(),
-            watch: Some(true),
-            allow_watch_bookmarks: params
-                .get("allowWatchBookmarks")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-
-            send_initial_events: params
-                .get("sendInitialEvents")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-        };
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
         return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Pod>(
             state,
             auth_ctx,
@@ -869,25 +852,8 @@ pub async fn list_all_pods(
     {
         info!("Watch request for all pods");
         // Parse WatchParams from the query parameters
-        let watch_params = kubernetes_rs_apiserver_handlers_core::watch::WatchParams {
-            resource_version:
-                kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version(
-                    params.get("resourceVersion").cloned(),
-                ),
-            timeout_seconds: params
-                .get("timeoutSeconds")
-                .and_then(|v| v.parse::<u64>().ok()),
-            label_selector: params.get("labelSelector").cloned(),
-            field_selector: params.get("fieldSelector").cloned(),
-            watch: Some(true),
-            allow_watch_bookmarks: params
-                .get("allowWatchBookmarks")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-
-            send_initial_events: params
-                .get("sendInitialEvents")
-                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
-        };
+        let watch_params =
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
         return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Pod>(
             state,
             auth_ctx,

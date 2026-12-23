@@ -174,13 +174,6 @@ pub struct ControllerManagerConfig {
     /// (kubernetes-csi/external-attacher `cmd/csi-attacher/main.go`,
     /// `--csi-address`), so there is one attacher per entry. Empty = none.
     pub csi_attachers: Vec<(String, String)>,
-    /// Run the AttachDetachController (#3048), the `VolumeAttachment`-creating
-    /// consumer of the attacher. Upstream registers it unconditionally
-    /// (`cmd/kube-controller-manager/app/core.go:351-357`,
-    /// `persistentvolume-attach-detach-controller`); here it stays opt-in
-    /// (`--attach-detach-controller`), matching the standalone binary, because
-    /// it is only useful together with a CSI attacher.
-    pub attach_detach_controller: bool,
     /// Run the bootstrap signer. Upstream registers it
     /// `isDisabledByDefault: true` (`cmd/kube-controller-manager/app/bootstrap.go:35`),
     /// so it is opt-in (`--bootstrap-signer-controller`).
@@ -598,7 +591,7 @@ where
         }));
     }
 
-    if config.attach_detach_controller && selector.is_enabled("AttachDetach controller") {
+    if selector.is_enabled("AttachDetach controller") {
         let s = storage_for("AttachDetach");
         let c = Arc::new(controllers::attach_detach::AttachDetachController::new(s));
         handles.push(tokio::spawn(async move {

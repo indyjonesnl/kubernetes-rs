@@ -98,7 +98,6 @@ services:
       # must be the mounted one:
       #   - "--csi-attacher"
       #   - "hostpath.csi.k8s.io=/var/lib/kubelet/plugins/csi-hostpath/csi.sock"
-      #   - "--attach-detach-controller"
       - "--disable-proxy"
       - "--cluster-dns"
       - "10.96.0.10"

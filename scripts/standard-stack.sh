@@ -332,17 +332,15 @@ cmd_up() {
 
   # Node IPAM (--allocate-node-cidrs) hands the node its spec.podCIDR; Flannel's
   # --kube-subnet-mgr reads it. No --csi-* flags: CSI is the stock sidecars.
-  # --attach-detach-controller creates the VolumeAttachments the stock
-  # external-attacher fulfils; upstream runs that controller by default, ours is
-  # opt-in (cli.rs: default false).
+  # The AttachDetachController (on by default) creates the VolumeAttachments the
+  # stock external-attacher fulfils.
   start_proc controller-manager "$BIN_DIR/controller-manager" \
     --api-server-url "$API" --kubeconfig "$CERT_DIR/controller-manager.conf" --sync-interval 5 \
     --root-ca-file "$CERT_DIR/ca.crt" --service-account-private-key-file "$CERT_DIR/sa.key" \
     --cluster-signing-cert-file "$CERT_DIR/ca.crt" --cluster-signing-key-file "$CERT_DIR/ca.key" \
     --allocate-node-cidrs --cluster-cidr "$POD_CIDR" --node-cidr-mask-size "$NODE_CIDR_MASK" \
     --service-cluster-ip-range "$SERVICE_CIDR" \
-    --use-service-account-credentials=true --controllers='*,bootstrapsigner,tokencleaner' \
-    --attach-detach-controller
+    --use-service-account-credentials=true --controllers='*,bootstrapsigner,tokencleaner'
 
   local resolv=/etc/resolv.conf
   [ -f /run/systemd/resolve/resolv.conf ] && resolv=/run/systemd/resolve/resolv.conf   # kubeadm: avoid the 127.0.0.53 stub loop

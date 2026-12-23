@@ -123,12 +123,6 @@ pub struct Args {
     #[arg(long = "csi-attacher", value_name = "DRIVER=SOCKET")]
     pub csi_attachers: Vec<String>,
 
-    /// Run the CSI half of the AttachDetachController (#3048): create and
-    /// delete the `VolumeAttachment`s of scheduled pods' CSI volumes. Off by
-    /// default; enable together with `--csi-attacher`.
-    #[arg(long = "attach-detach-controller", default_value_t = false)]
-    pub attach_detach_controller: bool,
-
     /// Run the bootstrap signer (`bootstrapsigner`). Upstream registers it
     /// `isDisabledByDefault: true` (bootstrap.go:35); opt-in here too.
     #[arg(long = "bootstrap-signer-controller", default_value_t = false)]
@@ -1068,7 +1062,6 @@ pub fn api_mode_config(
         // are plain booleans the library spawns itself, so a flag given with
         // `--api-server-url` must reach it instead of being dropped.
         csi_attachers: Vec::new(),
-        attach_detach_controller: args.attach_detach_controller,
         bootstrap_signer_controller: args.bootstrap_signer_controller,
         selinux_warning_controller: args.selinux_warning_controller,
         terminated_pod_gc_threshold: args.terminated_pod_gc_threshold,
@@ -1850,8 +1843,9 @@ pub async fn run_cli() -> Result<()> {
         });
     }
 
-    // AttachDetachController (#3048), opt-in.
-    if args.attach_detach_controller {
+    // AttachDetachController (#3048), on by default
+    // (cmd/kube-controller-manager/app/core.go newAttachDetachControllerDescriptor).
+    {
         let attach_detach = Arc::new(
             controllers::attach_detach::AttachDetachController::new(storage.clone())
                 .with_max_wait_for_unmount(std::time::Duration::from_secs(

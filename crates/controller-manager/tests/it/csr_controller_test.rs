@@ -590,7 +590,6 @@ mod sar_approval {
                 legacy_sa_token_clean_up_period:
                     controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEAN_UP_PERIOD,
                 csi_attachers: Vec::new(),
-                attach_detach_controller: false,
                 bootstrap_signer_controller: false,
                 selinux_warning_controller: false,
                 terminated_pod_gc_threshold:
@@ -638,7 +637,6 @@ mod sar_approval {
             legacy_sa_token_clean_up_period:
                 controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEAN_UP_PERIOD,
             csi_attachers: Vec::new(),
-            attach_detach_controller: false,
             bootstrap_signer_controller: false,
             selinux_warning_controller: false,
             terminated_pod_gc_threshold: controllers::podgc::DEFAULT_TERMINATED_POD_GC_THRESHOLD,

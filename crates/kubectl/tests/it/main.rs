@@ -40,6 +40,7 @@ mod go_filepath;
 mod info_commands_tests;
 mod kc_unit;
 mod label_wiring;
+mod logs_tests;
 mod mock_client_example;
 mod patch_wiring;
 mod plugin_handler;

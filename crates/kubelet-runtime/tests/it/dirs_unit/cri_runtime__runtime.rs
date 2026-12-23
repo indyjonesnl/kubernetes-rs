@@ -1188,6 +1188,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pod_dns_without_a_cluster_domain_adds_no_search_domains() {
+        use kubernetes_rs_common::resources::pod::PodSpec;
+        // dns.go:405-413: the `<ns>.svc.<domain>` searches only with a domain.
+        let rt = CriContainerRuntime::connect(
+            "/tmp/kubernetes-rs-test-missing-cri.sock",
+            "/tmp/kubernetes-rs-test-logs",
+        )
+        .await
+        .unwrap()
+        .with_resolv_conf("")
+        .with_cluster_dns("10.0.0.10", "");
+        let pod = Pod::new("p", PodSpec::default());
+        let dns = rt.pod_dns(&pod).await.unwrap();
+        assert_eq!(dns.servers, vec!["10.0.0.10".to_string()]);
+        assert_eq!(dns.searches, Vec::<String>::new());
+    }
+
+    #[tokio::test]
     async fn failed_post_start_hook_emits_event_and_returns_error() {
         use kubernetes_rs_common::resources::pod::PodSpec;
 

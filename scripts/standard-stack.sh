@@ -353,7 +353,7 @@ cmd_up() {
     --hostname-override "$NODE_NAME" --node-ip "$NODE_IP" --fail-swap-on=false \
     --api-server-url "$API" --kubeconfig "$STACK_DIR/kubelet.conf" \
     --root-dir "$KUBELET_ROOT" --volume-dir "$KUBELET_ROOT" \
-    --cluster-dns "$CLUSTER_DNS" --resolv-conf "$resolv" --metrics-port 10250 --sync-interval 3
+    --cluster-dns "$CLUSTER_DNS" --cluster-domain cluster.local --resolv-conf "$resolv" --metrics-port 10250 --sync-interval 3
   wait_for "node $NODE_NAME registered" 120 kc get node "$NODE_NAME"
 
   # No --configure-node-network: that agent writes a bridge conflist and would

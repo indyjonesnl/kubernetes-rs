@@ -148,7 +148,7 @@ pub struct Args {
     #[arg(long, default_value = "")]
     pub cloud_provider: String,
 
-    /// Cluster DNS service IP address (dynamically discovered if not provided)
+    /// Cluster DNS server IPs, comma-separated (default: none)
     #[arg(long)]
     pub cluster_dns: Option<String>,
 
@@ -159,7 +159,7 @@ pub struct Args {
     #[arg(long)]
     pub resolv_conf: Option<String>,
 
-    /// Cluster domain suffix, default `cluster.local`
+    /// Cluster domain suffix (default: none)
     #[arg(long)]
     pub cluster_domain: Option<String>,
 
@@ -488,7 +488,7 @@ pub fn build_eviction_manager(
 /// The pod DNS and sysctl settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DnsSettings {
-    /// `None`: neither source names one, so the kube-dns Service is looked up.
+    /// `None`: neither source names one; `ClusterFirst` pods use the node DNS.
     pub cluster_dns: Option<String>,
     pub cluster_domain: String,
     pub resolv_conf: String,
@@ -529,7 +529,7 @@ pub fn resolve_dns_settings(
             .cluster_domain
             .clone()
             .or_else(|| file_string(|c| &c.cluster_domain))
-            .unwrap_or_else(|| "cluster.local".to_string()),
+            .unwrap_or_default(),
         resolv_conf: args
             .resolv_conf
             .clone()
@@ -1032,40 +1032,10 @@ pub async fn run_cli() -> Result<()> {
         Arc::new(StorageBackend::new(storage_config).await?)
     };
 
-    // Discover cluster DNS IP if not provided
-    let cluster_dns = match dns_settings.cluster_dns.clone() {
-        Some(dns) => {
-            info!("Using provided cluster DNS: {}", dns);
-            dns
-        }
-        None => {
-            info!("Discovering cluster DNS IP from kube-dns service...");
-            use kubernetes_rs_common::resources::Service;
-            use kubernetes_rs_storage::Storage;
-
-            match storage
-                .get::<Service>("/registry/services/kube-system/kube-dns")
-                .await
-            {
-                Ok(service) => {
-                    if let Some(ref cluster_ip) = service.spec.cluster_ip {
-                        info!("Discovered cluster DNS IP: {}", cluster_ip);
-                        cluster_ip.clone()
-                    } else {
-                        warn!("kube-dns service has no ClusterIP, falling back to 10.96.0.10");
-                        "10.96.0.10".to_string()
-                    }
-                }
-                Err(e) => {
-                    warn!(
-                        "Failed to discover cluster DNS IP: {}. Falling back to 10.96.0.10",
-                        e
-                    );
-                    "10.96.0.10".to_string()
-                }
-            }
-        }
-    };
+    // Upstream has no default and looks nothing up: an empty `clusterDNS`
+    // leaves `ClusterFirst` pods on the node DNS with a `MissingClusterDNS`
+    // event (pkg/kubelet/network/dns/dns.go).
+    let cluster_dns = dns_settings.cluster_dns.clone().unwrap_or_default();
 
     // Initialize metrics
     let metrics = Arc::new(MetricsRegistry::new().with_kubelet_metrics()?);

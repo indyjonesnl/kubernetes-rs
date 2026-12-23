@@ -47,7 +47,7 @@ fn capacity(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 fn reservation_absolute_memory() {
     let capacity = capacity(&[(MEMORY_RESOURCE, "10Gi")]);
     let res = hard_eviction_reservation(
-        &[memory_hard(EvictionValue::Absolute(100 * 1024 * 1024))],
+        &[memory_hard(EvictionValue::bytes(100 * 1024 * 1024))],
         &capacity,
     );
     let memory = res.get(MEMORY_RESOURCE).unwrap();
@@ -77,8 +77,7 @@ fn reservation_percentage_memory() {
 #[test]
 fn reservation_absolute_overflow_saturates() {
     let capacity = capacity(&[(MEMORY_RESOURCE, "10Gi")]);
-    let res =
-        hard_eviction_reservation(&[memory_hard(EvictionValue::Absolute(u64::MAX))], &capacity);
+    let res = hard_eviction_reservation(&[memory_hard(EvictionValue::bytes(u64::MAX))], &capacity);
     assert_eq!(res.get(MEMORY_RESOURCE).unwrap().value(), i64::MAX.into());
 }
 
@@ -89,8 +88,8 @@ fn reservation_duplicate_thresholds_last_wins() {
     let capacity = capacity(&[(MEMORY_RESOURCE, "10Gi")]);
     let res = hard_eviction_reservation(
         &[
-            memory_hard(EvictionValue::Absolute(100 * 1024 * 1024)),
-            memory_hard(EvictionValue::Absolute(200 * 1024 * 1024)),
+            memory_hard(EvictionValue::bytes(100 * 1024 * 1024)),
+            memory_hard(EvictionValue::bytes(200 * 1024 * 1024)),
         ],
         &capacity,
     );
@@ -103,7 +102,7 @@ fn reservation_duplicate_thresholds_last_wins() {
 fn reservation_absolute_ephemeral_storage() {
     let capacity = capacity(&[(EPHEMERAL_STORAGE_RESOURCE, "10Gi")]);
     let res = hard_eviction_reservation(
-        &[nodefs_hard(EvictionValue::Absolute(100 * 1024 * 1024))],
+        &[nodefs_hard(EvictionValue::bytes(100 * 1024 * 1024))],
         &capacity,
     );
     assert_eq!(
@@ -148,7 +147,7 @@ fn reservation_ignores_other_signals() {
         },
         EvictionThreshold {
             signal: EvictionSignal::PidAvailable,
-            hard: Some(EvictionValue::Absolute(1000)),
+            hard: Some(EvictionValue::bytes(1000)),
             soft: None,
             grace_period: None,
         },
@@ -164,7 +163,7 @@ fn reservation_ignores_soft_and_missing_hard() {
         EvictionThreshold {
             signal: EvictionSignal::MemoryAvailable,
             hard: None,
-            soft: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+            soft: Some(EvictionValue::bytes(100 * 1024 * 1024)),
             grace_period: None,
         },
         EvictionThreshold {
@@ -195,7 +194,7 @@ fn reservation_missing_capacity() {
         hard_eviction_reservation(&[memory_hard(EvictionValue::Percentage(5.0))], &capacity);
     assert!(percentage.is_empty());
     let absolute = hard_eviction_reservation(
-        &[memory_hard(EvictionValue::Absolute(100 * 1024 * 1024))],
+        &[memory_hard(EvictionValue::bytes(100 * 1024 * 1024))],
         &capacity,
     );
     assert_eq!(
@@ -270,8 +269,8 @@ fn reservation_duplicate_thresholds_last_zero_wins() {
     let capacity = capacity(&[(MEMORY_RESOURCE, "10Gi")]);
     let res = hard_eviction_reservation(
         &[
-            memory_hard(EvictionValue::Absolute(100 * 1024 * 1024)),
-            memory_hard(EvictionValue::Absolute(0)),
+            memory_hard(EvictionValue::bytes(100 * 1024 * 1024)),
+            memory_hard(EvictionValue::bytes(0)),
         ],
         &capacity,
     );
@@ -355,4 +354,34 @@ fn parse_resource_list_rejects_what_upstream_parse_resource_list_rejects() {
     assert!(err.contains("resource quantity for \"cpu\" cannot be negative: -1"));
     let err = parse_resource_list(Some(&m("nvidia.com/gpu", "1"))).unwrap_err();
     assert_eq!(err, "cannot reserve \"nvidia.com/gpu\" resource");
+}
+
+/// Every capacity entry is re-written in canonical form, reserved or not.
+#[test]
+fn sync_allocatable_canonicalizes_quantities() {
+    let mut status = NodeStatus {
+        capacity: Some(capacity(&[("memory", "1024Mi"), ("cpu", "1000m")])),
+        ..Default::default()
+    };
+    sync_allocatable_with_capacity(&mut status, &HashMap::new());
+    let allocatable = status.allocatable.unwrap();
+    assert_eq!(allocatable["memory"], "1Gi");
+    assert_eq!(allocatable["cpu"], "1");
+}
+
+/// The default hard threshold (memory.available 100Mi) is taken from capacity
+/// once, however often the node status is synced.
+#[test]
+fn default_hard_threshold_is_reserved_once_across_syncs() {
+    let manager = kubernetes_rs_kubelet::eviction::EvictionManager::new();
+    let mut status = NodeStatus {
+        capacity: Some(capacity(&[("memory", "8Gi")])),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let reservation =
+            hard_eviction_reservation(&manager.thresholds, status.capacity.as_ref().unwrap());
+        sync_allocatable_with_capacity(&mut status, &reservation);
+        assert_eq!(status.allocatable.as_ref().unwrap()["memory"], "8092Mi");
+    }
 }

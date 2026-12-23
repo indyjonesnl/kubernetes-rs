@@ -419,8 +419,16 @@ pub fn sync_allocatable_with_capacity(
             }
         };
         if let Some(res) = reservation.get(&k) {
-            if let Some(sub) = value.sub(res) {
-                value = sub;
+            match value.sub(res) {
+                Some(sub) => value = sub,
+                // `Quantity.Sub` upstream falls back to arbitrary precision;
+                // ours cannot, so say that the reservation was not applied.
+                None => error!(
+                    resource = %k,
+                    capacity = %v,
+                    reserved = %res.canonical_string(),
+                    "node allocatable reservation overflowed and was not applied"
+                ),
             }
         }
         if value.is_negative() {

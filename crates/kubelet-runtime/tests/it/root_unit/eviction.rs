@@ -29,10 +29,19 @@ mod tests {
         ] {
             assert_eq!(
                 parse_threshold_value("memory.available", value).unwrap(),
-                Some(EvictionValue::Absolute(expected)),
+                Some(EvictionValue::bytes(expected)),
                 "value {value:?}"
             );
         }
+    }
+
+    #[test]
+    fn fractional_quantities_are_kept() {
+        let parsed = parse_threshold_value("memory.available", "0.1Ki").unwrap();
+        let Some(EvictionValue::Absolute(q)) = parsed else {
+            panic!("not an absolute threshold: {parsed:?}");
+        };
+        assert_eq!(q.milli_value(), 102_400);
     }
 
     #[test]
@@ -66,7 +75,7 @@ mod tests {
         assert_eq!(map.len(), 3);
         assert_eq!(
             map.get(&EvictionSignal::MemoryAvailable),
-            Some(&EvictionValue::Absolute(1024 * 1024 * 1024))
+            Some(&EvictionValue::bytes(1024 * 1024 * 1024))
         );
         assert_eq!(
             map.get(&EvictionSignal::NodeFsAvailable),
@@ -107,7 +116,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{value} rejected: {e}"));
             assert_eq!(
                 map.get(&EvictionSignal::MemoryAvailable),
-                Some(&EvictionValue::Absolute(expected)),
+                Some(&EvictionValue::bytes(expected)),
                 "value {value:?}"
             );
         }
@@ -292,12 +301,63 @@ mod tests {
         }
     }
 
+    /// `GetThresholdQuantity`: float32(5)/100 = 0.05000000074505806, so 5% of
+    /// 1e10 bytes is 500000007, and `thresholdsMet` compares quantities.
+    #[test]
+    fn percentage_threshold_is_a_float32_quantity() {
+        let five = EvictionValue::Percentage(5.0);
+        assert_eq!(five.threshold_quantity(10_000_000_000).value(), 500_000_007);
+        for (available, met) in [(500_000_003, true), (500_000_007, false)] {
+            let mut mgr = EvictionManager::with_config(
+                vec![EvictionThreshold {
+                    signal: EvictionSignal::MemoryAvailable,
+                    hard: Some(five.clone()),
+                    soft: None,
+                    grace_period: None,
+                }],
+                Duration::from_secs(5),
+            );
+            let stats = NodeStats {
+                memory_available_bytes: available,
+                memory_total_bytes: 10_000_000_000,
+                ..healthy_stats()
+            };
+            let now = Instant::now();
+            mgr.check_eviction_needed_at(&stats, now);
+            let active = mgr.check_eviction_needed_at(&stats, now + Duration::from_secs(3600));
+            assert_eq!(!active.is_empty(), met, "{available}");
+        }
+    }
+
+    /// `makeSignalObservations` converts with `int64(*uint64)`: a value above
+    /// `i64::MAX` wraps negative and so is below any threshold.
+    #[test]
+    fn observations_convert_to_int64_like_go() {
+        let mut mgr = EvictionManager::with_config(
+            vec![EvictionThreshold {
+                signal: EvictionSignal::MemoryAvailable,
+                hard: Some(EvictionValue::bytes(1)),
+                soft: None,
+                grace_period: None,
+            }],
+            Duration::from_secs(5),
+        );
+        let stats = NodeStats {
+            memory_available_bytes: u64::MAX,
+            ..healthy_stats()
+        };
+        let now = Instant::now();
+        mgr.check_eviction_needed_at(&stats, now);
+        let active = mgr.check_eviction_needed_at(&stats, now + Duration::from_secs(3600));
+        assert_eq!(active, [EvictionSignal::MemoryAvailable]);
+    }
+
     #[test]
     fn test_transition_period_holds_signal_after_recovery() {
         let mut mgr = EvictionManager::with_config(
             vec![EvictionThreshold {
                 signal: EvictionSignal::MemoryAvailable,
-                hard: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                hard: Some(EvictionValue::bytes(100 * 1024 * 1024)),
                 soft: None,
                 grace_period: None,
             }],
@@ -363,7 +423,7 @@ mod tests {
         let mut mgr = EvictionManager::with_config(
             vec![EvictionThreshold {
                 signal: EvictionSignal::MemoryAvailable,
-                hard: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                hard: Some(EvictionValue::bytes(100 * 1024 * 1024)),
                 soft: None,
                 grace_period: None,
             }],
@@ -414,7 +474,7 @@ mod tests {
             vec![EvictionThreshold {
                 signal: EvictionSignal::MemoryAvailable,
                 hard: None,
-                soft: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                soft: Some(EvictionValue::bytes(100 * 1024 * 1024)),
                 grace_period: Some(Duration::from_secs(2)),
             }],
             Duration::from_secs(5),
@@ -439,7 +499,7 @@ mod tests {
         let mut mgr = EvictionManager::with_config(
             vec![EvictionThreshold {
                 signal: EvictionSignal::MemoryAvailable,
-                hard: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                hard: Some(EvictionValue::bytes(100 * 1024 * 1024)),
                 soft: None,
                 grace_period: None,
             }],
@@ -465,8 +525,8 @@ mod tests {
         let mut mgr = EvictionManager::with_config(
             vec![EvictionThreshold {
                 signal: EvictionSignal::MemoryAvailable,
-                hard: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
-                soft: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+                hard: Some(EvictionValue::bytes(100 * 1024 * 1024)),
+                soft: Some(EvictionValue::bytes(100 * 1024 * 1024)),
                 grace_period: Some(Duration::from_secs(2)),
             }],
             Duration::from_secs(5),
@@ -491,8 +551,8 @@ mod tests {
         let mut mgr = EvictionManager::with_config(
             vec![EvictionThreshold {
                 signal: EvictionSignal::MemoryAvailable,
-                hard: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
-                soft: Some(EvictionValue::Absolute(1000 * 1024 * 1024)),
+                hard: Some(EvictionValue::bytes(100 * 1024 * 1024)),
+                soft: Some(EvictionValue::bytes(1000 * 1024 * 1024)),
                 grace_period: Some(Duration::from_secs(2)),
             }],
             Duration::from_secs(60),
@@ -823,7 +883,7 @@ mod tests {
         EvictionManager::with_config(
             vec![EvictionThreshold {
                 signal: EvictionSignal::ImageFsAvailable,
-                hard: Some(EvictionValue::Absolute(gib(1))),
+                hard: Some(EvictionValue::bytes(gib(1))),
                 soft: None,
                 grace_period: None,
             }],
@@ -1145,13 +1205,13 @@ mod local_storage_candidate_tests {
     fn min_reclaim_keeps_the_threshold_met() {
         let threshold = EvictionThreshold {
             signal: EvictionSignal::MemoryAvailable,
-            hard: Some(EvictionValue::Absolute(GI)),
+            hard: Some(EvictionValue::bytes(GI)),
             soft: None,
             grace_period: None,
         };
         let reclaim = HashMap::from([(
             EvictionSignal::MemoryAvailable,
-            EvictionValue::Absolute(500 * MI),
+            EvictionValue::bytes(500 * MI),
         )]);
         let mut mgr = EvictionManager::with_config(vec![threshold], Duration::from_secs(300))
             .with_minimum_reclaim(reclaim);
@@ -1217,7 +1277,7 @@ mod local_storage_candidate_tests {
         let memory = EvictionSignal::MemoryAvailable;
         assert_eq!(
             parse("memory.available", "0").unwrap()[&memory],
-            EvictionValue::Absolute(0)
+            EvictionValue::bytes(0)
         );
         // float32, as `parsePercentage`.
         assert_eq!(

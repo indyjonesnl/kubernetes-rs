@@ -299,3 +299,88 @@ mod eviction_config_file_tests {
         assert!(build(&[], "evictionMinimumReclaim:\n  memory.free: 1Gi\n").is_err());
     }
 }
+
+/// `clusterDNS`, `clusterDomain`, `resolvConf` and `allowedUnsafeSysctls` from
+/// the config file (types.go:295, :301, :496, :749), flags winning
+/// (cmd/kubelet/app/server.go:405-431).
+mod dns_config_file_tests {
+    use super::*;
+
+    fn resolve(flags: &[&str], yaml: &str) -> DnsSettings {
+        let mut argv = vec!["kubelet"];
+        argv.extend_from_slice(flags);
+        let file: KubeletConfiguration = serde_yaml::from_str(&format!(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n{yaml}"
+        ))
+        .unwrap();
+        resolve_dns_settings(&Args::try_parse_from(argv).unwrap(), Some(&file))
+    }
+
+    const FILE: &str = "clusterDNS:\n- 10.96.0.53\n- fd00::a\nclusterDomain: lab.internal\n\
+                        resolvConf: /run/systemd/resolve/resolv.conf\n\
+                        allowedUnsafeSysctls:\n- net.core.*\n";
+
+    #[test]
+    fn settings_come_from_the_file() {
+        assert_eq!(
+            resolve(&[], FILE),
+            DnsSettings {
+                cluster_dns: Some("10.96.0.53,fd00::a".into()),
+                cluster_domain: "lab.internal".into(),
+                resolv_conf: "/run/systemd/resolve/resolv.conf".into(),
+                allowed_unsafe_sysctls: vec!["net.core.*".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn flags_win_over_the_file() {
+        let flags = [
+            "--cluster-dns=10.0.0.10",
+            "--cluster-domain=flag.local",
+            "--resolv-conf=",
+            "--allowed-unsafe-sysctls=kernel.msg*",
+        ];
+        assert_eq!(
+            resolve(&flags, FILE),
+            DnsSettings {
+                cluster_dns: Some("10.0.0.10".into()),
+                cluster_domain: "flag.local".into(),
+                resolv_conf: String::new(),
+                allowed_unsafe_sysctls: vec!["kernel.msg*".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn unset_fields_keep_the_defaults() {
+        assert_eq!(
+            resolve(&[], ""),
+            DnsSettings {
+                cluster_dns: None,
+                cluster_domain: "cluster.local".into(),
+                resolv_conf: "/etc/resolv.conf".into(),
+                allowed_unsafe_sysctls: vec![],
+            }
+        );
+    }
+
+    #[test]
+    fn an_empty_resolv_conf_in_the_file_disables_the_host_base() {
+        assert_eq!(resolve(&[], "resolvConf: \"\"\n").resolv_conf, "");
+    }
+
+    /// `NewMainKubelet` (kubelet.go:576-584) logs and drops an entry that is
+    /// not an IP.
+    #[test]
+    fn invalid_cluster_dns_entries_are_dropped() {
+        assert_eq!(
+            resolve(&[], "clusterDNS:\n- nope\n- 010.096.000.010\n").cluster_dns,
+            Some("10.96.0.10".into())
+        );
+        assert_eq!(
+            resolve(&["--cluster-dns=10.0.0.10,bad"], "").cluster_dns,
+            Some("10.0.0.10".into())
+        );
+    }
+}

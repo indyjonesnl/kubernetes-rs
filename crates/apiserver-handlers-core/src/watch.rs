@@ -5,6 +5,7 @@ use axum::{
 };
 use futures::future::BoxFuture;
 use futures::StreamExt;
+use kubernetes_rs_apiserver_core::apiserver_request_metrics::WatchStream;
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_registry::rest::HasMetadata;
 use kubernetes_rs_common::{
@@ -1201,6 +1202,7 @@ where
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::CACHE_CONTROL, "no-cache, private")
         .header(header::TRANSFER_ENCODING, "chunked")
+        .extension(WatchStream)
         .body(Body::from_stream(stream))
         .map_err(|e| Error::Internal(format!("Failed to build response: {}", e)))?;
 
@@ -1825,6 +1827,7 @@ where
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::CACHE_CONTROL, "no-cache, private")
         .header(header::TRANSFER_ENCODING, "chunked")
+        .extension(WatchStream)
         .body(Body::from_stream(stream))
         .map_err(|e| Error::Internal(format!("Failed to build response: {}", e)))?;
 
@@ -2787,6 +2790,7 @@ pub async fn watch_cluster_scoped_json(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::TRANSFER_ENCODING, "chunked")
+        .extension(WatchStream)
         .body(body)
         .unwrap())
 }
@@ -3051,6 +3055,7 @@ pub async fn watch_namespaced_json(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::TRANSFER_ENCODING, "chunked")
+        .extension(WatchStream)
         .body(body)
         .unwrap())
 }

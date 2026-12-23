@@ -8,8 +8,9 @@
 //! The TLS side follows `rest.Config`: the `caBundle` alone is the root pool
 //! (`rootCertPool`), the server name of a service is `<name>.<namespace>.svc`,
 //! and the connection is HTTP/1.1 (client.go:182-184, issue 75791).
+//! Deprecated serving certificates are counted and annotated (client.go:160-166).
 
-use crate::egress_http::{tls_client_config, EgressHttpClient};
+use crate::egress_http::{webhook_tls_client_config, EgressHttpClient};
 use crate::egress_selector::{Dialer, EgressSelector, EgressType};
 use kubernetes_rs_admission_webhook::transport::{
     Dial, TransportFuture, WebhookHttpError, WebhookHttpRequest, WebhookHttpResponse,
@@ -58,9 +59,8 @@ impl WebhookTransport for EgressWebhookTransport {
                 _ => None,
             };
             let root_ca = req.root_ca_pem();
-            let tls = tls_client_config(
+            let (tls, certificates) = webhook_tls_client_config(
                 root_ca.as_deref(),
-                false,
                 req.credentials.client_identity_pem.as_deref(),
             )
             .map_err(|e| WebhookHttpError {
@@ -77,7 +77,9 @@ impl WebhookTransport for EgressWebhookTransport {
             let creds = req.credentials.request_headers();
             let headers: Vec<(&str, String)> =
                 creds.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            match client.post_json(&target.url, &headers, req.body).await {
+            let response = client.post_json(&target.url, &headers, req.body).await;
+            certificates.report(&target.url);
+            match response {
                 Ok(r) => Ok(WebhookHttpResponse {
                     status: r.status,
                     body: r.body.to_vec(),
@@ -96,3 +98,7 @@ impl WebhookTransport for EgressWebhookTransport {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "webhook_transport_x509_tests.rs"]
+mod x509_tests;

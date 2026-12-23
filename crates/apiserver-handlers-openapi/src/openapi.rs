@@ -1,3 +1,4 @@
+use crate::serve_content::{last_modified, serve_content};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 /// OpenAPI specification handler
 use kubernetes_rs_apiserver_plumbing::openapi::generate_openapi_spec;
@@ -91,43 +92,16 @@ const V2_FORMATS: [(&str, OpenApiFormat); 3] = [
     ),
 ];
 
-/// `If-None-Match` as `http.ServeContent` reads it (`checkIfNoneMatch`): a
-/// list of entity tags, `*`, weak comparison.
-fn if_none_match_hits(headers: &HeaderMap, quoted_etag: &str) -> bool {
-    headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(',')
-                .map(str::trim)
-                .any(|t| t == "*" || t.strip_prefix("W/").unwrap_or(t) == quoted_etag)
-        })
-}
-
-/// `Vary: Accept`, `Etag` and a 304 for a matching `If-None-Match`
-/// (`http.ServeContent`), around a body already serialised in `content_type`.
-fn serve_with_etag(
+/// `Vary: Accept` around [`serve_content`] of a document served at `path`.
+fn serve_document(
     headers: &HeaderMap,
-    content_type: &'static str,
+    path: &str,
     etag: &str,
-    body: Vec<u8>,
+    content: impl FnOnce() -> (&'static str, Vec<u8>),
 ) -> Response {
-    let quoted = format!("\"{etag}\"");
-    let mut resp = if if_none_match_hits(headers, &quoted) {
-        Response::builder()
-            .status(StatusCode::NOT_MODIFIED)
-            .body(Body::empty())
-            .unwrap()
-    } else {
-        Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, content_type)
-            .body(Body::from(body))
-            .unwrap()
-    };
-    let h = resp.headers_mut();
-    h.insert(header::ETAG, quoted.parse().unwrap());
-    h.insert(header::VARY, "Accept".parse().unwrap());
+    let mut resp = serve_content(headers, etag, last_modified(path, etag), content);
+    resp.headers_mut()
+        .insert(header::VARY, header::HeaderValue::from_static("Accept"));
     resp
 }
 
@@ -144,7 +118,10 @@ fn serve_with_etag(
 /// `OpenAPIV3Root.Paths()` reads this as JSON; the proto Accept header only
 /// kicks in on the per-group-version sub-documents.
 /// K8s ref: staging/src/k8s.io/client-go/openapi3/root.go
-pub async fn get_openapi_spec(State(state): State<Arc<ApiServerState>>) -> Response {
+pub async fn get_openapi_spec(
+    State(state): State<Arc<ApiServerState>>,
+    headers: HeaderMap,
+) -> Response {
     // The CRDs are listed ONCE for the whole root, and that one snapshot feeds
     // both the key list and every document: listing and serialising them per
     // path key (~60 keys) cost seconds with large CRDs installed and stalled the
@@ -162,11 +139,11 @@ pub async fn get_openapi_spec(State(state): State<Arc<ApiServerState>>) -> Respo
     merge_aggregated_root_paths(&mut paths);
 
     let root = serde_json::json!({"paths": paths});
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(serde_json::to_vec(&root).unwrap_or_default()))
-        .unwrap()
+    let body = serde_json::to_vec(&root).unwrap_or_default();
+    // `HandleDiscovery`
+    let etag = kubernetes_rs_apiserver_aggregator::openapiv3_aggregator::compute_etag(&body);
+    let modified = last_modified("/openapi/v3", &etag);
+    serve_content(&headers, &etag, modified, || ("application/json", body))
 }
 
 /// `constructServerRelativeURL` (handler.go:128-134): `/openapi/v3/<gv>?hash=<etag>`.
@@ -461,8 +438,7 @@ async fn serve_aggregated_group_version(
 /// `handler3.OpenAPIService.HandleGroupVersion` for a document the
 /// `openapiv2converter` service publishes: the content hash is the ETag; a
 /// request whose `hash` differs is redirected to the current URL, a matching
-/// one is cacheable forever; `If-None-Match` is answered with 304
-/// (`http.ServeContent`).
+/// one is cacheable forever; the rest is `http.ServeContent`.
 /// K8s ref: k8s.io/kube-openapi/pkg/handler3/handler.go
 fn serve_converted_group_version(
     gv: &str,
@@ -509,19 +485,11 @@ fn serve_group_version_with_etag(
                 .unwrap();
         }
     }
-    let not_modified = if_none_match_hits(headers, &quoted);
-    let mut resp = if not_modified {
-        Response::builder()
-            .status(StatusCode::NOT_MODIFIED)
-            .body(Body::empty())
-            .unwrap()
-    } else {
-        openapi_v3_response(headers, doc)
-    };
+    let mut resp = openapi_v3_response(headers, &format!("/openapi/v3/{gv}"), doc);
+    // `serveError` (an unsatisfiable range) drops `Cache-Control`.
+    let cacheable = resp.status() != StatusCode::RANGE_NOT_SATISFIABLE;
     let h = resp.headers_mut();
-    h.insert(header::ETAG, quoted.parse().unwrap());
-    h.insert(header::VARY, "Accept".parse().unwrap());
-    if hash.is_some() {
+    if hash.is_some() && cacheable {
         h.insert(header::CACHE_CONTROL, "public, immutable".parse().unwrap());
         let expires = (chrono::Utc::now() + chrono::Duration::days(365))
             .format("%a, %d %b %Y %H:%M:%S GMT")
@@ -741,7 +709,7 @@ fn retain_group_version_paths(spec_json: &mut serde_json::Value, gv: &str) {
 /// Serialize a v3 document as JSON, or as gnostic `openapi.v3.Document`
 /// protobuf, by the negotiated Accept clause; an Accept header naming neither
 /// is a 406 (handler3.HandleGroupVersion).
-fn openapi_v3_response(headers: &HeaderMap, spec_json: &serde_json::Value) -> Response {
+fn openapi_v3_response(headers: &HeaderMap, path: &str, spec_json: &serde_json::Value) -> Response {
     let Some(format) = negotiate_openapi(headers, &V3_FORMATS) else {
         return Response::builder()
             .status(StatusCode::NOT_ACCEPTABLE)
@@ -754,20 +722,18 @@ fn openapi_v3_response(headers: &HeaderMap, spec_json: &serde_json::Value) -> Re
     // JSON cache's etag).
     let etag = kubernetes_rs_apiserver_aggregator::openapiv3_aggregator::compute_etag(&json_bytes);
 
-    if format == OpenApiFormat::Protobuf {
-        match gnostic::openapi_v3_json_to_protobuf(&json_bytes) {
-            Ok(proto_bytes) => {
-                return serve_with_etag(headers, V3_PROTO_CONTENT_TYPE, &etag, proto_bytes);
-            }
-            Err(e) => {
-                info!(
+    serve_document(headers, path, &etag, || {
+        if format == OpenApiFormat::Protobuf {
+            match gnostic::openapi_v3_json_to_protobuf(&json_bytes) {
+                Ok(proto_bytes) => return (V3_PROTO_CONTENT_TYPE, proto_bytes),
+                Err(e) => info!(
                     "Failed to convert OpenAPI v3 spec to protobuf: {}, falling back to JSON",
                     e
-                );
+                ),
             }
         }
-    }
-    serve_with_etag(headers, "application/json", &etag, json_bytes)
+        ("application/json", json_bytes)
+    })
 }
 
 pub(crate) use kubernetes_rs_apiserver_registry::upstream_schemas::upstream_v3_schemas;
@@ -1163,12 +1129,16 @@ pub async fn get_swagger_spec(
             // kube-openapi handler/handler.go:96-97).
             let etag =
                 kubernetes_rs_apiserver_aggregator::openapiv3_aggregator::compute_etag(&json_bytes);
-            return serve_with_etag(&headers, V2_PROTO_CONTENT_TYPE, &etag, proto_bytes);
+            return serve_document(&headers, "/openapi/v2", &etag, || {
+                (V2_PROTO_CONTENT_TYPE, proto_bytes)
+            });
         }
     }
 
     let etag = kubernetes_rs_apiserver_aggregator::openapiv3_aggregator::compute_etag(&json_bytes);
-    serve_with_etag(&headers, "application/json", &etag, json_bytes)
+    serve_document(&headers, "/openapi/v2", &etag, || {
+        ("application/json", json_bytes)
+    })
 }
 
 /// Build a complete swagger v2 spec given a list of CRDs (as raw JSON).

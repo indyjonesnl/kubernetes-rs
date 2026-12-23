@@ -3025,6 +3025,7 @@ version = "0.1.0"
 dependencies = [
  "axum 0.7.9",
  "chrono",
+ "httpdate",
  "kubernetes-rs-apiserver-aggregator",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
@@ -3038,7 +3039,9 @@ dependencies = [
  "openapiv3",
  "serde_json",
  "serial_test",
+ "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

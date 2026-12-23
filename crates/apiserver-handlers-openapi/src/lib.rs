@@ -4,3 +4,4 @@
 
 pub mod openapi;
 pub mod routes;
+pub mod serve_content;

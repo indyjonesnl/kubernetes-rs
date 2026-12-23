@@ -195,6 +195,34 @@ fn apply_volume_default_mode(vol: &mut kubernetes_rs_common::resources::pod::Vol
         .and_then(|e| e.volume_claim_template.as_mut())
     {
         apply_pvc_spec_defaults(&mut t.spec);
+        default_resource_list(&mut t.spec.resources.limits);
+        default_resource_list(&mut t.spec.resources.requests);
+    }
+}
+
+/// The `SetDefaults_ResourceList` calls of `SetObjectDefaults_Pod` on the
+/// status (zz_generated.defaults.go:525-552): each container status and the
+/// pod's own allocated and actual resources.
+pub fn apply_pod_status_resource_defaults(
+    status: &mut kubernetes_rs_common::resources::pod::PodStatus,
+) {
+    for list in [
+        &mut status.init_container_statuses,
+        &mut status.container_statuses,
+        &mut status.ephemeral_container_statuses,
+    ] {
+        for cs in list.iter_mut().flatten() {
+            default_resource_list(&mut cs.allocated_resources);
+            if let Some(r) = cs.resources.as_mut() {
+                default_resource_list(&mut r.limits);
+                default_resource_list(&mut r.requests);
+            }
+        }
+    }
+    default_resource_list(&mut status.allocated_resources);
+    if let Some(r) = status.resources.as_mut() {
+        default_resource_list(&mut r.limits);
+        default_resource_list(&mut r.requests);
     }
 }
 
@@ -893,6 +921,39 @@ mod resource_list_tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         )
+    }
+
+    /// Container statuses, the pod status resources and the ephemeral claim
+    /// template are rounded too (zz_generated.defaults.go:293-294, 525-552).
+    #[test]
+    fn pod_status_and_ephemeral_claim_resources_round_up_to_milli() {
+        let mut pod: kubernetes_rs_common::resources::Pod =
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p"},
+                "spec": {"containers": [], "volumes": [{"name": "v", "ephemeral": {
+                    "volumeClaimTemplate": {"spec": {"accessModes": ["ReadWriteOnce"],
+                        "resources": {"requests": {"storage": "0.0001"}}}}}}]},
+                "status": {
+                    "allocatedResources": {"cpu": "0.0001"},
+                    "resources": {"limits": {"cpu": "0.0001"}},
+                    "containerStatuses": [{"name": "c", "image": "i", "imageID": "",
+                        "ready": false, "restartCount": 0,
+                        "allocatedResources": {"cpu": "0.0001"},
+                        "resources": {"requests": {"cpu": "0.0001"}}}]}
+            }))
+            .unwrap();
+        apply_pod_spec_defaults(pod.spec.as_mut().unwrap());
+        apply_pod_status_resource_defaults(pod.status.as_mut().unwrap());
+        let v = serde_json::to_value(&pod).unwrap();
+        for path in [
+            "/spec/volumes/0/ephemeral/volumeClaimTemplate/spec/resources/requests/storage",
+            "/status/allocatedResources/cpu",
+            "/status/resources/limits/cpu",
+            "/status/containerStatuses/0/allocatedResources/cpu",
+            "/status/containerStatuses/0/resources/requests/cpu",
+        ] {
+            assert_eq!(v.pointer(path).unwrap(), "1m", "{path}");
+        }
     }
 
     /// `SetDefaults_ResourceList` rounds up to milli scale (defaults.go:39-48).

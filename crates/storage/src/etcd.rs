@@ -752,10 +752,12 @@ impl EtcdStorage {
                         *num_evald += 1;
                     }
                     Err(e) => {
-                        // `recordDecodeError` (store.go:847).
+                        // `recordDecodeError`, then `abortOnFirstError`
+                        // (etcd3/store.go:131-146, 821-839): one bad object
+                        // fails the LIST rather than being left out of it.
                         crate::metrics::record_decode_error_for_key(key_str);
                         error!("Failed to deserialize value at {}: {}", key_str, e);
-                        continue;
+                        return Err(Error::Serialization(e));
                     }
                 }
             }

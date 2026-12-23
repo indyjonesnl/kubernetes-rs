@@ -182,6 +182,32 @@ async fn etcd_malformed_object_fails_the_list() {
     );
 }
 
+/// The unpaginated reads abort too (`GetList`, etcd3/store.go:821-839).
+#[tokio::test]
+async fn etcd_malformed_object_fails_the_unpaginated_lists() {
+    let Some((_container, url)) = start_etcd().await else {
+        return;
+    };
+    let storage = EtcdStorage::new(vec![url.clone()]).await.unwrap();
+    seed(&storage, "/registry/badall/", 2).await;
+    let mut raw = etcd_client::Client::connect([url], None).await.unwrap();
+    raw.put("/registry/badall/ns/zz", "{not json", None)
+        .await
+        .unwrap();
+    let revision = storage.current_revision().await.unwrap();
+    for r in [
+        storage.list::<Value>("/registry/badall/").await,
+        storage
+            .list_at_revision::<Value>("/registry/badall/", revision)
+            .await,
+    ] {
+        assert!(
+            matches!(r, Err(kubernetes_rs_common::Error::Serialization(_))),
+            "{r:?}"
+        );
+    }
+}
+
 /// A pinned continue whose revision was compacted is the resumable 410
 /// (`handleCompactedErrorForPaging`); resuming with its `rv = -1` token reads
 /// at the current revision and completes the walk.

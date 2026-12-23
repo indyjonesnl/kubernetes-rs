@@ -23,6 +23,7 @@ mod healthz_handler;
 mod hsts_filter;
 mod http2_connection_close;
 mod http_logging_chain;
+mod large_response_negotiation;
 mod legacy_token_observations;
 mod lifecycle_filters;
 mod lifecycle_signals;

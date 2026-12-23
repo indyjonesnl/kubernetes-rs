@@ -109,6 +109,14 @@ pub trait Storage: Send + Sync {
         self.update(key, value).await
     }
 
+    /// `getState`'s `stale` (etcd3/store.go): the value stored at `key` was
+    /// written by a non-primary transformer, so an update must rewrite it even
+    /// when nothing changed. Backends without transformers are never stale.
+    async fn is_stale(&self, key: &str) -> Result<bool> {
+        let _ = key;
+        Ok(false)
+    }
+
     /// Update a resource through a named API subresource.
     ///
     /// Direct storage backends have no HTTP subresources, so their default
@@ -1183,6 +1191,10 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         (**self).update_with_ttl(key, value, ttl).await
     }
 
+    async fn is_stale(&self, key: &str) -> Result<bool> {
+        (**self).is_stale(key).await
+    }
+
     async fn update_subresource<T>(&self, key: &str, subresource: &str, value: &T) -> Result<T>
     where
         T: Serialize + DeserializeOwned + Send + Sync,
@@ -1882,6 +1894,17 @@ impl Storage for StorageBackend {
 
     /// Unlike [`Storage::update`] this has no no-op short-circuit: the write
     /// is what replaces the key's TTL.
+    async fn is_stale(&self, key: &str) -> Result<bool> {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
+        cancellable(async {
+            Ok(self
+                .decoded_state(key)
+                .await?
+                .is_some_and(|(_, stale)| stale))
+        })
+        .await
+    }
+
     async fn update_with_ttl<T>(&self, key: &str, value: &T, ttl: u64) -> Result<T>
     where
         T: Serialize + DeserializeOwned + Send + Sync,

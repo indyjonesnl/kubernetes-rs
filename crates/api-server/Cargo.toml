@@ -117,6 +117,8 @@ kubernetes-rs-controller-core = { path = "../controller-core" }
 kubernetes-rs-cel = { path = "../cel" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
 tempfile = "3"
+# Reads the stored (encrypted) bytes; same sqlx rhino links.
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
 kubernetes-rs-controller-manager = { path = "../controller-manager" }
 tokio-rustls = { workspace = true }
 tokio-test = "0.4"

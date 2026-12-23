@@ -202,6 +202,7 @@ mod networkpolicy_update_validation_test;
 mod node_generic_store_test;
 mod node_restriction_pcr_test;
 mod node_restriction_test;
+mod noop_update_stale_rewrite_test;
 mod oidc_authenticator_test;
 mod oidc_cel_test;
 mod oidc_distributed_claims_test;

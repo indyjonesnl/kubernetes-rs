@@ -141,7 +141,6 @@ pub const INDEPENDENT_OF_CONTROLLERS_FLAG: &[&str] = &[
     "CSI attacher",
     "Volume Data Source Validator",
     "StorageClass controller",
-    "Events controller",
     "VPA controller",
     "StalePodDisruption controller",
     "NetworkPolicy controller",

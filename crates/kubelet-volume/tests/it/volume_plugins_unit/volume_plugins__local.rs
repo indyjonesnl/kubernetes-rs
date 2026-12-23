@@ -42,6 +42,25 @@ mod tests {
     //! replaced by a [`KubeletVolumeHost`] rooted in a temp dir and
     //! `mount.FakeMounter` by the crate's `FakeMounter`.
 
+    /// The stored event for this object and reason; event names are unique per
+    /// occurrence, so it is found by content.
+    async fn recorded(
+        storage: &StorageBackend,
+        involved: &kubernetes_rs_common::resources::ObjectReference,
+        reason: &str,
+    ) -> Option<Event> {
+        storage
+            .list::<Event>("/registry/events/default/")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| {
+                e.reason == reason
+                    && e.involved_object.name == involved.name
+                    && e.involved_object.field_path == involved.field_path
+            })
+    }
+
     use super::__parent::*;
     use kubernetes_rs_common::resources::{Event, PersistentVolume, Volume};
     use kubernetes_rs_kubelet_volume::volume_plugins::local::*;
@@ -415,15 +434,14 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(mode(&f), 0o400, "pod B is not the first reference");
-        let key_b = format!(
-            "/registry/events/default/{}",
-            Event::generate_name(
+        assert!(
+            recorded(
+                &storage,
                 &kubernetes_rs_kubelet_core::events::pod_object_reference(&b),
                 WARN_ALREADY_MOUNTED_VOLUME
             )
-        );
-        assert!(
-            storage.get::<Event>(&key_b).await.is_err(),
+            .await
+            .is_none(),
             "same GID: no warning"
         );
 
@@ -437,14 +455,13 @@ mod tests {
         })
         .await
         .unwrap();
-        let key_c = format!(
-            "/registry/events/default/{}",
-            Event::generate_name(
-                &kubernetes_rs_kubelet_core::events::pod_object_reference(&c),
-                WARN_ALREADY_MOUNTED_VOLUME
-            )
-        );
-        let ev: Event = storage.get(&key_c).await.expect("warning event recorded");
+        let ev: Event = recorded(
+            &storage,
+            &kubernetes_rs_kubelet_core::events::pod_object_reference(&c),
+            WARN_ALREADY_MOUNTED_VOLUME,
+        )
+        .await
+        .expect("warning event recorded");
         assert_eq!(ev.reason, WARN_ALREADY_MOUNTED_VOLUME);
         assert_eq!(ev.event_type, EventType::Warning);
         assert_eq!(

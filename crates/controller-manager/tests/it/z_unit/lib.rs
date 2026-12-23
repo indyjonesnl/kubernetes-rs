@@ -15,7 +15,6 @@ mod __parent {
         endpoints::EndpointsController,
         endpointslice::EndpointSliceController,
         ephemeral_volume::EphemeralVolumeController,
-        events::EventsController,
         garbage_collector::GarbageCollector,
         hpa::HorizontalPodAutoscalerController,
         hpa_metrics_client::HttpMetricsConfig,

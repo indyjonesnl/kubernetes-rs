@@ -2,11 +2,8 @@
 //!
 //! Upstream, the kubelet is the source of truth for per-container lifecycle
 //! events — `Pulling`, `Pulled`, `Failed` (image), `Created`, `Started`,
-//! `Killing`, `BackOff`, `Unhealthy` (probe). Before this module the kubernetes-rs
-//! kubelet emitted none of these; the controller-manager's `EventsController`
-//! *inferred* a subset of them by polling `pod.status`. With a unified
-//! [`EventRecorder`] available, the kubelet now records the real events at the
-//! actual transition points and the controller-manager stops inferring them.
+//! `Killing`, `BackOff`, `Unhealthy` (probe). The kubelet records them at the
+//! actual transition points through the unified [`EventRecorder`].
 //!
 //! The reason strings here mirror `pkg/kubelet/events/event.go` exactly so the
 //! events match what conformance and tooling (Lens, `kubectl describe`) expect.

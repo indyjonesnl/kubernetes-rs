@@ -270,7 +270,8 @@ async fn token_review_matches_upstream() {
             }
         };
         let spec_auds = strs(&c["requestedAuds"]);
-        let got = token_review_status(&tm, &storage, token, &spec_auds).await;
+        let got =
+            token_review_status(&Arc::new(tm), &Arc::new(storage), None, token, &spec_auds).await;
         let up = &x["tokenReview"];
         let mut parts: Vec<(&str, Value, Value)> = Vec::new();
         match got {

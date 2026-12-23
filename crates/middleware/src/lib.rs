@@ -23,6 +23,7 @@ pub mod slis;
 pub mod table;
 pub mod table_include_object;
 pub mod timestamp_comparison;
+pub mod token_union;
 pub mod tokenfile;
 pub mod warning;
 
@@ -373,17 +374,6 @@ fn authenticate_loopback_token(token: &str) -> Option<UserInfo> {
     })
 }
 
-async fn authenticate_bootstrap_token(storage: &StorageBackend, token: &str) -> Option<UserInfo> {
-    let a = BOOTSTRAP_TOKEN_AUTHENTICATOR.get()?;
-    match a.authenticate_token(storage, token).await {
-        Ok(user) => user,
-        Err(e) => {
-            warn!("bootstrap token authenticator error: {e}");
-            None
-        }
-    }
-}
-
 static OIDC_TOKEN_AUTHENTICATOR: std::sync::OnceLock<
     Arc<dyn secure_serving::authn::TokenAuthenticator>,
 > = std::sync::OnceLock::new();
@@ -393,18 +383,6 @@ static OIDC_TOKEN_AUTHENTICATOR: std::sync::OnceLock<
 /// bootstrap-token authenticator and before the webhook (set once at startup).
 pub fn set_oidc_token_authenticator(a: Arc<dyn secure_serving::authn::TokenAuthenticator>) {
     let _ = OIDC_TOKEN_AUTHENTICATOR.set(a);
-}
-
-/// An error fails closed (401), like every other token authenticator error here.
-async fn authenticate_oidc_token(token: &str) -> Option<UserInfo> {
-    let a = OIDC_TOKEN_AUTHENTICATOR.get()?;
-    match a.authenticate_token(token).await {
-        Ok(r) => r.map(|r| r.user),
-        Err(e) => {
-            warn!("oidc token authenticator error: {e}");
-            None
-        }
-    }
 }
 
 static WEBHOOK_TOKEN_AUTHENTICATOR: std::sync::OnceLock<
@@ -435,21 +413,34 @@ fn audience_agnostic(implicit: &[String], target: &[String]) -> Option<Vec<Strin
     (!auds.is_empty()).then_some(auds)
 }
 
-/// The token authenticators ahead of the ServiceAccount one: the loopback
-/// token, which `AuthorizeClientBearerToken` puts in front of the whole union
-/// (apiserver/pkg/server/config.go:1196-1197), then the static token file
-/// (`config.go:134`). Returns the user and the response audiences.
-pub fn authenticate_static_token(
+/// The loopback token, which `AuthorizeClientBearerToken` puts in front of the
+/// whole authenticator, token cache included
+/// (apiserver/pkg/server/config.go:1196-1197).
+fn authenticate_loopback(
     token: &str,
     implicit_audiences: &[String],
     target_audiences: &[String],
 ) -> Option<(UserInfo, Vec<String>)> {
     let audiences = audience_agnostic(implicit_audiences, target_audiences)?;
-    let user = authenticate_loopback_token(token).or_else(|| {
-        TOKEN_FILE_AUTHENTICATOR
-            .get()
-            .and_then(|a| a.authenticate_token(token))
-    })?;
+    let user = authenticate_loopback_token(token)?;
+    Some((add_authenticated_group(user), audiences))
+}
+
+/// The token authenticators ahead of the ServiceAccount one: the loopback
+/// token, then the static token file (`config.go:134`). Returns the user and
+/// the response audiences.
+pub fn authenticate_static_token(
+    token: &str,
+    implicit_audiences: &[String],
+    target_audiences: &[String],
+) -> Option<(UserInfo, Vec<String>)> {
+    if let Some(found) = authenticate_loopback(token, implicit_audiences, target_audiences) {
+        return Some(found);
+    }
+    let audiences = audience_agnostic(implicit_audiences, target_audiences)?;
+    let user = TOKEN_FILE_AUTHENTICATOR
+        .get()
+        .and_then(|a| a.authenticate_token(token))?;
     Some((add_authenticated_group(user), audiences))
 }
 
@@ -498,29 +489,6 @@ pub fn token_union_error(errors: &[String]) -> String {
     secure_serving::authn::aggregate(errors)
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| "invalid bearer token".to_string())
-}
-
-/// An error is logged and fails closed (a 401), like every other token
-/// authenticator error here.
-///
-/// `api_audiences` is `authenticator.AudiencesFrom(ctx)` (`WithAuthentication`
-/// sets it from `--api-audiences`); the response audiences are returned too, as
-/// the filter's `audiencesAreAcceptable` check reads them.
-async fn authenticate_webhook_token(
-    token: &str,
-    api_audiences: &[String],
-) -> Option<(UserInfo, Vec<String>)> {
-    let a = WEBHOOK_TOKEN_AUTHENTICATOR.get()?;
-    match a
-        .authenticate_token_with_audiences(token, api_audiences)
-        .await
-    {
-        Ok(r) => r.map(|r| (r.user, r.audiences)),
-        Err(e) => {
-            warn!("webhook token authenticator error: {e}");
-            None
-        }
-    }
 }
 
 fn add_authenticated_group(mut user: UserInfo) -> UserInfo {
@@ -1378,93 +1346,30 @@ pub async fn auth_middleware(
         debug!("Authenticated user (client cert): {}", user.username);
         user
     } else if let Some(token) = auth_header.strip_prefix("Bearer ") {
-        // Skip "Bearer "
-
-        // Static token file (`--token-auth-file`): the first token
-        // authenticator (config.go:134), audience-agnostic, wrapped by the
-        // authenticated-group adder like the rest of the chain.
-        let file_user = authenticate_loopback_token(token).or_else(|| {
-            TOKEN_FILE_AUTHENTICATOR
-                .get()
-                .and_then(|a| a.authenticate_token(token))
-        });
-
-        // A token-file hit ends the chain (union.New returns on the first ok);
-        // only a miss falls through to the service account authenticator.
-        let sa_result = if file_user.is_some() {
-            None
-        } else {
-            Some(
-                token_manager.authenticate_token_observed(token, None, &mut |c| {
-                    observations.observe_legacy_token(&c.sub)
-                }),
-            )
-        };
-        // A token that passes `hasCorrectIssuer` but is then rejected makes
-        // `AuthenticateToken` return an error (jwt.go:334-411), which
-        // `recordAuthenticationMetrics` labels `error`; a token that is not
-        // ours at all is `(nil, false, nil)`, labelled `failure`.
-        let sa_errored =
-            matches!(sa_result, Some(Err(_))) && token_manager.has_correct_issuer(token);
-        if let Some(user) = file_user {
-            debug!("Authenticated user (token file): {}", user.username);
-            // `WrapAudienceAgnosticToken` (authenticator/audagnostic.go:26-45):
-            // the response audiences are implicit ∩ target; WithAuthentication
-            // puts the API audiences in the context, so both are `api_audiences`.
-            matched_audiences = api_audiences.clone();
-            add_authenticated_group(user)
-        } else if let Some(Ok((claims, matched))) = sa_result {
-            matched_audiences = matched;
-            // Upstream parity: a JWT that decodes is not sufficient; the
-            // ServiceAccount and every bound object must still exist
-            // (`validator.Validate`, claims.go:144-263).
-            if let Err(reason) = validate_service_account_token(
-                &storage,
-                token,
-                &claims,
-                token_manager.service_account_lookup(),
-                &mut observations,
-            )
-            .await
-            {
-                warn!("Rejecting service account token: {}", reason);
-                record_failure(true);
-                {
-                    filter_latency::track_failed(&request);
-                    return Err(unauthorized(&request));
-                }
+        // Every token authenticator, behind the token cache.
+        let cache = request
+            .extensions()
+            .get::<Arc<token_union::TokenUnionCache>>();
+        let record = token_union::authenticate_token_union(
+            &token_manager,
+            &storage,
+            cache.map(|c| c.as_ref()),
+            token,
+            &api_audiences,
+        )
+        .await;
+        observations = record.observations.clone();
+        match &record.result {
+            Ok((user, audiences)) => {
+                debug!("Authenticated user (bearer token): {}", user.username);
+                matched_audiences = audiences.clone();
+                user.clone()
             }
-            let user_info = UserInfo::from_service_account_claims(&claims);
-            debug!(
-                "Authenticated user (service account): {}",
-                user_info.username
-            );
-            user_info
-        }
-        // Bootstrap token (`config.BootstrapToken`, pkg/kubeapiserver/authenticator/config.go:156):
-        // present in the chain only with `--enable-bootstrap-token-auth`, after
-        // the service account tokens. Fails closed: a miss or an error is a 401.
-        else if let Some(user) = authenticate_bootstrap_token(&storage, token).await {
-            debug!("Authenticated user (bootstrap token): {}", user.username);
-            add_authenticated_group(user)
-        }
-        // OIDC / JWT (`config.AuthenticationConfig.JWT`): `--oidc-*` flags.
-        else if let Some(user) = authenticate_oidc_token(token).await {
-            debug!("Authenticated user (oidc): {}", user.username);
-            add_authenticated_group(user)
-        }
-        // Webhook token (`config.WebhookTokenAuthnConfigFile`, config.go:195):
-        // last token authenticator in the chain.
-        else if let Some((user, auds)) = authenticate_webhook_token(token, &api_audiences).await {
-            debug!("Authenticated user (webhook token): {}", user.username);
-            matched_audiences = auds;
-            add_authenticated_group(user)
-        }
-        // Invalid token
-        else {
-            warn!("Invalid token");
-            record_failure(sa_errored);
-            {
+            Err(errors) => {
+                warn!("Rejecting bearer token: {}", token_union_error(errors));
+                // An authenticator's error is `error`; a token none of them
+                // claimed is `failure`.
+                record_failure(!errors.is_empty());
                 filter_latency::track_failed(&request);
                 return Err(unauthorized(&request));
             }

@@ -124,6 +124,20 @@ async fn status_with(s: &TestApiServer, token: &str) -> u16 {
     st.as_u16()
 }
 
+/// A token that authenticated may be served from the token cache for its
+/// success TTL (10s) after its bound object is gone, so upstream polls for the
+/// rejection (test/integration/serviceaccount/service_account_test.go:183-197).
+async fn assert_rejected_within_cache_ttl(s: &TestApiServer, token: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while status_with(s, token).await != 401 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "token still authenticates"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
 #[tokio::test]
 async fn pod_bound_token_dies_with_the_pod() {
     let s = auth_server();
@@ -147,7 +161,7 @@ async fn pod_bound_token_dies_with_the_pod() {
         .await
         .unwrap();
     seed_pod(&s, "ns", "p", "other-uid", "sa", "n1").await;
-    assert_eq!(status_with(&s, &token).await, 401);
+    assert_rejected_within_cache_ttl(&s, &token).await;
 }
 
 #[tokio::test]
@@ -197,7 +211,7 @@ async fn secret_bound_token_dies_with_the_secret() {
         .await
         .unwrap();
     seed_secret(&s, "ns", "sec", "new-uid").await;
-    assert_eq!(status_with(&s, &token).await, 401);
+    assert_rejected_within_cache_ttl(&s, &token).await;
 }
 
 #[tokio::test]
@@ -242,7 +256,7 @@ async fn service_account_recreated_invalidates_tokens() {
         .await
         .unwrap();
     seed_sa(&s, "ns", "sa", "different-uid").await;
-    assert_eq!(status_with(&s, &token).await, 401);
+    assert_rejected_within_cache_ttl(&s, &token).await;
 }
 
 // ---- TokenRequest ---------------------------------------------------------

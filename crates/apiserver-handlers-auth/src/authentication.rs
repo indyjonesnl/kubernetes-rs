@@ -58,6 +58,7 @@ pub async fn create_token_review(
     let (status, observations) = token_review_status(
         &state.token_manager,
         &state.storage,
+        Some(state.token_cache.as_ref()),
         &token_review.spec.token,
         token_review.spec.audiences.as_deref().unwrap_or_default(),
     )
@@ -541,8 +542,9 @@ fn reviewed(
 /// authenticator produced a user, its name/uid/groups/extra and the audiences
 /// the authenticator chose (`resp.Audiences`).
 pub async fn token_review_status(
-    tm: &kubernetes_rs_common::auth::TokenManager,
-    storage: &kubernetes_rs_storage::StorageBackend,
+    tm: &Arc<kubernetes_rs_common::auth::TokenManager>,
+    storage: &Arc<kubernetes_rs_storage::StorageBackend>,
+    cache: Option<&kubernetes_rs_middleware::token_union::TokenUnionCache>,
     token: &str,
     spec_audiences: &[String],
 ) -> Result<(
@@ -575,105 +577,19 @@ pub async fn token_review_status(
     } else {
         spec_audiences.to_vec()
     };
-    let mut observations = kubernetes_rs_middleware::AuthObservations::default();
-    let api_audiences = tm.api_audiences();
-    // The token file is the first authenticator of the union (config.go:134).
-    if let Some(found) =
-        kubernetes_rs_middleware::authenticate_static_token(token, api_audiences, &requested)
-    {
-        return Ok((reviewed(found, &requested)?, observations));
-    }
-    // jwt.go:383-387 observes a legacy token before the audience check, so
-    // one rejected for its audience is still annotated and counted.
-    let authenticated = tm.authenticate_token_observed(
-        token,
-        Some(requested.as_slice()).filter(|r| !r.is_empty()),
-        &mut |claims| observations.observe_legacy_token(&claims.sub),
-    );
-    let authn = match authenticated {
-        Ok((claims, matched)) => {
-            match kubernetes_rs_middleware::validate_service_account_token(
-                storage,
-                token,
-                &claims,
-                tm.service_account_lookup(),
-                &mut observations,
-            )
-            .await
-            {
-                Ok(()) => Ok((claims, matched)),
-                Err(e) => Err(e),
-            }
-        }
-        Err(e) => Err(e.to_string()),
-    };
-    let (claims, matched_audiences) = match authn {
-        Ok(ok) => ok,
-        Err(failure) => {
-            // The rest of the union; the ServiceAccount authenticator's error
-            // (empty when it did not claim the token) is aggregated with theirs.
-            let mut errors = vec![tm.authenticator_error_text(token, &failure)];
-            errors.retain(|e| !e.is_empty());
-            let found = kubernetes_rs_middleware::authenticate_non_service_account_token(
-                storage,
-                token,
-                api_audiences,
-                &requested,
-                &mut errors,
-            )
-            .await;
-            let status = match found {
-                Some(found) => reviewed(found, &requested)?,
-                // `Status.Error = err.Error()` (storage.go:88-93).
-                None => TokenReviewStatus {
-                    authenticated: Some(false),
-                    user: None,
-                    audiences: None,
-                    error: Some(kubernetes_rs_middleware::token_union_error(&errors)),
-                },
-            };
-            return Ok((status, observations));
-        }
-    };
-
-    check_audiences(&requested, &matched_audiences)?;
-
-    let mut extra = std::collections::HashMap::new();
-    // `ServiceAccountInfo.UserInfo` (util.go:147-151): only when the token
-    // carries a `jti` (claims.go:279-290).
-    let credential_id = kubernetes_rs_common::auth::credential_id_for_jti(&claims.jti);
-    if !credential_id.is_empty() {
-        extra.insert(
-            "authentication.kubernetes.io/credential-id".to_string(),
-            vec![credential_id],
-        );
-    }
-    for (key, value) in [
-        ("authentication.kubernetes.io/pod-name", &claims.pod_name),
-        ("authentication.kubernetes.io/pod-uid", &claims.pod_uid),
-        ("authentication.kubernetes.io/node-name", &claims.node_name),
-        ("authentication.kubernetes.io/node-uid", &claims.node_uid),
-    ] {
-        if let Some(v) = value {
-            extra.insert(key.to_string(), vec![v.clone()]);
-        }
-    }
-    Ok((
-        TokenReviewStatus {
-            authenticated: Some(true),
-            user: Some(UserInfo {
-                username: Some(claims.sub.clone()),
-                uid: Some(claims.uid),
-                groups: Some(vec![
-                    "system:serviceaccounts".to_string(),
-                    format!("system:serviceaccounts:{}", claims.namespace),
-                    "system:authenticated".to_string(),
-                ]),
-                extra: Some(extra),
-            }),
-            audiences: Some(matched_audiences).filter(|a| !a.is_empty()),
-            error: None,
+    let record = kubernetes_rs_middleware::token_union::authenticate_token_union(
+        tm, storage, cache, token, &requested,
+    )
+    .await;
+    let status = match &record.result {
+        Ok(found) => reviewed(found.clone(), &requested)?,
+        // `Status.Error = err.Error()` (storage.go:88-93).
+        Err(errors) => TokenReviewStatus {
+            authenticated: Some(false),
+            user: None,
+            audiences: None,
+            error: Some(kubernetes_rs_middleware::token_union_error(errors)),
         },
-        observations,
-    ))
+    };
+    Ok((status, record.observations.clone()))
 }

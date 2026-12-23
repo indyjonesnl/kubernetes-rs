@@ -21,9 +21,10 @@
 
 use crate::lifecycle_predicate::{toleration_tolerates_taint, PodAdmitResult};
 use anyhow::{anyhow, Result};
+use kubernetes_rs_common::feature_gates::gate_enabled;
 use kubernetes_rs_common::qos::get_pod_qos;
 use kubernetes_rs_common::quantity::{Format, Quantity};
-use kubernetes_rs_common::quota::pod_limits;
+use kubernetes_rs_common::quota::{pod_limits, pod_requests};
 use kubernetes_rs_common::resources::{Node, NodeCondition, Pod, Taint};
 use kubernetes_rs_common::types::Phase;
 use std::collections::{HashMap, HashSet};
@@ -194,19 +195,23 @@ pub struct FsUsage {
     pub inodes_total: u64,
 }
 
-/// Pod resource usage statistics
-#[derive(Debug, Clone)]
+/// What the eviction manager's `statsFunc` knows about a pod
+/// (`statsapi.PodStats`, the fields eviction reads).
+#[derive(Debug, Clone, Default)]
 pub struct PodStats {
-    /// Pod name
-    pub name: String,
-    /// Pod namespace
-    pub namespace: String,
-    /// Memory usage in bytes
-    pub memory_usage_bytes: u64,
-    /// Disk usage in bytes
-    pub disk_usage_bytes: u64,
-    /// QoS class
-    pub qos_class: QoSClass,
+    /// The pod's memory working set.
+    pub memory_working_set_bytes: u64,
+    pub process_count: u64,
+    pub containers: Vec<ContainerDiskUsage>,
+    /// Usage per ephemeral (not PVC backed) volume name.
+    pub volumes: HashMap<String, VolumeUsage>,
+}
+
+/// One volume's `FsStats`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VolumeUsage {
+    pub used_bytes: u64,
+    pub inodes_used: u64,
 }
 
 /// Upstream default for `--eviction-pressure-transition-period`.
@@ -783,70 +788,103 @@ impl EvictionManager {
             .is_lt()
     }
 
-    /// Select pods for eviction based on resource pressure
-    pub fn select_pods_for_eviction(
+    /// `evictionMessage` (helpers.go:1240-1304) for evicting `pod` to reclaim
+    /// `signal`'s resource.
+    pub fn eviction_message(
         &self,
-        pods: &[Pod],
-        pod_stats: &HashMap<String, PodStats>,
-        signal: &EvictionSignal,
-    ) -> Vec<String> {
-        let mut eviction_candidates: Vec<(&Pod, &PodStats)> = pods
+        signal: EvictionSignal,
+        node: &NodeStats,
+        pod: &Pod,
+        stats: Option<&PodStats>,
+    ) -> String {
+        let resource = starved_resource(signal);
+        let mut message = format!("The node was low on resource: {resource}. ");
+
+        // `getThresholdMetInfo`; a hard threshold wins, as for the grace period.
+        let hard = self.hard_pressure_signals.contains(&signal);
+        let threshold = self
+            .thresholds
             .iter()
-            .filter_map(|pod| {
-                let key = format!(
-                    "{}/{}",
-                    pod.metadata.namespace.as_deref().unwrap_or("default"),
-                    pod.metadata.name
-                );
-                pod_stats.get(&key).map(|stats| (pod, stats))
-            })
-            // Upstream `evictPod` (eviction_manager.go:614-618) refuses with
-            // "cannot evict a critical pod" and the caller moves on to the next
-            // ranked pod; filtering up front is equivalent.
-            .filter(|(pod, _)| {
-                if is_critical_pod(pod) {
-                    debug!(
-                        "Eviction manager: cannot evict a critical pod {}/{}",
-                        pod.metadata.namespace.as_deref().unwrap_or("default"),
-                        pod.metadata.name
-                    );
-                    false
+            .filter(|t| t.signal == signal)
+            .find_map(|t| {
+                if hard {
+                    t.hard.as_ref()
                 } else {
-                    true
+                    t.soft.as_ref()
                 }
-            })
-            .collect();
+            });
+        if let (Some(value), Some((available, capacity))) =
+            (threshold, Self::observation(signal, node))
+        {
+            let format = match resource {
+                "inodes" | "pids" => Format::DecimalSI,
+                _ => Format::BinarySI,
+            };
+            let int64 = |v: u64| v as i64;
+            message.push_str(&format!(
+                "Threshold quantity: {}, available: {}. ",
+                value.threshold_quantity(int64(capacity)),
+                Quantity::from_value(int64(available), format),
+            ));
+        }
 
-        // Sort by eviction priority:
-        // 1. QoS class (BestEffort < Burstable < Guaranteed)
-        // 2. Resource usage within QoS class
-        eviction_candidates.sort_by(|a, b| {
-            let qos_cmp = a.1.qos_class.cmp(&b.1.qos_class);
-            if qos_cmp != std::cmp::Ordering::Equal {
-                return qos_cmp;
-            }
-            match signal {
-                EvictionSignal::MemoryAvailable | EvictionSignal::AllocatableMemoryAvailable => {
-                    b.1.memory_usage_bytes.cmp(&a.1.memory_usage_bytes)
-                }
-                EvictionSignal::NodeFsAvailable | EvictionSignal::NodeFsInodesFree => {
-                    b.1.disk_usage_bytes.cmp(&a.1.disk_usage_bytes)
-                }
-                _ => std::cmp::Ordering::Equal,
-            }
-        });
+        let (Some(stats), Some(spec)) = (stats, pod.spec.as_ref()) else {
+            return message;
+        };
+        let bytes = |v: u64| Quantity::from_value(v as i64, Format::BinarySI);
+        let request = |resources: Option<&HashMap<String, String>>| {
+            resources
+                .and_then(|r| r.get(resource))
+                .and_then(|q| Quantity::parse(q).ok())
+                .unwrap_or_else(|| Quantity::from_value(0, Format::DecimalSI))
+        };
 
-        eviction_candidates
-            .iter()
-            .take(5)
-            .map(|(pod, _)| {
-                format!(
-                    "{}/{}",
-                    pod.metadata.namespace.as_deref().unwrap_or("default"),
-                    pod.metadata.name
-                )
-            })
-            .collect()
+        if resource == "memory" && gate_enabled("PodLevelResources").unwrap_or(false) {
+            let requests = spec.resources.as_ref().and_then(|r| r.requests.as_ref());
+            if requests.is_some_and(|r| r.contains_key(resource)) {
+                message.push_str(&format!(
+                    "Pod {} was using {}, request is {}, has larger consumption of {resource}. ",
+                    pod.metadata.name,
+                    bytes(stats.memory_working_set_bytes),
+                    request(requests),
+                ));
+            }
+        }
+
+        // Ephemeral containers have no resources and are not listed.
+        for usage in &stats.containers {
+            let Some(container) = spec
+                .containers
+                .iter()
+                .chain(spec.init_containers.iter().flatten())
+                .find(|c| c.name == usage.name)
+            else {
+                continue;
+            };
+            let used = match resource {
+                "ephemeral-storage" => usage.rootfs_bytes.saturating_add(usage.log_bytes),
+                "memory" => match usage.memory_working_set_bytes {
+                    Some(used) => used,
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let requested = request(
+                container
+                    .resources
+                    .as_ref()
+                    .and_then(|r| r.requests.as_ref()),
+            );
+            let used = bytes(used);
+            if used.cmp_value(&requested).is_gt() {
+                message.push_str(&format!(
+                    "Container {} was using {used}, request is {requested}, has larger \
+                     consumption of {resource}. ",
+                    usage.name,
+                ));
+            }
+        }
+        message
     }
 
     /// Update node conditions based on eviction signals
@@ -1504,12 +1542,199 @@ pub struct LocalStorageUsage {
     pub etc_hosts_bytes: u64,
 }
 
-/// One container's writable layer and log file bytes.
+/// One container's memory, writable layer and log usage.
 #[derive(Debug, Clone, Default)]
 pub struct ContainerDiskUsage {
     pub name: String,
     pub rootfs_bytes: u64,
     pub log_bytes: u64,
+    pub rootfs_inodes: u64,
+    pub log_inodes: u64,
+    pub memory_working_set_bytes: Option<u64>,
+    /// Whether the runtime reported stats for this container.
+    pub reported: bool,
+}
+
+/// `signalToResource` (helpers.go:99-107).
+pub fn starved_resource(signal: EvictionSignal) -> &'static str {
+    match signal {
+        EvictionSignal::MemoryAvailable | EvictionSignal::AllocatableMemoryAvailable => "memory",
+        EvictionSignal::NodeFsAvailable | EvictionSignal::ImageFsAvailable => "ephemeral-storage",
+        EvictionSignal::NodeFsInodesFree | EvictionSignal::ImageFsInodesFree => "inodes",
+        EvictionSignal::PidAvailable => "pids",
+    }
+}
+
+/// The `fsStatsType`s a disk ranking adds up.
+#[derive(Debug, Clone, Copy)]
+struct FsStats {
+    rootfs: bool,
+    logs: bool,
+    local_volumes: bool,
+}
+
+/// `buildSignalToRankFunc` (helpers.go:1151-1194), without a split
+/// containerfs. `fsStatsImages` adds nothing to `containerUsage`.
+fn measured_fs(signal: EvictionSignal, dedicated_image_fs: bool) -> FsStats {
+    let image_signal = matches!(
+        signal,
+        EvictionSignal::ImageFsAvailable | EvictionSignal::ImageFsInodesFree
+    );
+    FsStats {
+        rootfs: !dedicated_image_fs || image_signal,
+        logs: !dedicated_image_fs || !image_signal,
+        local_volumes: !dedicated_image_fs || !image_signal,
+    }
+}
+
+/// `podDiskUsage` (helpers.go:585-604): bytes, or inodes when `inodes`.
+fn pod_disk_usage(pod: &Pod, stats: &PodStats, fs: FsStats, inodes: bool) -> i128 {
+    let mut total = 0i128;
+    for c in &stats.containers {
+        if fs.rootfs {
+            total += i128::from(if inodes {
+                c.rootfs_inodes
+            } else {
+                c.rootfs_bytes
+            });
+        }
+        if fs.logs {
+            total += i128::from(if inodes { c.log_inodes } else { c.log_bytes });
+        }
+    }
+    if fs.local_volumes {
+        // `localVolumeNames`: hostPath and `IsLocalEphemeralVolume`
+        // (pkg/volume/util).
+        for volume in pod.spec.iter().flat_map(|s| s.volumes.iter().flatten()) {
+            // gitRepo, the third kind upstream counts, is disabled in 1.35
+            // and not modelled.
+            let local = volume.host_path.is_some()
+                || volume.config_map.is_some()
+                || volume
+                    .empty_dir
+                    .as_ref()
+                    .is_some_and(|e| e.medium.as_deref().unwrap_or("").is_empty());
+            if !local {
+                continue;
+            }
+            if let Some(v) = stats.volumes.get(&volume.name) {
+                total += i128::from(if inodes { v.inodes_used } else { v.used_bytes });
+            }
+        }
+    }
+    total
+}
+
+/// `GetResourceRequestQuantity` (pkg/api/v1/resource/helpers.go:33-61): the
+/// pod's requests, plus its overhead when they are not zero.
+fn request_quantity(pod: &Pod, resource: &str) -> Quantity {
+    let requests = |pod: &Pod| {
+        pod_requests(pod)
+            .get(resource)
+            .copied()
+            .unwrap_or_else(|| Quantity::from_value(0, Format::DecimalSI))
+    };
+    let Some(overhead) = pod.spec.as_ref().and_then(|s| s.overhead.as_ref()) else {
+        return requests(pod);
+    };
+    let mut without = pod.clone();
+    if let Some(spec) = without.spec.as_mut() {
+        spec.overhead = None;
+    }
+    let request = requests(&without);
+    if request.is_zero() {
+        return request;
+    }
+    overhead
+        .get(resource)
+        .and_then(|q| Quantity::parse(q).ok())
+        .and_then(|overhead| request.add(&overhead))
+        .unwrap_or(request)
+}
+
+/// Whether `used` is above `request`, and by how much (`Quantity.Cmp` and
+/// `Sub`, without rounding the request to whole units).
+fn against_request(used: i128, above: Quantity, subtract: Quantity) -> (bool, Quantity) {
+    let used = Quantity::from_value(i64::try_from(used).unwrap_or(i64::MAX), Format::BinarySI);
+    let above = used.cmp_value(&above).is_gt();
+    (above, used.sub(&subtract).unwrap_or(used))
+}
+
+/// The order pods are evicted in to reclaim `signal`'s resource, critical pods
+/// (which `evictPod` refuses, eviction_manager.go:614-618) left out. `stats`
+/// is keyed by pod UID; a pod without stats goes first.
+///
+/// `rankMemoryPressure`, `rankPIDPressure` and `rankDiskPressureFunc`
+/// (helpers.go:819-836).
+pub fn rank_pods_for_eviction<'a>(
+    pods: &'a [Pod],
+    stats: &HashMap<String, PodStats>,
+    signal: EvictionSignal,
+    dedicated_image_fs: bool,
+) -> Vec<&'a Pod> {
+    let resource = starved_resource(signal);
+    let priority = |p: &Pod| p.spec.as_ref().and_then(|s| s.priority).unwrap_or(0);
+    // (above its requests, usage over the request) of a pod with stats.
+    let zero = Quantity::from_value(0, Format::BinarySI);
+    let usage = |pod: &Pod, s: &PodStats| -> (bool, Quantity) {
+        match resource {
+            "pids" => (
+                false,
+                Quantity::from_value(
+                    i64::try_from(s.process_count).unwrap_or(i64::MAX),
+                    Format::DecimalSI,
+                ),
+            ),
+            "memory" => {
+                let request = request_quantity(pod, "memory");
+                against_request(i128::from(s.memory_working_set_bytes), request, request)
+            }
+            _ => {
+                let fs = measured_fs(signal, dedicated_image_fs);
+                let used = pod_disk_usage(pod, s, fs, resource == "inodes");
+                // `exceedDiskRequests` compares with the requests of the disk
+                // resource (none for inodes), `disk` subtracts the
+                // ephemeral-storage request from either usage.
+                against_request(
+                    used,
+                    request_quantity(pod, resource),
+                    request_quantity(pod, "ephemeral-storage"),
+                )
+            }
+        }
+    };
+    let mut ranked: Vec<(&Pod, Option<(bool, Quantity)>)> = pods
+        .iter()
+        .filter(|pod| {
+            let critical = is_critical_pod(pod);
+            if critical {
+                debug!(
+                    "Eviction manager: cannot evict a critical pod {}",
+                    pod.metadata.name
+                );
+            }
+            !critical
+        })
+        .map(|pod| {
+            let usage = stats.get(&pod.metadata.uid).map(|s| usage(pod, s));
+            (pod, usage)
+        })
+        .collect();
+    ranked.sort_by(|(p1, u1), (p2, u2)| {
+        // A pod without stats goes first. Then: above its requests, the lower
+        // priority, the most above the request. PIDs rank by priority first.
+        let missing = u2.is_none().cmp(&u1.is_none());
+        let (above1, over1) = u1.unwrap_or((false, zero));
+        let (above2, over2) = u2.unwrap_or((false, zero));
+        let priority = priority(p1).cmp(&priority(p2));
+        let most = over2.cmp_value(&over1);
+        if resource == "pids" {
+            priority.then(missing).then(most)
+        } else {
+            missing.then(above2.cmp(&above1)).then(priority).then(most)
+        }
+    });
+    ranked.into_iter().map(|(pod, _)| pod).collect()
 }
 
 /// Whether any limit [`local_storage_eviction`] enforces is set, so that
@@ -1622,71 +1847,4 @@ pub fn local_storage_eviction(
         }
     }
     None
-}
-
-/// Get pod resource usage statistics from the container runtime.
-pub async fn get_pod_stats(pods: &[Pod]) -> HashMap<String, PodStats> {
-    get_pod_stats_async(pods).await
-}
-
-async fn get_pod_stats_async(pods: &[Pod]) -> HashMap<String, PodStats> {
-    let mut stats_map = HashMap::new();
-
-    let socket = std::env::var("CONTAINER_RUNTIME_ENDPOINT")
-        .unwrap_or_else(|_| "unix:///run/containerd/containerd.sock".to_string());
-    let mut cri = match kubernetes_rs_cri::CriClient::connect(&socket).await {
-        Ok(c) => c,
-        Err(e) => {
-            warn!("Failed to connect to CRI runtime for pod stats: {}", e);
-            return stats_map;
-        }
-    };
-
-    for pod in pods {
-        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
-        let pod_name = &pod.metadata.name;
-        let key = format!("{namespace}/{pod_name}");
-        let qos_class = get_qos_class(pod);
-
-        // Sum CRI per-container stats for this pod (matched by the pod-uid
-        // label): working-set memory + writable-layer disk usage.
-        let filter = kubernetes_rs_cri::v1::ContainerStatsFilter {
-            label_selector: HashMap::from([(
-                crate::labels::POD_UID_LABEL.to_string(),
-                pod.metadata.uid.clone(),
-            )]),
-            ..Default::default()
-        };
-        let (mut total_memory_bytes, mut total_disk_bytes) = (0u64, 0u64);
-        match cri.list_container_stats(Some(filter)).await {
-            Ok(stats) => {
-                for s in stats {
-                    total_memory_bytes += s
-                        .memory
-                        .and_then(|m| m.working_set_bytes.map(|v| v.value))
-                        .unwrap_or(0);
-                    total_disk_bytes += s
-                        .writable_layer
-                        .and_then(|w| w.used_bytes.map(|v| v.value))
-                        .unwrap_or(0);
-                }
-            }
-            Err(e) => debug!("Failed to get CRI stats for pod {}: {}", key, e),
-        }
-
-        if total_memory_bytes > 0 || total_disk_bytes > 0 {
-            stats_map.insert(
-                key.clone(),
-                PodStats {
-                    name: pod_name.clone(),
-                    namespace: namespace.to_string(),
-                    memory_usage_bytes: total_memory_bytes,
-                    disk_usage_bytes: total_disk_bytes,
-                    qos_class,
-                },
-            );
-        }
-    }
-
-    stats_map
 }

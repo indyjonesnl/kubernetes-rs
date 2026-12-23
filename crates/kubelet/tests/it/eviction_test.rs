@@ -10,7 +10,7 @@ use kubernetes_rs_common::resources::{Container, Node, NodeCondition, NodeStatus
 use kubernetes_rs_common::types::{ObjectMeta, ResourceRequirements, TypeMeta};
 use kubernetes_rs_kubelet::eviction::{
     get_qos_class, EvictionManager, EvictionSignal, EvictionThreshold, EvictionValue, NodeStats,
-    PodStats, QoSClass,
+    QoSClass,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -259,122 +259,6 @@ fn test_no_pressure_with_sufficient_resources() {
 }
 
 #[test]
-fn test_pod_eviction_priority_by_qos() {
-    let manager = EvictionManager::new();
-
-    // Create pods with different QoS classes
-    let best_effort_pod = create_pod_with_qos("best-effort", "default", QoSClass::BestEffort);
-    let burstable_pod = create_pod_with_qos("burstable", "default", QoSClass::Burstable);
-    let guaranteed_pod = create_pod_with_qos("guaranteed", "default", QoSClass::Guaranteed);
-
-    let pods = vec![guaranteed_pod, best_effort_pod, burstable_pod];
-
-    // Create pod stats
-    let mut pod_stats = HashMap::new();
-    pod_stats.insert(
-        "default/best-effort".to_string(),
-        PodStats {
-            name: "best-effort".to_string(),
-            namespace: "default".to_string(),
-            memory_usage_bytes: 100 * 1024 * 1024,
-            disk_usage_bytes: 500 * 1024 * 1024,
-            qos_class: QoSClass::BestEffort,
-        },
-    );
-    pod_stats.insert(
-        "default/burstable".to_string(),
-        PodStats {
-            name: "burstable".to_string(),
-            namespace: "default".to_string(),
-            memory_usage_bytes: 150 * 1024 * 1024,
-            disk_usage_bytes: 600 * 1024 * 1024,
-            qos_class: QoSClass::Burstable,
-        },
-    );
-    pod_stats.insert(
-        "default/guaranteed".to_string(),
-        PodStats {
-            name: "guaranteed".to_string(),
-            namespace: "default".to_string(),
-            memory_usage_bytes: 200 * 1024 * 1024,
-            disk_usage_bytes: 700 * 1024 * 1024,
-            qos_class: QoSClass::Guaranteed,
-        },
-    );
-
-    let pods_to_evict =
-        manager.select_pods_for_eviction(&pods, &pod_stats, &EvictionSignal::MemoryAvailable);
-
-    // BestEffort should be evicted first
-    assert!(
-        !pods_to_evict.is_empty(),
-        "At least one pod should be selected for eviction"
-    );
-    assert_eq!(
-        pods_to_evict[0], "default/best-effort",
-        "BestEffort pod should be evicted first"
-    );
-}
-
-#[test]
-fn test_pod_eviction_by_resource_usage() {
-    let manager = EvictionManager::new();
-
-    // Create multiple BestEffort pods with different memory usage
-    let pod1 = create_pod_with_qos("pod-1", "default", QoSClass::BestEffort);
-    let pod2 = create_pod_with_qos("pod-2", "default", QoSClass::BestEffort);
-    let pod3 = create_pod_with_qos("pod-3", "default", QoSClass::BestEffort);
-
-    let pods = vec![pod1, pod2, pod3];
-
-    // Create pod stats with different memory usage
-    let mut pod_stats = HashMap::new();
-    pod_stats.insert(
-        "default/pod-1".to_string(),
-        PodStats {
-            name: "pod-1".to_string(),
-            namespace: "default".to_string(),
-            memory_usage_bytes: 100 * 1024 * 1024, // 100 MiB
-            disk_usage_bytes: 500 * 1024 * 1024,
-            qos_class: QoSClass::BestEffort,
-        },
-    );
-    pod_stats.insert(
-        "default/pod-2".to_string(),
-        PodStats {
-            name: "pod-2".to_string(),
-            namespace: "default".to_string(),
-            memory_usage_bytes: 300 * 1024 * 1024, // 300 MiB (highest)
-            disk_usage_bytes: 500 * 1024 * 1024,
-            qos_class: QoSClass::BestEffort,
-        },
-    );
-    pod_stats.insert(
-        "default/pod-3".to_string(),
-        PodStats {
-            name: "pod-3".to_string(),
-            namespace: "default".to_string(),
-            memory_usage_bytes: 200 * 1024 * 1024, // 200 MiB
-            disk_usage_bytes: 500 * 1024 * 1024,
-            qos_class: QoSClass::BestEffort,
-        },
-    );
-
-    let pods_to_evict =
-        manager.select_pods_for_eviction(&pods, &pod_stats, &EvictionSignal::MemoryAvailable);
-
-    // Pod with highest memory usage should be evicted first
-    assert!(
-        !pods_to_evict.is_empty(),
-        "At least one pod should be selected for eviction"
-    );
-    assert_eq!(
-        pods_to_evict[0], "default/pod-2",
-        "Pod with highest memory usage should be evicted first"
-    );
-}
-
-#[test]
 fn test_node_condition_updates_memory_pressure() {
     let manager = EvictionManager::new();
     let mut node = Node::new("test-node");
@@ -552,41 +436,6 @@ fn test_eviction_threshold_percentage() {
     assert!(signals.contains(&EvictionSignal::NodeFsAvailable));
 }
 
-#[test]
-fn test_eviction_max_pods_evicted_per_iteration() {
-    let manager = EvictionManager::new();
-
-    // Create 10 BestEffort pods
-    let pods: Vec<Pod> = (0..10)
-        .map(|i| create_pod_with_qos(&format!("pod-{}", i), "default", QoSClass::BestEffort))
-        .collect();
-
-    // Create pod stats for all pods
-    let mut pod_stats = HashMap::new();
-    for i in 0..10 {
-        pod_stats.insert(
-            format!("default/pod-{}", i),
-            PodStats {
-                name: format!("pod-{}", i),
-                namespace: "default".to_string(),
-                memory_usage_bytes: (100 + i * 10) * 1024 * 1024,
-                disk_usage_bytes: 500 * 1024 * 1024,
-                qos_class: QoSClass::BestEffort,
-            },
-        );
-    }
-
-    let pods_to_evict =
-        manager.select_pods_for_eviction(&pods, &pod_stats, &EvictionSignal::MemoryAvailable);
-
-    // Should evict at most 5 pods per iteration
-    assert!(
-        pods_to_evict.len() <= 5,
-        "Should evict at most 5 pods per iteration, got {}",
-        pods_to_evict.len()
-    );
-}
-
 /// Runs one node status sync with a pod whose only ephemeral usage is the
 /// managed hosts file, over a 1Ki pod limit, and returns the pod's reason.
 async fn sync_pod_over_limit_by_etc_hosts(isolation: bool) -> Option<String> {
@@ -663,4 +512,195 @@ async fn managed_etc_hosts_counts_against_the_pod_ephemeral_limit() {
 #[tokio::test]
 async fn without_local_storage_isolation_nothing_is_evicted() {
     assert_eq!(sync_pod_over_limit_by_etc_hosts(false).await, None);
+}
+
+/// One eviction pass over three pods; returns what was evicted and `b-low`.
+async fn evict_once(fail_kill: bool) -> (Vec<Pod>, Pod) {
+    evict_once_with(fail_kill, EvictionSignal::PidAvailable, |_, _, _| {}).await
+}
+
+/// [`evict_once`] under pressure on `signal`, after `arrange` has set up the
+/// fake runtime, the kubelet and its directory.
+async fn evict_once_with(
+    fail_kill: bool,
+    signal: EvictionSignal,
+    arrange: impl FnOnce(
+        &kubernetes_rs_cri::fake::FakeCri,
+        &kubernetes_rs_kubelet::kubelet::Kubelet,
+        &std::path::Path,
+    ),
+) -> (Vec<Pod>, Pod) {
+    use kubernetes_rs_storage::{Storage, StorageBackend};
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("fake-cri.sock");
+    let fake = kubernetes_rs_cri::fake::FakeCri::new();
+    let _server = fake.serve(&sock);
+    if fail_kill {
+        // The first candidate has something to kill, and that fails.
+        let labels = [("io.kubernetes.pod.uid", "b-low")];
+        fake.add_sandbox("sb", &labels);
+        let running = kubernetes_rs_cri::v1::ContainerState::ContainerRunning;
+        fake.add_container_in_sandbox("ctr", "sb", &labels, running);
+        fake.fail_stop_container("cannot kill");
+    }
+    std::env::set_var(
+        "CONTAINER_RUNTIME_ENDPOINT",
+        format!("unix://{}", sock.display()),
+    );
+    let storage = std::sync::Arc::new(StorageBackend::new_memory());
+    // No node has this much free: the threshold is always met.
+    let thresholds = vec![EvictionThreshold {
+        signal,
+        hard: Some(EvictionValue::bytes(1 << 40)),
+        soft: None,
+        grace_period: None,
+    }];
+    let kubelet = kubernetes_rs_kubelet::kubelet::Kubelet::new_with_eviction(
+        "node".into(),
+        storage.clone(),
+        10,
+        dir.path().join("vols").display().to_string(),
+        "10.96.0.10".into(),
+        "cluster.local".into(),
+        "bridge".into(),
+        String::new(),
+        dir.path().to_path_buf(),
+        EvictionManager::with_config(thresholds, Duration::from_secs(300)),
+        10250,
+        Vec::new(),
+        Vec::new(),
+        false,
+        kubernetes_rs_kubelet::kubelet::service_account_token_manager(&Default::default()).unwrap(),
+    )
+    .await
+    .unwrap();
+    kubelet.register_node().await.unwrap();
+
+    for (name, priority) in [("a-high", 1000), ("b-low", 0), ("c-low", 10)] {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": name, "namespace": "default", "uid": name, "generation": 3},
+            "spec": {"nodeName": "node", "priority": priority,
+                     "containers": [{"name": "c", "image": "i"}]},
+            "status": {"phase": "Running"},
+        }))
+        .unwrap();
+        storage
+            .create(&format!("/registry/pods/default/{name}"), &pod)
+            .await
+            .unwrap();
+    }
+
+    arrange(&fake, &kubelet, dir.path());
+    let evicted = kubelet.synchronize_eviction().await;
+    let pod: Pod = storage.get("/registry/pods/default/b-low").await.unwrap();
+    (evicted, pod)
+}
+
+/// `synchronize` (eviction_manager.go:396-442): under pressure the pods are
+/// ranked, one is evicted per pass, and its status says why.
+#[tokio::test]
+async fn one_pod_is_evicted_lowest_priority_first_and_its_status_says_why() {
+    let (evicted, pod) = evict_once(false).await;
+    let names: Vec<_> = evicted.iter().map(|p| p.metadata.name.as_str()).collect();
+    assert_eq!(names, ["b-low"]);
+    let status = pod.status.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("Evicted"));
+    let message = status.message.unwrap();
+    assert!(
+        message.starts_with(
+            "The node was low on resource: pids. Threshold quantity: 1Ti, available: "
+        ),
+        "{message}"
+    );
+    let condition = status
+        .conditions
+        .into_iter()
+        .flatten()
+        .find(|c| c.condition_type == "DisruptionTarget")
+        .expect("DisruptionTarget condition");
+    assert_eq!(condition.status, "True");
+    assert_eq!(condition.observed_generation, Some(3));
+    assert_eq!(condition.reason.as_deref(), Some("TerminationByKubelet"));
+    assert_eq!(condition.message.as_deref(), Some(message.as_str()));
+}
+
+/// `evictPod` returns true when `killPodFunc` fails (eviction_manager.go): no
+/// second pod is tried in the same pass.
+#[tokio::test]
+async fn a_failed_kill_does_not_move_on_to_the_next_pod() {
+    let (evicted, pod) = evict_once(true).await;
+    let names: Vec<_> = evicted.iter().map(|p| p.metadata.name.as_str()).collect();
+    assert_eq!(names, ["b-low"]);
+    assert_eq!(pod.status.unwrap().reason.as_deref(), Some("Evicted"));
+}
+
+fn evicted_names(pods: &[Pod]) -> Vec<&str> {
+    pods.iter().map(|p| p.metadata.name.as_str()).collect()
+}
+
+/// `GetActivePods` (kubelet_pods.go `isPodInactive`): a pod its worker has
+/// finished is no candidate.
+#[tokio::test]
+async fn a_pod_the_worker_has_finished_is_not_a_candidate() {
+    use kubernetes_rs_kubelet::kubelet::PodWorkerState;
+    let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |_, kubelet, _| {
+        kubelet
+            .pod_states
+            .lock()
+            .unwrap()
+            .insert("b-low".into(), PodWorkerState::TerminatedPod);
+    })
+    .await;
+    assert_eq!(evicted_names(&evicted), ["c-low"]);
+}
+
+/// A container-stats failure keeps what the sandbox stats report: `b-low` and
+/// `c-low` differ only in process count, and `a-high` has no stats at all.
+#[tokio::test]
+async fn a_container_stats_error_keeps_the_sandbox_stats() {
+    use kubernetes_rs_cri::v1;
+    let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |fake, _, _| {
+        let sandbox = |uid: &str, processes| v1::PodSandboxStats {
+            attributes: Some(v1::PodSandboxAttributes {
+                metadata: Some(v1::PodSandboxMetadata {
+                    uid: uid.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            linux: Some(v1::LinuxPodSandboxStats {
+                process: Some(v1::ProcessUsage {
+                    process_count: Some(v1::UInt64Value { value: processes }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        fake.set_pod_sandbox_stats(vec![
+            sandbox("a-high", 1),
+            sandbox("b-low", 1),
+            sandbox("c-low", 100),
+        ]);
+        fake.fail_list_container_stats("no container stats");
+    })
+    .await;
+    // Priority first: b-low (0) before c-low (10).
+    assert_eq!(evicted_names(&evicted), ["b-low"]);
+}
+
+/// `podDiskUsage` counts logs whether or not the runtime reports stats: with a
+/// log file `b-low` has stats, so the pod without any (`a-high`) ranks first.
+#[tokio::test]
+async fn log_usage_alone_is_a_pod_statistic() {
+    let (evicted, _) = evict_once_with(false, EvictionSignal::NodeFsAvailable, |_, _, dir| {
+        for name in ["b-low", "c-low"] {
+            let logs = dir.join(format!("vols/pod-logs/default_{name}_{name}/c"));
+            std::fs::create_dir_all(&logs).unwrap();
+            std::fs::write(logs.join("0.log"), "x").unwrap();
+        }
+    })
+    .await;
+    assert_eq!(evicted_names(&evicted), ["a-high"]);
 }

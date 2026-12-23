@@ -12,9 +12,7 @@ mod __parent {
         types::Phase,
     };
     pub use kubernetes_rs_kubelet::cri_runtime::CriContainerRuntime;
-    pub use kubernetes_rs_kubelet::eviction::{
-        get_node_stats, get_pod_stats, EvictionManager, EvictionSignal,
-    };
+    pub use kubernetes_rs_kubelet::eviction::{get_node_stats, EvictionManager, EvictionSignal};
     pub use kubernetes_rs_kubelet::lifecycle::{phase_is_terminal, should_skip_phase_write};
     pub use kubernetes_rs_storage::{build_key, build_prefix, Storage, StorageBackend, WatchEvent};
     pub use std::{

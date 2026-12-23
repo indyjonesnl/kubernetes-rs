@@ -30,11 +30,13 @@ mod tests {
 
     use kubernetes_rs_apiserver_admission::resourcequota::check_request;
     use kubernetes_rs_apiserver_admission::resourcequota::evaluate;
-    use kubernetes_rs_apiserver_admission::resourcequota::evaluator::evaluator_for;
     use kubernetes_rs_apiserver_admission::resourcequota::evaluator::Evaluator;
     use kubernetes_rs_apiserver_admission::resourcequota::evaluator::ObjectCountEvaluator;
     use kubernetes_rs_apiserver_admission::resourcequota::evaluator::PodEvaluator;
     use kubernetes_rs_apiserver_admission::resourcequota::evaluator::ServiceEvaluator;
+    use kubernetes_rs_apiserver_admission::resourcequota::evaluator::{
+        evaluator_for, evaluator_for_request,
+    };
     use kubernetes_rs_apiserver_admission::resourcequota::Attributes;
     use kubernetes_rs_apiserver_admission::resourcequota::QuotaError;
     use kubernetes_rs_apiserver_registry::rest::GroupResource;
@@ -837,6 +839,99 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, QuotaError::Forbidden(m) if m.contains(GPU)));
+    }
+
+    /// The extended resource cases of `TestResourceClaimEvaluatorUsage` and
+    /// `TestResourceClaimEvaluatorMatchingResources` (resource_claims_test.go),
+    /// with `DRAExtendedResource` on.
+    #[tokio::test]
+    async fn resource_claim_extended_resources() {
+        const COUNT: &str = "count/resourceclaims.resource.k8s.io";
+        const GPU: &str = "gpu.deviceclass.resource.k8s.io/devices";
+        const IMPLICIT: &str = "requests.deviceclass.resource.kubernetes.io/gpu";
+        const EXPLICIT: &str = "requests.example.com/gpu";
+        const BY_CLASS: &str = "deviceclass.resource.kubernetes.io/gpu";
+        let _gate = kubernetes_rs_common::feature_gates::with_feature(
+            kubernetes_rs_common::feature_gates::Feature::DRAExtendedResource,
+            true,
+        );
+        let storage = MemoryStorage::new();
+        let class = json!({"apiVersion": "resource.k8s.io/v1", "kind": "DeviceClass",
+            "metadata": {"name": "gpu"}, "spec": {"extendedResourceName": "example.com/gpu"}});
+        storage
+            .create("/registry/deviceclasses/gpu", &class)
+            .await
+            .unwrap();
+        // (pod, requests, claim status)
+        for (name, requests, status) in [
+            ("by-class", json!({BY_CLASS: "1"}), Some("foo")),
+            ("by-name", json!({"example.com/gpu": "1"}), Some("foo")),
+            ("no-status", json!({"example.com/gpu": "1"}), None),
+            ("other-claim", json!({"example.com/gpu": "1"}), Some("bar")),
+        ] {
+            let mut pod = json!({"apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": name, "namespace": "test", "uid": "uid"},
+                "spec": {"containers": [{"name": "c", "image": "i",
+                    "resources": {"requests": requests}}]}});
+            if let Some(claim) = status {
+                pod["status"] = json!({"extendedResourceClaimStatus": {
+                    "resourceClaimName": claim, "requestMappings": []}});
+            }
+            storage
+                .create(&format!("/registry/pods/test/{name}"), &pod)
+                .await
+                .unwrap();
+        }
+        let gr = GroupResource::new("resource.k8s.io", "resourceclaims");
+        let owned = |pod: &str, uid: &str| {
+            let mut obj = claim(json!([{"name": "r", "exactly": {
+                "deviceClassName": "gpu", "allocationMode": "ExactCount", "count": 2}}]));
+            obj["metadata"]["annotations"] =
+                json!({"resource.kubernetes.io/extended-resource-claim": "true"});
+            obj["metadata"]["ownerReferences"] = json!([{"apiVersion": "v1", "kind": "Pod",
+                "name": pod, "uid": uid, "controller": true}]);
+            obj
+        };
+        for (pod, uid, implicit, explicit) in [
+            // The pod's own charge is subtracted.
+            ("by-class", "uid", "1", "2"),
+            ("by-name", "uid", "2", "1"),
+            ("no-status", "uid", "2", "1"),
+            // Not this claim's pod: charged in full.
+            ("other-claim", "uid", "2", "2"),
+            ("by-name", "stale", "2", "2"),
+            ("gone", "uid", "2", "2"),
+        ] {
+            let obj = owned(pod, uid);
+            let ev = evaluator_for_request(&storage, &gr, "test", &[&obj])
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                kubernetes_rs_common::quota::to_string_map(&ev.usage(&obj).unwrap()),
+                list(&[
+                    (COUNT, "1"),
+                    (GPU, "2"),
+                    (IMPLICIT, implicit),
+                    (EXPLICIT, explicit)
+                ]),
+                "{pod} {uid}"
+            );
+        }
+        let ev = evaluator_for_request(&storage, &gr, "test", &[])
+            .await
+            .unwrap()
+            .unwrap();
+        let names: Vec<String> = [
+            IMPLICIT,
+            EXPLICIT,
+            "requests.example.com/other",
+            "requests.deviceclass.resource.kubernetes.io/nope",
+            "example.com/gpu",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(ev.matching_resources(&names), names[..2].to_vec());
     }
 
     /// `TestPersistentVolumeClaimEvaluatorHandles`

@@ -1294,6 +1294,18 @@ mod tests {
         pod_usage(p, Utc::now())
     }
 
+    /// `IsDRAExtendedResourceName` (pkg/scheduler/util/utils.go:147-151): the
+    /// implicit device class name is charged under `requests.` too.
+    #[test]
+    fn pod_usage_charges_implicit_extended_resource_names() {
+        let name = "deviceclass.resource.kubernetes.io/gpu";
+        let requests = kubernetes_rs_common::quota::parse_resource_list(
+            &std::collections::HashMap::from([(name.to_string(), "1".to_string())]),
+        );
+        let usage = kubernetes_rs_common::quota::pod_compute_usage(&requests, &Default::default());
+        assert!(usage.contains_key(&format!("requests.{name}")));
+    }
+
     /// `TestPodEvaluatorUsageResourceResize`: the larger of spec and the
     /// kubelet-actuated request is charged (`determineEffectiveRequests`).
     #[test]

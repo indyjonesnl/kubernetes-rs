@@ -2089,7 +2089,15 @@ impl Admission<'_> {
             return Ok(());
         }
         let gr = GroupResource::new(&self.resource.group, &self.resource.resource);
-        let Some(evaluator) = resourcequota::evaluator::evaluator_for(&gr) else {
+        let objects: Vec<&serde_json::Value> = std::iter::once(obj).chain(old).collect();
+        let evaluator = resourcequota::evaluator::evaluator_for_request(
+            &*self.state.storage,
+            &gr,
+            namespace,
+            &objects,
+        )
+        .await?;
+        let Some(evaluator) = evaluator else {
             return Ok(());
         };
         let attrs = resourcequota::Attributes {

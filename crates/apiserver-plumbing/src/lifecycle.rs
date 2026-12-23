@@ -29,9 +29,10 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 use kubernetes_rs_common::types::{Status, StatusDetails};
+pub use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
 use kubernetes_rs_middleware::lifecycle::{
-    http_server_shutdown_timeout, LifecycleSignal, LifecycleSignals,
-    MuxAndDiscoveryCompleteSignals, ShutdownHooks, ShutdownSequence,
+    http_server_shutdown_timeout, LifecycleSignals, MuxAndDiscoveryCompleteSignals, ShutdownHooks,
+    ShutdownSequence,
 };
 use kubernetes_rs_middleware::negotiated_error::error_negotiated;
 use kubernetes_rs_middleware::ratelimited_waitgroup::{
@@ -313,6 +314,14 @@ pub struct ShutdownConfig {
     pub watch_termination_grace_period: Duration,
     /// `ShutdownTimeout` (= `RequestTimeout`, config.go:823).
     pub timeout: Duration,
+}
+
+/// `NewConfig`'s values (config.go:449-473): no delay, no `Retry-After`, no
+/// watch grace period, and `--request-timeout`'s 60s.
+impl Default for ShutdownConfig {
+    fn default() -> Self {
+        Self::from_flags(0, false, 0, Duration::from_secs(60))
+    }
 }
 
 impl ShutdownConfig {

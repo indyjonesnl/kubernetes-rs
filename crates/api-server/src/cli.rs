@@ -666,11 +666,20 @@ pub fn spawn_stop_signal_handler(stop: kubernetes_rs_middleware::lifecycle::Life
 /// `ServerRunOptions.Validate` for the shutdown options
 /// (server/options/server_run_options.go:220-226).
 pub fn validate_shutdown_options(args: &Args) -> Result<()> {
+    validate_shutdown_durations(
+        args.shutdown_delay_duration,
+        args.shutdown_watch_termination_grace_period,
+    )
+}
+
+/// [`validate_shutdown_options`] on the two durations (nanoseconds), for the
+/// all-in-one's own flag struct.
+pub fn validate_shutdown_durations(delay_ns: i64, watch_grace_ns: i64) -> Result<()> {
     let mut errs = Vec::new();
-    if args.shutdown_delay_duration < 0 {
+    if delay_ns < 0 {
         errs.push("--shutdown-delay-duration can not be negative value");
     }
-    if args.shutdown_watch_termination_grace_period < 0 {
+    if watch_grace_ns < 0 {
         errs.push(
             "shutdown-watch-termination-grace-period, if provided, can not be a negative value",
         );

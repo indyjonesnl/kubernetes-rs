@@ -212,6 +212,34 @@ struct Args {
     #[arg(long, allow_negative_numbers = true)]
     min_request_timeout: Option<i64>,
 
+    /// The embedded kube-apiserver's `--shutdown-delay-duration`
+    /// (server_run_options.go:387): keep serving, with `/readyz` failing, for
+    /// this long after the stop signal.
+    #[arg(
+        long,
+        default_value = "0s",
+        allow_negative_numbers = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    shutdown_delay_duration: i64,
+
+    /// The embedded kube-apiserver's `--shutdown-send-retry-after`
+    /// (server_run_options.go:392): keep listening until the requests in flight
+    /// drain, rejecting new ones with `Retry-After`.
+    #[arg(long, default_value_t = false, action = clap::ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    shutdown_send_retry_after: bool,
+
+    /// The embedded kube-apiserver's
+    /// `--shutdown-watch-termination-grace-period` (server_run_options.go:397):
+    /// the longest to wait for active watches to drain.
+    #[arg(
+        long,
+        default_value = "0s",
+        allow_negative_numbers = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    shutdown_watch_termination_grace_period: i64,
+
     /// Controller sync interval in seconds
     #[arg(long, default_value = "5")]
     sync_interval: u64,
@@ -582,6 +610,23 @@ fn apply_min_request_timeout(args: &Args) -> Result<()> {
     kubernetes_rs_api_server::upstream_flags::apply_min_request_timeout(args.min_request_timeout)
 }
 
+/// `ServerRunOptions.Validate` and `ApplyTo` for the `--shutdown-*` flags of the
+/// embedded api-server. `ShutdownTimeout` is `--request-timeout`'s default.
+fn shutdown_config(args: &Args) -> Result<kubernetes_rs_api_server::lifecycle::ShutdownConfig> {
+    kubernetes_rs_api_server::cli::validate_shutdown_durations(
+        args.shutdown_delay_duration,
+        args.shutdown_watch_termination_grace_period,
+    )?;
+    Ok(
+        kubernetes_rs_api_server::lifecycle::ShutdownConfig::from_flags(
+            args.shutdown_delay_duration,
+            args.shutdown_send_retry_after,
+            args.shutdown_watch_termination_grace_period,
+            std::time::Duration::from_secs(60),
+        ),
+    )
+}
+
 async fn async_main() -> Result<()> {
     // `fs.Changed` for the legacy authorization flags needs the raw matches.
     let matches = <Args as clap::CommandFactory>::command().get_matches();
@@ -597,6 +642,7 @@ async fn async_main() -> Result<()> {
     apply_min_request_timeout(&args)?;
     validate_controllers(&args)?;
     validate_endpoint_flags(&args)?;
+    let shutdown = shutdown_config(&args)?;
     // Gates first: the StorageCapacityScoring default for VolumeBinding args reads them.
     let sched_config = scheduler_config_from_args(&args)?;
     // Built before `args` is partially moved below.
@@ -706,10 +752,13 @@ async fn async_main() -> Result<()> {
         .as_ref()
         .and_then(|prepared| prepared.ca_cert_pem().map(str::to_string));
     api_config.prepared_tls = prepared_tls;
+    let api_stop = kubernetes_rs_api_server::lifecycle::LifecycleSignal::new("Stop");
+    api_config.stop = api_stop.clone();
+    api_config.shutdown = shutdown;
     let api_handle = tokio::spawn(async move {
-        if let Err(e) = kubernetes_rs_api_server::run(api_storage, api_config).await {
-            error!("API server error: {}", e);
-        }
+        kubernetes_rs_api_server::run(api_storage, api_config)
+            .await
+            .inspect_err(|e| error!("API server error: {}", e))
     });
 
     // Give API server a moment to bind before starting clients
@@ -911,39 +960,28 @@ async fn async_main() -> Result<()> {
 
     // The API server task blocks on its listener — wait for it or ctrl-c
     let shutdown_ctx = kubernetes_rs_common::signal::setup_signal_context();
-    serve_until_shutdown(
-        api_handle,
-        shutdown_ctx.cancelled(),
-        kubernetes_rs_api_server::pre_shutdown_hooks::global(),
-    )
-    .await?;
+    serve_until_shutdown(api_handle, shutdown_ctx.cancelled(), api_stop).await?;
 
     Ok(())
 }
 
-/// Wait for the api-server to stop or for the stop signal. On the signal, run
-/// the pre-shutdown hooks while the api-server still serves, as every
-/// apiserver's `[graceful-termination]` does (`RunPreShutdownHooks`,
-/// genericapiserver.go:545-556): they take this apiserver out of the
-/// `kubernetes` endpoints and delete its identity Lease. A failed hook is
-/// `Run`'s error (genericapiserver.go:715-719).
+/// Wait for the api-server to stop or for the stop signal. On the signal, stop
+/// the api-server and wait for its `[graceful-termination]` sequence
+/// (genericapiserver.go:525-700): the pre-shutdown hooks while it still serves,
+/// then the drain of the requests in flight. Its error is `Run`'s.
 async fn serve_until_shutdown(
-    api_handle: tokio::task::JoinHandle<()>,
+    mut api_handle: tokio::task::JoinHandle<Result<()>>,
     stop: impl std::future::Future<Output = ()>,
-    pre_shutdown_hooks: &kubernetes_rs_api_server::pre_shutdown_hooks::PreShutdownHooks,
+    api_stop: kubernetes_rs_api_server::lifecycle::LifecycleSignal,
 ) -> Result<()> {
     tokio::select! {
-        result = api_handle => {
-            if let Err(e) = result {
-                error!("API server task panicked: {}", e);
-            }
-        }
+        result = &mut api_handle => result?,
         _ = stop => {
             info!("Received shutdown signal, stopping kubernetes-rs");
-            pre_shutdown_hooks.run().await.map_err(anyhow::Error::msg)?;
+            api_stop.signal();
+            api_handle.await?
         }
     }
-    Ok(())
 }
 
 /// The recycler plugin config the `--pv-recycler-*` flags describe, built as
@@ -1118,42 +1156,68 @@ mod pv_recycler_flag_tests {
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
-    use kubernetes_rs_api_server::pre_shutdown_hooks::PreShutdownHooks;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use kubernetes_rs_api_server::lifecycle::LifecycleSignal;
 
-    /// genericapiserver.go:545-556: the hooks run on the stop signal, before
-    /// the server is gone.
+    /// The stop signal reaches the api-server, and the process waits for its
+    /// graceful termination (genericapiserver.go:525-700).
     #[tokio::test]
-    async fn the_stop_signal_runs_the_pre_shutdown_hooks() {
-        let api = tokio::spawn(std::future::pending::<()>());
-        let server = api.abort_handle();
-        let ran_while_serving = Arc::new(AtomicBool::new(false));
-        let ran = ran_while_serving.clone();
-        let hooks = PreShutdownHooks::default();
-        hooks
-            .add("probe", move || async move {
-                ran.store(!server.is_finished(), Ordering::SeqCst);
-                Ok(())
-            })
-            .unwrap();
-        serve_until_shutdown(api, std::future::ready(()), &hooks)
-            .await
-            .unwrap();
-        assert!(ran_while_serving.load(Ordering::SeqCst));
+    async fn the_stop_signal_waits_for_the_api_server_to_terminate() {
+        let api_stop = LifecycleSignal::new("Stop");
+        let stopped = api_stop.clone();
+        let drained = LifecycleSignal::new("Drained");
+        let drain = drained.clone();
+        let api = tokio::spawn(async move {
+            stopped.signaled().await;
+            drain.signaled().await;
+            Ok(())
+        });
+        let run = tokio::spawn(serve_until_shutdown(
+            api,
+            std::future::ready(()),
+            api_stop.clone(),
+        ));
+        api_stop.signaled().await;
+        tokio::task::yield_now().await;
+        assert!(!run.is_finished());
+        drained.signal();
+        run.await.unwrap().unwrap();
     }
 
-    /// genericapiserver.go:715-719.
+    /// `Run`'s error, e.g. a failed pre-shutdown hook
+    /// (genericapiserver.go:715-719), is the process's.
     #[tokio::test]
-    async fn a_failed_pre_shutdown_hook_fails_the_shutdown() {
-        let api = tokio::spawn(std::future::pending::<()>());
-        let hooks = PreShutdownHooks::default();
-        hooks
-            .add("probe", || async { Err("boom".to_string()) })
-            .unwrap();
-        let err = serve_until_shutdown(api, std::future::ready(()), &hooks)
+    async fn an_api_server_error_fails_the_process() {
+        let api = tokio::spawn(async { Err(anyhow::anyhow!("boom")) });
+        let err = serve_until_shutdown(api, std::future::ready(()), LifecycleSignal::new("Stop"))
             .await
             .unwrap_err();
-        assert_eq!(err.to_string(), "PreShutdownHook \"probe\" failed: boom");
+        assert_eq!(err.to_string(), "boom");
+    }
+
+    #[test]
+    fn shutdown_flags_reach_the_api_server() {
+        let parse = |args: &[&str]| {
+            Args::try_parse_from(std::iter::once("kubernetes-rs").chain(args.iter().copied()))
+                .unwrap()
+        };
+        let c = shutdown_config(&parse(&[
+            "--shutdown-delay-duration=2s",
+            "--shutdown-send-retry-after",
+            "--shutdown-watch-termination-grace-period=3s",
+        ]))
+        .unwrap();
+        assert_eq!(c.delay_duration, std::time::Duration::from_secs(2));
+        assert!(c.send_retry_after);
+        assert_eq!(
+            c.watch_termination_grace_period,
+            std::time::Duration::from_secs(3)
+        );
+        assert_eq!(c.timeout, std::time::Duration::from_secs(60));
+        let err = shutdown_config(&parse(&["--shutdown-delay-duration=-1s"])).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "--shutdown-delay-duration can not be negative value"
+        );
     }
 }
 

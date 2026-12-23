@@ -851,6 +851,7 @@ mod tests {
                 username: "alice".to_string(),
                 uid: "uid-1".to_string(),
                 groups: vec!["system:masters".to_string()],
+                extra: Default::default(),
             },
         }
     }

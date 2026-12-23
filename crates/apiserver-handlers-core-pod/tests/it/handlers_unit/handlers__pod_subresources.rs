@@ -215,6 +215,7 @@ mod connect_admission_step_metrics_tests {
             username: "u".into(),
             uid: String::new(),
             groups: vec![],
+            extra: Default::default(),
         };
         let (admit0, validate0) = (step("admit"), step("validate"));
         run_connect_admission(

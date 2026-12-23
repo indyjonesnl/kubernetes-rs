@@ -37,6 +37,7 @@ fn create_configmap_request(namespace: &str, name: &str) -> AdmissionRequest {
             username: "system:admin".to_string(),
             uid: "uid-admin".to_string(),
             groups: vec!["system:masters".to_string()],
+            extra: Default::default(),
         },
     }
 }

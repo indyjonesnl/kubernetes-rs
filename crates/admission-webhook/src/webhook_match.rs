@@ -18,11 +18,11 @@
 
 use std::time::Instant;
 
-use kubernetes_rs_cel::cel::CELEvaluator;
+use kubernetes_rs_cel::cel::{CELContext, CELEvaluator};
 use kubernetes_rs_cel::cel_cost::{
     charge_budget, CostOptions, RUNTIME_CEL_COST_BUDGET_MATCH_CONDITIONS,
 };
-use kubernetes_rs_common::admission::AdmissionRequest;
+use kubernetes_rs_common::admission::AdmissionReviewRequest;
 use kubernetes_rs_common::resources::admission_webhook::MatchCondition;
 use kubernetes_rs_common::resources::FailurePolicy;
 
@@ -30,7 +30,6 @@ use crate::admission_metrics::{
     observe_match_condition_eval_error, observe_match_condition_evaluation_time,
     observe_match_condition_exclusion, operation_label, KIND_WEBHOOK,
 };
-use crate::cel_evaluators::build_context;
 
 /// `matching.Matcher.MatchObjectSelector`
 /// (`staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/object/matcher.go:46-59`,
@@ -93,7 +92,7 @@ pub fn match_webhook_conditions(
     step_type: &str,
     conditions: &[MatchCondition],
     failure_policy: Option<&FailurePolicy>,
-    request: &AdmissionRequest,
+    request: &AdmissionReviewRequest,
 ) -> WebhookMatch {
     if conditions.is_empty() {
         return WebhookMatch::Matches;
@@ -252,6 +251,21 @@ fn aggregate(errors: &[String]) -> String {
     }
 }
 
+/// The activation of `matcher.Match` (matchconditions/matcher.go:86):
+/// `object`, `oldObject` and the whole `CreateAdmissionRequest`.
+fn match_context(request: &AdmissionReviewRequest) -> Result<CELContext, anyhow::Error> {
+    let mut context = CELContext::new();
+    for (name, value) in [
+        ("object", &request.object),
+        ("oldObject", &request.old_object),
+    ] {
+        context.add_json_variable(name, value.as_ref().unwrap_or(&serde_json::Value::Null))?;
+    }
+    context.add_json_variable("request", &request.cel_request())?;
+    context.add_json_variable("params", &serde_json::Value::Null)?;
+    Ok(context)
+}
+
 enum Inner {
     Matches,
     Excluded,
@@ -263,12 +277,12 @@ fn match_inner(
     step_type: &str,
     conditions: &[MatchCondition],
     policy: &FailurePolicy,
-    request: &AdmissionRequest,
+    request: &AdmissionReviewRequest,
     observe_time: &dyn Fn(Instant),
     t: Instant,
 ) -> Inner {
     let op = operation_label(&request.operation);
-    let context = match build_context(request, None) {
+    let context = match match_context(request) {
         Ok(c) => c,
         Err(e) => {
             // matcher.go:88-103: the filter itself failing is not an
@@ -440,7 +454,6 @@ mod tests {
         ]}));
         assert!(match_object_selector(Some(&s), Some(&obj(serde_json::json!({}))), None).is_err());
     }
-    use kubernetes_rs_common::admission::{GroupVersionKind, UserInfo};
 
     #[test]
     fn forbidden_message_matches_new_forbidden() {
@@ -461,24 +474,15 @@ mod tests {
         );
     }
 
-    fn request() -> AdmissionRequest {
-        crate::build_admission_request_for_match(
-            &kubernetes_rs_common::admission::Operation::Create,
-            &GroupVersionKind {
-                group: String::new(),
-                version: "v1".into(),
-                kind: "ConfigMap".into(),
-            },
-            Some("default"),
-            "c",
-            Some(&serde_json::json!({"metadata": {"name": "c"}})),
-            None,
-            Some(&UserInfo {
-                username: "u".into(),
-                uid: "1".into(),
-                groups: vec![],
-            }),
-        )
+    fn request() -> AdmissionReviewRequest {
+        serde_json::from_value(serde_json::json!({
+            "uid": "", "name": "c", "namespace": "default", "operation": "CREATE",
+            "kind": {"group": "", "version": "v1", "kind": "ConfigMap"},
+            "resource": {"group": "", "version": "v1", "resource": "configmaps"},
+            "userInfo": {"username": "u", "uid": "1"},
+            "object": {"metadata": {"name": "c"}},
+        }))
+        .unwrap()
     }
 
     fn cond(name: &str, expr: &str) -> MatchCondition {

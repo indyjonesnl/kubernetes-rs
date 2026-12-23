@@ -101,6 +101,7 @@ fn user() -> UserInfo {
         username: "u".into(),
         uid: "1".into(),
         groups: vec![],
+        extra: Default::default(),
     }
 }
 
@@ -210,7 +211,6 @@ fn request() -> kubernetes_rs_common::admission::AdmissionRequest {
         "c",
         Some(&heavy_object()),
         None,
-        Some(&user()),
     )
 }
 

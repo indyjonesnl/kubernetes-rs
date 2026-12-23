@@ -78,6 +78,7 @@ fn admin_user() -> UserInfo {
         username: "admin".to_string(),
         uid: "admin-uid".to_string(),
         groups: vec!["system:masters".to_string()],
+        extra: Default::default(),
     }
 }
 

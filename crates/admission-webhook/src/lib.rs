@@ -35,6 +35,8 @@ mod vap_cost_budget_tests;
 mod vap_metrics_tests;
 #[cfg(test)]
 mod vap_request_tests;
+#[cfg(test)]
+mod webhook_request_tests;
 
 use cancellation::{current_request_cancellation, RequestCancellation};
 use kubernetes_rs_common::latency_trackers::latency_trackers_from_context;
@@ -1485,8 +1487,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // conversion failure is `NewInternalError` returned from the
                     // dispatch, whatever the webhook's failurePolicy. Cached per
                     // kind (`versionedAttributeAccessor.versionedAttrs`).
-                    let (eff_gvk, eff_object, eff_old_object) = match &equivalent_match {
-                        None => (gvk.clone(), object.clone(), old_object.clone()),
+                    let (eff_object, eff_old_object) = match &equivalent_match {
+                        None => (object.clone(), old_object.clone()),
                         Some(eq) => {
                             let key =
                                 format!("{}/{}/{}", eq.gvk.group, eq.gvk.version, eq.gvk.kind);
@@ -1513,23 +1515,68 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 converted_cache.insert(key.clone(), (new, old));
                             }
                             let (n, o) = converted_cache[&key].clone();
-                            (eq.gvk.clone(), n, o)
+                            (n, o)
                         }
+                    };
+
+                    // K8s splits resource/subresource in the admission review request.
+                    // e.g. GVR "pods/attach" becomes resource="pods", subResource="attach".
+                    // The webhook server expects this split format.
+                    let (wire_gvr, sub_resource) = if let Some(idx) = gvr.resource.find('/') {
+                        (
+                            GroupVersionResource {
+                                group: gvr.group.clone(),
+                                version: gvr.version.clone(),
+                                resource: gvr.resource[..idx].to_string(),
+                            },
+                            Some(gvr.resource[idx + 1..].to_string()),
+                        )
+                    } else {
+                        (gvr.clone(), None)
+                    };
+
+                    // `CreateAdmissionObjects` (request/admissionreview.go): kind /
+                    // resource / objects are those of the matched (equivalent)
+                    // version; requestKind / requestResource stay the original.
+                    let (kind, resource) = match equivalent_match {
+                        None => (gvk.clone(), wire_gvr.clone()),
+                        Some(eq) => (
+                            eq.gvk,
+                            GroupVersionResource {
+                                group: eq.gvr.group,
+                                version: eq.gvr.version,
+                                resource: eq
+                                    .gvr
+                                    .resource
+                                    .split_once('/')
+                                    .map_or(eq.gvr.resource.clone(), |(r, _)| r.to_string()),
+                            },
+                        ),
+                    };
+                    let (object, old_object) = (eff_object, eff_old_object);
+
+                    let request = AdmissionReviewRequest {
+                        uid: uuid::Uuid::new_v4().to_string(),
+                        kind,
+                        resource,
+                        sub_resource: sub_resource.clone(),
+                        request_kind: Some(gvk.clone()),
+                        request_resource: Some(wire_gvr),
+                        request_sub_resource: sub_resource,
+                        name: name.to_string(),
+                        namespace: namespace.map(|s| s.to_string()),
+                        operation: operation.clone(),
+                        user_info: user_info.clone(),
+                        object,
+                        old_object,
+                        dry_run: Some(dry_run),
+                        options: operation_options::current(),
                     };
 
                     // Evaluate matchConditions (CEL expressions) for validating webhooks.
                     // Source of truth: `crate::cel_evaluators::MatchConditionEvaluator`.
                     if let Some(ref conditions) = webhook.match_conditions {
                         if !conditions.is_empty() {
-                            let request = build_admission_request_for_match(
-                                operation,
-                                &eff_gvk,
-                                namespace,
-                                name,
-                                eff_object.as_ref(),
-                                eff_old_object.as_ref(),
-                                Some(user_info),
-                            );
                             // webhook/generic/webhook.go:224-240 `ShouldCallHook` over
                             // matchconditions/matcher.go `Match`.
                             match crate::webhook_match::match_webhook_conditions(
@@ -1646,60 +1693,6 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         .clone()
                         .unwrap_or(FailurePolicy::Fail);
                     let ca_bundle = webhook.client_config.ca_bundle.clone();
-
-                    // K8s splits resource/subresource in the admission review request.
-                    // e.g. GVR "pods/attach" becomes resource="pods", subResource="attach".
-                    // The webhook server expects this split format.
-                    let (wire_gvr, sub_resource) = if let Some(idx) = gvr.resource.find('/') {
-                        (
-                            GroupVersionResource {
-                                group: gvr.group.clone(),
-                                version: gvr.version.clone(),
-                                resource: gvr.resource[..idx].to_string(),
-                            },
-                            Some(gvr.resource[idx + 1..].to_string()),
-                        )
-                    } else {
-                        (gvr.clone(), None)
-                    };
-
-                    // `CreateAdmissionObjects` (request/admissionreview.go): kind /
-                    // resource / objects are those of the matched (equivalent)
-                    // version; requestKind / requestResource stay the original.
-                    let (kind, resource) = match equivalent_match {
-                        None => (gvk.clone(), wire_gvr.clone()),
-                        Some(eq) => (
-                            eq.gvk,
-                            GroupVersionResource {
-                                group: eq.gvr.group,
-                                version: eq.gvr.version,
-                                resource: eq
-                                    .gvr
-                                    .resource
-                                    .split_once('/')
-                                    .map_or(eq.gvr.resource.clone(), |(r, _)| r.to_string()),
-                            },
-                        ),
-                    };
-                    let (object, old_object) = (eff_object, eff_old_object);
-
-                    let request = AdmissionReviewRequest {
-                        uid: uuid::Uuid::new_v4().to_string(),
-                        kind,
-                        resource,
-                        sub_resource: sub_resource.clone(),
-                        request_kind: Some(gvk.clone()),
-                        request_resource: Some(wire_gvr),
-                        request_sub_resource: sub_resource,
-                        name: name.to_string(),
-                        namespace: namespace.map(|s| s.to_string()),
-                        operation: operation.clone(),
-                        user_info: user_info.clone(),
-                        object,
-                        old_object,
-                        dry_run: if dry_run { Some(true) } else { None },
-                        options: operation_options::current(),
-                    };
 
                     info!(
                         "Queuing validating webhook {} for {}/{} at {}",
@@ -2245,8 +2238,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     // failure is `NewInternalError`, whatever the failurePolicy.
                     // Converted afresh per webhook: earlier webhooks may have
                     // patched the object.
-                    let (eff_gvk, eff_object, eff_old_object) = match &equivalent_match {
-                        None => (gvk.clone(), object.clone(), old_object.clone()),
+                    let (eff_object, eff_old_object) = match &equivalent_match {
+                        None => (object.clone(), old_object.clone()),
                         Some(eq) => {
                             let Some(p) = self.equivalence() else {
                                 continue;
@@ -2267,7 +2260,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             }
                             let old = out.pop().flatten();
                             let new = out.pop().flatten();
-                            (eq.gvk.clone(), new, old)
+                            (new, old)
                         }
                     };
                     let mut eq_object = if equivalent_match.is_some() {
@@ -2276,20 +2269,61 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         None
                     };
 
+                    // K8s splits resource/subresource in the admission review request.
+                    let (wire_gvr, sub_resource) = if let Some(idx) = gvr.resource.find('/') {
+                        (
+                            GroupVersionResource {
+                                group: gvr.group.clone(),
+                                version: gvr.version.clone(),
+                                resource: gvr.resource[..idx].to_string(),
+                            },
+                            Some(gvr.resource[idx + 1..].to_string()),
+                        )
+                    } else {
+                        (gvr.clone(), None)
+                    };
+
+                    // `CreateAdmissionObjects` (request/admissionreview.go): kind /
+                    // resource / objects are those of the matched (equivalent)
+                    // version; requestKind / requestResource stay the original.
+                    let (req_kind, req_resource) = match &equivalent_match {
+                        None => (gvk.clone(), wire_gvr.clone()),
+                        Some(eq) => (
+                            eq.gvk.clone(),
+                            GroupVersionResource {
+                                group: eq.gvr.group.clone(),
+                                version: eq.gvr.version.clone(),
+                                resource: eq
+                                    .gvr
+                                    .resource
+                                    .split_once('/')
+                                    .map_or(eq.gvr.resource.clone(), |(r, _)| r.to_string()),
+                            },
+                        ),
+                    };
+                    let request = AdmissionReviewRequest {
+                        uid: uuid::Uuid::new_v4().to_string(),
+                        kind: req_kind,
+                        resource: req_resource,
+                        sub_resource: sub_resource.clone(),
+                        request_kind: Some(gvk.clone()),
+                        request_resource: Some(wire_gvr),
+                        request_sub_resource: sub_resource,
+                        name: name.to_string(),
+                        namespace: namespace.map(|s| s.to_string()),
+                        operation: operation.clone(),
+                        user_info: user_info.clone(),
+                        object: eff_object,
+                        old_object: eff_old_object,
+                        dry_run: Some(dry_run),
+                        options: operation_options::current(),
+                    };
+
                     // Evaluate matchConditions (CEL expressions) for mutating webhooks.
                     // Source of truth: `crate::cel_evaluators::MatchConditionEvaluator`.
                     // K8s ref: staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/rules/rules.go
                     if let Some(ref conditions) = webhook.match_conditions {
                         if !conditions.is_empty() {
-                            let request = build_admission_request_for_match(
-                                operation,
-                                &eff_gvk,
-                                namespace,
-                                name,
-                                eff_object.as_ref(),
-                                eff_old_object.as_ref(),
-                                Some(user_info),
-                            );
                             // webhook/generic/webhook.go:224-240 `ShouldCallHook` over
                             // matchconditions/matcher.go `Match`.
                             match crate::webhook_match::match_webhook_conditions(
@@ -2367,57 +2401,6 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         webhook.name, gvk.kind, name
                     );
                     let object_before_call = object.clone();
-
-                    // Build admission request with potentially mutated object.
-                    // K8s splits resource/subresource in the admission review request.
-                    let (wire_gvr, sub_resource) = if let Some(idx) = gvr.resource.find('/') {
-                        (
-                            GroupVersionResource {
-                                group: gvr.group.clone(),
-                                version: gvr.version.clone(),
-                                resource: gvr.resource[..idx].to_string(),
-                            },
-                            Some(gvr.resource[idx + 1..].to_string()),
-                        )
-                    } else {
-                        (gvr.clone(), None)
-                    };
-
-                    // `CreateAdmissionObjects` (request/admissionreview.go): kind /
-                    // resource / objects are those of the matched (equivalent)
-                    // version; requestKind / requestResource stay the original.
-                    let (req_kind, req_resource) = match &equivalent_match {
-                        None => (gvk.clone(), wire_gvr.clone()),
-                        Some(eq) => (
-                            eq.gvk.clone(),
-                            GroupVersionResource {
-                                group: eq.gvr.group.clone(),
-                                version: eq.gvr.version.clone(),
-                                resource: eq
-                                    .gvr
-                                    .resource
-                                    .split_once('/')
-                                    .map_or(eq.gvr.resource.clone(), |(r, _)| r.to_string()),
-                            },
-                        ),
-                    };
-                    let request = AdmissionReviewRequest {
-                        uid: uuid::Uuid::new_v4().to_string(),
-                        kind: req_kind,
-                        resource: req_resource,
-                        sub_resource: sub_resource.clone(),
-                        request_kind: Some(gvk.clone()),
-                        request_resource: Some(wire_gvr),
-                        request_sub_resource: sub_resource,
-                        name: name.to_string(),
-                        namespace: namespace.map(|s| s.to_string()),
-                        operation: operation.clone(),
-                        user_info: user_info.clone(),
-                        object: eff_object,
-                        old_object: eff_old_object,
-                        dry_run: if dry_run { Some(true) } else { None },
-                        options: operation_options::current(),
-                    };
 
                     // Resolve webhook URL — K8s service names need endpoint IP lookup
                     // `GetRESTClient` failing is an `ErrCallingWebhook` carrying
@@ -4101,9 +4084,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             return crate::cel_evaluators::MatchOutcome::Matched;
         }
 
-        let request = build_admission_request_for_match(
-            operation, gvk, namespace, name, object, old_object, None,
-        );
+        let request =
+            build_admission_request_for_match(operation, gvk, namespace, name, object, old_object);
 
         let mut evaluator = crate::cel_evaluators::MatchConditionEvaluator::new();
         let mut context = match crate::cel_evaluators::build_context(&request, None) {
@@ -4137,13 +4119,11 @@ impl<S: Storage> AdmissionWebhookManager<S> {
     }
 }
 
-/// Build a typed `AdmissionRequest` from the loose params used inside the
-/// admission_webhook dispatcher. Used by all three match-condition call sites
-/// (VAP, validating webhook, mutating webhook) to feed
-/// [`crate::cel_evaluators::MatchConditionEvaluator`].
-///
-/// `user_info` is optional because VAP replaces the `request` variable with
-/// its own ([`crate::cel_evaluators::request_variable`]).
+/// Build a typed `AdmissionRequest` from the loose params of the
+/// ValidatingAdmissionPolicy dispatcher, to feed
+/// [`crate::cel_evaluators::build_context`]. Its `userInfo` is not read: the
+/// caller replaces the `request` variable with its own
+/// ([`crate::cel_evaluators::request_variable`]).
 fn build_admission_request_for_match(
     operation: &Operation,
     gvk: &GroupVersionKind,
@@ -4151,17 +4131,7 @@ fn build_admission_request_for_match(
     name: &str,
     object: Option<&Value>,
     old_object: Option<&Value>,
-    user_info: Option<&UserInfo>,
 ) -> kubernetes_rs_common::admission::AdmissionRequest {
-    let resolved_user_info = user_info.cloned().unwrap_or_else(|| UserInfo {
-        username: "system:admin".to_string(),
-        uid: String::new(),
-        groups: vec![
-            "system:masters".to_string(),
-            "system:authenticated".to_string(),
-        ],
-    });
-
     kubernetes_rs_common::admission::AdmissionRequest {
         operation: operation.clone(),
         group: gvk.group.clone(),
@@ -4171,7 +4141,12 @@ fn build_admission_request_for_match(
         name: name.to_string(),
         object: object.cloned().unwrap_or(Value::Null),
         old_object: old_object.cloned(),
-        user_info: resolved_user_info,
+        user_info: UserInfo {
+            username: String::new(),
+            uid: String::new(),
+            groups: Vec::new(),
+            extra: Default::default(),
+        },
     }
 }
 
@@ -5949,6 +5924,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         let trackers = Arc::new(LatencyTrackers::new());
         with_latency_trackers(trackers.clone(), async {
@@ -5993,6 +5969,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         for (policy, denied) in [(FailurePolicy::Fail, true), (FailurePolicy::Ignore, false)] {
             let storage = Arc::new(MemoryStorage::new());
@@ -6059,6 +6036,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         for (policy, denied) in [(FailurePolicy::Fail, true), (FailurePolicy::Ignore, false)] {
             let storage = Arc::new(MemoryStorage::new());
@@ -6147,6 +6125,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         let pod = json!({"metadata": {"name": "p", "namespace": "default"}});
 
@@ -6221,6 +6200,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         let resp = manager
             .run_validating_webhooks(
@@ -6323,6 +6303,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         let resp = manager
             .run_validating_webhooks(
@@ -6398,6 +6379,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         manager
             .run_validating_webhooks(&op, &gvk, &gvr, namespace, name, Some(object), None, &user)
@@ -6603,6 +6585,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         let resp = manager
             .run_validating_webhooks(
@@ -6669,6 +6652,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         let cr_obj = json!({"apiVersion": "example.com/v1", "kind": "Foo",
                             "metadata": {"name": "f1", "namespace": "default"}});
@@ -7013,6 +6997,7 @@ mod tests {
             username: "a".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         let obj = json!({"apiVersion": "example.com/v1", "kind": "Foo", "metadata": {"name": "f"}});
         let (r, mutated) = manager
@@ -7149,6 +7134,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         let cr_obj = json!({
             "apiVersion": "example.com/v1",
@@ -7225,6 +7211,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
 
         let (resp, _obj) = manager
@@ -7300,6 +7287,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
 
         let (resp, _obj) = manager
@@ -7361,6 +7349,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         let result = manager
             .run_validating_webhooks(
@@ -7413,6 +7402,7 @@ mod tests {
             username: "alice".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         };
         let resp = manager
             .run_validating_webhooks(
@@ -7590,6 +7580,7 @@ mod dispatcher_metrics_tests {
             username: "u".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         }
     }
 
@@ -8660,6 +8651,7 @@ mod webhook_match_condition_metrics_tests {
             username: "u".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         }
     }
 
@@ -8963,6 +8955,7 @@ mod dispatcher_failure_policy_tests {
             username: "u".into(),
             uid: "1".into(),
             groups: vec![],
+            extra: Default::default(),
         }
     }
 

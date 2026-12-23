@@ -243,11 +243,7 @@ impl Admission<'_> {
     }
 
     fn user_info(&self) -> admission::UserInfo {
-        admission::UserInfo {
-            username: self.user.username.clone(),
-            uid: self.user.uid.clone(),
-            groups: self.user.groups.clone(),
-        }
+        admission::UserInfo::from(self.user)
     }
 
     /// `LimitRanger.GetLimitRanges` for this request; a storage error is a

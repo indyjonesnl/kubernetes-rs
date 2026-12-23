@@ -106,9 +106,27 @@ pub enum Operation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserInfo {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uid: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub extra: std::collections::HashMap<String, Vec<String>>,
+}
+
+/// The `authenticationv1.UserInfo` of `CreateAdmissionRequest`
+/// (apiserver/pkg/admission/plugin/cel/condition.go:141-156), `extra` included.
+impl From<&crate::auth::UserInfo> for UserInfo {
+    fn from(user: &crate::auth::UserInfo) -> Self {
+        Self {
+            username: user.username.clone(),
+            uid: user.uid.clone(),
+            groups: user.groups.clone(),
+            extra: user.extra.clone(),
+        }
+    }
 }
 
 // ===== Admission Webhook Types (for external webhooks) =====
@@ -204,6 +222,28 @@ pub struct AdmissionReviewRequest {
     /// Options contains the operation options (e.g., CreateOptions, UpdateOptions)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<serde_json::Value>,
+}
+
+impl AdmissionReviewRequest {
+    /// The CEL `request` variable: this `CreateAdmissionRequest` converted to
+    /// unstructured (apiserver/pkg/admission/plugin/cel/activation.go:64), so
+    /// `omitempty` fields are absent when empty. `uid`, `object` and
+    /// `oldObject` are not declared (`BuildRequestType`, cel/compile.go:48-89);
+    /// `options` is `null` without one.
+    pub fn cel_request(&self) -> serde_json::Value {
+        let mut request = serde_json::to_value(Self {
+            object: None,
+            old_object: None,
+            ..self.clone()
+        })
+        .unwrap_or_default();
+        if let Some(fields) = request.as_object_mut() {
+            fields.remove("uid");
+            fields.retain(|_, v| v.as_str() != Some(""));
+            fields.entry("options").or_insert(serde_json::Value::Null);
+        }
+        request
+    }
 }
 
 /// GroupVersionKind identifies a type

@@ -801,6 +801,9 @@ pub struct CriContainerRuntime {
     /// swap controller availability, machine memory/swap capacity). `None`
     /// configures no swap resources.
     pub swap_environment: Option<crate::swap_util::SwapEnvironment>,
+    /// MemoryQoS inputs (`memoryThrottlingFactor`, `getNodeAllocatable`).
+    /// `None` sets no `memory.min` / `memory.high`.
+    pub memory_qos: Option<crate::memory_qos::MemoryQos>,
     /// Pod cgroup placement (`runtimeHelper.GetPodCgroupParent`). `None` leaves
     /// `LinuxPodSandboxConfig.cgroup_parent` empty, as with `cgroupsPerQOS=false`.
     pub pod_cgroup_parent: Option<translate::PodCgroupParent>,
@@ -932,6 +935,7 @@ impl CriContainerRuntime {
             image_pull_manager: None,
             image_puller: crate::image_manager::image_puller::ImagePuller::new(true, None),
             swap_environment: None,
+            memory_qos: None,
             pod_cgroup_parent: None,
             image_pull_throttle: None,
             userns_manager: None,
@@ -2560,6 +2564,10 @@ impl CriContainerRuntime {
                     container.name
                 ),
             }
+        }
+
+        if let Some(resources) = cfg.linux.as_mut().and_then(|l| l.resources.as_mut()) {
+            self.configure_memory_qos(resources, container);
         }
 
         // Create each subPath directory before the runtime bind-mounts it.
@@ -4233,6 +4241,16 @@ impl CriContainerRuntime {
 
     /// Update a container's cgroup limits in place (in-place pod resize). Matches
     /// the container by name; no-op if it is not found.
+    fn configure_memory_qos(
+        &self,
+        resources: &mut v1::LinuxContainerResources,
+        container: &Container,
+    ) {
+        if let Some(qos) = self.memory_qos {
+            qos.configure(resources, container);
+        }
+    }
+
     /// Apply `container`'s spec resources to the running container's cgroups.
     ///
     /// The values come from [`translate::generate_linux_container_resources`] — the
@@ -4244,13 +4262,16 @@ impl CriContainerRuntime {
         container: &Container,
         container_id: Option<&str>,
     ) -> Result<()> {
-        let Some(resources) = translate::generate_linux_container_resources(
+        let Some(mut resources) = translate::generate_linux_container_resources(
             pod,
             container,
             self.swap_environment.as_ref(),
         ) else {
             return Ok(());
         };
+        // `generateContainerResources` enforces MemoryQoS on a resize too
+        // (kuberuntime_container_linux.go:250-260).
+        self.configure_memory_qos(&mut resources, container);
         // The exact container of the kubelet's runtime status
         // (`kubeContainerStatus.ID`, passed through `doPodResizeAction`).
         if let Some(id) = container_id {

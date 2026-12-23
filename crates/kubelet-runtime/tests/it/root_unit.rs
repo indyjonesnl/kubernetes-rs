@@ -24,6 +24,7 @@ mod image_pull_throttle;
 mod kubelet_config_oracle;
 mod labels;
 mod lifecycle;
+mod memory_throttling_factor;
 mod node_ip;
 mod restart_rules;
 mod runtime_state;

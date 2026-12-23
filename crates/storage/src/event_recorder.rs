@@ -83,19 +83,22 @@ pub struct EventDetails {
     pub action: Option<String>,
     pub reporting_component: Option<String>,
     pub reporting_instance: Option<String>,
+    /// A secondary object of the action (`Eventf(regarding, related, ..)`).
+    pub related: Option<ObjectReference>,
 }
 
 impl EventDetails {
     /// A stable short hash of the isomorphic-event identity that the base
     /// storage name (`object.reason.uid`) does not carry: `(type, source
-    /// component/host, action, reportingController, reportingInstance)`,
-    /// i.e. the remaining fields of client-go's `getKey`
+    /// component/host, action, reportingController, reportingInstance,
+    /// related)`, i.e. the remaining fields of client-go's `getKey`
     /// (events/event_broadcaster.go) and `EventAggregatorByReasonFunc`.
     /// `None` when no details were given.
     fn identity_suffix(&self, source: &EventSource, event_type: &EventType) -> Option<String> {
         if self.action.is_none()
             && self.reporting_component.is_none()
             && self.reporting_instance.is_none()
+            && self.related.is_none()
         {
             return None;
         }
@@ -105,6 +108,12 @@ impl EventDetails {
             EventType::Normal => "Normal",
             EventType::Warning => "Warning",
         };
+        // `getKey` copies the whole `ObjectReference`; serializing it keeps
+        // every field and tells an absent one from an empty one.
+        let related = self
+            .related
+            .as_ref()
+            .and_then(|r| serde_json::to_string(r).ok());
         for part in [
             type_str,
             source.component.as_str(),
@@ -112,6 +121,7 @@ impl EventDetails {
             self.action.as_deref().unwrap_or(""),
             self.reporting_component.as_deref().unwrap_or(""),
             self.reporting_instance.as_deref().unwrap_or(""),
+            related.as_deref().unwrap_or(""),
         ] {
             for b in part.bytes().chain(std::iter::once(0u8)) {
                 h ^= u32::from(b);
@@ -288,6 +298,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         event.action = details.action.clone();
         event.reporting_component = details.reporting_component.clone();
         event.reporting_instance = details.reporting_instance.clone();
+        event.related = details.related.clone();
         event.count = correlated.count.max(1);
         event.first_timestamp = Some(correlated.first_timestamp);
         event.last_timestamp = Some(correlated.last_timestamp);

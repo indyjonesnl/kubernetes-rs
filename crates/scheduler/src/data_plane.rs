@@ -1266,6 +1266,7 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         involved: (&str, &str, &str, &str),
         action: Option<&str>,
         reporting_instance: &str,
+        related: Option<(&str, &str, &str, &str)>,
     ) {
         if let DataPlane::Api(a) = self {
             let type_str = match event_type {
@@ -1281,6 +1282,7 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
                     involved,
                     action,
                     Some(reporting_instance),
+                    related,
                 )
                 .await;
         }

@@ -45,6 +45,37 @@ mod tests {
         storage.get::<Event>(&key).await.ok()
     }
 
+    /// `getKey` (client-go tools/events/event_broadcaster.go) copies the whole
+    /// related `ObjectReference` into the event key.
+    #[tokio::test]
+    async fn events_differing_only_in_a_related_field_are_distinct() {
+        let storage = Arc::new(MemoryStorage::new());
+        let recorder = EventRecorder::new(Arc::clone(&storage));
+        let involved = obj_ref("victim", "default");
+        for resource_version in ["1", "2"] {
+            let details = EventDetails {
+                related: Some(ObjectReference {
+                    resource_version: Some(resource_version.to_string()),
+                    ..obj_ref("preemptor", "default")
+                }),
+                ..Default::default()
+            };
+            recorder
+                .event_with_details(
+                    &involved,
+                    &source(),
+                    EventType::Normal,
+                    "Preempted",
+                    "m",
+                    &details,
+                )
+                .await
+                .unwrap();
+        }
+        let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
+        assert_eq!(events.len(), 2);
+    }
+
     #[tokio::test]
     async fn recorded_events_expire_after_the_event_ttl() {
         let storage = Arc::new(MemoryStorage::new());

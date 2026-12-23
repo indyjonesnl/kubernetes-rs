@@ -1693,6 +1693,43 @@ mod tests {
         assert_eq!(dt.reason.as_deref(), Some("PreemptionByScheduler"));
     }
 
+    /// preemption.go:216: `Eventf(victim, preemptor, ..)` - the preemptor is
+    /// the event's `related` object.
+    #[tokio::test]
+    async fn test_preempted_event_names_the_preemptor_as_related() {
+        use kubernetes_rs_common::resources::Event;
+        let storage = Arc::new(MemoryStorage::new());
+        let scheduler =
+            Scheduler::new_with_name(storage.clone(), 2, "default-scheduler".to_string());
+        let victim = make_pending_pod("low-pod", "default");
+        storage
+            .create("/registry/pods/default/low-pod", &victim)
+            .await
+            .unwrap();
+        let preemptor = make_pending_pod("high-pod", "default");
+
+        scheduler
+            .preempt_pod(&preemptor, "node-1", &victim)
+            .await
+            .unwrap();
+
+        let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
+        let event = events
+            .iter()
+            .find(|e| e.reason == "Preempted")
+            .expect("a Preempted event");
+        let related = event.related.as_ref().expect("related object");
+        assert_eq!(related.kind.as_deref(), Some("Pod"));
+        assert_eq!(related.api_version.as_deref(), Some("v1"));
+        assert_eq!(related.namespace.as_deref(), Some("default"));
+        assert_eq!(related.name.as_deref(), Some("high-pod"));
+        assert_eq!(
+            related.uid.as_deref(),
+            Some(preemptor.metadata.uid.as_str())
+        );
+        assert_eq!(event.involved_object.name.as_deref(), Some("low-pod"));
+    }
+
     async fn stored_pod(
         storage: &MemoryStorage,
         name: &str,

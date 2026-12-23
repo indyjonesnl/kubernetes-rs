@@ -686,17 +686,19 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// logged, never propagated — a failed event must not abort a
     /// bind/scheduling decision.
     async fn emit_pod_event(&self, pod: &Pod, event_type: EventType, reason: &str, message: &str) {
-        self.emit_pod_event_from(pod, pod, event_type, reason, message)
+        self.emit_pod_event_from(pod, pod, None, event_type, reason, message)
             .await;
     }
 
     /// [`Scheduler::emit_pod_event`] about `pod`, recorded by the profile of
     /// `recorder_pod` (`Eventf(victim, preemptor, ..)` goes through the
-    /// preemptor's profile recorder).
+    /// preemptor's profile recorder), with `related` as the event's secondary
+    /// object.
     async fn emit_pod_event_from(
         &self,
         recorder_pod: &Pod,
         pod: &Pod,
+        related: Option<&Pod>,
         event_type: EventType,
         reason: &str,
         message: &str,
@@ -724,6 +726,15 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 action: event_action(reason).map(str::to_string),
                 reporting_component: Some(component.to_string()),
                 reporting_instance: Some(reporting_instance(component)),
+                related: related.map(|r| ObjectReference {
+                    kind: Some("Pod".to_string()),
+                    namespace: r.metadata.namespace.clone(),
+                    name: Some(r.metadata.name.clone()),
+                    uid: Some(r.metadata.uid.clone()),
+                    api_version: Some("v1".to_string()),
+                    resource_version: r.metadata.resource_version.clone(),
+                    field_path: None,
+                }),
             };
             if let Err(e) = recorder
                 .event_with_details(&involved, &source, event_type, reason, message, &details)
@@ -745,6 +756,14 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     ("Pod", ns, &pod.metadata.name, &pod.metadata.uid),
                     event_action(reason),
                     &reporting_instance(component),
+                    related.map(|r| {
+                        (
+                            "Pod",
+                            r.metadata.namespace.as_deref().unwrap_or("default"),
+                            r.metadata.name.as_str(),
+                            r.metadata.uid.as_str(),
+                        )
+                    }),
                 )
                 .await;
         }
@@ -3597,7 +3616,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// `PreemptPod` (preemption.go:177-219): stamp DisruptionTarget and delete
     /// the victim ([`Scheduler::evict_pod`]), then record the `Preempted` event
     /// on it. A victim that is already gone is not an error and gets no event.
-    async fn preempt_pod(
+    pub async fn preempt_pod(
         &self,
         preemptor: &Pod,
         node_name: &str,
@@ -3628,6 +3647,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         self.emit_pod_event_from(
             preemptor,
             victim,
+            Some(preemptor),
             EventType::Normal,
             "Preempted",
             &format!(
@@ -4262,6 +4282,7 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
                     ("Pod", ns, &pod.metadata.name, &pod.metadata.uid),
                     event_action(reason),
                     &reporting_instance(component),
+                    None,
                 )
                 .await;
         }

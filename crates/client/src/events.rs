@@ -56,7 +56,7 @@ pub fn build_event(
     component: &str,
 ) -> Value {
     build_event_with_details(
-        namespace, reason, message, event_type, involved, component, None, None,
+        namespace, reason, message, event_type, involved, component, None, None, None,
     )
 }
 
@@ -78,6 +78,7 @@ pub fn build_event_with_details(
     component: &str,
     action: Option<&str>,
     reporting_instance: Option<&str>,
+    related: Option<Involved<'_>>,
 ) -> Value {
     let (kind, obj_ns, name, uid) = involved;
     let now = chrono::Utc::now().to_rfc3339();
@@ -115,6 +116,15 @@ pub fn build_event_with_details(
     if let Some(instance) = reporting_instance {
         event["reportingComponent"] = json!(component);
         event["reportingInstance"] = json!(instance);
+    }
+    if let Some((kind, obj_ns, name, uid)) = related {
+        event["related"] = json!({
+            "apiVersion": "v1",
+            "kind": kind,
+            "namespace": obj_ns,
+            "name": name,
+            "uid": uid,
+        });
     }
     event
 }
@@ -210,13 +220,16 @@ impl ClientEventRecorder {
         event_type: &str,
         involved: Involved<'_>,
     ) {
-        self.event_with_details(namespace, reason, message, event_type, involved, None, None)
-            .await;
+        self.event_with_details(
+            namespace, reason, message, event_type, involved, None, None, None,
+        )
+        .await;
     }
 
     /// [`Self::event`] with the `events.k8s.io/v1` `action` and
     /// `reportingInstance` (plus `reportingComponent` = this recorder's
-    /// component) stamped on the created event.
+    /// component) stamped on the created event. `related` is the secondary
+    /// object of `Eventf(regarding, related, ..)`.
     #[allow(clippy::too_many_arguments)]
     pub async fn event_with_details(
         &self,
@@ -227,6 +240,7 @@ impl ClientEventRecorder {
         involved: Involved<'_>,
         action: Option<&str>,
         reporting_instance: Option<&str>,
+        related: Option<Involved<'_>>,
     ) {
         // recorderImpl.generateEvent: util.ValidateEventType — an unsupported
         // type is logged and dropped, never recorded as Normal.
@@ -263,6 +277,7 @@ impl ClientEventRecorder {
             &self.component,
             action,
             reporting_instance,
+            related,
         );
         // Identity comes from the correlator (unique name, or the aggregate
         // event's name), not from the deterministic `event_name`.

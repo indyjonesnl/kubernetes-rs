@@ -21,7 +21,7 @@
 #![cfg(feature = "sqlite")]
 
 use axum::{
-    body::Body,
+    body::{Body, BodyDataStream},
     http::{Method, Request, StatusCode},
 };
 use futures::StreamExt;
@@ -90,42 +90,42 @@ async fn send(
     (status, v)
 }
 
-/// Collect up to `max` `\n`-delimited watch envelopes from a watch URI, giving
-/// up at `deadline`. Runs as its own task so the caller can mutate concurrently.
-async fn collect(router: axum::Router, uri: String, max: usize, deadline: Duration) -> Vec<Value> {
+/// `wait.ForeverTestTimeout` (apimachinery/pkg/util/wait), the longest
+/// upstream's watch tests wait for one event (`testCheckResult`,
+/// apiserver/pkg/storage/testing/utils.go).
+const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Establish the watch. It is registered when this returns, as upstream's
+/// synchronous `store.Watch` is, so no write made afterwards can precede it.
+async fn open_watch(router: axum::Router, uri: &str) -> BodyDataStream {
     let req = Request::builder()
         .method(Method::GET)
-        .uri(&uri)
+        .uri(uri)
         .body(Body::empty())
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
-    let mut stream = resp.into_body().into_data_stream();
+    resp.into_body().into_data_stream()
+}
+
+/// Collect up to `max` `\n`-delimited watch envelopes, giving up when none
+/// arrives for [`EVENT_TIMEOUT`]. Runs as its own task so the caller can
+/// mutate concurrently.
+async fn collect(mut stream: BodyDataStream, max: usize) -> Vec<Value> {
     let mut buf = String::new();
     let mut events = Vec::new();
-    let run = async {
-        while events.len() < max {
-            match stream.next().await {
-                Some(Ok(bytes)) => {
-                    buf.push_str(&String::from_utf8_lossy(&bytes));
-                    while let Some(i) = buf.find('\n') {
-                        let line = buf[..i].to_string();
-                        buf.drain(..=i);
-                        if line.trim().is_empty() {
-                            continue;
-                        }
-                        if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                            events.push(v);
-                            if events.len() >= max {
-                                return;
-                            }
-                        }
-                    }
-                }
-                _ => return,
+    while events.len() < max {
+        let Ok(Some(Ok(bytes))) = timeout(EVENT_TIMEOUT, stream.next()).await else {
+            break;
+        };
+        buf.push_str(&String::from_utf8_lossy(&bytes));
+        while let Some(i) = buf.find('\n') {
+            let line = buf[..i].to_string();
+            buf.drain(..=i);
+            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                events.push(v);
             }
         }
-    };
-    let _ = timeout(deadline, run).await;
+    }
     events
 }
 
@@ -222,18 +222,10 @@ async fn run_case(case: &Case) -> Vec<String> {
 
     // Open the watch and start collecting (ADDED, MODIFIED, DELETED = 3).
     let watch_uri = format!("{}?watch=true&resourceVersion=0", case.collection);
-    let watch_router = router.clone();
     // A pod is deleted gracefully: MODIFIED (deletionTimestamp), then DELETED.
     let expected = if case.stub["kind"] == "Pod" { 4 } else { 3 };
-    let handle = tokio::spawn(collect(
-        watch_router,
-        watch_uri,
-        expected,
-        Duration::from_secs(6),
-    ));
-
-    // Give the watch task time to subscribe before we mutate.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let watch = open_watch(router.clone(), &watch_uri).await;
+    let handle = tokio::spawn(collect(watch, expected));
 
     let item = format!("{}/{}", case.collection, OBJ);
 

@@ -18,6 +18,7 @@
 //! `doPodResizeAction` (the Rust kubelet has no `PodContainerManager`) and
 //! pod-level resources (`InPlacePodLevelResourcesVerticalScaling`).
 
+use crate::allocation::resize_metrics::POD_RESIZE_DURATION_MILLISECONDS;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use async_trait::async_trait;
@@ -498,6 +499,22 @@ async fn update_pod_container_resources(
 /// decreases, then resize memory and cpu (separately, since their ordering can
 /// differ), each aborting on the first error so the next sync retries.
 pub async fn do_pod_resize_action(
+    actuated: &dyn State,
+    resizer: &dyn ContainerResizer,
+    pod: &Pod,
+    actions: &mut ResizeActions,
+) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    let result = resize_containers(actuated, resizer, pod, actions).await;
+    // The deferred observation of `doPodResizeAction`
+    // (kuberuntime_manager.go:785-791).
+    POD_RESIZE_DURATION_MILLISECONDS
+        .with_label_values(&[if result.is_ok() { "true" } else { "false" }])
+        .observe(start.elapsed().as_millis() as f64);
+    result
+}
+
+async fn resize_containers(
     actuated: &dyn State,
     resizer: &dyn ContainerResizer,
     pod: &Pod,

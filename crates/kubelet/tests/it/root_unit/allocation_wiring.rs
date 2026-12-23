@@ -324,3 +324,73 @@ async fn terminal_pod_clears_resize_conditions_for_status() {
         .get_pod_resize_conditions("a")
         .is_empty());
 }
+
+// --- resize metrics (metrics.go:1131-1200) ----------------------------------------
+
+/// `recordContainerResizeOperations` (kubelet.go:2883-2925): one count per
+/// changed requirement, labelled with what happened to it.
+#[test]
+fn record_resize_operations_counts_each_requested_change() {
+    use kubernetes_rs_kubelet::allocation::resize_metrics::CONTAINER_REQUESTED_RESIZES;
+    let build = |requests: serde_json::Value, limits: serde_json::Value| -> Pod {
+        serde_json::from_value(json!({
+            "metadata": {"uid": "a", "name": "a"},
+            "spec": {"containers": [{"name": "c", "image": "i",
+                "resources": {"requests": requests, "limits": limits}}]}
+        }))
+        .unwrap()
+    };
+    record_resize_operations(
+        &build(json!({"cpu": "1", "memory": "1Gi"}), json!({"cpu": "2"})),
+        &build(json!({"cpu": "2"}), json!({"cpu": "1", "memory": "1Gi"})),
+    );
+    let count = |resource: &str, requirement: &str, operation: &str| {
+        CONTAINER_REQUESTED_RESIZES
+            .with_label_values(&[resource, requirement, operation])
+            .get()
+    };
+    assert_eq!(count("cpu", "requests", "increase"), 1);
+    assert_eq!(count("cpu", "limits", "decrease"), 1);
+    assert_eq!(count("memory", "requests", "remove"), 1);
+    assert_eq!(count("memory", "limits", "add"), 1);
+}
+
+/// An infeasible resize is counted and shows in the pending gauge until the
+/// pod leaves; an accepted one shows as in progress (status_manager.go:
+/// 1349-1373, allocation_manager.go:724).
+#[tokio::test]
+async fn resize_decisions_are_reported_as_metrics() {
+    use kubernetes_rs_kubelet::allocation::resize_metrics::{
+        POD_INFEASIBLE_RESIZES, POD_IN_PROGRESS_RESIZES, POD_PENDING_RESIZES,
+    };
+    let f = fixture(true);
+    let m = NoOpManager;
+    f.cache.handle_pod_update(pod("a", "1", "1", "Running"), &m);
+    f.lifecycle.handle_delta(&f.cache.take_delta()).await;
+    f.cache
+        .handle_pod_update(pod("a", "2", "64", "Running"), &m);
+    f.lifecycle.handle_delta(&f.cache.take_delta()).await;
+
+    let pending = || POD_PENDING_RESIZES.with_label_values(&["infeasible"]).get();
+    assert_eq!(
+        POD_INFEASIBLE_RESIZES
+            .with_label_values(&["insufficient_node_allocatable"])
+            .get(),
+        1
+    );
+    assert_eq!(pending(), 1);
+    assert_eq!(POD_IN_PROGRESS_RESIZES.get(), 0);
+
+    f.cache.handle_pod_update(pod("a", "3", "2", "Running"), &m);
+    f.lifecycle.handle_delta(&f.cache.take_delta()).await;
+    assert_eq!(pending(), 0);
+    assert_eq!(POD_IN_PROGRESS_RESIZES.get(), 1);
+
+    f.cache.handle_pod_remove("a", &m);
+    f.lifecycle.handle_delta(&f.cache.take_delta()).await;
+    assert_eq!(POD_IN_PROGRESS_RESIZES.get(), 0);
+    assert!(
+        !f.lifecycle.conditions.delete_pod_resize_conditions("a"),
+        "the removed pod is still tracked"
+    );
+}

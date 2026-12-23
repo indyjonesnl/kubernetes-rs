@@ -195,6 +195,14 @@ fn in_progress_until_actuated_matches_allocated() {
     assert!(!is_pod_resize_in_progress(&new, &running(&["a"]), &st));
 }
 
+/// `PodResizeDurationMilliseconds` observations (nextest runs one test per
+/// process).
+fn resize_durations(success: &str) -> u64 {
+    kubernetes_rs_kubelet::allocation::resize_metrics::POD_RESIZE_DURATION_MILLISECONDS
+        .with_label_values(&[success])
+        .get_sample_count()
+}
+
 // --- do_pod_resize_action -----------------------------------------------------------
 
 #[tokio::test]
@@ -208,6 +216,7 @@ async fn memory_is_resized_before_cpu_and_actuated_follows_each_step() {
     do_pod_resize_action(&st, &rt, &new, &mut actions)
         .await
         .unwrap();
+    assert_eq!(resize_durations("true"), 1);
 
     let calls = rt.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 2);
@@ -253,6 +262,7 @@ async fn runtime_error_aborts_and_leaves_actuated_untouched() {
         .await
         .unwrap_err();
     assert_eq!(err, "runtime said no");
+    assert_eq!(resize_durations("false"), 1);
     assert!(is_pod_resize_in_progress(&new, &running(&["a"]), &st));
 }
 

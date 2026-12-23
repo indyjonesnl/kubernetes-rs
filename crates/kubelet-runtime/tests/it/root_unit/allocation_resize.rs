@@ -919,6 +919,9 @@ impl ResizeConditionManager for FixedTimeConditions {
     fn clear_pod_resize_in_progress_condition(&self, _: &str) -> (i64, bool) {
         (0, false)
     }
+    fn delete_pod_resize_conditions(&self, _: &str) -> bool {
+        false
+    }
     fn backfill_pod_resize_conditions(&self, _: &[Pod]) {}
     fn is_pod_resize_deferred(&self, _: &str) -> bool {
         true

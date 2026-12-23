@@ -11,6 +11,7 @@
 //! Conditions are stored in memory only; `backfill_pod_resize_conditions`
 //! restores them from pod status after a kubelet restart.
 
+use crate::allocation::resize_metrics::{POD_IN_PROGRESS_RESIZES, POD_PENDING_RESIZES};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -120,12 +121,30 @@ pub trait ResizeConditionManager: Send + Sync {
     /// `ClearPodResizeInProgressCondition`: returns the cleared generation
     /// and true, or (0, false) when nothing was in progress.
     fn clear_pod_resize_in_progress_condition(&self, uid: &str) -> (i64, bool);
+    /// The resize half of `deletePodStatus` (status_manager.go:925-931): drop
+    /// the pod's entry and recount. Returns whether it had one.
+    fn delete_pod_resize_conditions(&self, uid: &str) -> bool;
     /// `BackfillPodResizeConditions`: restore conditions from pod statuses.
     fn backfill_pod_resize_conditions(&self, pods: &[Pod]);
     /// `IsPodResizeDeferred`.
     fn is_pod_resize_deferred(&self, uid: &str) -> bool;
     /// `IsPodResizeInfeasible`.
     fn is_pod_resize_infeasible(&self, uid: &str) -> bool;
+}
+
+/// `recordPendingResizeCount` (status_manager.go:1349-1362).
+fn record_pending_resize_count(map: &BTreeMap<String, PodResizeConditions>) {
+    POD_PENDING_RESIZES.reset();
+    for pending in map.values().filter_map(|c| c.pending.as_ref()) {
+        let reason = pending.reason.as_deref().unwrap_or("").to_lowercase();
+        POD_PENDING_RESIZES.with_label_values(&[&reason]).inc();
+    }
+}
+
+/// `recordInProgressResizeCount` (status_manager.go:1365-1373).
+fn record_in_progress_resize_count(map: &BTreeMap<String, PodResizeConditions>) {
+    let count = map.values().filter(|c| c.in_progress.is_some()).count();
+    POD_IN_PROGRESS_RESIZES.set(count as i64);
 }
 
 /// In-memory resize condition tracker.
@@ -175,7 +194,10 @@ impl ResizeConditionManager for InMemoryResizeConditionManager {
             },
         );
         match previous {
-            None => true,
+            None => {
+                record_pending_resize_count(&map);
+                true
+            }
             Some(prev) => {
                 prev.reason.as_deref().unwrap_or("") != reason
                     || prev.observed_generation.unwrap_or(0) != observed_generation
@@ -220,7 +242,10 @@ impl ResizeConditionManager for InMemoryResizeConditionManager {
             },
         );
         match previous {
-            None => (observed_generation, true),
+            None => {
+                record_in_progress_resize_count(&map);
+                (observed_generation, true)
+            }
             Some(mut prev) => {
                 // Ignore lastProbeTime when comparing conditions.
                 prev.last_probe_time = new_in_progress.last_probe_time;
@@ -248,6 +273,7 @@ impl ResizeConditionManager for InMemoryResizeConditionManager {
                 in_progress: old.in_progress,
             },
         );
+        record_pending_resize_count(&map);
     }
 
     fn clear_pod_resize_in_progress_condition(&self, uid: &str) -> (i64, bool) {
@@ -266,7 +292,18 @@ impl ResizeConditionManager for InMemoryResizeConditionManager {
                 in_progress: None,
             },
         );
+        record_in_progress_resize_count(&map);
         (generation, true)
+    }
+
+    fn delete_pod_resize_conditions(&self, uid: &str) -> bool {
+        let mut map = self.conditions.lock().unwrap_or_else(|e| e.into_inner());
+        if map.remove(uid).is_none() {
+            return false;
+        }
+        record_in_progress_resize_count(&map);
+        record_pending_resize_count(&map);
+        true
     }
 
     fn backfill_pod_resize_conditions(&self, pods: &[Pod]) {
@@ -323,6 +360,8 @@ impl ResizeConditionManager for InMemoryResizeConditionManager {
                 }
             }
         }
+        record_pending_resize_count(&map);
+        record_in_progress_resize_count(&map);
     }
 
     fn is_pod_resize_deferred(&self, uid: &str) -> bool {

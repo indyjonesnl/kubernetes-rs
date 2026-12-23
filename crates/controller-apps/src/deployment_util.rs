@@ -15,7 +15,8 @@
 use chrono::Utc;
 use kubernetes_rs_common::resources::deployment::{DeploymentCondition, DeploymentStatus};
 use kubernetes_rs_common::resources::policy::IntOrString;
-use kubernetes_rs_common::resources::{Deployment, ReplicaSetCondition};
+use kubernetes_rs_common::resources::{Deployment, ReplicaSet, ReplicaSetCondition};
+use std::collections::HashMap;
 
 /// `getIntOrPercentValueSafely` (intstr.go:239-258): a string must end in `%`
 /// (else "invalid type: string is not a percentage"); exactly one trailing
@@ -296,4 +297,121 @@ pub fn replica_set_condition(condition: &ReplicaSetCondition) -> DeploymentCondi
         reason: condition.reason.clone(),
         message: condition.message.clone(),
     }
+}
+
+const REVISION_ANNOTATION: &str = "deployment.kubernetes.io/revision";
+const REVISION_HISTORY_ANNOTATION: &str = "deployment.kubernetes.io/revision-history";
+const DESIRED_REPLICAS_ANNOTATION: &str = "deployment.kubernetes.io/desired-replicas";
+const MAX_REPLICAS_ANNOTATION: &str = "deployment.kubernetes.io/max-replicas";
+/// `maxRevHistoryLengthInChars` (sync.go).
+const MAX_REV_HISTORY_LENGTH_IN_CHARS: usize = 2000;
+
+/// `annotationsToSkip`: not copied from a Deployment to its ReplicaSet.
+const ANNOTATIONS_TO_SKIP: [&str; 6] = [
+    "kubectl.kubernetes.io/last-applied-configuration",
+    REVISION_ANNOTATION,
+    REVISION_HISTORY_ANNOTATION,
+    DESIRED_REPLICAS_ANNOTATION,
+    MAX_REPLICAS_ANNOTATION,
+    "deprecated.deployment.rollback.to",
+];
+
+/// `SetNewReplicaSetAnnotations`: copy the Deployment's annotations and raise
+/// the revision to `new_revision`, recording the one it replaces. The replica
+/// counts are set only on a ReplicaSet about to be created (`!exists`).
+/// Returns whether anything changed.
+pub fn set_new_replica_set_annotations(
+    deployment: &Deployment,
+    rs: &mut ReplicaSet,
+    new_revision: i64,
+    exists: bool,
+) -> bool {
+    let annotations = rs.metadata.annotations.get_or_insert_with(Default::default);
+    let mut changed = false;
+    for (key, value) in deployment.metadata.annotations.iter().flatten() {
+        if !ANNOTATIONS_TO_SKIP.contains(&key.as_str()) && annotations.get(key) != Some(value) {
+            annotations.insert(key.clone(), value.clone());
+            changed = true;
+        }
+    }
+
+    let old = annotations.get(REVISION_ANNOTATION).cloned();
+    let old_revision = match old.as_deref() {
+        None | Some("") => 0,
+        Some(v) => match v.parse::<i64>() {
+            Ok(n) => n,
+            // Upstream reports no change at all for an unreadable revision.
+            Err(_) => return false,
+        },
+    };
+    if old_revision < new_revision {
+        annotations.insert(REVISION_ANNOTATION.to_string(), new_revision.to_string());
+        changed = true;
+        // A raised revision on a ReplicaSet that had one is a rollback to it.
+        if let Some(old) = old {
+            append_revision_history(annotations, old);
+        }
+    }
+
+    if !exists {
+        let desired = deployment.spec.replicas.unwrap_or(1);
+        let max = desired.saturating_add(max_surge(deployment));
+        for (key, value) in [
+            (DESIRED_REPLICAS_ANNOTATION, desired.to_string()),
+            (MAX_REPLICAS_ANNOTATION, max.to_string()),
+        ] {
+            if annotations.get(key) != Some(&value) {
+                annotations.insert(key.to_string(), value);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn append_revision_history(annotations: &mut HashMap<String, String>, old: String) {
+    let history = annotations
+        .get(REVISION_HISTORY_ANNOTATION)
+        .cloned()
+        .unwrap_or_default();
+    let mut revisions: Vec<&str> = history.split(',').collect();
+    if revisions[0].is_empty() {
+        annotations.insert(REVISION_HISTORY_ANNOTATION.to_string(), old);
+        return;
+    }
+    let mut total = history.len() + old.len() + 1;
+    let mut start = 0;
+    while total > MAX_REV_HISTORY_LENGTH_IN_CHARS && start < revisions.len() {
+        total -= revisions[start].len() + 1;
+        start += 1;
+    }
+    if total <= MAX_REV_HISTORY_LENGTH_IN_CHARS {
+        revisions.drain(..start);
+        revisions.push(&old);
+        annotations.insert(REVISION_HISTORY_ANNOTATION.to_string(), revisions.join(","));
+    }
+}
+
+/// `MaxSurge`: zero unless rolling.
+fn max_surge(deployment: &Deployment) -> i32 {
+    let strategy = deployment.spec.strategy.as_ref();
+    if strategy.is_some_and(|s| s.strategy_type != "RollingUpdate") {
+        return 0;
+    }
+    let rolling = strategy.and_then(|s| s.rolling_update.as_ref());
+    let quarter = IntOrString::String("25%".to_string());
+    resolve_fenceposts(
+        Some(
+            rolling
+                .and_then(|r| r.max_surge.as_ref())
+                .unwrap_or(&quarter),
+        ),
+        Some(
+            rolling
+                .and_then(|r| r.max_unavailable.as_ref())
+                .unwrap_or(&quarter),
+        ),
+        deployment.spec.replicas.unwrap_or(1),
+    )
+    .map_or(0, |(surge, _)| surge)
 }

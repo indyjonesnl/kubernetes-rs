@@ -6,8 +6,9 @@ use crate::controller_ref_manager::{
 use crate::deployment_util::{
     deployment_complete, deployment_progressing, deployment_timed_out, get_deployment_condition,
     has_progress_deadline, new_deployment_condition, remove_deployment_condition,
-    replica_set_condition, resolve_fenceposts, set_deployment_condition, FAILED_RS_CREATE_REASON,
-    FOUND_NEW_RS_REASON, NEW_REPLICA_SET_REASON, NEW_RS_AVAILABLE_REASON, PAUSED_DEPLOY_REASON,
+    replica_set_condition, resolve_fenceposts, set_deployment_condition,
+    set_new_replica_set_annotations, FAILED_RS_CREATE_REASON, FOUND_NEW_RS_REASON,
+    NEW_REPLICA_SET_REASON, NEW_RS_AVAILABLE_REASON, PAUSED_DEPLOY_REASON,
     REPLICA_SET_UPDATED_REASON, RESUMED_DEPLOY_REASON, TIMED_OUT_REASON,
 };
 use futures::StreamExt;
@@ -488,41 +489,45 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 .max()
                 .unwrap_or(0);
 
-            // Also consider the new RS's current revision (it might already be higher)
-            let new_rs_revision = new_rs.and_then(revision_of).unwrap_or(0);
+            let new_revision = max_old_revision + 1;
 
-            let new_revision = std::cmp::max(max_old_revision + 1, new_rs_revision);
-            let revision_str = std::cmp::max(new_revision, 1).to_string();
-
-            // Update new RS annotation if needed
+            // `getNewReplicaSet` (sync.go): sync the existing new ReplicaSet's
+            // annotations and `minReadySeconds` with the Deployment's.
+            // The Deployment takes the new ReplicaSet's revision annotation as
+            // it is (`SetDeploymentRevision`). After writing the ReplicaSet
+            // upstream leaves that to the next sync, and without a new
+            // ReplicaSet only its creation sets it.
+            let mut revision_str = None;
             if let Some(rs) = new_rs {
-                let current_rs_rev = rs
-                    .metadata
-                    .annotations
-                    .as_ref()
-                    .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                    .cloned()
-                    .unwrap_or_default();
-                if current_rs_rev != revision_str {
-                    let mut updated_rs = rs.clone();
-                    updated_rs
+                let mut updated_rs = rs.clone();
+                let annotations_updated = set_new_replica_set_annotations(
+                    deployment,
+                    &mut updated_rs,
+                    new_revision,
+                    true,
+                );
+                if annotations_updated
+                    || rs.spec.min_ready_seconds.unwrap_or(0)
+                        != deployment.spec.min_ready_seconds.unwrap_or(0)
+                {
+                    updated_rs.spec.min_ready_seconds = deployment.spec.min_ready_seconds;
+                    let rs_key = build_key("replicasets", Some(namespace), &rs.metadata.name);
+                    self.storage.update(&rs_key, &updated_rs).await?;
+                    revision_str = None;
+                } else {
+                    revision_str = updated_rs
                         .metadata
                         .annotations
-                        .get_or_insert_with(std::collections::HashMap::new)
-                        .insert(
-                            "deployment.kubernetes.io/revision".to_string(),
-                            revision_str.clone(),
-                        );
-                    let rs_key = build_key("replicasets", Some(namespace), &rs.metadata.name);
-                    // `getNewReplicaSet` returns a failed write (sync.go).
-                    self.storage.update(&rs_key, &updated_rs).await?;
+                        .and_then(|mut a| a.remove("deployment.kubernetes.io/revision"));
                 }
             }
 
             // A paused Deployment already has a `Progressing` condition by now
             // upstream (`checkPausedConditions` runs first).
             let found_new_rs = new_rs.filter(|_| {
-                !deployment.spec.paused.unwrap_or(false)
+                // Writing the ReplicaSet returns before this (sync.go).
+                revision_str.is_some()
+                    && !deployment.spec.paused.unwrap_or(false)
                     && deployment
                         .status
                         .as_ref()
@@ -538,10 +543,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 .and_then(|a| a.get("deployment.kubernetes.io/revision"))
                 .cloned()
                 .unwrap_or_default();
-            // `getNewReplicaSet` sets the Deployment's revision from the new
-            // ReplicaSet; a Deployment being deleted never creates one.
-            if current_dep_rev != revision_str
-                && (new_rs.is_some() || deployment.metadata.deletion_timestamp.is_none())
+            if let Some(revision_str) = revision_str.filter(|revision| current_dep_rev != *revision)
             {
                 let mut updated = deployment.clone();
                 updated
@@ -1331,37 +1333,82 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .unwrap_or(0);
         let new_revision = (max_existing_revision + 1).to_string();
 
-        {
-            let annotations = metadata
-                .annotations
-                .get_or_insert_with(std::collections::HashMap::new);
-            annotations.insert(
-                "deployment.kubernetes.io/revision".to_string(),
-                new_revision.clone(),
-            );
-            // K8s sets desired-replicas and max-replicas annotations on each RS
-            // for proportional scaling detection. See SetReplicasAnnotations() in
-            // pkg/controller/deployment/util/deployment_util.go
-            let desired = deployment.spec.replicas.unwrap_or(1);
-            let local_max_surge = deployment
-                .spec
-                .strategy
-                .as_ref()
-                .and_then(|s| s.rolling_update.as_ref())
-                .and_then(|ru| ru.max_surge.as_ref().map(|v| v.to_string()))
-                .unwrap_or_else(|| "25%".to_string());
-            let surge = parse_int_or_percent(&local_max_surge, desired);
-            annotations.insert(
-                "deployment.kubernetes.io/desired-replicas".to_string(),
-                desired.to_string(),
-            );
-            annotations.insert(
-                "deployment.kubernetes.io/max-replicas".to_string(),
-                (desired + surge).to_string(),
-            );
+        // Set owner reference to the deployment
+        metadata.owner_references = Some(vec![kubernetes_rs_common::types::OwnerReference {
+            api_version: "apps/v1".to_string(),
+            kind: "Deployment".to_string(),
+            name: deployment.metadata.name.clone(),
+            uid: deployment.metadata.uid.clone(),
+            controller: Some(true),
+            block_owner_deletion: Some(true),
+        }]);
+
+        // Add pod-template-hash to the pod template labels
+        let mut template = deployment.spec.template.clone();
+        let template_labels = template
+            .metadata
+            .get_or_insert_with(|| ObjectMeta::new(""))
+            .labels
+            .get_or_insert_with(Default::default);
+        template_labels.insert("pod-template-hash".to_string(), pod_template_hash.clone());
+
+        // Add pod-template-hash to the selector matchLabels
+        // `CloneSelectorAndAddLabel` (util/labels.go:70-86) dereferences the
+        // selector: upstream validation rejects a nil one, so none gets here.
+        let mut selector = deployment.spec.selector.clone().unwrap_or_default();
+        let match_labels = selector.match_labels.get_or_insert_with(Default::default);
+        match_labels.insert("pod-template-hash".to_string(), pod_template_hash.clone());
+
+        let mut replicaset = ReplicaSet {
+            type_meta: TypeMeta {
+                kind: "ReplicaSet".to_string(),
+                api_version: "apps/v1".to_string(),
+            },
+            metadata,
+            spec: ReplicaSetSpec {
+                replicas,
+                selector: Some(selector),
+                template,
+                min_ready_seconds: deployment.spec.min_ready_seconds,
+            },
+            status: None,
+        };
+
+        set_new_replica_set_annotations(
+            deployment,
+            &mut replicaset,
+            max_existing_revision + 1,
+            false,
+        );
+
+        let key = build_key("replicasets", Some(namespace), &rs_name);
+        match self.storage.create(&key, &replicaset).await {
+            Ok(_) => {
+                info!(
+                    "Created ReplicaSet {}/{} with {} replicas for deployment {}",
+                    namespace, rs_name, replicas, deployment.metadata.name
+                );
+                let message = format!("Created new replica set {rs_name:?}");
+                self.set_progressing(deployment, "True", NEW_REPLICA_SET_REASON, &message)
+                    .await?;
+            }
+            Err(e) => {
+                // `case errors.IsAlreadyExists(err):` — deployment/sync.go:235.
+                use kubernetes_rs_controller_support::controller_helpers;
+                if !controller_helpers::is_already_exists(&e) {
+                    let message = format!("Failed to create new replica set {rs_name:?}: {e}");
+                    // The create error is the one to report.
+                    let _ = self
+                        .set_progressing(deployment, "False", FAILED_RS_CREATE_REASON, &message)
+                        .await;
+                    return Err(e);
+                }
+                self.resolve_name_collision(deployment, &key, e).await?;
+            }
         }
 
-        // Also update the deployment's revision annotation (with CAS retry)
+        // `SetDeploymentRevision` comes after the create (sync.go), so a
+        // failed one leaves the Deployment's revision alone.
         {
             let dep_key = build_key("deployments", Some(namespace), &deployment.metadata.name);
             let new_rev = new_revision.clone();
@@ -1400,73 +1447,6 @@ impl<S: Storage + 'static> DeploymentController<S> {
                     }
                     Err(_) => break,
                 }
-            }
-        }
-
-        // Set owner reference to the deployment
-        metadata.owner_references = Some(vec![kubernetes_rs_common::types::OwnerReference {
-            api_version: "apps/v1".to_string(),
-            kind: "Deployment".to_string(),
-            name: deployment.metadata.name.clone(),
-            uid: deployment.metadata.uid.clone(),
-            controller: Some(true),
-            block_owner_deletion: Some(true),
-        }]);
-
-        // Add pod-template-hash to the pod template labels
-        let mut template = deployment.spec.template.clone();
-        let template_labels = template
-            .metadata
-            .get_or_insert_with(|| ObjectMeta::new(""))
-            .labels
-            .get_or_insert_with(Default::default);
-        template_labels.insert("pod-template-hash".to_string(), pod_template_hash.clone());
-
-        // Add pod-template-hash to the selector matchLabels
-        // `CloneSelectorAndAddLabel` (util/labels.go:70-86) dereferences the
-        // selector: upstream validation rejects a nil one, so none gets here.
-        let mut selector = deployment.spec.selector.clone().unwrap_or_default();
-        let match_labels = selector.match_labels.get_or_insert_with(Default::default);
-        match_labels.insert("pod-template-hash".to_string(), pod_template_hash.clone());
-
-        let replicaset = ReplicaSet {
-            type_meta: TypeMeta {
-                kind: "ReplicaSet".to_string(),
-                api_version: "apps/v1".to_string(),
-            },
-            metadata,
-            spec: ReplicaSetSpec {
-                replicas,
-                selector: Some(selector),
-                template,
-                min_ready_seconds: deployment.spec.min_ready_seconds,
-            },
-            status: None,
-        };
-
-        let key = build_key("replicasets", Some(namespace), &rs_name);
-        match self.storage.create(&key, &replicaset).await {
-            Ok(_) => {
-                info!(
-                    "Created ReplicaSet {}/{} with {} replicas for deployment {}",
-                    namespace, rs_name, replicas, deployment.metadata.name
-                );
-                let message = format!("Created new replica set {rs_name:?}");
-                self.set_progressing(deployment, "True", NEW_REPLICA_SET_REASON, &message)
-                    .await?;
-            }
-            Err(e) => {
-                // `case errors.IsAlreadyExists(err):` — deployment/sync.go:235.
-                use kubernetes_rs_controller_support::controller_helpers;
-                if !controller_helpers::is_already_exists(&e) {
-                    let message = format!("Failed to create new replica set {rs_name:?}: {e}");
-                    // The create error is the one to report.
-                    let _ = self
-                        .set_progressing(deployment, "False", FAILED_RS_CREATE_REASON, &message)
-                        .await;
-                    return Err(e);
-                }
-                self.resolve_name_collision(deployment, &key, e).await?;
             }
         }
 
@@ -2115,33 +2095,6 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .filter(|rs| self.is_owned_by_deployment(rs, deployment))
             .collect();
         sort_by_creation_timestamp(&mut owned_replicasets);
-
-        // The revision annotation is metadata (a normal PUT); the status is
-        // written to its subresource, over the object this write returned.
-        let max_revision = owned_replicasets
-            .iter()
-            .filter_map(|rs| {
-                rs.metadata
-                    .annotations
-                    .as_ref()
-                    .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                    .and_then(|v| v.parse::<i64>().ok())
-            })
-            .max();
-        if let Some(rev) = max_revision {
-            let key = deployment_key(deployment);
-            let mut updated = self.latest(&key, deployment);
-            let rev = rev.to_string();
-            let annotations = updated
-                .metadata
-                .annotations
-                .get_or_insert_with(std::collections::HashMap::new);
-            if annotations.get("deployment.kubernetes.io/revision") != Some(&rev) {
-                annotations.insert("deployment.kubernetes.io/revision".to_string(), rev);
-                let written = self.storage.update(&key, &updated).await?;
-                self.remember_own_write(&key, written);
-            }
-        }
 
         if estimate_progress {
             self.sync_rollout_status(deployment, &owned_replicasets)

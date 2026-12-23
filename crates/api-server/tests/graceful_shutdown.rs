@@ -27,6 +27,37 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// Whether process `pid` holds the socket listening on 127.0.0.1:`port`. The
+/// port of [`free_port`] can be taken by another process before the api-server
+/// binds it, so an answer on the port alone does not prove that the child is up.
+fn listens_on(pid: u32, port: u16) -> bool {
+    let local = format!("0100007F:{port:04X}");
+    let tcp = std::fs::read_to_string("/proc/net/tcp").unwrap();
+    let sockets: Vec<String> = tcp
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            // local_address, st (0A = LISTEN), inode
+            (f.get(1) == Some(&local.as_str()) && f.get(3) == Some(&"0A"))
+                .then(|| format!("socket:[{}]", f[9]))
+        })
+        .collect();
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    fds.flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .any(|link| sockets.iter().any(|s| link.as_os_str() == s.as_str()))
+}
+
+fn terminate(child: &Child) {
+    assert!(Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap()
+        .success());
+}
+
 struct Guard(Child);
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -70,9 +101,11 @@ async fn run_with(
     let base = format!("{scheme}://127.0.0.1:{port}");
     let up = Instant::now();
     loop {
-        if let Ok(r) = client.get(format!("{base}/healthz")).send().await {
-            if r.status().is_success() {
-                break;
+        if listens_on(child.0.id(), port) {
+            if let Ok(r) = client.get(format!("{base}/healthz")).send().await {
+                if r.status().is_success() {
+                    break;
+                }
             }
         }
         assert!(
@@ -123,12 +156,7 @@ async fn run_with(
         None
     };
 
-    let pid = child.0.id().to_string();
-    assert!(Command::new("kill")
-        .args(["-TERM", &pid])
-        .status()
-        .unwrap()
-        .success());
+    terminate(&child.0);
 
     // shutdownTimeout (3s) + the sequence must end the process on its own.
     let t = Instant::now();
@@ -139,6 +167,58 @@ async fn run_with(
         assert!(
             t.elapsed() < Duration::from_secs(max_exit_secs),
             "api-server did not finish the graceful termination within {max_exit_secs}s"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(status.success(), "exit status {status:?}");
+}
+
+/// `SetupSignalContext` runs before the server is built
+/// (cmd/kube-apiserver/app/server.go:72): a SIGTERM that arrives during startup
+/// ends the process through the graceful termination.
+#[tokio::test]
+async fn sigterm_during_startup_exits_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Guard(
+        Command::new(env!("CARGO_BIN_EXE_api-server"))
+            .args(["--storage-backend=sqlite", "--skip-auth"])
+            .arg("--request-timeout=3s")
+            .arg(format!("--data-dir={}", dir.path().join("db").display()))
+            .arg(format!("--bind-address=127.0.0.1:{}", free_port()))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+
+    // Wait for the SIGTERM handler: bit 14 of `SigCgt`.
+    let status_file = format!("/proc/{}/status", child.0.id());
+    let started = Instant::now();
+    loop {
+        let status = std::fs::read_to_string(&status_file).unwrap();
+        let caught = status
+            .lines()
+            .find_map(|l| l.strip_prefix("SigCgt:"))
+            .and_then(|v| u64::from_str_radix(v.trim(), 16).ok())
+            .unwrap_or(0);
+        if caught & (1 << 14) != 0 {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "no SIGTERM handler"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    terminate(&child.0);
+
+    let status = loop {
+        if let Some(s) = child.0.try_wait().unwrap() {
+            break s;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "api-server did not exit"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     };

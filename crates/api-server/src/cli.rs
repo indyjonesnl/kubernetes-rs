@@ -1312,9 +1312,12 @@ pub async fn run_cli() -> Result<()> {
         lifecycle.graceful_termination(&shutdown_cfg, stop.clone(), listener_stopped.clone());
     let drained = lifecycle.signals.in_flight_requests_drained.clone();
     let termination = tokio::spawn(async move {
-        termination.await;
+        // A failed pre-shutdown hook ends the run here, before the drain and
+        // the audit shutdown (genericapiserver.go:715-719).
+        termination.await.map_err(anyhow::Error::msg)?;
         drained.signaled().await;
         flush_audit_backends(&audit_buffered).await;
+        anyhow::Ok(())
     });
     // The `MuxAndDiscoveryComplete` goroutine of `RunWithContext`
     // (genericapiserver.go:541-556).
@@ -1332,143 +1335,148 @@ pub async fn run_cli() -> Result<()> {
     }
 
     // Start server (with or without TLS)
-    if args.tls {
-        info!("TLS enabled - starting HTTPS server");
+    let serve = async {
+        if args.tls {
+            info!("TLS enabled - starting HTTPS server");
 
-        let tls_config = prepared_tls
-            .ok_or_else(|| anyhow::anyhow!("TLS config unavailable"))?
-            .into_tls_config();
+            let tls_config = prepared_tls
+                .ok_or_else(|| anyhow::anyhow!("TLS config unavailable"))?
+                .into_tls_config();
 
-        // `--client-ca-file` enables x509 client-cert authentication: build an
-        // mTLS server config (client cert OPTIONAL — bearer-token clients still
-        // connect) and serve via PeerCertAcceptor so the verified cert reaches
-        // handlers for CN→user / O→groups mapping (#1129). Without it, plain
-        // serving-only TLS as before.
-        let client_cas = crate::request_header_authentication::client_ca_files(
-            args.client_ca_file.as_deref(),
-            request_header.as_ref(),
-        );
-        let client_cert_authn = !client_cas.is_empty();
-        // `--client-ca-file` / `--requestheader-client-ca-file` are dynamic CA
-        // providers: edits to the files take effect without a restart (#3426).
-        let (mtls, plain_config) = if client_cert_authn {
-            info!(
-                "Client certificate authentication enabled (CAs: {})",
-                client_cas.join(", ")
+            // `--client-ca-file` enables x509 client-cert authentication: build an
+            // mTLS server config (client cert OPTIONAL — bearer-token clients still
+            // connect) and serve via PeerCertAcceptor so the verified cert reaches
+            // handlers for CN→user / O→groups mapping (#1129). Without it, plain
+            // serving-only TLS as before.
+            let client_cas = crate::request_header_authentication::client_ca_files(
+                args.client_ca_file.as_deref(),
+                request_header.as_ref(),
             );
-            (
-                Some(crate::request_header_authentication::mtls_acceptor(
-                    tls_config,
-                    args.client_ca_file.as_deref(),
-                    request_header.as_ref(),
-                )?),
-                None,
-            )
-        } else {
-            (
-                None,
-                Some(RustlsConfig::from_config(tls_config.into_server_config()?)),
-            )
-        };
+            let client_cert_authn = !client_cas.is_empty();
+            // `--client-ca-file` / `--requestheader-client-ca-file` are dynamic CA
+            // providers: edits to the files take effect without a restart (#3426).
+            let (mtls, plain_config) = if client_cert_authn {
+                info!(
+                    "Client certificate authentication enabled (CAs: {})",
+                    client_cas.join(", ")
+                );
+                (
+                    Some(crate::request_header_authentication::mtls_acceptor(
+                        tls_config,
+                        args.client_ca_file.as_deref(),
+                        request_header.as_ref(),
+                    )?),
+                    None,
+                )
+            } else {
+                (
+                    None,
+                    Some(RustlsConfig::from_config(tls_config.into_server_config()?)),
+                )
+            };
 
-        info!("HTTPS server listening on {}", args.bind_address);
-        let addr = args.bind_address.parse()?;
+            info!("HTTPS server listening on {}", args.bind_address);
+            let addr = args.bind_address.parse()?;
 
-        // Configure HTTP/2 settings to match K8s API server (see [`tune_http2`]).
-        // `apply_http2_tuning!` keeps the two acceptor branches (mTLS vs
-        // serving-only) in sync.
-        macro_rules! apply_http2_tuning {
-            ($server:expr) => {{
-                tune_http2($server.http_builder());
-            }};
-        }
+            // Configure HTTP/2 settings to match K8s API server (see [`tune_http2`]).
+            // `apply_http2_tuning!` keeps the two acceptor branches (mTLS vs
+            // serving-only) in sync.
+            macro_rules! apply_http2_tuning {
+                ($server:expr) => {{
+                    tune_http2($server.http_builder());
+                }};
+            }
 
-        if goaway_chance.is_some() {
-            // Per-connection GOAWAY needs the hyper connection, which
-            // `axum_server` does not expose: serve with the shared accept loop
-            // (`CloseOnResponse` -> `Connection::graceful_shutdown`).
-            let acceptor = match mtls {
-                Some((acceptor, ca_reload)) => {
-                    // The CA/cert reload tasks must outlive the server.
-                    std::mem::forget(ca_reload);
-                    acceptor
+            if goaway_chance.is_some() {
+                // Per-connection GOAWAY needs the hyper connection, which
+                // `axum_server` does not expose: serve with the shared accept loop
+                // (`CloseOnResponse` -> `Connection::graceful_shutdown`).
+                let acceptor = match mtls {
+                    Some((acceptor, ca_reload)) => {
+                        // The CA/cert reload tasks must outlive the server.
+                        std::mem::forget(ca_reload);
+                        acceptor
+                    }
+                    None => crate::peer_cert_acceptor::PeerCertAcceptor::new(
+                        plain_config.expect("set when no client CA"),
+                    )
+                    .with_handshake_error_metric(),
+                };
+                let mut builder = hyper_util::server::conn::auto::Builder::new(
+                    hyper_util::rt::TokioExecutor::new(),
+                );
+                tune_http2(&mut builder);
+                let listener = tokio::net::TcpListener::bind(addr).await?;
+                // `stopHTTPServerCtx` -> `server.Shutdown(ctx)` with
+                // `shutdownTimeout` (secure_serving.go:233-243): stop accepting,
+                // GOAWAY and drain connections, drop what is left after the timeout.
+                let serve_handle =
+                    kubernetes_rs_middleware::secure_serving::serve::ServeHandle::new();
+                {
+                    let (handle, stop_http) = (serve_handle.clone(), stop_http_server.clone());
+                    tokio::spawn(async move {
+                        stop_http.signaled().await;
+                        handle.graceful_shutdown(Some(http_server_shutdown_timeout));
+                    });
                 }
-                None => crate::peer_cert_acceptor::PeerCertAcceptor::new(
+                // Falls through to the shared epilogue below.
+                kubernetes_rs_middleware::secure_serving::serve::accept_loop(
+                    listener,
+                    app,
+                    acceptor,
+                    builder,
+                    serve_handle,
+                )
+                .await?;
+            } else if let Some((acceptor, _ca_reload)) = mtls {
+                let mut server = axum_server::bind(addr).acceptor(acceptor);
+                apply_http2_tuning!(server);
+                server
+                    .handle(server_handle.clone())
+                    .serve(crate::serve_service(app))
+                    .await?;
+            } else {
+                let acceptor = crate::peer_cert_acceptor::PeerCertAcceptor::new(
                     plain_config.expect("set when no client CA"),
                 )
-                .with_handshake_error_metric(),
-            };
-            let mut builder =
-                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
-            tune_http2(&mut builder);
-            let listener = tokio::net::TcpListener::bind(addr).await?;
-            // `stopHTTPServerCtx` -> `server.Shutdown(ctx)` with
-            // `shutdownTimeout` (secure_serving.go:233-243): stop accepting,
-            // GOAWAY and drain connections, drop what is left after the timeout.
-            let serve_handle = kubernetes_rs_middleware::secure_serving::serve::ServeHandle::new();
-            {
-                let (handle, stop_http) = (serve_handle.clone(), stop_http_server.clone());
-                tokio::spawn(async move {
-                    stop_http.signaled().await;
-                    handle.graceful_shutdown(Some(http_server_shutdown_timeout));
-                });
+                .with_handshake_error_metric();
+                let mut server = axum_server::bind(addr).acceptor(acceptor);
+                apply_http2_tuning!(server);
+                server
+                    .handle(server_handle.clone())
+                    .serve(crate::serve_service(app))
+                    .await?;
             }
-            // Falls through to the shared epilogue below.
-            kubernetes_rs_middleware::secure_serving::serve::accept_loop(
-                listener,
-                app,
-                acceptor,
-                builder,
-                serve_handle,
-            )
-            .await?;
-        } else if let Some((acceptor, _ca_reload)) = mtls {
-            let mut server = axum_server::bind(addr).acceptor(acceptor);
-            apply_http2_tuning!(server);
-            server
-                .handle(server_handle.clone())
-                .serve(crate::serve_service(app))
-                .await?;
         } else {
-            let acceptor = crate::peer_cert_acceptor::PeerCertAcceptor::new(
-                plain_config.expect("set when no client CA"),
-            )
-            .with_handshake_error_metric();
-            let mut server = axum_server::bind(addr).acceptor(acceptor);
-            apply_http2_tuning!(server);
-            server
+            info!("TLS disabled - starting HTTP server (not recommended for production)");
+            info!("API Server listening on {}", args.bind_address);
+            // Served by `axum_server` so the shared handle enforces the
+            // `shutdownTimeout` (secure_serving.go:233-243): `axum::serve`'s
+            // graceful shutdown waits for every connection without a bound.
+            // `TcpListener::bind` accepted a `host:port` name (`localhost:6443`):
+            // keep that by resolving it first, as `axum_server::bind` wants an address.
+            let addr = tokio::net::lookup_host(&args.bind_address)
+                .await?
+                .next()
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--bind-address {} resolved to no address",
+                        args.bind_address
+                    )
+                })?;
+            axum_server::bind(addr)
                 .handle(server_handle.clone())
                 .serve(crate::serve_service(app))
                 .await?;
         }
-    } else {
-        info!("TLS disabled - starting HTTP server (not recommended for production)");
-        info!("API Server listening on {}", args.bind_address);
-        // Served by `axum_server` so the shared handle enforces the
-        // `shutdownTimeout` (secure_serving.go:233-243): `axum::serve`'s
-        // graceful shutdown waits for every connection without a bound.
-        // `TcpListener::bind` accepted a `host:port` name (`localhost:6443`):
-        // keep that by resolving it first, as `axum_server::bind` wants an address.
-        let addr = tokio::net::lookup_host(&args.bind_address)
-            .await?
-            .next()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "--bind-address {} resolved to no address",
-                    args.bind_address
-                )
-            })?;
-        axum_server::bind(addr)
-            .handle(server_handle.clone())
-            .serve(crate::serve_service(app))
-            .await?;
-    }
 
-    // The listener is closed and its connections drained: signal
-    // `HTTPServerStoppedListening` and wait for the audit backends to flush.
-    listener_stopped.signal();
-    let _ = termination.await;
-    Ok(())
+        anyhow::Ok(())
+    };
+
+    // `listener_stopped`: the listener is closed and its connections drained
+    // (`HTTPServerStoppedListening`).
+    crate::lifecycle::run_to_termination(serve, listener_stopped, async { termination.await? })
+        .await
 }
 
 /// HTTP/2 settings matching K8s secure_serving.go:175-199: MaxConcurrentStreams

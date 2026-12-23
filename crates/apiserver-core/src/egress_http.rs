@@ -12,7 +12,7 @@
 //! transport does the TLS handshake over whatever `DialContext` returned).
 
 use crate::egress_selector::{Conn, Dialer};
-use crate::x509_metrics::{DeprecatedCertificates, DeprecationChecker};
+use crate::x509_metrics::{DeprecatedCertificates, DeprecationChecker, Deprecations};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Uri;
@@ -31,6 +31,8 @@ pub struct EgressHttpError {
     pub message: String,
     pub timeout: bool,
     pub connection_reset: bool,
+    /// What a failed TLS handshake showed of the serving certificate.
+    pub deprecations: Deprecations,
 }
 
 impl std::fmt::Display for EgressHttpError {
@@ -45,10 +47,17 @@ pub struct EgressHttpResponse {
     pub status: u16,
     pub headers: hyper::HeaderMap,
     pub body: Bytes,
+    /// The leaf of `resp.TLS.PeerCertificates`, for `https`.
+    pub peer_certificate: Option<Vec<u8>>,
 }
 
+/// The leaf certificate of the TLS connection a response came over
+/// (`resp.TLS.PeerCertificates[0]`), in the response extensions.
+#[derive(Debug, Clone)]
+pub struct PeerCertificate(pub Vec<u8>);
+
 /// The connection handed to hyper: the dialed `Conn`, TLS-wrapped for `https`.
-pub struct EgressIo(TokioIo<Conn>);
+pub struct EgressIo(TokioIo<Conn>, Option<PeerCertificate>);
 
 impl hyper::rt::Read for EgressIo {
     fn poll_read(
@@ -78,7 +87,10 @@ impl hyper::rt::Write for EgressIo {
 
 impl Connection for EgressIo {
     fn connected(&self) -> Connected {
-        Connected::new()
+        match &self.1 {
+            Some(peer) => Connected::new().extra(peer.clone()),
+            None => Connected::new(),
+        }
     }
 }
 
@@ -150,6 +162,7 @@ impl tower::Service<Uri> for EgressConnector {
                 .dial("tcp", &addr)
                 .await
                 .map_err(|e| io_err(format!("dial tcp {addr}: {e}")))?;
+            let mut peer = None;
             let conn: Conn = if https {
                 let bare = this
                     .server_name
@@ -160,11 +173,17 @@ impl tower::Service<Uri> for EgressConnector {
                 let tls = tokio_rustls::TlsConnector::from(this.tls.clone())
                     .connect(name, conn)
                     .await?;
+                peer = tls
+                    .get_ref()
+                    .1
+                    .peer_certificates()
+                    .and_then(|certs| certs.first())
+                    .map(|leaf| PeerCertificate(leaf.to_vec()));
                 Box::new(tls)
             } else {
                 conn
             };
-            Ok(EgressIo(TokioIo::new(conn)))
+            Ok(EgressIo(TokioIo::new(conn), peer))
         })
     }
 }
@@ -233,16 +252,19 @@ pub fn tls_client_config(
     client_config(ca_pem, insecure, identity_pem, None)
 }
 
-/// [`tls_client_config`] for a webhook call: verification is the same, and the
-/// deprecated characteristics of the serving certificates are recorded
-/// (`x509metrics.NewDeprecatedCertificateRoundTripperWrapperConstructor`,
-/// `util/webhook/client.go:160-166`). The caller reports them after the call.
+/// [`tls_client_config`] for a transport upstream wraps with
+/// `x509metrics.NewDeprecatedCertificateRoundTripperWrapperConstructor`
+/// (`util/webhook/client.go:160-166`, `util/webhook/webhook.go:89-92`,
+/// `kube-aggregator/pkg/apiserver/handler_proxy.go:232`): verification is the
+/// same, and the deprecated characteristics of the serving certificates are
+/// recorded. The caller reports them after each round trip.
 pub fn webhook_tls_client_config(
     ca_pem: Option<&[u8]>,
+    insecure: bool,
     identity_pem: Option<&[u8]>,
 ) -> anyhow::Result<(rustls::ClientConfig, Arc<DeprecatedCertificates>)> {
     let found = Arc::new(DeprecatedCertificates::default());
-    let config = client_config(ca_pem, false, identity_pem, Some(found.clone()))?;
+    let config = client_config(ca_pem, insecure, identity_pem, Some(found.clone()))?;
     Ok((config, found))
 }
 
@@ -255,10 +277,20 @@ fn client_config(
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()?;
+    type Verifier = Arc<dyn rustls::client::danger::ServerCertVerifier>;
+    let recording = |inner: Verifier| -> Verifier {
+        match &found {
+            Some(found) => Arc::new(DeprecationChecker {
+                inner,
+                found: found.clone(),
+            }),
+            None => inner,
+        }
+    };
     let builder = if insecure {
         builder
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoVerify(provider)))
+            .with_custom_certificate_verifier(recording(Arc::new(NoVerify(provider.clone()))))
     } else {
         let mut roots = rustls::RootCertStore::empty();
         match ca_pem {
@@ -273,8 +305,8 @@ fn client_config(
                 roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
             }
         }
-        match found {
-            Some(found) => {
+        match &found {
+            Some(_) => {
                 let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
                     Arc::new(roots),
                     provider,
@@ -282,7 +314,7 @@ fn client_config(
                 .build()?;
                 builder
                     .dangerous()
-                    .with_custom_certificate_verifier(Arc::new(DeprecationChecker { inner, found }))
+                    .with_custom_certificate_verifier(recording(inner))
             }
             None => builder.with_root_certificates(roots),
         }
@@ -378,6 +410,7 @@ impl EgressHttpClient {
             message,
             timeout: false,
             connection_reset: false,
+            deprecations: Deprecations::default(),
         };
         let mut req = hyper::Request::builder().method(method).uri(url);
         for (k, v) in headers {
@@ -403,6 +436,7 @@ impl EgressHttpClient {
                     message,
                     timeout: false,
                     connection_reset: reset,
+                    deprecations: Deprecations::of_error(&e),
                 }
             })?;
             let (parts, body) = resp.into_parts();
@@ -415,6 +449,10 @@ impl EgressHttpClient {
                 status: parts.status.as_u16(),
                 headers: parts.headers,
                 body,
+                peer_certificate: parts
+                    .extensions
+                    .get::<PeerCertificate>()
+                    .map(|p| p.0.clone()),
             })
         };
         match tokio::time::timeout(self.timeout, exchange).await {
@@ -423,6 +461,7 @@ impl EgressHttpClient {
                 message: format!("{label} \"{url}\": context deadline exceeded"),
                 timeout: true,
                 connection_reset: false,
+                deprecations: Deprecations::default(),
             }),
         }
     }

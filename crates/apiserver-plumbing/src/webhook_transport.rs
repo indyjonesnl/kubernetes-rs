@@ -61,6 +61,7 @@ impl WebhookTransport for EgressWebhookTransport {
             let root_ca = req.root_ca_pem();
             let (tls, certificates) = webhook_tls_client_config(
                 root_ca.as_deref(),
+                false,
                 req.credentials.client_identity_pem.as_deref(),
             )
             .map_err(|e| WebhookHttpError {
@@ -78,7 +79,7 @@ impl WebhookTransport for EgressWebhookTransport {
             let headers: Vec<(&str, String)> =
                 creds.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
             let response = client.post_json(&target.url, &headers, req.body).await;
-            certificates.report(&target.url);
+            certificates.of_egress(&response).report(&target.url);
             match response {
                 Ok(r) => Ok(WebhookHttpResponse {
                     status: r.status,

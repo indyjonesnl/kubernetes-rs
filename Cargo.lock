@@ -2674,6 +2674,7 @@ dependencies = [
  "kubernetes-rs-discovery",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
+ "prometheus",
  "rcgen",
  "reqwest",
  "rustls",

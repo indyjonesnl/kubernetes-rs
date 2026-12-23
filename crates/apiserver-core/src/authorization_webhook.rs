@@ -370,33 +370,39 @@ impl WebhookClientConfig {
     pub fn build_egress_client(
         &self,
         dialer: crate::egress_selector::Dialer,
-    ) -> anyhow::Result<crate::egress_http::EgressHttpClient> {
-        let tls = crate::egress_http::tls_client_config(
-            self.ca_pem.as_deref(),
-            self.insecure_skip_tls_verify,
-            self.identity_pem.as_deref(),
-        )?;
-        Ok(crate::egress_http::EgressHttpClient::new(
-            dialer,
-            tls,
-            self.timeout,
+    ) -> anyhow::Result<(crate::egress_http::EgressHttpClient, Certificates)> {
+        let (tls, certificates) = self.tls_config()?;
+        Ok((
+            crate::egress_http::EgressHttpClient::new(dialer, tls, self.timeout),
+            certificates,
         ))
     }
 
-    pub fn build_client(&self) -> anyhow::Result<reqwest::Client> {
-        let mut b = reqwest::Client::builder().timeout(self.timeout);
-        if self.insecure_skip_tls_verify {
-            b = b.danger_accept_invalid_certs(true);
-        }
-        if let Some(ca) = &self.ca_pem {
-            for cert in reqwest::Certificate::from_pem_bundle(ca)? {
-                b = b.add_root_certificate(cert);
-            }
-        }
-        if let Some(id) = &self.identity_pem {
-            b = b.identity(reqwest::Identity::from_pem(id)?);
-        }
-        Ok(b.build()?)
+    /// The client over the default transport, with what its handshakes show
+    /// of deprecated serving certificates; report that after each round trip.
+    pub fn build_client(&self) -> anyhow::Result<(reqwest::Client, Certificates)> {
+        let (tls, certificates) = self.tls_config()?;
+        let client = reqwest::Client::builder()
+            .timeout(self.timeout)
+            .use_preconfigured_tls(tls)
+            // `resp.TLS`, for the report after each round trip.
+            .tls_info(true)
+            .build()?;
+        Ok((client, certificates))
+    }
+
+    /// The kubeconfig's `cluster.server`, where every POST goes.
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    /// `NewGenericWebhook`'s transport (util/webhook/webhook.go:89-92).
+    fn tls_config(&self) -> anyhow::Result<(rustls::ClientConfig, Certificates)> {
+        crate::egress_http::webhook_tls_client_config(
+            self.ca_pem.as_deref(),
+            self.insecure_skip_tls_verify,
+            self.identity_pem.as_deref(),
+        )
     }
 }
 
@@ -821,9 +827,12 @@ pub struct WebhookResponse {
 /// The webhook's HTTP client: reqwest, or, when the egress selector has a
 /// `controlplane` selection, a client dialing through its `Dialer`.
 pub enum WebhookHttp {
-    Reqwest(reqwest::Client),
-    Egress(Box<crate::egress_http::EgressHttpClient>),
+    Reqwest(reqwest::Client, Certificates),
+    Egress(Box<crate::egress_http::EgressHttpClient>, Certificates),
 }
+
+/// The deprecated certificates a webhook client's handshakes showed.
+pub type Certificates = std::sync::Arc<crate::x509_metrics::DeprecatedCertificates>;
 
 impl WebhookHttp {
     /// `BuildAuthorizer` (pkg/controlplane/apiserver/config.go:254-259): when
@@ -835,8 +844,14 @@ impl WebhookHttp {
         let dial = crate::egress_selector::egress_selector()
             .and_then(|s| s.lookup(crate::egress_selector::EgressType::ControlPlane));
         match dial {
-            Some(d) => Ok(Self::Egress(Box::new(config.build_egress_client(d)?))),
-            None => Ok(Self::Reqwest(config.build_client()?)),
+            Some(d) => {
+                let (client, certificates) = config.build_egress_client(d)?;
+                Ok(Self::Egress(Box::new(client), certificates))
+            }
+            None => {
+                let (client, certificates) = config.build_client()?;
+                Ok(Self::Reqwest(client, certificates))
+            }
         }
     }
 
@@ -847,18 +862,15 @@ impl WebhookHttp {
     ) -> Result<WebhookResponse, crate::egress_http::EgressHttpError> {
         use crate::egress_http::EgressHttpError;
         match self {
-            Self::Reqwest(client) => {
-                let resp =
-                    config
-                        .post(client)
-                        .json(body)
-                        .send()
-                        .await
-                        .map_err(|e| EgressHttpError {
-                            connection_reset: is_connection_reset(&e),
-                            timeout: e.is_timeout(),
-                            message: e.to_string(),
-                        })?;
+            Self::Reqwest(client, certificates) => {
+                let resp = config.post(client).json(body).send().await;
+                certificates.of_reqwest(&resp).report(&config.server);
+                let resp = resp.map_err(|e| EgressHttpError {
+                    connection_reset: is_connection_reset(&e),
+                    timeout: e.is_timeout(),
+                    message: e.to_string(),
+                    deprecations: Default::default(),
+                })?;
                 let status = resp.status().as_u16();
                 let retry_after = resp
                     .headers()
@@ -869,6 +881,7 @@ impl WebhookHttp {
                     connection_reset: is_connection_reset(&e),
                     timeout: e.is_timeout(),
                     message: format!("decoding webhook response: {e}"),
+                    deprecations: Default::default(),
                 })?;
                 Ok(WebhookResponse {
                     status,
@@ -876,7 +889,7 @@ impl WebhookHttp {
                     body,
                 })
             }
-            Self::Egress(client) => {
+            Self::Egress(client, certificates) => {
                 let mut headers = Vec::new();
                 if let Some(t) = &config.bearer_token {
                     headers.push(("authorization", format!("Bearer {t}")));
@@ -889,8 +902,11 @@ impl WebhookHttp {
                     message: e.to_string(),
                     timeout: false,
                     connection_reset: false,
+                    deprecations: Default::default(),
                 })?;
-                let resp = client.post_json(&config.server, &headers, payload).await?;
+                let resp = client.post_json(&config.server, &headers, payload).await;
+                certificates.of_egress(&resp).report(&config.server);
+                let resp = resp?;
                 Ok(WebhookResponse {
                     status: resp.status,
                     retry_after: resp

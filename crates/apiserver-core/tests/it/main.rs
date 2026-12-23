@@ -9,3 +9,4 @@ mod proto_encoder_wire_format_test;
 mod protobuf_test;
 mod request_scope_gvk_test;
 mod root_unit;
+mod webhook_x509_metrics_test;

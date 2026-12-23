@@ -27,6 +27,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use kubernetes_rs_apiserver_defaults::cel_validation::{
+    drop_custom_resource_validators, drop_outdated_custom_resource_validators,
+};
 use kubernetes_rs_common::deletion::{DeleteOptions, Preconditions};
 use kubernetes_rs_common::resources::{
     CustomResourceDefinition, CustomResourceDefinitionSpec, JSONSchemaProps,
@@ -1685,6 +1688,7 @@ impl CrdRest {
     /// workqueues dedupe, so an event the write path already delivered is
     /// not processed twice.
     pub(super) fn handle_crd_event(&self, event: &CrdEvent) {
+        drop_stale_validators(event);
         match event {
             CrdEvent::Add(new) => {
                 self.enqueue(&new.metadata.name);
@@ -1701,6 +1705,25 @@ impl CrdRest {
                 self.enqueue(&old.metadata.name);
             }
         }
+    }
+}
+
+/// What `crdHandler`'s informer handlers (customresource_handler.go) tear down
+/// for one event, here the compiled CEL validators:
+/// `createCustomResourceDefinition` and `updateCustomResourceDefinition` drop
+/// what was built from another spec or accepted names (the latter also what a
+/// replaced object left), `removeDeadStorage` what belonged to a deleted CRD.
+#[doc(hidden)]
+pub fn drop_stale_validators(event: &CrdEvent) {
+    match event {
+        CrdEvent::Add(new) => drop_outdated_custom_resource_validators(new),
+        CrdEvent::Update(old, new) => {
+            if old.metadata.uid != new.metadata.uid {
+                drop_custom_resource_validators(&old.metadata.uid);
+            }
+            drop_outdated_custom_resource_validators(new);
+        }
+        CrdEvent::Delete(old) => drop_custom_resource_validators(&old.metadata.uid),
     }
 }
 

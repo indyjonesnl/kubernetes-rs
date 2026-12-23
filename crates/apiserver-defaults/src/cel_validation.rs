@@ -1879,18 +1879,55 @@ impl CelValidator {
 /// (any update) or a different uid (delete and recreate) replaces it, so a
 /// validator is never used for a schema it was not built from. A CRD without
 /// a uid or resourceVersion (never stored) is not cached.
-/// (CRD uid, version) -> (resourceVersion, validator, insertion sequence).
-type CrValidators = std::sync::Mutex<
-    std::collections::HashMap<(String, String), (String, std::sync::Arc<CelValidator>, u64)>,
->;
+/// (CRD uid, version) -> the validator built for it.
+type CrValidators =
+    std::sync::Mutex<std::collections::HashMap<(String, String), CachedCrValidator>>;
+
+struct CachedCrValidator {
+    resource_version: String,
+    /// [`crd_storage_fingerprint`] of the CRD it was built from.
+    fingerprint: u64,
+    validator: std::sync::Arc<CelValidator>,
+    /// Insertion sequence.
+    seq: u64,
+}
+
+/// What `crdInfo` keeps to tell whether a CRD's storage still fits it: its
+/// `spec` and `acceptedNames` (customresource_handler.go). Kept as a hash, so
+/// the cache holds no copy of the spec.
+fn crd_storage_fingerprint(crd: &CustomResourceDefinition) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn feed(v: &serde_json::Value, h: &mut impl Hasher) {
+        match v {
+            serde_json::Value::Object(m) => {
+                let mut entries: Vec<_> = m.iter().collect();
+                entries.sort_by_key(|(k, _)| *k);
+                entries.len().hash(h);
+                for (k, v) in entries {
+                    k.hash(h);
+                    feed(v, h);
+                }
+            }
+            serde_json::Value::Array(a) => {
+                a.len().hash(h);
+                a.iter().for_each(|v| feed(v, h));
+            }
+            scalar => scalar.to_string().hash(h),
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    feed(&serde_json::to_value(&crd.spec).unwrap_or_default(), &mut h);
+    let status = serde_json::to_value(&crd.status).unwrap_or_default();
+    feed(&status["acceptedNames"], &mut h);
+    h.finish()
+}
 
 fn cr_validator_cache() -> &'static CrValidators {
     static CACHE: std::sync::OnceLock<CrValidators> = std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
-/// Entries kept; past it the oldest entry is evicted (a deleted CRD leaves its
-/// entry behind until then).
+/// Entries kept; past it the oldest entry is evicted.
 const CR_VALIDATOR_CACHE_LIMIT: usize = 256;
 
 /// The validator of `version` of `crd`, built once per CRD revision. `None`
@@ -1918,15 +1955,15 @@ pub fn custom_resource_validator(
     let mut cache = cr_validator_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some((cached_rv, v, _)) = cache.get(&key) {
-        if *cached_rv == rv {
-            return Some(v.clone());
+    if let Some(cached) = cache.get(&key) {
+        if cached.resource_version == rv {
+            return Some(cached.validator.clone());
         }
     }
     if cache.len() >= CR_VALIDATOR_CACHE_LIMIT && !cache.contains_key(&key) {
         let oldest = cache
             .iter()
-            .min_by_key(|(_, (_, _, seq))| *seq)
+            .min_by_key(|(_, cached)| cached.seq)
             .map(|(k, _)| k.clone());
         if let Some(k) = oldest {
             cache.remove(&k);
@@ -1935,8 +1972,46 @@ pub fn custom_resource_validator(
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let v = std::sync::Arc::new(CelValidator::from_schema(schema));
-    cache.insert(key, (rv, v.clone(), seq));
+    cache.insert(
+        key,
+        CachedCrValidator {
+            resource_version: rv,
+            fingerprint: crd_storage_fingerprint(crd),
+            validator: v.clone(),
+            seq,
+        },
+    );
     Some(v)
+}
+
+/// Drops the validators of every version of the CRD with this uid: the part of
+/// `crdHandler.removeStorage_locked` (customresource_handler.go) that lets the
+/// strategy's `celValidator` go with the CRD's storage.
+pub fn drop_custom_resource_validators(uid: &str) {
+    cr_validator_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(cached_uid, _), _| cached_uid != uid);
+}
+
+/// Drops the validators built for this uid from another `spec` or
+/// `acceptedNames` than `crd` has: the comparison with the cached storage in
+/// `createCustomResourceDefinition` and `updateCustomResourceDefinition`.
+pub fn drop_outdated_custom_resource_validators(crd: &CustomResourceDefinition) {
+    let fingerprint = crd_storage_fingerprint(crd);
+    cr_validator_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(uid, _), cached| *uid != crd.metadata.uid || cached.fingerprint == fingerprint);
+}
+
+/// Whether a validator of `version` of the CRD with this uid is cached.
+#[doc(hidden)]
+pub fn has_cached_custom_resource_validator(uid: &str, version: &str) -> bool {
+    cr_validator_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(&(uid.to_string(), version.to_string()))
 }
 
 impl<'v> CelWalk<'v> {

@@ -193,6 +193,119 @@ mod tests {
         panic!("CRD written to storage was never established");
     }
 
+    /// `removeStorage_locked` / `removeDeadStorage` (customresource_handler.go):
+    /// a deleted CRD's compiled CEL validators go with it.
+    #[tokio::test]
+    async fn a_deleted_crd_keeps_no_cel_validator() {
+        use kubernetes_rs_apiserver_defaults::cel_validation::{
+            custom_resource_validator, has_cached_custom_resource_validator,
+        };
+        const KEY: &str = "/registry/customresourcedefinitions/widgets.example.com";
+        const UID: &str = "uid-deleted-validator";
+        let storage = Arc::new(StorageBackend::new_memory());
+        let _h = start_controllers_loop(storage.clone(), Default::default());
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let mut c = named("widgets.example.com");
+        c.metadata.uid = UID.to_string();
+        c.spec.versions[0].schema = serde_json::from_value(serde_json::json!({
+            "openAPIV3Schema": {
+                "type": "object",
+                "x-kubernetes-validations": [{"rule": "true"}]
+            }
+        }))
+        .unwrap();
+        storage.create(KEY, &c).await.unwrap();
+        c.metadata.resource_version = Some("1".to_string());
+        assert!(custom_resource_validator(&c, "v1").is_some());
+        assert!(has_cached_custom_resource_validator(UID, "v1"));
+
+        // The informer has its event handlers running once the CRD changes.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        storage.delete(KEY).await.unwrap();
+        for _ in 0..100 {
+            if !has_cached_custom_resource_validator(UID, "v1") {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the deleted CRD's validator is still cached");
+    }
+
+    /// A stored CRD with a CEL rule whose validator is cached.
+    fn cached_crd(uid: &str) -> CustomResourceDefinition {
+        use kubernetes_rs_apiserver_defaults::cel_validation::custom_resource_validator;
+        let mut c = named("widgets.example.com");
+        c.metadata.uid = uid.to_string();
+        c.metadata.resource_version = Some("1".to_string());
+        c.spec.versions[0].schema = serde_json::from_value(serde_json::json!({
+            "openAPIV3Schema": {
+                "type": "object",
+                "x-kubernetes-validations": [{"rule": "true"}]
+            }
+        }))
+        .unwrap();
+        assert!(custom_resource_validator(&c, "v1").is_some());
+        c
+    }
+
+    fn is_cached(uid: &str) -> bool {
+        kubernetes_rs_apiserver_defaults::cel_validation::has_cached_custom_resource_validator(
+            uid, "v1",
+        )
+    }
+
+    fn update(old: &CustomResourceDefinition, new: &CustomResourceDefinition) {
+        drop_stale_validators(&CrdEvent::Update(
+            Box::new(old.clone()),
+            Box::new(new.clone()),
+        ));
+    }
+
+    /// `createCustomResourceDefinition` (customresource_handler.go): an add
+    /// keeps what fits the CRD and drops what was built from another spec.
+    #[test]
+    fn an_add_drops_validators_of_another_spec() {
+        let c = cached_crd("uid-add");
+        drop_stale_validators(&CrdEvent::Add(Box::new(c.clone())));
+        assert!(is_cached("uid-add"));
+        let mut changed = c;
+        changed.spec.group = "other.example.com".to_string();
+        drop_stale_validators(&CrdEvent::Add(Box::new(changed)));
+        assert!(!is_cached("uid-add"));
+    }
+
+    /// `updateCustomResourceDefinition` (customresource_handler.go).
+    #[test]
+    fn an_update_drops_validators_only_when_the_storage_would_change() {
+        let c = cached_crd("uid-unchanged");
+        let mut relabelled = c.clone();
+        relabelled.metadata.resource_version = Some("2".to_string());
+        relabelled.metadata.labels = Some([("a".to_string(), "b".to_string())].into());
+        update(&c, &relabelled);
+        assert!(is_cached("uid-unchanged"));
+
+        let c = cached_crd("uid-spec");
+        let mut changed = c.clone();
+        changed.spec.group = "other.example.com".to_string();
+        update(&c, &changed);
+        assert!(!is_cached("uid-spec"));
+
+        let c = cached_crd("uid-names");
+        let mut changed = c.clone();
+        changed.status = serde_json::from_value(serde_json::json!({
+            "acceptedNames": {"plural": "widgets", "kind": "Widget"}
+        }))
+        .unwrap();
+        update(&c, &changed);
+        assert!(!is_cached("uid-names"));
+
+        let c = cached_crd("uid-replaced");
+        let mut replacement = c.clone();
+        replacement.metadata.uid = "uid-replacement".to_string();
+        update(&c, &replacement);
+        assert!(!is_cached("uid-replaced"));
+    }
+
     fn crd(extra: serde_json::Value) -> CustomResourceDefinition {
         let mut body = serde_json::json!({
             "apiVersion": "apiextensions.k8s.io/v1",

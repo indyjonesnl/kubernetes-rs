@@ -7,10 +7,7 @@ static GLOBAL_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use kubernetes_rs_kube_proxy::{
-    iptables::{DEFAULT_CLUSTER_CIDR, DEFAULT_NODEPORT_RANGE},
-    KubeProxyConfig,
-};
+use kubernetes_rs_kube_proxy::KubeProxyConfig;
 use kubernetes_rs_storage::api_storage::ApiStorage;
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
 use std::sync::Arc;
@@ -155,18 +152,6 @@ struct Args {
     /// Ignored when `--config` is set.
     #[arg(long, default_value = "")]
     cluster_cidr: String,
-
-    /// kubernetes-rs-only: the apiserver's `--service-cluster-ip-range`, used
-    /// to scope the extra POSTROUTING/FORWARD rules this proxier installs.
-    /// Upstream kube-proxy has no such flag.
-    #[arg(long, default_value = DEFAULT_CLUSTER_CIDR)]
-    service_cluster_ip_range: String,
-
-    /// NodePort range in iptables `start:end` form — must match the
-    /// apiserver's `--service-node-port-range`. Hyphen also accepted
-    /// (`30000-32767`) and normalized.
-    #[arg(long, default_value = DEFAULT_NODEPORT_RANGE)]
-    node_port_range: String,
 
     /// API server URL for API mode (e.g. https://localhost:6443). kube-proxy
     /// runs host-network, so this is the host-published api-server port, not the
@@ -727,17 +712,13 @@ fn kube_proxy_config(args: &Args) -> KubeProxyConfig {
         sync_interval: args.sync_interval,
         min_sync_period_ns: args.min_sync_period_ns.unwrap_or(1_000_000_000),
         sync_period_ns: args.sync_period_ns.unwrap_or(30_000_000_000),
-        service_cluster_ip_range: args.service_cluster_ip_range.clone(),
-        // Accept hyphen form (`30000-32767`) as a convenience — k8s and Go
-        // flags use the hyphen, iptables wants the colon. Normalize here.
-        nodeport_range: args.node_port_range.replace('-', ":"),
-        // Cluster pod CIDR and Service CIDR both keep their source IPs; only
+        // The cluster pod CIDR keeps its source IPs; only
         // egress off-cluster is masqueraded (kindnetd masq.go:105).
         node_net: args.configure_node_network.then(|| {
             kubernetes_rs_kube_proxy::node_net::NodeNetConfig {
                 node_name: args.node_name.clone(),
                 cni_conf_path: args.cni_conf_path.clone(),
-                no_masq_cidrs: vec![args.pod_cidr.clone(), args.service_cluster_ip_range.clone()],
+                no_masq_cidrs: vec![args.pod_cidr.clone()],
             }
         }),
         // `--metrics-bind-address`; empty gets the defaults.go:52-56 default.
@@ -839,10 +820,7 @@ async fn main() -> Result<()> {
     // `Options.Run`: `platformCleanup(.., o.CleanupAndExit)`; with `--cleanup`
     // the error (if any) is returned and the process exits (options.go:367-370).
     if args.cleanup {
-        if kubernetes_rs_kube_proxy::iptables::IptablesManager::cleanup_leftovers(
-            &args.service_cluster_ip_range,
-            &args.node_port_range.replace('-', ":"),
-        ) {
+        if kubernetes_rs_kube_proxy::iptables::IptablesManager::cleanup_leftovers() {
             anyhow::bail!("encountered an error while tearing down rules");
         }
         return Ok(());
@@ -1465,7 +1443,6 @@ mod cluster_cidr_flag_tests {
     fn cluster_cidr_is_the_pod_cidr_of_local_detection() {
         let c = config(&["--cluster-cidr", "10.1.0.0/16,fd00:1::/64"]);
         assert_eq!(c.detect_local_cluster_cidrs, ["10.1.0.0/16", "fd00:1::/64"]);
-        assert_eq!(c.service_cluster_ip_range, "10.96.0.0/12");
     }
 
     /// `platformApplyDefaults` (server_linux.go:61-64); unset CIDRs give no
@@ -1509,7 +1486,6 @@ mod cluster_cidr_flag_tests {
         let c = kube_proxy_config(&args);
         assert_eq!(c.detect_local_cluster_cidrs, ["10.7.0.0/16"]);
         assert_eq!(c.detect_local_mode, "ClusterCIDR");
-        assert_eq!(c.service_cluster_ip_range, "10.96.0.0/12");
     }
 }
 

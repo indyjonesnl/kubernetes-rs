@@ -394,11 +394,6 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     node_cidr_mask_size_ipv6: u8,
 
-    /// NodePort range in iptables `start:end` form — must match the
-    /// apiserver's `--service-node-port-range`. Hyphen also accepted.
-    #[arg(long, default_value = kubernetes_rs_kube_proxy::iptables::DEFAULT_NODEPORT_RANGE)]
-    node_port_range: String,
-
     /// Disable kube-proxy (useful when iptables is not available)
     #[arg(long)]
     disable_proxy: bool,
@@ -1082,13 +1077,10 @@ async fn async_main() -> Result<()> {
         let proxy_config = kubernetes_rs_kube_proxy::KubeProxyConfig {
             node_name: args.node_name,
             sync_interval: args.proxy_sync_interval,
-            service_cluster_ip_range: kube_proxy_service_range(&service_ranges),
             // kube-proxy's `platformApplyDefaults` (server_linux.go:61-64).
             detect_local_mode: kubernetes_rs_kube_proxy::config::LOCAL_MODE_CLUSTER_CIDR
                 .to_string(),
             detect_local_cluster_cidrs: kube_proxy_cluster_cidrs(args.cluster_cidr.as_deref()),
-            // Accept hyphen form as a convenience; iptables wants colon.
-            nodeport_range: args.node_port_range.replace('-', ":"),
             // The all-in-one binary is a single node in a single network
             // namespace: there is no peer pod CIDR to route to and no per-node
             // conflist to derive, so the node-network agent stays off and the
@@ -1148,22 +1140,6 @@ fn kube_proxy_cluster_cidrs(cluster_cidr: Option<&str>) -> Vec<String> {
         .filter(|c| !c.is_empty())
         .map(str::to_string)
         .collect()
-}
-
-/// kube-proxy's ClusterIP range: the IPv4 entry
-/// of the service ranges (kube-proxy programs iptables only), else the primary.
-/// kubernetes-rs-only: upstream kube-proxy has no service-range flag (it learns
-/// ClusterIPs from the Services themselves), so there is no Go source to port.
-fn kube_proxy_service_range(
-    ranges: &kubernetes_rs_api_server::registry::core::service::ipranges::ServiceIpRanges,
-) -> String {
-    let cidrs = ranges.cidrs();
-    cidrs
-        .iter()
-        .find(|c| !c.contains(':'))
-        .or_else(|| cidrs.first())
-        .cloned()
-        .unwrap_or_else(|| kubernetes_rs_kube_proxy::iptables::DEFAULT_CLUSTER_CIDR.to_string())
 }
 
 /// Node-IPAM configuration from the all-in-one flags, or `None` when
@@ -1539,20 +1515,9 @@ mod controller_manager_metrics_tests {
 #[cfg(test)]
 mod kube_proxy_cidr_tests {
     use super::*;
-    use kubernetes_rs_api_server::registry::core::service::ipranges::ServiceIpRanges;
 
     #[test]
-    fn service_range_follows_the_service_flag() {
-        for (flag, want) in [
-            ("", "10.96.0.0/12"),
-            ("10.0.0.0/24", "10.0.0.0/24"),
-            ("2000::/108", "2000::/108"),
-            ("2000::/108,10.0.0.0/24", "10.0.0.0/24"),
-            ("10.0.0.0/24,2000::/108", "10.0.0.0/24"),
-        ] {
-            let r = ServiceIpRanges::parse(flag).unwrap();
-            assert_eq!(kube_proxy_service_range(&r), want, "{flag}");
-        }
+    fn cluster_cidr_is_unset_by_default() {
         let a = Args::try_parse_from(["kubernetes-rs"]).unwrap();
         assert!(a.cluster_cidr.is_none());
     }

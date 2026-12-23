@@ -198,68 +198,6 @@ fn detect_iptables_uncached(family: IpFamily) -> (String, String) {
     (iptables, restore)
 }
 
-/// Detect the container bridge interface and its CIDR.
-/// Works with both Docker (172.18.0.0/16 on br-xxx) and Podman (10.89.0.0/24 on podman1).
-/// Returns (interface_name, cidr) if found.
-fn detect_bridge_network() -> Option<(String, String)> {
-    let output = Command::new("ip").args(["route", "show"]).output().ok()?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    // Look for routes that match known container bridge patterns.
-    // Docker: "172.18.0.0/16 dev br-abcdef proto kernel scope link src 172.18.0.1"
-    // Podman: "10.89.0.0/24 dev podman1 proto kernel scope link src 10.89.0.1"
-    // We look for routes on interfaces named podman*, br-*, docker*, cni*, or
-    // any interface with a 10.x or 172.x private subnet and "proto kernel".
-    for line in stdout.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        // Route format: CIDR dev IFACE [proto kernel] [scope link] [src IP]
-        if parts.len() < 3 || parts[1] != "dev" {
-            continue;
-        }
-        let cidr = parts[0];
-        let iface = parts[2];
-
-        // Skip loopback and default routes
-        if iface == "lo" || cidr == "default" {
-            continue;
-        }
-
-        // Match known container bridge interface names
-        let is_bridge = iface.starts_with("podman")
-            || iface.starts_with("br-")
-            || iface.starts_with("docker")
-            || iface.starts_with("cni");
-
-        // Also match private subnets on kernel routes (proto kernel = directly connected)
-        let is_private = cidr.starts_with("10.")
-            || cidr.starts_with("172.16.")
-            || cidr.starts_with("172.17.")
-            || cidr.starts_with("172.18.")
-            || cidr.starts_with("172.19.")
-            || cidr.starts_with("172.2")
-            || cidr.starts_with("172.3")
-            || cidr.starts_with("192.168.");
-        let is_kernel_route = line.contains("proto kernel");
-
-        if is_bridge || (is_private && is_kernel_route && !iface.starts_with("en")) {
-            info!(
-                "Detected container bridge network: {} on interface {}",
-                cidr, iface
-            );
-            return Some((iface.to_string(), cidr.to_string()));
-        }
-    }
-
-    warn!("Could not detect container bridge network");
-    None
-}
-
-/// k8s upstream defaults — match `kube-apiserver`'s `--service-cluster-ip-range`
-/// (10.0.0.0/12) and `--service-node-port-range` (30000-32767). Used when the
-/// caller doesn't override.
-pub const DEFAULT_CLUSTER_CIDR: &str = "10.96.0.0/12";
-pub const DEFAULT_NODEPORT_RANGE: &str = "30000:32767";
-
 /// The IP family one proxier instance programs. Upstream creates one proxier
 /// per family (`NewDualStackProxier`, pkg/proxy/iptables/proxier.go:93-126)
 /// and each only ever sees the Services/Endpoints of its own family.
@@ -403,6 +341,20 @@ pub fn cluster_ip_for_family(
     (!ip.is_empty() && ip != "None").then(|| ip.clone())
 }
 
+/// `val != 0` of an integer sysctl (proxier.go:252).
+fn sysctl_is_set(value: &str) -> bool {
+    value.trim().parse::<i64>().is_ok_and(|v| v != 0)
+}
+
+/// Comments of the `POSTROUTING` rules older kubernetes-rs versions added.
+const LEGACY_MASQ_COMMENTS: [&str; 5] = [
+    "kubernetes-rs ClusterIP DNAT masquerade",
+    "kubernetes-rs DNAT traffic masquerade",
+    "kubernetes-rs NodePort masquerade",
+    "kubernetes-rs nodeport masquerade",
+    "kubernetes-rs service hairpin masquerade",
+];
+
 /// Masquerade mark, matching upstream kube-proxy's `--iptables-masquerade-bit`
 /// default of 14 (`1 << 14` = `0x4000`).
 /// K8s ref: pkg/proxy/iptables/proxier.go — `masqueradeMark`.
@@ -442,13 +394,6 @@ pub struct IptablesManager {
     /// `lockfilePath14x` / `lockfilePath16x`, taken around a restore that has
     /// no `--wait`.
     lock_paths: (String, String),
-    /// ClusterIP CIDR — narrows the POSTROUTING MASQUERADE so it doesn't fire
-    /// on Docker's own DNS DNAT and other non-cluster traffic. Must match the
-    /// apiserver's `--service-cluster-ip-range`.
-    cluster_cidr: String,
-    /// NodePort range as iptables `start:end` (e.g. "30000:32767"). Narrows
-    /// the NodePort MASQUERADE. Must match `--service-node-port-range`.
-    nodeport_range: String,
     /// Track per-endpoint chains (KUBE-SEP-*) so we can clean them up on flush
     sep_chains: std::sync::Mutex<Vec<String>>,
     /// `proxier.largeClusterMode` (iptables/proxier.go:188-191).
@@ -470,18 +415,14 @@ pub struct IptablesManager {
     /// `proxier.nodeIP`: this node's IP of the manager's family (used to allow
     /// the node itself through `loadBalancerSourceRanges`).
     node_ip: Option<IpAddr>,
-    /// Detected container bridge interface name (e.g., "podman1", "br-abcdef")
-    bridge_iface: Option<String>,
-    /// Detected container bridge CIDR (e.g., "10.89.0.0/24", "172.18.0.0/16")
-    bridge_cidr: Option<String>,
+    /// `conntrackTCPLiberal` (proxier.go:197-198, :251-253): the kernel
+    /// accepts out-of-window TCP, so INVALID packets need not be dropped.
+    conntrack_tcp_liberal: bool,
 }
 
 impl Default for IptablesManager {
     fn default() -> Self {
-        Self::new(
-            DEFAULT_CLUSTER_CIDR.to_string(),
-            DEFAULT_NODEPORT_RANGE.to_string(),
-        )
+        Self::new()
     }
 }
 
@@ -665,8 +606,6 @@ impl IptablesManager {
                     .display()
                     .to_string(),
             ),
-            cluster_cidr: DEFAULT_CLUSTER_CIDR.to_string(),
-            nodeport_range: DEFAULT_NODEPORT_RANGE.to_string(),
             sep_chains: std::sync::Mutex::new(Vec::new()),
             large_cluster_mode: AtomicBool::new(false),
             sync_period: DEFAULT_SYNC_PERIOD,
@@ -676,23 +615,17 @@ impl IptablesManager {
             masquerade_all: false,
             recent_available,
             node_ip: None,
-            bridge_iface: None,
-            bridge_cidr: None,
+            conntrack_tcp_liberal: false,
         }
     }
 
-    pub fn new(cluster_cidr: String, nodeport_range: String) -> Self {
-        Self::new_for_family(IpFamily::V4, cluster_cidr, nodeport_range)
+    pub fn new() -> Self {
+        Self::new_for_family(IpFamily::V4)
     }
 
     /// Manager for one IP family; `ip6tables*` for IPv6.
-    pub fn new_for_family(
-        ip_family: IpFamily,
-        cluster_cidr: String,
-        nodeport_range: String,
-    ) -> Self {
+    pub fn new_for_family(ip_family: IpFamily) -> Self {
         let (iptables_cmd, restore_cmd) = detect_iptables(ip_family);
-        let bridge_network = detect_bridge_network();
         // Probe whether the xt_recent module is available by trying a dummy check rule.
         // If the module is missing, stderr contains "Couldn't load" or "No such file".
         // If the rule just doesn't exist, stderr contains "does a matching rule exist"
@@ -724,10 +657,10 @@ impl IptablesManager {
                 "xt_recent module is NOT available, session affinity will fall back to direct DNAT"
             );
         }
-        let (bridge_iface, bridge_cidr) = match bridge_network {
-            Some((iface, cidr)) => (Some(iface), Some(cidr)),
-            None => (None, None),
-        };
+        // proxier.go:251-253.
+        let conntrack_tcp_liberal =
+            std::fs::read_to_string("/proc/sys/net/netfilter/nf_conntrack_tcp_be_liberal")
+                .is_ok_and(|v| sysctl_is_set(&v));
         Self {
             services_chain: "KUBERNETES_RS-SERVICES".to_string(),
             nodeports_chain: "KUBERNETES_RS-NODEPORTS".to_string(),
@@ -749,8 +682,6 @@ impl IptablesManager {
                 crate::iptables_wait::LOCKFILE_PATH_14X.to_string(),
                 crate::iptables_wait::LOCKFILE_PATH_16X.to_string(),
             ),
-            cluster_cidr,
-            nodeport_range,
             sep_chains: std::sync::Mutex::new(Vec::new()),
             large_cluster_mode: AtomicBool::new(false),
             sync_period: DEFAULT_SYNC_PERIOD,
@@ -760,8 +691,7 @@ impl IptablesManager {
             masquerade_all: false,
             recent_available,
             node_ip: None,
-            bridge_iface,
-            bridge_cidr,
+            conntrack_tcp_liberal,
         }
     }
 
@@ -824,8 +754,8 @@ impl IptablesManager {
         ensure_sysctl("/proc/sys/net/ipv4/conf/all/route_localnet", 1)
     }
 
-    /// One-time start-up work: remove a previous instance's rules, set the
-    /// sysctls and route the service CIDR. Chains and jump rules are the
+    /// One-time start-up work: remove a previous instance's rules and set the
+    /// sysctls. Chains and jump rules are the
     /// sync's job ([`Self::ensure_top_level_rules`]).
     pub fn initialize(&self) {
         info!("Initializing kube-proxy iptables state");
@@ -839,41 +769,6 @@ impl IptablesManager {
         let _ = self.cleanup();
 
         self.init_sysctls();
-
-        // Ensure the service CIDR is routable.
-        // Without a route, packets to ClusterIPs may be dropped before reaching
-        // iptables PREROUTING/DNAT. We add a route pointing to the container bridge
-        // so the kernel accepts the packets and lets iptables DNAT them.
-        // Note: PREROUTING DNAT happens before routing, so the route is mainly
-        // needed for locally originated traffic (OUTPUT chain) and as a safety net.
-        let route_check = Command::new("ip")
-            .args(["route", "show", &self.cluster_cidr])
-            .output();
-        if route_check.map_or(true, |o| o.stdout.is_empty()) {
-            // Use the dynamically detected bridge interface
-            if let Some(ref iface) = self.bridge_iface {
-                let output = Command::new("ip")
-                    .args(["route", "add", &self.cluster_cidr, "dev", iface])
-                    .output();
-                match output {
-                    Ok(o) if o.status.success() => {
-                        info!(
-                            "Added route for service CIDR {} via {}",
-                            self.cluster_cidr, iface
-                        );
-                    }
-                    Ok(o) => {
-                        let stderr = String::from_utf8_lossy(&o.stderr);
-                        if !stderr.contains("File exists") {
-                            warn!("Failed to add service CIDR route: {}", stderr);
-                        }
-                    }
-                    Err(e) => warn!("Failed to add service CIDR route: {}", e),
-                }
-            } else {
-                warn!("No bridge interface detected, cannot add service CIDR route");
-            }
-        }
     }
 
     /// Ensure the top-level chains and the jumps into them, the part of a full
@@ -968,521 +863,12 @@ impl IptablesManager {
             "kubernetes postrouting rules",
         )?;
 
-        // Add MASQUERADE rule for hairpin NAT (container→ClusterIP→container on same bridge).
-        // Without this, DNATed traffic within the Docker bridge doesn't have its source
-        // rewritten, so the return path bypasses NAT and the connection fails.
-        // Use the dynamically detected bridge CIDR (works with both Docker and Podman).
-        if let Some(ref cidr) = self.bridge_cidr {
-            let masq_check = iptables_command(&self.iptables_cmd)
-                .args([
-                    "-t",
-                    "nat",
-                    "-C",
-                    "POSTROUTING",
-                    "-m",
-                    "comment",
-                    "--comment",
-                    "kubernetes-rs service hairpin masquerade",
-                    "-s",
-                    cidr,
-                    "-d",
-                    cidr,
-                    "-j",
-                    "MASQUERADE",
-                ])
-                .output();
-            if masq_check.map_or(true, |o| !o.status.success()) {
-                let output = iptables_command(&self.iptables_cmd)
-                    .args([
-                        "-t",
-                        "nat",
-                        "-A",
-                        "POSTROUTING",
-                        "-m",
-                        "comment",
-                        "--comment",
-                        "kubernetes-rs service hairpin masquerade",
-                        "-s",
-                        cidr,
-                        "-d",
-                        cidr,
-                        "-j",
-                        "MASQUERADE",
-                    ])
-                    .output()
-                    .context("Failed to add hairpin MASQUERADE rule")?;
-                if output.status.success() {
-                    info!(
-                        "Added hairpin MASQUERADE rule for {} on container bridge",
-                        cidr
-                    );
-                } else {
-                    warn!(
-                        "Failed to add hairpin MASQUERADE: {}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                }
-            }
-        } else {
-            warn!("No bridge CIDR detected, skipping hairpin MASQUERADE rule");
-        }
-
-        // MASQUERADE for NodePort traffic. Scope it to packets whose
-        // ORIGINAL destination port was in the NodePort range
-        // (30000-32767, K8s default) — without this scope the rule fires
-        // on every locally-sourced outbound packet (`--src-type LOCAL`
-        // alone), including the host's own DNS lookups, breaking
-        // resolution while kube-proxy is running.
-        //
-        // Match on both `--ctorigdstport` (TCP) and a second rule for UDP
-        // because conntrack stores per-protocol.
-        let nodeport_masq_comment = "kubernetes-rs NodePort masquerade";
-        for proto in ["tcp", "udp"] {
-            let check = iptables_command(&self.iptables_cmd)
-                .args([
-                    "-t",
-                    "nat",
-                    "-C",
-                    "POSTROUTING",
-                    "-m",
-                    "comment",
-                    "--comment",
-                    nodeport_masq_comment,
-                    "-p",
-                    proto,
-                    "-m",
-                    "conntrack",
-                    "--ctstate",
-                    "DNAT",
-                    "--ctorigdstport",
-                    &self.nodeport_range,
-                    "-j",
-                    "MASQUERADE",
-                ])
-                .output();
-            if check.map_or(true, |o| !o.status.success()) {
-                let output = iptables_command(&self.iptables_cmd)
-                    .args([
-                        "-t",
-                        "nat",
-                        "-A",
-                        "POSTROUTING",
-                        "-m",
-                        "comment",
-                        "--comment",
-                        nodeport_masq_comment,
-                        "-p",
-                        proto,
-                        "-m",
-                        "conntrack",
-                        "--ctstate",
-                        "DNAT",
-                        "--ctorigdstport",
-                        &self.nodeport_range,
-                        "-j",
-                        "MASQUERADE",
-                    ])
-                    .output()
-                    .context("Failed to add NodePort MASQUERADE rule")?;
-                if output.status.success() {
-                    info!("Added MASQUERADE rule for {} NodePort traffic", proto);
-                } else {
-                    warn!(
-                        "Failed to add NodePort MASQUERADE ({}): {}",
-                        proto,
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                }
-            }
-        }
-
-        // Remove the legacy over-broad NodePort MASQUERADE rule (no
-        // ctorigdstport scope) from older installations. Looped to remove
-        // duplicates.
-        let legacy_nodeport_comment = "kubernetes-rs nodeport masquerade";
-        for _ in 0..16 {
-            let r = iptables_command(&self.iptables_cmd)
-                .args([
-                    "-t",
-                    "nat",
-                    "-D",
-                    "POSTROUTING",
-                    "-m",
-                    "comment",
-                    "--comment",
-                    legacy_nodeport_comment,
-                    "-m",
-                    "addrtype",
-                    "--src-type",
-                    "LOCAL",
-                    "-j",
-                    "MASQUERADE",
-                ])
-                .output();
-            if r.map_or(true, |o| !o.status.success()) {
-                break;
-            }
-        }
-
-        // MASQUERADE for ClusterIP DNATed traffic. When a pod connects to a
-        // service ClusterIP, the packet is DNATed to a backend pod. The
-        // source needs to be rewritten so the reply comes back through the
-        // node for connection tracking.
-        //
-        // CRITICAL: scope this match to packets whose ORIGINAL destination
-        // was the ClusterIP CIDR (`--ctorigdst 10.96.0.0/12`). Without
-        // `--ctorigdst`, the rule fires on ANY DNATed packet — including
-        // Docker's own DNS DNAT (127.0.0.11 → upstream resolver), which
-        // makes container DNS lookups fail and breaks the host's DNS
-        // resolution path. Upstream kube-proxy avoids this by gating its
-        // MASQUERADE on a packet mark (`KUBE-MARK-MASQ`); the `--ctorigdst`
-        // filter accomplishes the same scope with fewer moving parts.
-        let masq_comment = "kubernetes-rs ClusterIP DNAT masquerade";
-        let cluster_cidr = self.cluster_cidr.as_str();
-        let dnat_masq_check = iptables_command(&self.iptables_cmd)
-            .args([
-                "-t",
-                "nat",
-                "-C",
-                "POSTROUTING",
-                "-m",
-                "comment",
-                "--comment",
-                masq_comment,
-                "-m",
-                "conntrack",
-                "--ctstate",
-                "DNAT",
-                "--ctorigdst",
-                cluster_cidr,
-                "-j",
-                "MASQUERADE",
-            ])
-            .output();
-        if dnat_masq_check.map_or(true, |o| !o.status.success()) {
-            let output = iptables_command(&self.iptables_cmd)
-                .args([
-                    "-t",
-                    "nat",
-                    "-A",
-                    "POSTROUTING",
-                    "-m",
-                    "comment",
-                    "--comment",
-                    masq_comment,
-                    "-m",
-                    "conntrack",
-                    "--ctstate",
-                    "DNAT",
-                    "--ctorigdst",
-                    cluster_cidr,
-                    "-j",
-                    "MASQUERADE",
-                ])
-                .output()
-                .context("Failed to add ClusterIP MASQUERADE rule")?;
-            if output.status.success() {
-                info!(
-                    "Added MASQUERADE rule for DNAT'd traffic to {}",
-                    cluster_cidr
-                );
-            } else {
-                warn!(
-                    "Failed to add ClusterIP MASQUERADE: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-        }
-
-        // Remove the legacy over-broad rule from older versions. Best-effort
-        // — if it isn't there, -D fails silently. Looped so older versions
-        // that stacked duplicates get fully cleared.
-        let legacy_comment = "kubernetes-rs DNAT traffic masquerade";
-        for _ in 0..16 {
-            let r = iptables_command(&self.iptables_cmd)
-                .args([
-                    "-t",
-                    "nat",
-                    "-D",
-                    "POSTROUTING",
-                    "-m",
-                    "comment",
-                    "--comment",
-                    legacy_comment,
-                    "-m",
-                    "conntrack",
-                    "--ctstate",
-                    "DNAT",
-                    "-j",
-                    "MASQUERADE",
-                ])
-                .output();
-            if r.map_or(true, |o| !o.status.success()) {
-                break;
-            }
-            info!(
-                "Removed legacy over-broad MASQUERADE rule (comment: {})",
-                legacy_comment
-            );
-        }
-
-        // Add FILTER table rules to accept forwarded traffic.
-        // K8s kube-proxy creates a KUBE-FORWARD chain in the filter table.
-        // Without these rules, forwarded packets (e.g., ClusterIP→Pod DNAT) may
-        // be dropped by the default FORWARD policy.
-        // See: pkg/proxy/iptables/proxier.go — KUBE-FORWARD chain
-        {
-            let forward_chain = "KUBE-FORWARD";
-            self.ensure_chain("filter", forward_chain)?;
-            self.ensure_jump_rule(
-                "filter",
-                "FORWARD",
-                forward_chain,
-                "kubernetes forwarding rules",
-            )?;
-
-            // Accept packets that have been DNATed (conntrack state DNAT)
-            let dnat_accept_check = iptables_command(&self.iptables_cmd)
-                .args([
-                    "-t",
-                    "filter",
-                    "-C",
-                    forward_chain,
-                    "-m",
-                    "conntrack",
-                    "--ctstate",
-                    "DNAT",
-                    "-m",
-                    "comment",
-                    "--comment",
-                    "kubernetes forwarding DNAT conntrack",
-                    "-j",
-                    "ACCEPT",
-                ])
-                .output();
-            if dnat_accept_check.map_or(true, |o| !o.status.success()) {
-                let output = iptables_command(&self.iptables_cmd)
-                    .args([
-                        "-t",
-                        "filter",
-                        "-A",
-                        forward_chain,
-                        "-m",
-                        "conntrack",
-                        "--ctstate",
-                        "DNAT",
-                        "-m",
-                        "comment",
-                        "--comment",
-                        "kubernetes forwarding DNAT conntrack",
-                        "-j",
-                        "ACCEPT",
-                    ])
-                    .output()
-                    .context("Failed to add KUBE-FORWARD DNAT accept rule")?;
-                if output.status.success() {
-                    info!("Added KUBE-FORWARD DNAT accept rule (filter table)");
-                } else {
-                    warn!(
-                        "Failed to add KUBE-FORWARD DNAT accept: {}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                }
-            }
-
-            // Accept packets from/to the service CIDR
-            for cidr in &[self.cluster_cidr.as_str()] {
-                for flag in &["-s", "-d"] {
-                    let check = iptables_command(&self.iptables_cmd)
-                        .args([
-                            "-t",
-                            "filter",
-                            "-C",
-                            forward_chain,
-                            flag,
-                            cidr,
-                            "-m",
-                            "comment",
-                            "--comment",
-                            "kubernetes forwarding service CIDR",
-                            "-j",
-                            "ACCEPT",
-                        ])
-                        .output();
-                    if check.map_or(true, |o| !o.status.success()) {
-                        let _ = iptables_command(&self.iptables_cmd)
-                            .args([
-                                "-t",
-                                "filter",
-                                "-A",
-                                forward_chain,
-                                flag,
-                                cidr,
-                                "-m",
-                                "comment",
-                                "--comment",
-                                "kubernetes forwarding service CIDR",
-                                "-j",
-                                "ACCEPT",
-                            ])
-                            .output();
-                    }
-                }
-            }
-            // Accept RELATED,ESTABLISHED connections (return traffic from endpoints).
-            // Without this, response packets from endpoints are dropped.
-            // K8s ref: proxier.go line 1460-1466
-            let related_check = iptables_command(&self.iptables_cmd)
-                .args([
-                    "-t",
-                    "filter",
-                    "-C",
-                    forward_chain,
-                    "-m",
-                    "conntrack",
-                    "--ctstate",
-                    "RELATED,ESTABLISHED",
-                    "-m",
-                    "comment",
-                    "--comment",
-                    "kubernetes forwarding conntrack",
-                    "-j",
-                    "ACCEPT",
-                ])
-                .output();
-            if related_check.map_or(true, |o| !o.status.success()) {
-                let _ = iptables_command(&self.iptables_cmd)
-                    .args([
-                        "-t",
-                        "filter",
-                        "-A",
-                        forward_chain,
-                        "-m",
-                        "conntrack",
-                        "--ctstate",
-                        "RELATED,ESTABLISHED",
-                        "-m",
-                        "comment",
-                        "--comment",
-                        "kubernetes forwarding conntrack",
-                        "-j",
-                        "ACCEPT",
-                    ])
-                    .output();
-            }
-
-            // Add jump from filter OUTPUT to KUBE-FORWARD for local traffic.
-            // K8s ref: proxier.go line 386 — filter OUTPUT → KUBE-SERVICES
-            // Local pods connecting to ClusterIPs go through OUTPUT, not FORWARD.
-            self.ensure_jump_rule(
-                "filter",
-                "OUTPUT",
-                forward_chain,
-                "kubernetes service portals",
-            )?;
-
-            info!("Ensured KUBE-FORWARD filter rules for service traffic");
-        }
-
-        // Create KUBE-FORWARD chain in the filter table and add rules.
-        // K8s kube-proxy creates filter table rules that allow forwarded service traffic.
-        // Without these, Docker's default FORWARD policy (DROP) blocks all DNATed traffic,
-        // making services unreachable from other containers on the bridge network.
-        // K8s ref: pkg/proxy/iptables/proxier.go:384,1452-1466
+        // filter `KUBE-FORWARD` and its jump (`iptablesJumpChains`,
+        // proxier.go:384); its rules are part of every sync's restore.
         self.ensure_chain("filter", "KUBE-FORWARD")?;
         self.ensure_jump_rule(
             "filter",
             "FORWARD",
-            "KUBE-FORWARD",
-            "kubernetes forwarding rules",
-        )?;
-
-        // Accept RELATED,ESTABLISHED traffic — return traffic for established connections.
-        // This is critical: without it, response packets from the DNAT'd pod back to
-        // the client are dropped by the FORWARD chain.
-        let _ = iptables_command(&self.iptables_cmd)
-            .args([
-                "-t",
-                "filter",
-                "-C",
-                "KUBE-FORWARD",
-                "-m",
-                "comment",
-                "--comment",
-                "kubernetes forwarding conntrack rule",
-                "-m",
-                "conntrack",
-                "--ctstate",
-                "RELATED,ESTABLISHED",
-                "-j",
-                "ACCEPT",
-            ])
-            .output()
-            .inspect(|o| {
-                if !o.status.success() {
-                    let _ = iptables_command(&self.iptables_cmd)
-                        .args([
-                            "-t",
-                            "filter",
-                            "-A",
-                            "KUBE-FORWARD",
-                            "-m",
-                            "comment",
-                            "--comment",
-                            "kubernetes forwarding conntrack rule",
-                            "-m",
-                            "conntrack",
-                            "--ctstate",
-                            "RELATED,ESTABLISHED",
-                            "-j",
-                            "ACCEPT",
-                        ])
-                        .output();
-                }
-            });
-
-        // Accept all forwarded traffic on the Docker bridge — our services use
-        // the Docker bridge network. Without this, NEW connections to DNATed
-        // service IPs are blocked if the default FORWARD policy is DROP.
-        let _ = iptables_command(&self.iptables_cmd)
-            .args([
-                "-t",
-                "filter",
-                "-C",
-                "KUBE-FORWARD",
-                "-m",
-                "comment",
-                "--comment",
-                "kubernetes forwarding rules",
-                "-j",
-                "ACCEPT",
-            ])
-            .output()
-            .inspect(|o| {
-                if !o.status.success() {
-                    let _ = iptables_command(&self.iptables_cmd)
-                        .args([
-                            "-t",
-                            "filter",
-                            "-A",
-                            "KUBE-FORWARD",
-                            "-m",
-                            "comment",
-                            "--comment",
-                            "kubernetes forwarding rules",
-                            "-j",
-                            "ACCEPT",
-                        ])
-                        .output();
-                }
-            });
-
-        // Also ensure the OUTPUT chain in the filter table accepts service traffic.
-        // Traffic originating from the kube-proxy host (API server container) goes
-        // through OUTPUT, not FORWARD.
-        self.ensure_jump_rule(
-            "filter",
-            "OUTPUT",
             "KUBE-FORWARD",
             "kubernetes forwarding rules",
         )?;
@@ -2128,11 +1514,10 @@ impl IptablesManager {
     /// any family hit an error (`encounteredError`). Backs
     /// `kube-proxy --cleanup` (`platformCleanup`,
     /// cmd/kube-proxy/app/server_linux.go:427-445).
-    pub fn cleanup_leftovers(cluster_cidr: &str, nodeport_range: &str) -> bool {
+    pub fn cleanup_leftovers() -> bool {
         let mut encountered_error = false;
         for family in [IpFamily::V4, IpFamily::V6] {
-            let mgr =
-                Self::new_for_family(family, cluster_cidr.to_string(), nodeport_range.to_string());
+            let mgr = Self::new_for_family(family);
             // `Present()`: `ChainExists(nat, POSTROUTING)`; failure means the
             // family is unsupported here, which is not an error.
             let present = iptables_command(&mgr.iptables_cmd)
@@ -2231,6 +1616,8 @@ impl IptablesManager {
             ("filter", "FORWARD", self.services_chain.clone()),
             ("filter", "OUTPUT", self.services_chain.clone()),
             ("filter", "FORWARD", "KUBE-FORWARD".into()),
+            // kubernetes-rs only: an older version also jumped from OUTPUT,
+            // which would keep the chain from being deleted below.
             ("filter", "OUTPUT", "KUBE-FORWARD".into()),
             ("nat", "OUTPUT", self.services_chain.clone()),
             ("nat", "PREROUTING", self.services_chain.clone()),
@@ -2257,137 +1644,15 @@ impl IptablesManager {
             }
         }
 
-        // The POSTROUTING MASQUERADE rules that ensure_top_level_rules() adds
-        // (they are not in our own chains, so the chain flush below does not
-        // touch them). Looped to remove duplicates left by an older version
-        // that stacked them on each restart.
-        //
-        // Six rule shapes can exist on POSTROUTING from current + previous
-        // versions of kube-proxy:
-        //   1. ClusterIP MASQUERADE (current, narrowed)
-        //   2. ClusterIP MASQUERADE (legacy, over-broad — `--ctstate DNAT`)
-        //   3. NodePort tcp MASQUERADE (current, scoped to port range)
-        //   4. NodePort udp MASQUERADE (current, scoped to port range)
-        //   5. NodePort MASQUERADE (legacy, over-broad — `--src-type LOCAL`)
-        //   6. Hairpin MASQUERADE (`-s bridge_cidr -d bridge_cidr`)
-        // `utiliptables.IsNotFoundError` (proxier.go:422-427): "no such rule"
-        // ends the loop quietly, anything else is an error.
-        let mut remove_loop = |args: Vec<&str>| {
-            for _ in 0..16 {
-                // runner.run() always prepends the wait flag
-                // (iptables.go:484-487, `getIPTablesWaitFlag`).
-                match iptables_command(&self.iptables_cmd).args(&args).output() {
-                    Ok(o) if o.status.success() => {}
-                    Ok(o) => {
-                        let stderr = String::from_utf8_lossy(&o.stderr);
-                        if !is_not_found_error(&stderr) {
-                            error!("Error removing POSTROUTING rule: {}", stderr.trim());
-                            errors.push(stderr.trim().to_string());
-                        }
-                        break;
-                    }
-                    Err(e) => {
-                        error!("Error running {}: {e}", self.iptables_cmd);
-                        errors.push(e.to_string());
-                        break;
-                    }
-                }
-            }
-        };
-        // (1) current ClusterIP MASQUERADE
-        remove_loop(vec![
-            "-t",
-            "nat",
-            "-D",
-            "POSTROUTING",
-            "-m",
-            "comment",
-            "--comment",
-            "kubernetes-rs ClusterIP DNAT masquerade",
-            "-m",
-            "conntrack",
-            "--ctstate",
-            "DNAT",
-            "--ctorigdst",
-            self.cluster_cidr.as_str(),
-            "-j",
-            "MASQUERADE",
-        ]);
-        // (2) legacy ClusterIP/DNAT broad MASQUERADE
-        remove_loop(vec![
-            "-t",
-            "nat",
-            "-D",
-            "POSTROUTING",
-            "-m",
-            "comment",
-            "--comment",
-            "kubernetes-rs DNAT traffic masquerade",
-            "-m",
-            "conntrack",
-            "--ctstate",
-            "DNAT",
-            "-j",
-            "MASQUERADE",
-        ]);
-        // (3) + (4) current NodePort MASQUERADE (tcp + udp)
-        for proto in ["tcp", "udp"] {
-            remove_loop(vec![
-                "-t",
-                "nat",
-                "-D",
-                "POSTROUTING",
-                "-m",
-                "comment",
-                "--comment",
-                "kubernetes-rs NodePort masquerade",
-                "-p",
-                proto,
-                "-m",
-                "conntrack",
-                "--ctstate",
-                "DNAT",
-                "--ctorigdstport",
-                self.nodeport_range.as_str(),
-                "-j",
-                "MASQUERADE",
-            ]);
-        }
-        // (5) legacy NodePort broad MASQUERADE
-        remove_loop(vec![
-            "-t",
-            "nat",
-            "-D",
-            "POSTROUTING",
-            "-m",
-            "comment",
-            "--comment",
-            "kubernetes-rs nodeport masquerade",
-            "-m",
-            "addrtype",
-            "--src-type",
-            "LOCAL",
-            "-j",
-            "MASQUERADE",
-        ]);
-        // (6) hairpin MASQUERADE — only present when we detected a bridge CIDR
-        if let Some(ref cidr) = self.bridge_cidr {
-            remove_loop(vec![
-                "-t",
-                "nat",
-                "-D",
-                "POSTROUTING",
-                "-m",
-                "comment",
-                "--comment",
-                "kubernetes-rs service hairpin masquerade",
-                "-s",
-                cidr,
-                "-d",
-                cidr,
-                "-j",
-                "MASQUERADE",
-            ]);
+        // kubernetes-rs only: the `POSTROUTING` rules older versions added
+        // survive an upgrade, and are found by their comment.
+        if let Err(e) = self.remove_rules("nat", "POSTROUTING", |rule| {
+            crate::node_net::split_rule(rule)
+                .windows(2)
+                .any(|w| w[0] == "--comment" && LEGACY_MASQ_COMMENTS.contains(&w[1].as_str()))
+        }) {
+            error!("Error removing pure-iptables proxy rule: {e}");
+            errors.push(e.to_string());
         }
 
         // Flush and remove all of our "-t nat" / "-t filter" chains
@@ -2503,6 +1768,18 @@ impl IptablesManager {
         to_chain: &str,
         keep: impl Fn(&[String]) -> bool,
     ) -> Result<()> {
+        self.remove_rules(table, from_chain, |rule| {
+            jumps_to(rule, to_chain) && !keep(&crate::node_net::split_rule(rule))
+        })
+    }
+
+    /// Delete the rules of `from_chain` that `matches` accepts.
+    fn remove_rules(
+        &self,
+        table: &str,
+        from_chain: &str,
+        matches: impl Fn(&str) -> bool,
+    ) -> Result<()> {
         let out = iptables_command(&self.iptables_cmd)
             .args(["-t", table, "-S", from_chain])
             .output()
@@ -2515,10 +1792,7 @@ impl IptablesManager {
             anyhow::bail!("listing {from_chain} in {table}: {}", stderr.trim());
         }
         for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if !line.starts_with("-A ")
-                || !jumps_to(line, to_chain)
-                || keep(&crate::node_net::split_rule(line))
-            {
+            if !line.starts_with("-A ") || !matches(line) {
                 continue;
             }
             let spec = crate::node_net::split_rule(&line.replacen("-A ", "-D ", 1));
@@ -2623,10 +1897,12 @@ impl IptablesManager {
             external_chain.as_str(),
             self.nodeports_chain.as_str(),
             firewall_chain.as_str(),
+            "KUBE-FORWARD",
         ] {
             filter.push_str(&format!(":{chain} - [0:0]\n"));
         }
         filter.push_str(&svc.filter_rules);
+        filter.push_str(&self.forward_chain_rules());
         filter.push_str("COMMIT\n");
         let stats = crate::proxier_rules::NoLocalEndpoints {
             internal: svc.no_local_endpoints_internal,
@@ -2745,6 +2021,23 @@ impl IptablesManager {
     /// with `iptables-restore --noflush` (`RestoreAll`, proxier.go:1495).
     pub fn apply_filter_rules_atomic(&self, rules: &str) -> Result<()> {
         self.restore_noflush(rules)
+    }
+
+    /// The `KUBE-FORWARD` rules of `syncProxyRules` (proxier.go:1429-1469).
+    /// The nfacct counter on the INVALID drop is not rendered (#5431).
+    fn forward_chain_rules(&self) -> String {
+        let mut rules = String::new();
+        if !self.conntrack_tcp_liberal {
+            rules.push_str("-A KUBE-FORWARD -m conntrack --ctstate INVALID -j DROP\n");
+        }
+        let mark = &self.masquerade_mark;
+        rules.push_str(&format!(
+            "-A KUBE-FORWARD -m comment --comment \"kubernetes forwarding rules\" -m mark --mark {mark}/{mark} -j ACCEPT\n"
+        ));
+        rules.push_str(
+            "-A KUBE-FORWARD -m comment --comment \"kubernetes forwarding conntrack rule\" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n",
+        );
+        rules
     }
 
     /// The `KUBE-MARK-MASQ` and `KUBE-POSTROUTING` chains and their rules.
@@ -3295,7 +2588,7 @@ mod tests {
 
     #[test]
     fn out_of_range_masquerade_bit_does_not_overflow() {
-        let mut m = IptablesManager::new(String::new(), String::new());
+        let mut m = IptablesManager::new();
         m.set_masquerade_bit(40);
         assert_eq!(m.masquerade_mark, "0x4000");
         m.set_masquerade_bit(31);
@@ -3327,6 +2620,122 @@ mod tests {
         }
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(results, [true, true, false]);
+    }
+
+    /// proxier.go:1429-1469, expected as in `TestOverallIPTablesRules`
+    /// (proxier_test.go:192-197): `KUBE-FORWARD` drops INVALID packets, then
+    /// accepts marked and established ones, and nothing else.
+    #[test]
+    fn kube_forward_rules_are_upstreams() {
+        let m = IptablesManager::for_testing(false);
+        let filter = m.build_filter_rules(&[], &Default::default());
+        assert!(filter.contains(":KUBE-FORWARD - [0:0]\n"), "{filter}");
+        let rules: Vec<&str> = filter
+            .lines()
+            .filter(|l| l.starts_with("-A KUBE-FORWARD "))
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                "-A KUBE-FORWARD -m conntrack --ctstate INVALID -j DROP",
+                "-A KUBE-FORWARD -m comment --comment \"kubernetes forwarding rules\" -m mark --mark 0x4000/0x4000 -j ACCEPT",
+                "-A KUBE-FORWARD -m comment --comment \"kubernetes forwarding conntrack rule\" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+            ]
+        );
+    }
+
+    /// proxier.go:252: any value but 0 counts.
+    #[test]
+    fn any_nonzero_sysctl_value_is_set() {
+        for (value, set) in [("0\n", false), ("1\n", true), ("2\n", true), ("x", false)] {
+            assert_eq!(sysctl_is_set(value), set, "{value:?}");
+        }
+    }
+
+    /// proxier.go:1433: with `nf_conntrack_tcp_be_liberal` there is no INVALID
+    /// drop.
+    #[test]
+    fn liberal_conntrack_keeps_invalid_packets() {
+        let mut m = IptablesManager::for_testing(false);
+        m.conntrack_tcp_liberal = true;
+        let filter = m.build_filter_rules(&[], &Default::default());
+        assert!(!filter.contains("INVALID"), "{filter}");
+        assert!(filter.contains("-A KUBE-FORWARD "), "{filter}");
+    }
+
+    /// Upstream `NewProxier` installs only the `iptablesJumpChains`
+    /// (proxier.go:376-389): no rule of its own in `POSTROUTING`, none
+    /// appended outside the restore input.
+    #[test]
+    fn initialize_adds_no_rules_outside_the_jump_chains() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let script = dir.path().join("ipt");
+        // `-C` reports "rule does not exist", so every ensure inserts.
+        let body = format!(
+            "#!/bin/sh\necho \"$@\" >> {}\ncase \" $* \" in *\" -C \"*) exit 1;; esac\nexit 0\n",
+            log.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut m = IptablesManager::for_testing(false);
+        m.iptables_cmd = script.display().to_string();
+        m.initialize();
+        m.ensure_top_level_rules().unwrap();
+        let log = std::fs::read_to_string(log).unwrap();
+        let added: Vec<&str> = log
+            .lines()
+            .filter(|l| format!(" {l} ").contains(" -A ") || format!(" {l} ").contains(" -I "))
+            .filter(|l| {
+                l.contains("MASQUERADE")
+                    || l.contains("-j ACCEPT")
+                    || l.contains("OUTPUT -j KUBE-FORWARD")
+            })
+            .collect();
+        assert!(added.is_empty(), "{added:#?}");
+    }
+
+    /// An upgraded node keeps the `POSTROUTING` rules older versions added,
+    /// whatever bridge or ranges they named; `cleanup` deletes each of them,
+    /// duplicates included, and nothing else.
+    #[test]
+    fn cleanup_removes_the_postrouting_rules_of_older_versions() {
+        use std::os::unix::fs::PermissionsExt;
+        const LEGACY: [&str; 6] = [
+            "-A POSTROUTING -m comment --comment \"kubernetes-rs ClusterIP DNAT masquerade\" -m conntrack --ctstate DNAT --ctorigdst 10.96.0.0/12 -j MASQUERADE",
+            "-A POSTROUTING -m comment --comment \"kubernetes-rs DNAT traffic masquerade\" -m conntrack --ctstate DNAT -j MASQUERADE",
+            "-A POSTROUTING -p tcp -m comment --comment \"kubernetes-rs NodePort masquerade\" -m conntrack --ctstate DNAT --ctorigdstport 30000:32767 -j MASQUERADE",
+            "-A POSTROUTING -m comment --comment \"kubernetes-rs nodeport masquerade\" -m addrtype --src-type LOCAL -j MASQUERADE",
+            "-A POSTROUTING -s 172.18.0.0/16 -d 172.18.0.0/16 -m comment --comment \"kubernetes-rs service hairpin masquerade\" -j MASQUERADE",
+            "-A POSTROUTING -s 172.18.0.0/16 -d 172.18.0.0/16 -m comment --comment \"kubernetes-rs service hairpin masquerade\" -j MASQUERADE",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let rules = dir.path().join("rules");
+        let script = dir.path().join("ipt");
+        let foreign = "-A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE";
+        std::fs::write(&rules, format!("{}\n{foreign}\n", LEGACY.join("\n"))).unwrap();
+        let body = format!(
+            "#!/bin/sh\necho \"$@\" >> {}\ncase \"$*\" in \"-t nat -S POSTROUTING\") cat {};; esac\nexit 0\n",
+            log.display(),
+            rules.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut m = IptablesManager::for_testing(false);
+        m.iptables_cmd = script.display().to_string();
+        let _ = m.cleanup();
+        let log = std::fs::read_to_string(log).unwrap();
+        let deleted: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains("-D POSTROUTING") && l.contains("MASQUERADE"))
+            .collect();
+        assert_eq!(deleted.len(), LEGACY.len(), "{deleted:#?}");
+        assert!(
+            deleted.iter().all(|l| l.contains("kubernetes-rs ")),
+            "{deleted:#?}"
+        );
     }
 
     const NAT_SAVE: &str = "# Generated by iptables-save\n*nat\n:PREROUTING ACCEPT [0:0]\n:POSTROUTING ACCEPT [1:2]\n:KUBE-MARK-MASQ - [0:0]\n:KUBE-POSTROUTING - [0:0]\n:KUBE-SERVICES - [0:0]\n:KUBE-SVC-AAAA - [0:0]\n:KUBE-SVL-BBBB - [0:0]\n:KUBE-SEP-CCCC - [0:0]\n:KUBE-FW-DDDD - [0:0]\n:KUBE-EXT-EEEE - [0:0]\n:KUBE-IPTABLES-HINT - [0:0]\n:DOCKER - [0:0]\n-A PREROUTING -j KUBE-SERVICES\nCOMMIT\n";
@@ -3404,8 +2813,7 @@ mod tests {
         assert_eq!(crate::node_net::iptables_binary(), cmd);
         assert_eq!(detect_iptables(IpFamily::V4).0, cmd, "cached, stable");
         assert_eq!(
-            IptablesManager::new_for_family(IpFamily::V4, String::new(), String::new())
-                .iptables_cmd,
+            IptablesManager::new_for_family(IpFamily::V4).iptables_cmd,
             cmd
         );
     }

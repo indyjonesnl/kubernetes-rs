@@ -385,7 +385,6 @@ vs_swap_daemonset() {
   export VS_IMAGE="$image"
   export VS_APISERVER_URL="https://${api_ip}:6443"
   export VS_CLUSTER_CIDR="${VS_CLUSTER_CIDR:-$(vs_service_cidr "$cluster" "$kubeconfig")}"
-  export VS_NODEPORT_RANGE="${VS_NODEPORT_RANGE:-30000-32767}"
 
   vs_log "removing vanilla DaemonSet $ns/$vanilla"
   KUBECONFIG="$kubeconfig" kubectl -n "$ns" delete daemonset "$vanilla" --ignore-not-found
@@ -400,7 +399,7 @@ vs_swap_daemonset() {
 
   vs_log "applying kubernetes-rs API-mode DaemonSet (api=$VS_APISERVER_URL cidr=$VS_CLUSTER_CIDR)"
   vs_render_recipe_template "$root/$recipe" \
-    VS_IMAGE VS_APISERVER_URL VS_CLUSTER_CIDR VS_NODEPORT_RANGE \
+    VS_IMAGE VS_APISERVER_URL VS_CLUSTER_CIDR \
     | KUBECONFIG="$kubeconfig" kubectl apply -f -
   KUBECONFIG="$kubeconfig" kubectl -n "$ns" rollout status "daemonset/kubernetes-rs-kube-proxy" --timeout=120s
 }

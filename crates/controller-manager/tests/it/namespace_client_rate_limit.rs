@@ -4,7 +4,7 @@
 
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_controller_manager::{
-    api_mode_client, controller_client, CERTIFICATE_CONTROLLER_CLIENT,
+    api_mode_client, controller_client, ControllerClients, CERTIFICATE_CONTROLLER_CLIENT,
 };
 use std::sync::Arc;
 
@@ -46,10 +46,10 @@ fn an_unthrottled_skeleton_stays_unthrottled() {
 /// (certificates.go:195).
 #[test]
 fn csr_controller_storage_uses_the_certificate_controller_client() {
-    let s = skeleton();
-    let certificate = controller_client(&s, CERTIFICATE_CONTROLLER_CLIENT);
-    let csr = api_mode_client(&s, &certificate, "CertificateSigningRequest");
+    let clients = ControllerClients::new(Arc::new(skeleton()), false);
+    let certificate = clients.client(CERTIFICATE_CONTROLLER_CLIENT);
+    let csr = api_mode_client(&clients, &certificate, "CertificateSigningRequest");
     assert!(Arc::ptr_eq(&csr, &certificate));
-    let other = api_mode_client(&s, &certificate, "CertificateSigningRequestCleaner");
+    let other = api_mode_client(&clients, &certificate, "CertificateSigningRequestCleaner");
     assert!(!other.shares_limiter_with(&certificate));
 }

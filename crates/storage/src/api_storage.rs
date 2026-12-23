@@ -74,6 +74,8 @@ type DynamicTypes = Arc<RwLock<Option<HashMap<String, (String, bool)>>>>;
 /// A [`Storage`] implementation that proxies to the api-server over REST.
 pub struct ApiStorage {
     client: Arc<ApiClient>,
+    /// Who reads, when not `client` ([`Self::with_informer_client`]).
+    informers: Option<Arc<ApiClient>>,
     /// Discovery-resolved `plural -> (api_root, namespaced)` for types not in
     /// the built-in [`static_resource_info`] table (CRDs, aggregated APIs, and
     /// the arbitrary types the garbage collector traverses). `None` until the
@@ -90,6 +92,7 @@ impl ApiStorage {
     pub fn new(client: Arc<ApiClient>) -> Self {
         Self {
             client,
+            informers: None,
             dynamic: Arc::new(RwLock::new(None)),
             shared_watches: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -104,6 +107,7 @@ impl ApiStorage {
     pub fn with_client(&self, client: Arc<ApiClient>) -> Self {
         Self {
             client,
+            informers: self.informers.clone(),
             dynamic: Arc::clone(&self.dynamic),
             shared_watches: Arc::clone(&self.shared_watches),
         }
@@ -117,6 +121,43 @@ impl ApiStorage {
     /// a real DELETE with `gracePeriodSeconds` so the api-server marks the pod
     /// for deletion and the kubelet shuts it down. Mirrors the scheduler's
     /// `DataPlane::evict_pod_for_preemption`.
+    /// Read (get, list, watch, discovery) as `informers` and write as the
+    /// client of this view, as controllers that read from shared informers and
+    /// write with their own client do (kube-controller-manager
+    /// `CreateControllerContext`). A get is then a LIST selecting the one
+    /// name: what an informer holds came from `list`, and the identity behind
+    /// it need not have `get`.
+    pub fn with_informer_client(mut self, informers: Arc<ApiClient>) -> Self {
+        self.informers = Some(informers);
+        self
+    }
+
+    fn reader(&self) -> &Arc<ApiClient> {
+        self.informers.as_ref().unwrap_or(&self.client)
+    }
+
+    /// The object at `path` (a lister's `Get`).
+    async fn read_object(&self, path: &str) -> Result<Value> {
+        let Some(informers) = &self.informers else {
+            return self.client.get(path).await.map_err(map_get_err);
+        };
+        let (collection, name) = path
+            .rsplit_once('/')
+            .ok_or_else(|| Error::Internal(format!("not an object path: {path}")))?;
+        let list: Value = informers
+            .get(&format!(
+                "{collection}?fieldSelector=metadata.name%3D{name}"
+            ))
+            .await
+            .map_err(map_get_err)?;
+        // By name here too: a server that ignored the selector must not get
+        // another object taken for this one.
+        list_items(list)?
+            .into_iter()
+            .find(|o| o["metadata"]["name"] == name)
+            .ok_or_else(|| Error::NotFound("resource not found".into()))
+    }
+
     pub async fn evict_pod_graceful<T: Serialize>(
         &self,
         key: &str,
@@ -256,11 +297,11 @@ impl ApiStorage {
     async fn load_discovery(&self) -> HashMap<String, (String, bool)> {
         let mut map = HashMap::new();
         // Core group.
-        if let Ok(list) = self.client.get::<Value>("/api/v1").await {
+        if let Ok(list) = self.reader().get::<Value>("/api/v1").await {
             ingest_resource_list(&mut map, "/api/v1", &list);
         }
         // Named groups: /apis -> APIGroupList, then each preferred groupVersion.
-        if let Ok(groups) = self.client.get::<Value>("/apis").await {
+        if let Ok(groups) = self.reader().get::<Value>("/apis").await {
             if let Some(arr) = groups.get("groups").and_then(|g| g.as_array()) {
                 for g in arr {
                     let gv = g
@@ -269,7 +310,7 @@ impl ApiStorage {
                         .and_then(|v| v.as_str());
                     if let Some(gv) = gv {
                         let root = format!("/apis/{gv}");
-                        if let Ok(list) = self.client.get::<Value>(&root).await {
+                        if let Ok(list) = self.reader().get::<Value>(&root).await {
                             ingest_resource_list(&mut map, &root, &list);
                         }
                     }
@@ -564,6 +605,37 @@ pub fn map_write_err(e: anyhow::Error) -> Error {
     }
 }
 
+/// The items of a LIST response, each with the list's `apiVersion` and
+/// `kind` (less `List`) when it carries none, as the items of a built-in
+/// list do not. The controllers build owner references out of them, where
+/// upstream's use a constant `GroupVersionKind` (`controllerKind`).
+pub fn list_items(mut list: Value) -> Result<Vec<Value>> {
+    let api_version = list["apiVersion"].as_str().map(str::to_string);
+    let kind = list["kind"]
+        .as_str()
+        .and_then(|k| k.strip_suffix("List"))
+        .filter(|k| !k.is_empty())
+        .map(str::to_string);
+    let mut items = match list.get_mut("items").map(Value::take) {
+        Some(Value::Array(items)) => items,
+        None | Some(Value::Null) => Vec::new(),
+        Some(other) => {
+            return Err(Error::Internal(format!(
+                "list items are not an array: {other}"
+            )))
+        }
+    };
+    for item in items.iter_mut().filter_map(Value::as_object_mut) {
+        if let (false, Some(v)) = (item.contains_key("apiVersion"), &api_version) {
+            item.insert("apiVersion".into(), v.clone().into());
+        }
+        if let (false, Some(k)) = (item.contains_key("kind"), &kind) {
+            item.insert("kind".into(), k.clone().into());
+        }
+    }
+    Ok(items)
+}
+
 pub fn map_get_err(e: GetError) -> Error {
     match e {
         GetError::NotFound(_) => Error::NotFound("resource not found".into()),
@@ -593,7 +665,7 @@ impl Storage for ApiStorage {
         T: DeserializeOwned + Send + Sync,
     {
         let path = self.object_path(key).await?;
-        let v: Value = self.client.get(&path).await.map_err(map_get_err)?;
+        let v = self.read_object(&path).await?;
         serde_json::from_value(v).map_err(Error::Serialization)
     }
 
@@ -661,7 +733,7 @@ impl Storage for ApiStorage {
 
         const MAX_ATTEMPTS: usize = 8;
         for attempt in 0..MAX_ATTEMPTS {
-            let mut current: Value = self.client.get(&path).await.map_err(map_get_err)?;
+            let mut current = self.read_object(&path).await?;
             if let Some(obj) = current.as_object_mut() {
                 match &new_status {
                     Some(status) => {
@@ -970,9 +1042,10 @@ impl Storage for ApiStorage {
             return Ok(Vec::new());
         };
         let path = build_collection_for_prefix(&root, namespaced, &rt, &rest)?;
-        let list: KubernetesList<Value> = self.client.get(&path).await.map_err(map_get_err)?;
-        let mut out = Vec::with_capacity(list.items.len());
-        for item in list.items {
+        let list: Value = self.reader().get(&path).await.map_err(map_get_err)?;
+        let items = list_items(list)?;
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
             out.push(serde_json::from_value(item).map_err(Error::Serialization)?);
         }
         Ok(out)
@@ -1035,7 +1108,7 @@ impl Storage for ApiStorage {
     async fn current_revision(&self) -> Result<i64> {
         let path = self.namespaces_collection().await?;
         let list: KubernetesList<Value> = self
-            .client
+            .reader()
             .get(&format!("{path}?limit=1"))
             .await
             .map_err(map_get_err)?;
@@ -1069,7 +1142,7 @@ impl Storage for ApiStorage {
     async fn is_revision_compacted(&self, revision: i64) -> Result<bool> {
         let path = self.namespaces_collection().await?;
         let url = format!("{path}?limit=1&resourceVersion={revision}&resourceVersionMatch=Exact");
-        match self.client.get::<KubernetesList<Value>>(&url).await {
+        match self.reader().get::<KubernetesList<Value>>(&url).await {
             Ok(_) => Ok(false),
             Err(GetError::Other(e)) if is_expired_error(&e) => Ok(true),
             Err(e) => Err(map_get_err(e)),
@@ -1111,15 +1184,13 @@ impl ApiStorage {
         let path = build_collection_for_prefix(&root, namespaced, &rt, &rest)?;
         let sep = if path.contains('?') { '&' } else { '?' };
         let list: KubernetesList<Value> = self
-            .client
+            .reader()
             .get(&format!("{path}{sep}{query}"))
             .await
             .map_err(|e| match e {
-                GetError::Other(ref err) if is_expired_error(err) => {
-                    Error::Gone(format!("{err:#}"))
-                }
-                e => map_get_err(e),
-            })?;
+            GetError::Other(ref err) if is_expired_error(err) => Error::Gone(format!("{err:#}")),
+            e => map_get_err(e),
+        })?;
         let next = list
             .metadata
             .and_then(|m| m.continue_token)
@@ -1162,7 +1233,7 @@ impl ApiStorage {
 
         if let Some(rv) = rv {
             return Ok(dedicated_watch(
-                self.client.clone(),
+                self.reader().clone(),
                 path,
                 rt,
                 namespaced,
@@ -1179,7 +1250,7 @@ impl ApiStorage {
                     let (tx, rx) = broadcast::channel::<Arc<WatchEvent>>(SHARED_WATCH_BUFFER);
                     guard.insert(path.clone(), tx.clone());
                     tokio::spawn(shared_upstream(
-                        self.client.clone(),
+                        self.reader().clone(),
                         path,
                         rt,
                         namespaced,

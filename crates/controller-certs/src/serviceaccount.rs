@@ -103,6 +103,11 @@ pub fn load_signing_key_file(path: &std::path::Path) -> Result<SigningKey> {
 ///    creates a Secret.
 pub struct ServiceAccountController<S: Storage> {
     pub storage: Arc<S>,
+    /// What the TokensController half reads and writes with: the root client
+    /// (`tokens-controller`, cmd/kube-controller-manager/app/
+    /// service_accounts.go), while the ServiceAccounts controller half has its
+    /// own identity. The same as `storage` unless set.
+    pub token_storage: Arc<S>,
     /// The token generator's private key (`--service-account-private-key-file`):
     /// RSA (RS256) or ECDSA (ES256 / ES384 by curve), as
     /// `serviceaccount.JWTTokenGenerator` accepts (pkg/serviceaccount/jwt.go:61-89).
@@ -126,11 +131,17 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         }
 
         Self {
+            token_storage: Arc::clone(&storage),
             storage,
             signing_key,
             ca_cert_pem: None,
             deleted_tokens: Default::default(),
         }
+    }
+
+    pub fn with_token_storage(mut self, token_storage: Arc<S>) -> Self {
+        self.token_storage = token_storage;
+        self
     }
 
     pub fn with_ca_cert(mut self, ca_cert_pem: Option<String>) -> Self {
@@ -576,7 +587,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
     /// directly, so the object read here already is the live one.
     pub async fn sync_token_secret(&self, namespace: &str, name: &str) -> Result<()> {
         let secret_key = build_key("secrets", Some(namespace), name);
-        let mut secret: Secret = match self.storage.get(&secret_key).await {
+        let mut secret: Secret = match self.token_storage.get(&secret_key).await {
             Ok(s) => s,
             // A deleted token only has its reference removed from the
             // ServiceAccount's secrets list (`syncSecret`, secret == nil,
@@ -604,12 +615,13 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
 
         // getServiceAccount(ns, name, uid): nil when absent or the uid differs.
         let sa_key = build_key("serviceaccounts", Some(namespace), &sa_name);
-        let sa: Option<ServiceAccount> = match self.storage.get::<ServiceAccount>(&sa_key).await {
-            Ok(sa) if want_uid.is_empty() || want_uid == sa.metadata.uid => Some(sa),
-            Ok(_) => None,
-            Err(kubernetes_rs_common::Error::NotFound(_)) => None,
-            Err(e) => return Err(e.into()),
-        };
+        let sa: Option<ServiceAccount> =
+            match self.token_storage.get::<ServiceAccount>(&sa_key).await {
+                Ok(sa) if want_uid.is_empty() || want_uid == sa.metadata.uid => Some(sa),
+                Ok(_) => None,
+                Err(kubernetes_rs_common::Error::NotFound(_)) => None,
+                Err(e) => return Err(e.into()),
+            };
         let Some(sa) = sa else {
             let uid = secret.metadata.uid.clone();
             return self.delete_token(namespace, name, &uid).await;
@@ -644,7 +656,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         annotations.insert(SA_NAME_ANNOTATION.to_string(), sa.metadata.name.clone());
         annotations.insert(SA_UID_ANNOTATION.to_string(), sa.metadata.uid.clone());
 
-        match self.storage.update(&secret_key, &secret).await {
+        match self.token_storage.update(&secret_key, &secret).await {
             Ok(_) => {
                 info!(
                     "Populated service account token Secret {}/{} for ServiceAccount {}",
@@ -743,7 +755,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         secret_name: &str,
     ) -> std::result::Result<(), kubernetes_rs_common::Error> {
         let key = build_key("serviceaccounts", Some(namespace), sa_name);
-        let mut sa: ServiceAccount = match self.storage.get(&key).await {
+        let mut sa: ServiceAccount = match self.token_storage.get(&key).await {
             Ok(sa) => sa,
             // Ignore NotFound errors when attempting to remove a reference.
             Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
@@ -764,7 +776,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
             .filter(|r| r.name.as_deref() != Some(secret_name))
             .collect();
         sa.secrets = if kept.is_empty() { None } else { Some(kept) };
-        match self.storage.update(&key, &sa).await {
+        match self.token_storage.update(&key, &sa).await {
             Ok(_) | Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(()),
             Err(e) => Err(e),
         }
@@ -775,7 +787,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
     async fn delete_token(&self, namespace: &str, name: &str, uid: &str) -> Result<()> {
         let key = build_key("secrets", Some(namespace), name);
         if !uid.is_empty() {
-            match self.storage.get::<Secret>(&key).await {
+            match self.token_storage.get::<Secret>(&key).await {
                 Ok(live) if live.metadata.uid != uid => return Ok(()),
                 Ok(_) => {}
                 Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
@@ -786,7 +798,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
             "Service account does not exist, deleting token Secret {}/{}",
             namespace, name
         );
-        match self.storage.delete(&key).await {
+        match self.token_storage.delete(&key).await {
             Ok(_) | Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(()),
             Err(e) => Err(e.into()),
         }
@@ -802,7 +814,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         sa_uid: Option<&str>,
     ) -> Result<()> {
         let prefix = build_prefix("secrets", Some(namespace));
-        let secrets: Vec<Secret> = self.storage.list(&prefix).await?;
+        let secrets: Vec<Secret> = self.token_storage.list(&prefix).await?;
         for secret in secrets {
             if is_service_account_token(&secret, sa_name, sa_uid) {
                 if let Err(e) = self

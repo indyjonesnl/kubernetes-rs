@@ -164,6 +164,7 @@ mod per_controller_client_tests {
                 service_cluster_ip_range: String::new(),
                 service_account_private_key_file: None,
                 csr_sar_reviewer: None,
+                use_service_account_credentials: false,
                 csr_signing: Default::default(),
             },
         );
@@ -173,9 +174,12 @@ mod per_controller_client_tests {
 
         let built = built.into_inner().unwrap();
         assert!(!handles.is_empty());
+        // The ServiceAccount task runs upstream's serviceaccount and
+        // serviceaccount-token controllers, and the latter has its own client
+        // (`tokens-controller`, app/service_accounts.go).
         assert_eq!(
             built.len(),
-            handles.len(),
+            handles.len() + 1,
             "exactly one client per controller started"
         );
 
@@ -229,6 +233,7 @@ mod csi_attach_wiring_tests {
                 service_cluster_ip_range: String::new(),
                 service_account_private_key_file: None,
                 csr_sar_reviewer: None,
+                use_service_account_credentials: false,
                 csr_signing: Default::default(),
             },
         );
@@ -298,6 +303,7 @@ mod controllers_flag_tests {
                 service_cluster_ip_range: String::new(),
                 service_account_private_key_file: None,
                 csr_sar_reviewer: None,
+                use_service_account_credentials: false,
                 csr_signing: Default::default(),
             },
         );

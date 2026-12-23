@@ -71,10 +71,6 @@ async fn short_lifetime_is_pinned_to_ten_minutes() {
         d >= Duration::from_secs(299) && d <= Duration::from_secs(301),
         "{d:?}"
     );
-    // The pin only schedules the refresh; the token itself still expires
-    // after its real 5s lifetime.
-    let v = t.valid_until - before;
-    assert!(v <= Duration::from_secs(6), "{v:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -112,4 +108,54 @@ fn username_matches_serviceaccount_make_username() {
         make_username("kube-system", "job-controller"),
         "system:serviceaccount:kube-system:job-controller"
     );
+}
+
+/// `cachingTokenSource` around `tokenSourceImpl`: one TokenRequest until
+/// the token is due, then another.
+#[tokio::test]
+async fn reused_token_is_requested_once() {
+    use kubernetes_rs_client::token_source::AsyncTokenSource;
+    let api = fake(0, Duration::from_secs(3600), Some(3600));
+    let src = CachedSaTokenSource::new(SaTokenSource::new(api, "kube-system", "x"));
+    assert_eq!(src.token().await.unwrap(), "tok");
+    assert_eq!(src.token().await.unwrap(), "tok");
+}
+
+/// `cachingTokenSource.Token`: with nothing held, a failed fetch is the
+/// caller's error; a failed rotation keeps the held token until a 401 drops it.
+#[tokio::test(start_paused = true)]
+async fn failed_fetch_keeps_only_a_held_token() {
+    use kubernetes_rs_client::token_source::AsyncTokenSource;
+    let api = fake(usize::MAX, Duration::from_secs(3600), Some(3600));
+    let src = CachedSaTokenSource::new(SaTokenSource::new(api, "kube-system", "x"));
+    assert!(src.token().await.is_err());
+
+    // A 100% leeway makes the held token due at once.
+    let src = CachedSaTokenSource::new(
+        SaTokenSource::new(OnceThenFail::default(), "kube-system", "x").with_lifetime(3600, 100),
+    );
+    assert_eq!(src.token().await.unwrap(), "tok");
+    assert_eq!(src.token().await.unwrap(), "tok");
+    src.reset_token_older_than(Instant::now()).await;
+    assert!(src.token().await.is_err());
+}
+
+#[derive(Default)]
+struct OnceThenFail(Mutex<bool>);
+
+#[async_trait]
+impl ServiceAccountTokenApi for OnceThenFail {
+    async fn get_or_create_service_account(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn create_token(&self, _: &str, _: &str, _: i64) -> Result<TokenRequestResult, String> {
+        if std::mem::replace(&mut *self.0.lock().unwrap(), true) {
+            return Err("boom".into());
+        }
+        Ok(TokenRequestResult {
+            token: "tok".into(),
+            lifetime: Duration::from_secs(3600),
+            echoed_expiration: Some(3600),
+        })
+    }
 }

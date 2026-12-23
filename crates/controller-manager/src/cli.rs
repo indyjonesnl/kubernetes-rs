@@ -623,7 +623,8 @@ pub struct Args {
     pub leader_migration_config: Option<String>,
 
     /// Upstream `--use-service-account-credentials`
-    /// (`cloud-provider/options/kubecloudshared.go:57`). Accepted, ignored.
+    /// (`cloud-provider/options/kubecloudshared.go:57`): each controller
+    /// authenticates as its own `kube-system` ServiceAccount (API mode).
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub use_service_account_credentials: Option<bool>,
 
@@ -636,7 +637,9 @@ pub struct Args {
     #[command(flatten)]
     pub csr_signing_flags: crate::flags_csr_signing::CsrSigningFlags,
 
-    /// Upstream `--root-ca-file` (`serviceaccountcontroller.go:38`). Accepted, ignored.
+    /// Upstream `--root-ca-file` (`serviceaccountcontroller.go:38`): the CA
+    /// published to ServiceAccount token Secrets and `kube-root-ca.crt`
+    /// instead of the client config's.
     #[arg(long)]
     pub root_ca_file: Option<String>,
 
@@ -738,14 +741,9 @@ impl Args {
                 "--leader-migration-config",
             ),
             (
-                self.use_service_account_credentials.is_some(),
-                "--use-service-account-credentials",
-            ),
-            (
                 self.configure_cloud_routes.is_some(),
                 "--configure-cloud-routes",
             ),
-            (self.root_ca_file.is_some(), "--root-ca-file"),
         ];
         let mut out: Vec<&'static str> = given
             .into_iter()
@@ -1033,6 +1031,16 @@ pub async fn run_api_mode(
     crate::run_with_api_and_healthz(client, config, Some(healthz)).await
 }
 
+/// `readCA` (cmd/kube-controller-manager/app/controllermanager.go): the file's
+/// content as it is, once it holds a parsable certificate. The error is
+/// `newServiceAccountTokenController`'s (service_accounts.go).
+fn read_ca(path: &str) -> Result<String> {
+    let error = |e: String| anyhow::anyhow!("error parsing root-ca-file at {path}: {e}");
+    let pem = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
+    kubernetes_rs_common::clusterauthenticationtrust::parse_certs_pem(&pem).map_err(error)?;
+    Ok(pem)
+}
+
 /// The library `ControllerManagerConfig` for API mode (`run_api_mode`).
 pub fn api_mode_config(
     args: &Args,
@@ -1044,6 +1052,7 @@ pub fn api_mode_config(
         controllers: args.controllers.clone(),
         enable_garbage_collector: args.garbage_collector_enabled(),
         csr_sar_reviewer: None,
+        use_service_account_credentials: args.use_service_account_credentials.unwrap_or(false),
         csr_signing: csr_signing_config(args, &controller_selector_for(args)),
         sync_interval: args.sync_interval,
         endpointslice_mirroring: args.endpoint_flags.mirroring_options(),
@@ -1079,7 +1088,12 @@ pub fn api_mode_config(
         // The namespace controller can't read the CA from the api-server's
         // cert paths in its own container — hand it the kubeconfig-resolved CA
         // so it can (re)create kube-root-ca.crt in every namespace.
-        ca_cert_pem: ca_pem.and_then(|b| String::from_utf8(b).ok()),
+        // `--root-ca-file` wins over the client config's CA
+        // (`newServiceAccountTokenController`, service_accounts.go).
+        ca_cert_pem: match &args.root_ca_file {
+            Some(path) => Some(read_ca(path)?),
+            None => ca_pem.and_then(|b| String::from_utf8(b).ok()),
+        },
         legacy_sa_token_clean_up_period: args.legacy_service_account_token_clean_up_period,
         // API mode runs the lib's ServiceAccount controller (`run_with_api`
         // -> `spawn_controllers`), so `--service-account-private-key-file`

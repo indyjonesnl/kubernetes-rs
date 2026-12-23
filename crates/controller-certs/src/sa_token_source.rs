@@ -7,12 +7,12 @@
 //! (`cmd/kube-controller-manager/app/controllermanager.go:764-770`).
 //!
 //! The API calls sit behind [`ServiceAccountTokenApi`] so the retry, lifetime
-//! pinning and leeway rules are testable without a server; wiring a real
-//! client and per-controller `ApiClient`s is a follow-up.
+//! pinning and leeway rules are testable without a server.
 
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use kubernetes_rs_client::token_source::AsyncTokenSource;
 
 /// `defaultExpirationSeconds` (client_builder_dynamic.go:45).
 pub const DEFAULT_EXPIRATION_SECONDS: i64 = 3600;
@@ -62,13 +62,6 @@ pub struct TokenRequestResult {
 pub struct SaToken {
     pub access_token: String,
     pub expiry: Instant,
-    /// When the token itself stops being valid (no leeway). Used by the
-    /// background refresher to stop serving a token it failed to replace.
-    pub valid_until: Instant,
-    /// When the background refresher should replace the token: the leeway
-    /// applied to the token's real lifetime, never later than `expiry`.
-    /// (Upstream has no equivalent: it refreshes lazily at `expiry`.)
-    pub refresh_at: Instant,
 }
 
 /// `tokenSourceImpl`.
@@ -146,14 +139,63 @@ impl<A: ServiceAccountTokenApi> SaTokenSource<A> {
         let lifetime = tr.lifetime.max(MIN_TOKEN_LIFETIME);
         let leeway = lifetime.mul_f64(self.leeway_percent as f64 / 100.0);
         let now = Instant::now();
-        let real_leeway = tr.lifetime.mul_f64(self.leeway_percent as f64 / 100.0);
-        let expiry = now + lifetime - leeway;
         Ok(SaToken {
             access_token: tr.token,
-            expiry,
-            valid_until: now + tr.lifetime,
-            refresh_at: expiry.min(now + tr.lifetime - real_leeway),
+            expiry: now + lifetime - leeway,
         })
+    }
+}
+
+/// `transport.NewCachedTokenSource(tokenSourceImpl)` as
+/// `DynamicControllerClientBuilder.Config` wraps it
+/// (client_builder_dynamic.go), `cachingTokenSource`
+/// (client-go/transport/token_source.go:155-203): the held token until its
+/// `Expiry`, then a new one, fetched inside the request that needs it. A
+/// failed rotation keeps the held token; with none held, the failure is the
+/// request's error.
+pub struct CachedSaTokenSource<A: ServiceAccountTokenApi> {
+    source: SaTokenSource<A>,
+    /// The token and when it was fetched (`ts.tok`, `ts.t`).
+    held: tokio::sync::Mutex<Option<(SaToken, Instant)>>,
+}
+
+impl<A: ServiceAccountTokenApi> CachedSaTokenSource<A> {
+    pub fn new(source: SaTokenSource<A>) -> Self {
+        Self {
+            source,
+            held: Default::default(),
+        }
+    }
+}
+
+#[async_trait]
+impl<A: ServiceAccountTokenApi> AsyncTokenSource for CachedSaTokenSource<A> {
+    async fn token(&self) -> Result<String, String> {
+        let mut held = self.held.lock().await;
+        if let Some((t, _)) = held.as_ref().filter(|(t, _)| Instant::now() < t.expiry) {
+            return Ok(t.access_token.clone());
+        }
+        match self.source.token().await {
+            Ok(token) => {
+                let access_token = token.access_token.clone();
+                *held = Some((token, Instant::now()));
+                Ok(access_token)
+            }
+            Err(e) => match held.as_ref() {
+                Some((old, _)) => {
+                    tracing::error!(error = %e, "Unable to rotate token");
+                    Ok(old.access_token.clone())
+                }
+                None => Err(e),
+            },
+        }
+    }
+
+    async fn reset_token_older_than(&self, t: Instant) {
+        let mut held = self.held.lock().await;
+        if held.as_ref().is_some_and(|(_, fetched)| *fetched < t) {
+            *held = None;
+        }
     }
 }
 

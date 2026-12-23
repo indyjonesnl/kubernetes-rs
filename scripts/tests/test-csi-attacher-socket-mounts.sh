@@ -114,7 +114,7 @@ test_attacher_socket_dir_is_mounted() {
     local facts
     facts="$(CSI_ATTACHERS='hostpath.csi.k8s.io=/var/lib/kubelet/plugins/csi-hostpath/csi.sock,b.csi=unix:///run/b/csi.sock' \
         ATTACH_DETACH_CONTROLLER=1 render | pod_facts)" || facts="<render-failed>"
-    assert_eq "args=--api-server-url https://api-server:6443 --kubeconfig /certs/controller-manager.conf --sync-interval 5 --csi-attacher hostpath.csi.k8s.io=/var/lib/kubelet/plugins/csi-hostpath/csi.sock --csi-attacher b.csi=unix:///run/b/csi.sock --attach-detach-controller" \
+    assert_eq "args=--api-server-url https://api-server:6443 --kubeconfig /certs/controller-manager.conf --sync-interval 5 --use-service-account-credentials=true --csi-attacher hostpath.csi.k8s.io=/var/lib/kubelet/plugins/csi-hostpath/csi.sock --csi-attacher b.csi=unix:///run/b/csi.sock --attach-detach-controller" \
         "$(printf '%s\n' "$facts" | grep '^args=')" "attacher args"
     assert_eq "mount=certs:/certs:True
 mount=csi-socket-0:/var/lib/kubelet/plugins/csi-hostpath:False

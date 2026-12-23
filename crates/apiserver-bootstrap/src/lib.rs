@@ -31,6 +31,16 @@ const BOOTSTRAP_POLICY: &[&str] = &[
     include_str!("bootstrap_policy/namespace-role-bindings.yaml"),
 ];
 
+/// Roles for the controllers upstream's kube-controller-manager does not have.
+/// Seeded with the upstream policy but kept apart from it, which stays equal to
+/// the testdata.
+const KUBERNETES_RS_POLICY: &str =
+    include_str!("bootstrap_policy/kubernetes-rs-controller-roles.yaml");
+
+pub fn kubernetes_rs_policy_items() -> Result<Vec<serde_json::Value>> {
+    load_policy_items(KUBERNETES_RS_POLICY)
+}
+
 use kubernetes_rs_apiserver_registry::rbac::reconciliation::{
     compute_reconciled_role, compute_reconciled_role_binding, ReconcileOperation,
 };
@@ -418,7 +428,9 @@ pub async fn bootstrap_default_rbac(storage: Arc<StorageBackend>) -> Result<()> 
     let mut namespaces = std::collections::BTreeSet::new();
 
     {
-        for mut item in bootstrap_policy_items()? {
+        let mut items = bootstrap_policy_items()?;
+        items.extend(kubernetes_rs_policy_items()?);
+        for mut item in items {
             let Some((key, kind)) = policy_key(&item) else {
                 continue;
             };

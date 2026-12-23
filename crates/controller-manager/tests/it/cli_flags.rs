@@ -440,11 +440,13 @@ mod upstream_argv_tests {
         let le = args.leader_election_settings().unwrap();
         assert!(le.enabled);
         assert_eq!(le.lease_duration, Duration::from_secs(15));
-        // The accepted-but-ignored flags are reported, never silent.
+        assert_eq!(args.use_service_account_credentials, Some(true));
         assert_eq!(
-            args.ignored_upstream_flags(),
-            vec!["--use-service-account-credentials", "--root-ca-file",]
+            args.root_ca_file.as_deref(),
+            Some("/etc/kubernetes/pki/ca.crt")
         );
+        // The accepted-but-ignored flags are reported, never silent.
+        assert!(args.ignored_upstream_flags().is_empty());
     }
 
     // component-base leaderelectionconfig.go:26-57 names; Go durations.
@@ -817,5 +819,42 @@ mod enable_garbage_collector_flag_tests {
         );
         assert!(check(false, false).is_ok());
         assert!(check(true, true).is_ok());
+    }
+}
+
+/// `--root-ca-file` goes through `readCA` (controllermanager.go): its bytes
+/// are published as they are, and a file without a parsable certificate stops
+/// startup.
+#[test]
+fn root_ca_file_must_hold_a_certificate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ca.crt");
+    let config = |content: &str| {
+        std::fs::write(&path, content).unwrap();
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--kubeconfig",
+            "/dev/null",
+            "--root-ca-file",
+            path.to_str().unwrap(),
+        ])
+        .unwrap();
+        api_mode_config(&args, None, None, false)
+    };
+
+    let ca = rcgen::generate_simple_self_signed(vec!["ca".to_string()])
+        .unwrap()
+        .cert
+        .pem();
+    let bundle = format!("# kept as written\n{ca}");
+    assert_eq!(config(&bundle).unwrap().ca_cert_pem, Some(bundle));
+
+    for bad in [
+        "",
+        "not a certificate",
+        "-----BEGIN CERTIFICATE-----\nbm90IERFUg==\n-----END CERTIFICATE-----\n",
+    ] {
+        let err = config(bad).err().expect(bad).to_string();
+        assert!(err.starts_with("error parsing root-ca-file at "), "{err}");
     }
 }

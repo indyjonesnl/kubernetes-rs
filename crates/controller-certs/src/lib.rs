@@ -15,6 +15,5 @@ pub mod flags_csr_signing;
 pub mod legacy_serviceaccount_token_cleaner;
 pub mod root_ca_cert_publisher;
 pub mod sa_token_api;
-pub mod sa_token_refresher;
 pub mod sa_token_source;
 pub mod serviceaccount;

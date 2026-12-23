@@ -176,3 +176,35 @@ fn token_source_reset_token_older_than() {
     ts.reset_token_older_than(Instant::now() + Duration::from_secs(1));
     assert_eq!(ts.token().unwrap().access_token, "two");
 }
+
+/// `oauth2.Transport`: a request whose token cannot be had is not sent.
+#[tokio::test]
+async fn request_is_not_sent_without_its_token() {
+    use kubernetes_rs_client::http::ApiClient;
+    use kubernetes_rs_client::token_source::AsyncTokenSource;
+
+    struct Failing;
+    #[async_trait::async_trait]
+    impl AsyncTokenSource for Failing {
+        async fn token(&self) -> Result<String, String> {
+            Err("no token".into())
+        }
+        async fn reset_token_older_than(&self, _: std::time::Instant) {}
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let client = ApiClient::new(&url, true, None)
+        .unwrap()
+        .with_async_token_source(std::sync::Arc::new(Failing));
+    let err = client
+        .get::<serde_json::Value>("/api/v1/pods")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("no token"), "{err}");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

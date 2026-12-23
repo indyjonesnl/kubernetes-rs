@@ -76,6 +76,17 @@ struct Cache {
     fetched: Option<Instant>,
 }
 
+/// A bearer token obtained with a request of its own, which the client awaits
+/// before sending (client-go `oauth2.Transport` over an
+/// `oauth2.TokenSource` that fetches on demand).
+#[async_trait::async_trait]
+pub trait AsyncTokenSource: Send + Sync {
+    async fn token(&self) -> Result<String, String>;
+    /// `ResettableTokenSource.ResetTokenOlderThan` (token_source.go:196):
+    /// called on a 401 with the time the refused request was sent.
+    async fn reset_token_older_than(&self, t: Instant);
+}
+
 /// `cachingTokenSource` (:155).
 pub struct CachingTokenSource {
     base: Arc<dyn TokenSource>,

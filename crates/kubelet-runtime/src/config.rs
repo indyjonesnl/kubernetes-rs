@@ -649,6 +649,11 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fail_swap_on: Option<bool>,
 
+    /// `seccompDefault` (v1beta1/types.go): `RuntimeDefault` as the default
+    /// seccomp profile. Defaults to false (v1beta1/defaults.go:289-290).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seccomp_default: Option<bool>,
+
     /// `localStorageCapacityIsolation` (v1beta1/types.go:894-903): local
     /// ephemeral storage isolation. Defaults to true (v1beta1/defaults.go:301).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1223,6 +1228,7 @@ impl Default for KubeletConfiguration {
             server_tls_bootstrap: false,
             run_once: false,
             fail_swap_on: None,
+            seccomp_default: None,
             memory_throttling_factor: None,
             local_storage_capacity_isolation: None,
             memory_swap: MemorySwapConfiguration::default(),
@@ -2315,6 +2321,13 @@ pub fn resolve_local_storage_capacity_isolation(
 ) -> bool {
     flag.or_else(|| file.and_then(|c| c.local_storage_capacity_isolation))
         .unwrap_or(true)
+}
+
+/// `KubeletFlags.SeccompDefault || KubeletConfiguration.SeccompDefault`
+/// (cmd/kubelet/app/server.go:1312): an explicit `--seccomp-default=false`
+/// does not turn the config file off.
+pub fn resolve_seccomp_default(flag: Option<bool>, file: Option<&KubeletConfiguration>) -> bool {
+    flag == Some(true) || file.and_then(|c| c.seccomp_default) == Some(true)
 }
 
 /// Effective `failSwapOn`: an explicit `--fail-swap-on` flag overrides the

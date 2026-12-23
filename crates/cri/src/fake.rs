@@ -48,6 +48,7 @@ struct FakeState {
     pull_auths: Vec<Option<v1::AuthConfig>>,
     /// `PullImageRequest.SandboxConfig` of each `PullImage`, in call order.
     pull_sandbox_configs: Vec<Option<v1::PodSandboxConfig>>,
+    create_configs: Vec<v1::ContainerConfig>,
     /// `ContainerStatus.StartedAt` / `FinishedAt` (unix nanos) by container id:
     /// the part of upstream's embedded `ContainerStatus` that `v1::Container`
     /// (the list item) does not carry.
@@ -412,6 +413,11 @@ impl FakeCri {
         self.state.lock().unwrap().pull_auths.clone()
     }
 
+    /// The `ContainerConfig` of every `CreateContainer`, in order.
+    pub fn create_configs(&self) -> Vec<v1::ContainerConfig> {
+        self.state.lock().unwrap().create_configs.clone()
+    }
+
     /// The `sandbox_config` of every `PullImage` call, in order.
     pub fn pull_sandbox_configs(&self) -> Vec<Option<v1::PodSandboxConfig>> {
         self.state.lock().unwrap().pull_sandbox_configs.clone()
@@ -657,6 +663,7 @@ fake_runtime_service! {
         let meta = config.metadata.clone().unwrap_or_default();
         let mut st = self.state.lock().unwrap();
         st.record("CreateContainer");
+        st.create_configs.push(config.clone());
         if !st.sandboxes.iter().any(|s| s.id == req.pod_sandbox_id) {
             return Err(Status::not_found(format!(
                 "pod sandbox {} not found",

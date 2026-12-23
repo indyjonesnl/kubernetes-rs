@@ -1627,8 +1627,8 @@ pub fn linux_resources(pod: &Pod, container: &Container) -> Option<v1::LinuxCont
 /// Ports upstream `getSeccompProfile`/`fieldSeccompProfile`
 /// (`pkg/kubelet/kuberuntime/helpers.go`): the container's
 /// `securityContext.seccompProfile` wins, falling back to the pod's. `None` when
-/// neither is set (the runtime then applies its own default; upstream's
-/// `fallbackToRuntimeDefault` is off by default, so we don't force RuntimeDefault).
+/// neither is set (the runtime then applies its own default;
+/// [`apply_seccomp_default`] is upstream's `fallbackToRuntimeDefault`).
 ///
 /// Note: for `Localhost`, upstream sets `localhost_ref` to
 /// `join(seccompProfileRoot, localhostProfile)`. We pass the `localhostProfile`
@@ -1663,6 +1663,22 @@ fn seccomp_security_profile(pod: &Pod, container: &Container) -> Option<v1::Secu
         },
     };
     Some(profile)
+}
+
+/// `fallbackToRuntimeDefault` of `fieldSeccompProfile`/`getSeccompProfile`
+/// (`pkg/kubelet/kuberuntime/helpers.go`): under `seccompDefault` a container
+/// with no profile of its own or its pod's gets `RuntimeDefault`.
+pub fn apply_seccomp_default(config: &mut v1::ContainerConfig) {
+    config
+        .linux
+        .get_or_insert_with(Default::default)
+        .security_context
+        .get_or_insert_with(Default::default)
+        .seccomp
+        .get_or_insert_with(|| v1::SecurityProfile {
+            profile_type: v1::security_profile::ProfileType::RuntimeDefault as i32,
+            localhost_ref: String::new(),
+        });
 }
 
 /// Resolve the effective AppArmor profile to a CRI [`SecurityProfile`].

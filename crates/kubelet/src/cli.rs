@@ -90,6 +90,13 @@ pub struct Args {
           require_equals = true, action = clap::ArgAction::Set)]
     pub local_storage_capacity_isolation: Option<bool>,
 
+    /// Use `RuntimeDefault` as the default seccomp profile for all workloads
+    /// (upstream `--seccomp-default`). Either this or `seccompDefault` in
+    /// `--config` turns it on.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true",
+          require_equals = true, action = clap::ArgAction::Set)]
+    pub seccomp_default: Option<bool>,
+
     /// Root directory for managing kubelet files (volume data, plugin state, etc.)
     #[arg(long, value_name = "DIR")]
     pub root_dir: Option<String>,
@@ -1121,6 +1128,10 @@ pub async fn run_cli() -> Result<()> {
         .await?
         .with_hostname(&hostname)
         .with_resolv_conf(&dns_settings.resolv_conf)
+        .with_seccomp_default(config::resolve_seccomp_default(
+            args.seccomp_default,
+            config_file.as_ref(),
+        ))
         .with_pod_manifest_path(args.pod_manifest_path.clone())
         .with_event_storage(event_storage.clone())
         .with_heartbeat_storage(heartbeat_storage.clone())

@@ -67,6 +67,35 @@ mod tests {
         assert!(Args::try_parse_from(["api-server", "--shutdown-delay-duration=abc"]).is_err());
     }
 
+    /// `--audit-log-version` (options/audit.go:448): validated like
+    /// `--audit-webhook-version`, and only with the log backend enabled
+    /// (`AuditLogOptions.Validate`).
+    #[tokio::test]
+    async fn audit_log_version_flag() {
+        let parse = |extra: &[&str]| {
+            let mut a = vec!["api-server"];
+            a.extend_from_slice(extra);
+            Args::try_parse_from(a).unwrap()
+        };
+        assert_eq!(parse(&[]).audit_log_version, "audit.k8s.io/v1");
+        let log = ["--audit-log-path=-", "--audit-log-version=audit.k8s.io/v1"];
+        install_audit_from_flags(&parse(&log)).await.unwrap();
+        let bad = [
+            "--audit-log-path=-",
+            "--audit-log-version=audit.k8s.io/v1beta1",
+        ];
+        let err = install_audit_from_flags(&parse(&bad))
+            .await
+            .err()
+            .expect("unknown version")
+            .to_string();
+        assert_eq!(
+            err,
+            r#"invalid audit log flags: invalid group version, allowed versions are ["audit.k8s.io/v1"]"#
+        );
+        install_audit_from_flags(&parse(&bad[1..])).await.unwrap();
+    }
+
     /// `--etcd-compaction-interval` (server/options/etcd.go:193): default
     /// `DefaultCompactInterval` (5m), a Go duration, `0` disables.
     #[test]

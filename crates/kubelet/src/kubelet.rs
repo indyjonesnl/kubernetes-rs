@@ -645,6 +645,10 @@ pub struct Kubelet {
     /// A pod declaring a forbidden sysctl is rejected with reason
     /// `SysctlForbidden`. Upstream `pkg/kubelet/sysctl`.
     pub sysctl_allowlist: crate::sysctl::Allowlist,
+    /// UIDs of the pods this process has admitted. Upstream runs the admit
+    /// handlers when a pod is added (`HandlePodAdditions`), never on a later
+    /// sync, so node pressure must not reject a pod that is already in.
+    admitted_pods: std::sync::Mutex<std::collections::HashSet<String>>,
     /// `Kubelet.nodeIPs` (kubelet.go:1450): the parsed `--node-ip`, threaded
     /// from `RunKubelet` -> `createAndInitKubelet` -> `NewMainKubelet`
     /// (server.go:1216-1240, kubelet.go:428, 637).
@@ -1393,6 +1397,7 @@ impl Kubelet {
             status_report_state: Mutex::new(StatusReportState::default()),
             static_pods,
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
+            admitted_pods: Default::default(),
             node_ips,
             external_cloud_provider,
             node_labels: HashMap::new(),
@@ -3376,7 +3381,14 @@ impl Kubelet {
         // The allocation manager's side of `HandlePodAdditions` /
         // `HandlePodUpdates` / `HandlePodRemoves` (kubelet.go:2761-2830, :2973),
         // for every change the list above and the pod watch fed the cache.
-        self.resize.handle_delta(&self.pod_cache.take_delta()).await;
+        let delta = self.pod_cache.take_delta();
+        for removed in &delta.removed {
+            self.admitted_pods
+                .lock()
+                .unwrap()
+                .remove(&removed.metadata.uid);
+        }
+        self.resize.handle_delta(&delta).await;
 
         // Ensure per-pod workers exist for all assigned pods and signal them.
         // K8s ref: pkg/kubelet/pod_workers.go — podWorkerLoop (long-lived)
@@ -4496,6 +4508,30 @@ impl Kubelet {
         };
         let is_running = if init_incomplete { false } else { is_running };
 
+        // K8s kubelet admission: the eviction manager's admit handler, the
+        // first one registered (kubelet.go:1060). Under node pressure it
+        // rejects new non-critical pods. Like `HandlePodAdditions`, every
+        // pod that is not terminating or terminal is evaluated when first
+        // seen, running or not.
+        if !phase_is_terminal(pod.status.as_ref().and_then(|s| s.phase.as_ref()))
+            && pod.metadata.deletion_timestamp.is_none()
+            && !self
+                .admitted_pods
+                .lock()
+                .unwrap()
+                .contains(&pod.metadata.uid)
+        {
+            let result = self.eviction_manager.lock().unwrap().admit(pod);
+            if !result.admit {
+                info!(
+                    "Pod {}/{} rejected: {} {}",
+                    namespace, pod_name, result.reason, result.message
+                );
+                self.reject_pod(pod, &result.reason, &result.message).await;
+                return Ok(());
+            }
+        }
+
         // K8s kubelet admission: reject a pod requesting a forbidden sysctl. A
         // sysctl is allowed only if it is safe (namespaced + isolated) or
         // explicitly permitted via --allowed-unsafe-sysctls; otherwise the pod
@@ -4550,6 +4586,11 @@ impl Kubelet {
                 return Ok(());
             }
         }
+        self.admitted_pods
+            .lock()
+            .unwrap()
+            .insert(pod.metadata.uid.clone());
+
         // Stale-read guard: re-read the pod from storage to detect a concurrent
         // phase update (e.g., admission controller sets Phase::Failed between
         // the worker's read and now).  If the phase is terminal, refuse any

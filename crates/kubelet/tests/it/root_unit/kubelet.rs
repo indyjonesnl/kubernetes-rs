@@ -4870,6 +4870,61 @@ mod sync_pod_fake_cri_tests {
             .unwrap();
     }
 
+    /// The eviction manager's admit handler (`managerImpl.Admit`,
+    /// eviction_manager.go:146) runs when the pod is added: a new pod is
+    /// rejected under DiskPressure, one admitted earlier is not re-admitted.
+    #[test]
+    #[serial_test::serial]
+    fn sync_pod_rejects_new_pods_only_under_node_pressure() {
+        use kubernetes_rs_common::types::Phase;
+        use kubernetes_rs_kubelet::eviction::EvictionSignal;
+        run(|| async {
+            let t = new_test_kubelet().await;
+            let early = pod("default", "early", "u-early");
+            store(&t, &early).await;
+            t.kubelet.sync_pod(&early).await.unwrap();
+
+            t.kubelet
+                .eviction_manager
+                .lock()
+                .unwrap()
+                .last_pressure_signals
+                .insert(EvictionSignal::NodeFsAvailable);
+            let late = pod("default", "late", "u-late");
+            store(&t, &late).await;
+            t.kubelet.sync_pod(&late).await.unwrap();
+            t.kubelet.sync_pod(&early).await.unwrap();
+            // Already running when first seen (a restarted kubelet).
+            let mut running = pod("default", "running", "u-running");
+            running.status = Some(kubernetes_rs_common::resources::PodStatus {
+                phase: Some(Phase::Running),
+                ..Default::default()
+            });
+            store(&t, &running).await;
+            t.kubelet.sync_pod(&running).await.unwrap();
+
+            let status = |name: &'static str| {
+                let storage = t.storage.clone();
+                async move {
+                    let p: Pod = storage
+                        .get(&format!("/registry/pods/default/{name}"))
+                        .await
+                        .unwrap();
+                    p.status.unwrap_or_default()
+                }
+            };
+            let late = status("late").await;
+            assert_eq!(late.phase, Some(Phase::Failed));
+            assert_eq!(late.reason.as_deref(), Some("Evicted"));
+            assert_eq!(
+                late.message.as_deref(),
+                Some("Pod was rejected: The node had condition: [DiskPressure]. ")
+            );
+            assert_ne!(status("early").await.phase, Some(Phase::Failed));
+            assert_eq!(status("running").await.phase, Some(Phase::Failed));
+        });
+    }
+
     #[test]
     #[serial_test::serial]
     fn lone_sync_pod_creates_one_sandbox() {

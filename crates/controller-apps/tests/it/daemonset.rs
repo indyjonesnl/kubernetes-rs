@@ -1575,4 +1575,68 @@ mod tests {
         let (c, _, _) = two_daemonsets().await;
         assert_eq!(c.min_ready_requeue_delay(10), Duration::from_secs(11));
     }
+
+    /// `getDaemonPods` (daemon_controller.go:706-732) adopts a matching orphan.
+    #[tokio::test]
+    async fn a_matching_orphan_pod_is_adopted() {
+        let (controller, storage, mut ds, pod_name) = one_pod_fixture("ad").await;
+        let pod_key = format!("/registry/pods/default/{pod_name}");
+        let mut pod: Pod = storage.get(&pod_key).await.unwrap();
+        pod.metadata.owner_references = None;
+        storage.update(&pod_key, &pod).await.unwrap();
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
+        assert_eq!(pods.len(), 1, "adopted, so no second pod is created");
+        assert_eq!(ds_pods(&pods, "ad").len(), 1);
+    }
+
+    /// An owned pod whose labels stop matching is released and replaced.
+    #[tokio::test]
+    async fn a_pod_that_stops_matching_is_released() {
+        let (controller, storage, mut ds, pod_name) = one_pod_fixture("rl").await;
+        let pod_key = format!("/registry/pods/default/{pod_name}");
+        let mut pod: Pod = storage.get(&pod_key).await.unwrap();
+        pod.metadata
+            .labels
+            .as_mut()
+            .unwrap()
+            .insert("app".to_string(), "debug".to_string());
+        storage.update(&pod_key, &pod).await.unwrap();
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        let released: Pod = storage.get(&pod_key).await.unwrap();
+        assert!(released
+            .metadata
+            .owner_references
+            .unwrap_or_default()
+            .is_empty());
+        assert!(released.metadata.deletion_timestamp.is_none());
+    }
+
+    /// `controlledHistories` (update.go:458-485) adopts an orphaned
+    /// ControllerRevision, and `snapshot` labels new ones with the template's
+    /// labels so that the selector finds them.
+    #[tokio::test]
+    async fn orphaned_controller_revisions_are_adopted() {
+        let (controller, storage, mut ds, _) = one_pod_fixture("cr").await;
+        let prefix = "/registry/controllerrevisions/default/";
+        let mut revisions: Vec<ControllerRevision> = storage.list(prefix).await.unwrap();
+        let mut cr = revisions.remove(0);
+        assert_eq!(cr.metadata.labels.as_ref().unwrap()["app"], "cr");
+        cr.metadata.owner_references = None;
+        let key = format!("{prefix}{}", cr.metadata.name);
+        storage.update(&key, &cr).await.unwrap();
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        let adopted: ControllerRevision = storage.get(&key).await.unwrap();
+        assert_eq!(
+            adopted.metadata.owner_references.unwrap()[0].uid,
+            ds.metadata.uid
+        );
+        assert!(adopted.data.is_some(), "adoption must not drop data");
+    }
 }

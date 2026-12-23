@@ -1,3 +1,7 @@
+use crate::controller_ref_manager::{
+    get_controller_of, recheck_deletion_timestamp, CanAdoptFn, ControllerKind,
+    ControllerRefManager, PatchControl, StoragePatchControl,
+};
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::node::Taint;
@@ -7,7 +11,9 @@ use kubernetes_rs_common::resources::workloads::DEPRECATED_TEMPLATE_GENERATION;
 use kubernetes_rs_common::resources::{
     ControllerRevision, DaemonSet, DaemonSetStatus, Node, Pod, PodStatus,
 };
-use kubernetes_rs_common::types::{label_selector_as_selector, OwnerReference, Phase, Selector};
+use kubernetes_rs_common::types::{
+    label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector,
+};
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_controller_support::expectations::ControllerExpectations;
 use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
@@ -463,6 +469,139 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         Ok(())
     }
 
+    /// `canAdoptFunc` (daemon_controller.go:718-727, update.go:472-481):
+    /// re-read the DaemonSet before adopting anything, and deny it once
+    /// deleted or replaced.
+    fn can_adopt_fn(&self, ds: &DaemonSet) -> CanAdoptFn {
+        let storage = self.storage.clone();
+        let namespace = ds.metadata.namespace.clone().unwrap_or_default();
+        let name = ds.metadata.name.clone();
+        let uid = ds.metadata.uid.clone();
+        recheck_deletion_timestamp(move || {
+            let (storage, namespace, name, uid) = (
+                storage.clone(),
+                namespace.clone(),
+                name.clone(),
+                uid.clone(),
+            );
+            async move {
+                let key = build_key("daemonsets", Some(&namespace), &name);
+                let fresh: DaemonSet = storage.get(&key).await?;
+                if fresh.metadata.uid != uid {
+                    return Err(kubernetes_rs_common::Error::Internal(format!(
+                        "original DaemonSet {namespace}/{name} is gone: got uid {}, wanted {uid}",
+                        fresh.metadata.uid
+                    )));
+                }
+                Ok(fresh.metadata)
+            }
+        })
+    }
+
+    fn ref_manager(
+        &self,
+        ds: &DaemonSet,
+        selector: &Selector,
+        resource: Arc<dyn PatchControl>,
+    ) -> ControllerRefManager {
+        ControllerRefManager::new(
+            resource,
+            ds.metadata.clone(),
+            selector.clone(),
+            ControllerKind {
+                api_version: "apps/v1".to_string(),
+                kind: "DaemonSet".to_string(),
+            },
+            Some(self.can_adopt_fn(ds)),
+            Vec::new(),
+        )
+    }
+
+    /// `getDaemonPods` (daemon_controller.go:706-732): adopt the orphans that
+    /// match the selector, release owned pods that no longer do, and return
+    /// the pods the DaemonSet controls.
+    async fn claim_pods(
+        &self,
+        ds: &DaemonSet,
+        selector: &Selector,
+        all_pods: Vec<Pod>,
+    ) -> kubernetes_rs_common::Result<Vec<Pod>> {
+        let manager = self.ref_manager(
+            ds,
+            selector,
+            Arc::new(StoragePatchControl::<S, Pod>::new(
+                self.storage.clone(),
+                "pods",
+            )),
+        );
+        let (claimed, err) = manager.claim_objects(&all_pods, |p| &p.metadata, &[]).await;
+        if let Some(e) = err {
+            return Err(e);
+        }
+        Ok(claimed
+            .into_iter()
+            .map(|p| {
+                let mut p = p.clone();
+                if get_controller_of(&p.metadata).is_none() {
+                    // Adopted: reflect the patch the manager sent.
+                    p.metadata
+                        .owner_references
+                        .get_or_insert_with(Vec::new)
+                        .push(Self::controller_owner_reference(ds));
+                }
+                p
+            })
+            .collect())
+    }
+
+    /// `controlledHistories` (update.go:458-485): adopt and release
+    /// ControllerRevisions by selector.
+    async fn claim_revisions(
+        &self,
+        ds: &DaemonSet,
+        selector: &Selector,
+    ) -> kubernetes_rs_common::Result<()> {
+        let namespace = ds.metadata.namespace.as_deref().unwrap_or("");
+        // Untyped, so that patching never rewrites `data`.
+        let revisions: Vec<serde_json::Value> = self
+            .storage
+            .list(&build_prefix("controllerrevisions", Some(namespace)))
+            .await?;
+        let metas: Vec<ObjectMeta> = revisions
+            .into_iter()
+            .filter_map(|mut r| serde_json::from_value(r["metadata"].take()).ok())
+            .collect();
+        let manager = self
+            .ref_manager(
+                ds,
+                selector,
+                Arc::new(StoragePatchControl::<S, serde_json::Value>::new(
+                    self.storage.clone(),
+                    "controllerrevisions",
+                )),
+            )
+            .with_controllee_kind("ControllerRevision");
+        let (_, err) = manager.claim_objects(&metas, |m| m, &[]).await;
+        err.map_or(Ok(()), Err)
+    }
+
+    /// `metav1.IsControlledBy`.
+    fn controls(ds: &DaemonSet, object: &ObjectMeta) -> bool {
+        get_controller_of(object).is_some_and(|r| r.uid == ds.metadata.uid)
+    }
+
+    /// `metav1.NewControllerRef(ds, controllerKind)`.
+    fn controller_owner_reference(ds: &DaemonSet) -> OwnerReference {
+        OwnerReference {
+            api_version: "apps/v1".to_string(),
+            kind: "DaemonSet".to_string(),
+            name: ds.metadata.name.clone(),
+            uid: ds.metadata.uid.clone(),
+            controller: Some(true),
+            block_owner_deletion: Some(true),
+        }
+    }
+
     pub async fn reconcile(&self, daemonset: &mut DaemonSet) -> Result<()> {
         let name = &daemonset.metadata.name;
         let namespace = daemonset.metadata.namespace.as_ref().unwrap();
@@ -474,6 +613,21 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         }
 
         debug!("Reconciling DaemonSet {}/{}", namespace, name);
+
+        // `getDaemonPods` / `controlledHistories` parse the selector first.
+        let selector = match label_selector_as_selector(daemonset.spec.selector.as_ref()) {
+            Ok(selector) => selector,
+            Err(e) => {
+                error!("error converting DaemonSet {namespace}/{name} selector: {e}");
+                return Ok(());
+            }
+        };
+        // `syncDaemonSet` (daemon_controller.go:1230-1234).
+        if matches!(selector, Selector::Everything) {
+            warn!("DaemonSet {namespace}/{name} is selecting all pods. A non-empty selector is required.");
+            return Ok(());
+        }
+        self.claim_revisions(daemonset, &selector).await?;
 
         // Ensure a ControllerRevision exists for the current template.
         // K8s uses FNV-32a hash of the template (via controller.ComputeHash).
@@ -493,27 +647,16 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             .await
             .is_err()
         {
-            let mut cr_labels = std::collections::HashMap::new();
-            cr_labels.insert(
-                "controller-revision-hash".to_string(),
-                template_hash.clone(),
-            );
-            cr_labels.insert(
-                "controller.kubernetes.io/hash".to_string(),
-                template_hash.clone(),
-            );
-
-            // Copy DaemonSet's matchLabels to ControllerRevision labels for label selector matching
-            if let Some(match_labels) = daemonset
+            // `snapshot` (update.go:523-534): the template's labels, so that
+            // the selector finds the revision, plus the hash.
+            let mut cr_labels = daemonset
                 .spec
-                .selector
+                .template
+                .metadata
                 .as_ref()
-                .and_then(|s| s.match_labels.as_ref())
-            {
-                for (k, v) in match_labels {
-                    cr_labels.insert(k.clone(), v.clone());
-                }
-            }
+                .and_then(|m| m.labels.clone())
+                .unwrap_or_default();
+            cr_labels.insert(UNIQUE_LABEL.to_string(), template_hash.clone());
 
             // Count existing revisions to get the next revision number
             let cr_prefix =
@@ -522,18 +665,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                 self.storage.list(&cr_prefix).await.unwrap_or_default();
             let max_revision = existing_revisions
                 .iter()
-                .filter(|r| {
-                    r.metadata
-                        .owner_references
-                        .as_ref()
-                        .map(|refs| {
-                            refs.iter().any(|ref_| {
-                                ref_.uid == daemonset.metadata.uid
-                                    || ref_.name == daemonset.metadata.name
-                            })
-                        })
-                        .unwrap_or(false)
-                })
+                .filter(|r| Self::controls(daemonset, &r.metadata))
                 .map(|r| r.revision)
                 .max()
                 .unwrap_or(0);
@@ -730,28 +862,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             exp_satisfied = self.expectations.satisfied(&exp_key);
         }
 
-        // Find pods owned by this DaemonSet via ownerReferences (authoritative)
-        // Fall back to label matching for backwards compatibility with pods created before this fix
-        let daemonset_uid = &daemonset.metadata.uid;
-        let daemonset_pods: Vec<Pod> = all_pods
-            .into_iter()
-            .filter(|pod| {
-                let owned_by_ref = pod
-                    .metadata
-                    .owner_references
-                    .as_ref()
-                    .map(|refs| refs.iter().any(|r| &r.uid == daemonset_uid))
-                    .unwrap_or(false);
-                let owned_by_label = pod
-                    .metadata
-                    .labels
-                    .as_ref()
-                    .and_then(|labels| labels.get("controller-uid"))
-                    .map(|uid| uid == daemonset_uid)
-                    .unwrap_or(false);
-                owned_by_ref || owned_by_label
-            })
-            .collect();
+        let daemonset_pods = self.claim_pods(daemonset, &selector, all_pods).await?;
 
         let mut pods_by_node = std::collections::HashMap::new();
         // Pods this sync removes: failed/succeeded pods and pods on nodes that
@@ -872,13 +983,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             let all_pods_now: Vec<Pod> = self.storage.list(&pod_prefix).await?;
             let daemonset_pods_now: Vec<Pod> = all_pods_now
                 .into_iter()
-                .filter(|pod| {
-                    pod.metadata
-                        .owner_references
-                        .as_ref()
-                        .map(|refs| refs.iter().any(|r| &r.uid == daemonset_uid))
-                        .unwrap_or(false)
-                })
+                .filter(|pod| Self::controls(daemonset, &pod.metadata))
                 .collect();
 
             let mut current_pods_by_node: std::collections::HashMap<String, Vec<Pod>> =
@@ -1006,22 +1111,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         let all_pods_after: Vec<Pod> = self.storage.list(&pod_prefix).await?;
         let daemonset_pods_after: Vec<Pod> = all_pods_after
             .into_iter()
-            .filter(|pod| {
-                let owned_by_ref = pod
-                    .metadata
-                    .owner_references
-                    .as_ref()
-                    .map(|refs| refs.iter().any(|r| &r.uid == daemonset_uid))
-                    .unwrap_or(false);
-                let owned_by_label = pod
-                    .metadata
-                    .labels
-                    .as_ref()
-                    .and_then(|labels| labels.get("controller-uid"))
-                    .map(|uid| uid == daemonset_uid)
-                    .unwrap_or(false);
-                owned_by_ref || owned_by_label
-            })
+            .filter(|pod| Self::controls(daemonset, &pod.metadata))
             .collect();
 
         let mut final_pods_by_node = std::collections::HashMap::new();
@@ -1164,18 +1254,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         let mut owned: Vec<ControllerRevision> = match self.storage.list(&cr_prefix).await {
             Ok(list) => list
                 .into_iter()
-                .filter(|r: &ControllerRevision| {
-                    r.metadata
-                        .owner_references
-                        .as_ref()
-                        .map(|refs| {
-                            refs.iter().any(|owner| {
-                                owner.uid == daemonset.metadata.uid
-                                    || owner.name == daemonset.metadata.name
-                            })
-                        })
-                        .unwrap_or(false)
-                })
+                .filter(|r: &ControllerRevision| Self::controls(daemonset, &r.metadata))
                 .collect(),
             Err(_) => return,
         };

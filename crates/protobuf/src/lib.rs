@@ -8954,91 +8954,11 @@ impl ProtoRegistry {
         data: &[u8],
         default_gvk: Option<&DefaultGvk>,
     ) -> Result<Vec<u8>, TryDecodeError> {
-        if data.len() < 5 || &data[0..4] != b"k8s\0" {
-            return Err(TryDecodeError::Failed(
-                "provided data does not appear to be a protobuf message, expected prefix [107 56 115 0]"
-                    .to_string(),
-            ));
-        }
-        let envelope = &data[4..];
-
-        // Parse the Unknown envelope to get TypeMeta and raw bytes
-        let mut api_version = String::new();
-        let mut kind = String::new();
-        let mut raw_bytes: Option<&[u8]> = None;
-
-        let mut pos = 0;
-        while pos < envelope.len() {
-            let (tag, new_pos) = read_varint_err(envelope, pos).map_err(TryDecodeError::Failed)?;
-            pos = new_pos;
-            let field_num = (tag >> 3) as u32;
-            let wire_type = (tag & 0x07) as u8;
-
-            if wire_type == WIRE_LENGTH_DELIMITED {
-                let (len, new_pos) =
-                    read_varint_err(envelope, pos).map_err(TryDecodeError::Failed)?;
-                pos = new_pos;
-                let len = len as usize;
-                if len_exceeds(pos, len, envelope.len()) {
-                    break;
-                }
-                let field_data = &envelope[pos..pos + len];
-                pos = pos.saturating_add(len);
-
-                match field_num {
-                    1 => {
-                        // TypeMeta
-                        let mut tp = 0;
-                        while tp < field_data.len() {
-                            let (t, ntp) =
-                                read_varint_err(field_data, tp).map_err(TryDecodeError::Failed)?;
-                            tp = ntp;
-                            let fnum = (t >> 3) as u32;
-                            let wt = (t & 0x07) as u8;
-                            if wt == WIRE_LENGTH_DELIMITED {
-                                let (slen, ntp) = read_varint_err(field_data, tp)
-                                    .map_err(TryDecodeError::Failed)?;
-                                tp = ntp;
-                                let slen = slen as usize;
-                                if !len_exceeds(tp, slen, field_data.len()) {
-                                    if let Ok(s) = std::str::from_utf8(&field_data[tp..tp + slen]) {
-                                        match fnum {
-                                            1 => api_version = s.to_string(),
-                                            2 => kind = s.to_string(),
-                                            _ => {}
-                                        }
-                                    }
-                                }
-                                tp = tp.saturating_add(slen);
-                            } else if wt == WIRE_VARINT {
-                                let (_, ntp) = read_varint_err(field_data, tp)
-                                    .map_err(TryDecodeError::Failed)?;
-                                tp = ntp;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    2 => {
-                        // raw bytes — the serialized resource
-                        raw_bytes = Some(field_data);
-                    }
-                    // field 3 = contentEncoding (string, skip)
-                    // field 4 = contentType (string, skip)
-                    _ => {}
-                }
-            } else if wire_type == WIRE_VARINT {
-                let (_, new_pos) =
-                    read_varint_err(envelope, pos).map_err(TryDecodeError::Failed)?;
-                pos = new_pos;
-            } else if wire_type == WIRE_64BIT {
-                pos += 8;
-            } else if wire_type == WIRE_32BIT {
-                pos += 4;
-            } else {
-                break;
-            }
-        }
+        // The prefix checks and `Unknown.Unmarshal` (`Serializer.Decode`,
+        // `protobuf.go:115-145`).
+        let unk = envelope::decode_unknown(data).map_err(|e| TryDecodeError::Failed(e.0))?;
+        let api_version = unk.api_version_lossy();
+        let mut kind = unk.kind_lossy();
 
         // `Serializer.Decode`: `actual := unk.GroupVersionKind()`
         // (`schema.FromAPIVersionAndKind`, which leaves group/version empty when
@@ -9081,7 +9001,7 @@ impl ProtoRegistry {
         // An all-zero object marshals to an empty payload and prost drops the
         // empty `Unknown.raw`, so a missing `raw` is the empty message, not an
         // error (Go's `Unknown.Raw` is nil for it and decodes to the zero value).
-        let raw = raw_bytes.unwrap_or(&[]);
+        let raw = unk.raw.as_deref().unwrap_or(&[]);
 
         // No JSON passthrough: `Serializer.Decode` hands `unk.Raw` to the
         // resource's generated `Unmarshal` (`unmarshalToObject`), which expects
@@ -9137,19 +9057,6 @@ impl ProtoRegistry {
 }
 
 // ========== Helper functions ==========
-
-/// True when a length-delimited field of `len` bytes starting at `pos` does not fit in
-/// `total` bytes. Checked arithmetic: a hostile varint near `usize::MAX` must not wrap
-/// (gogo-generated `Unmarshal`: `postIndex < 0 || postIndex > l` -> `ErrInvalidLength` /
-/// `io.ErrUnexpectedEOF`, e.g. k8s.io/api/core/v1/generated.pb.go).
-fn len_exceeds(pos: usize, len: usize, total: usize) -> bool {
-    pos.checked_add(len).is_none_or(|end| end > total)
-}
-
-/// [`read_varint`] with the generated decoder's error for a truncated varint.
-fn read_varint_err(data: &[u8], pos: usize) -> Result<(u64, usize), String> {
-    read_varint(data, pos).ok_or_else(|| "unexpected EOF".to_string())
-}
 
 /// Read a varint from data starting at pos. Returns (value, new_pos).
 fn read_varint(data: &[u8], mut pos: usize) -> Option<(u64, usize)> {

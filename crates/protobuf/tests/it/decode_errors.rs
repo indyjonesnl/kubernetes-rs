@@ -284,3 +284,29 @@ fn well_formed_leaf_messages_still_decode() {
         .unwrap();
     assert_eq!(v["labels"]["a"], "b");
 }
+
+/// The `runtime.Unknown` envelope goes through `Unknown.Unmarshal`
+/// (runtime/generated.pb.go), not a lenient hand parse.
+#[test]
+fn the_envelope_is_decoded_as_unknown_unmarshal_does() {
+    let envelope = |body: &[u8]| {
+        let mut data = b"k8s\0".to_vec();
+        data.extend_from_slice(body);
+        PROTO_REGISTRY
+            .try_decode_k8s_resource(&data)
+            .expect_err("malformed envelope")
+            .to_string()
+    };
+    assert_eq!(envelope(&[]), "empty body");
+    // TypeMeta (1) as varint.
+    assert_eq!(
+        envelope(&[0x08, 0x01]),
+        "proto: wrong wireType = 0 for field TypeMeta"
+    );
+    assert_eq!(
+        envelope(&[0x02, 0x00]),
+        "proto: Unknown: illegal tag 0 (wire type 2)"
+    );
+    // A Raw length that exceeds the buffer.
+    assert_eq!(envelope(&[0x12, 0x05, 0x00]), "unexpected EOF");
+}

@@ -182,6 +182,10 @@ impl MatchConditionEvaluator {
             if cond.expression.trim().is_empty() {
                 continue;
             }
+            if let Some(e) = compile_error_message(&mut self.inner, &cond.expression) {
+                results.push((cond, Err(e)));
+                continue;
+            }
             // Each expression runs under the per-call limit
             // (`environment/base.go:83`, `CostOptions::default`).
             let (value, cost) =
@@ -372,6 +376,15 @@ fn new_activation(variables: &VariableDefs, context: &CELContext) -> LazyVariabl
     LazyVariables::new(variables.to_vec(), base)
 }
 
+/// The evaluation error of an expression that does not compile
+/// (`activation.go:126-132`). `validating.ErrorType` (errors.go:31) reads the
+/// `compilation` prefix.
+fn compile_error_message(evaluator: &mut CELEvaluator, expression: &str) -> Option<String> {
+    evaluator
+        .compilation_error(expression)
+        .map(|e| format!("compilation error: {e}"))
+}
+
 /// `evaluationActivation.Evaluate` (`activation.go:132-189`) for one
 /// expression: evaluate with cost tracking, then charge the composition and
 /// actual cost against `remaining`. `Err` stops all further evaluation.
@@ -382,6 +395,11 @@ fn evaluate_charged(
     activation: &LazyVariables,
     remaining: i64,
 ) -> Result<(Result<cel::Value, String>, i64), BudgetError> {
+    // `activation.go:126-132`: a failed compilation is the evaluation's error,
+    // and nothing is charged.
+    if let Some(e) = compile_error_message(evaluator, expression) {
+        return Ok((Err(e), remaining));
+    }
     let (value, cost) =
         evaluator.evaluate_with_cost_lazy(expression, context, CostOptions::default(), activation);
     // `compositionCtx.GetAndResetCost()`: the variables this expression read
@@ -593,9 +611,8 @@ pub(crate) fn audit_annotations_timed(
                     other.type_of()
                 ),
             },
-            Err(e) => AuditAnnotationOutcome::Error {
-                message: format!("auditAnnotation '{key}' valueExpression '{expr}' failed: {e}"),
-            },
+            // validator.go:218: `Error = evalResult.Error.Error()`.
+            Err(message) => AuditAnnotationOutcome::Error { message },
         });
     }
     Ok(out)

@@ -187,10 +187,12 @@ fn matchcondition_error_on_compile_failure() {
 
     match evaluator.evaluate(&conditions, &request, None) {
         MatchOutcome::Error(msg) => {
+            // The matcher reports `evalResult.Error` itself
+            // (matchconditions/matcher.go), without the condition name, and
+            // `validating.ErrorType` reads its `compilation` prefix.
             assert!(
-                msg.contains("broken"),
-                "error message should reference condition name 'broken': {}",
-                msg
+                msg.starts_with("compilation error: compilation failed: "),
+                "{msg}"
             );
         }
         other => panic!("expected Error outcome, got {:?}", other),

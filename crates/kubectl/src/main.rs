@@ -2599,8 +2599,18 @@ async fn main() -> Result<()> {
             commands::kustomize::execute(&dir)?;
         }
         Commands::Plugin { command } => match command {
-            PluginCommands::List {} => {
-                commands::plugin::execute_list()?;
+            PluginCommands::List { name_only } => {
+                use clap::CommandFactory;
+                let path = std::env::var("PATH").unwrap_or_default();
+                // `cmdutil.CheckErr`: the error text as is, then exit 1.
+                if let Err(e) = commands::plugin::PluginListOptions::new(name_only, &path).run(
+                    &Cli::command(),
+                    &mut std::io::stdout().lock(),
+                    &mut std::io::stderr(),
+                ) {
+                    eprint!("{e}");
+                    std::process::exit(1);
+                }
             }
         },
         Commands::Kuberc { subcommand } => {

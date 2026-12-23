@@ -890,7 +890,11 @@ pub enum ApplyCommands {
 #[derive(Subcommand)]
 pub enum PluginCommands {
     /// List all available plugin files on a user's PATH
-    List {},
+    List {
+        /// If true, display only the binary name of each plugin, rather than its full path
+        #[arg(long)]
+        name_only: bool,
+    },
 }
 
 #[derive(Subcommand)]

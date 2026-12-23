@@ -66,6 +66,8 @@ struct FakeState {
     pod_cidrs: Vec<String>,
     /// Upstream `FakeRuntimeService.InjectError("UpdateRuntimeConfig", ..)`.
     update_runtime_config_error: Option<String>,
+    /// Every `UpdateContainerResourcesRequest`, in call order.
+    resource_updates: Vec<v1::UpdateContainerResourcesRequest>,
     /// `StopContainerRequest.Timeout` of each `StopContainer`, in call order.
     stop_timeouts: Vec<i64>,
     /// Upstream `FakeRuntimeService.InjectError("StopContainer", ..)`: the gRPC
@@ -352,6 +354,11 @@ impl FakeCri {
     /// The `timeout` (grace period, seconds) of every `StopContainer`, in order.
     pub fn stop_timeouts(&self) -> Vec<i64> {
         self.state.lock().unwrap().stop_timeouts.clone()
+    }
+
+    /// Every `UpdateContainerResourcesRequest` received, in call order.
+    pub fn resource_updates(&self) -> Vec<v1::UpdateContainerResourcesRequest> {
+        self.state.lock().unwrap().resource_updates.clone()
     }
 
     pub fn called(&self) -> Vec<String> {
@@ -767,6 +774,17 @@ fake_runtime_service! {
         Ok(Response::new(v1::UpdateRuntimeConfigResponse {}))
     }
 
+    /// `UpdateContainerResources`: records the request and succeeds.
+    async fn update_container_resources(
+        &self,
+        request: Request<v1::UpdateContainerResourcesRequest>,
+    ) -> Result<Response<v1::UpdateContainerResourcesResponse>, Status> {
+        let mut st = self.state.lock().unwrap();
+        st.record("UpdateContainerResources");
+        st.resource_updates.push(request.into_inner());
+        Ok(Response::new(v1::UpdateContainerResourcesResponse {}))
+    }
+
     /// `ReopenContainerLog` (upstream `FakeRuntimeService.ReopenContainerLog`):
     /// records the call and returns the injected error, if any.
     async fn reopen_container_log(
@@ -842,7 +860,6 @@ fake_runtime_service! {
         }
     }
     stubs {
-        update_container_resources: UpdateContainerResourcesRequest => UpdateContainerResourcesResponse,
         exec: ExecRequest => ExecResponse,
         attach: AttachRequest => AttachResponse,
         port_forward: PortForwardRequest => PortForwardResponse,

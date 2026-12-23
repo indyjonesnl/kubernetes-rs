@@ -1527,6 +1527,40 @@ fn pod_level_limits(pod: &Pod) -> Option<&HashMap<String, String>> {
     resources.limits.as_ref()
 }
 
+/// `generateLinuxContainerResources`
+/// (kuberuntime_container_linux.go): [`linux_resources`] plus the OOM score
+/// adjustment, hugepage limits and swap. The create path and the in-place
+/// resize (`generateContainerResources`) both send this.
+pub fn generate_linux_container_resources(
+    pod: &Pod,
+    container: &Container,
+    swap: Option<&crate::swap_util::SwapEnvironment>,
+) -> Option<v1::LinuxContainerResources> {
+    let mut resources = linux_resources(pod, container);
+    // `generateLinuxContainerResources` (kuberuntime_container_linux.go:145):
+    // `lcr.OomScoreAdj = GetContainerOOMScoreAdjust(pod, container,
+    // machineInfo.MemoryCapacity)`. Left at 0 when the machine memory is
+    // unreadable (upstream always has it).
+    let memory_capacity = crate::qos_policy::machine_memory_capacity();
+    if let (Some(r), true) = (resources.as_mut(), memory_capacity > 0) {
+        r.oom_score_adj =
+            crate::qos_policy::get_container_oom_score_adjust(pod, container, memory_capacity);
+    }
+    // `lcr.HugepageLimits = GetHugepageLimitsFromResources(ctx, pod,
+    // container.Resources)` (:148).
+    if let Some(r) = resources.as_mut() {
+        r.hugepage_limits =
+            crate::hugepages::hugepage_limits(pod, container, crate::hugepages::host_page_sizes());
+    }
+    // `m.configureContainerSwapResources(ctx, lcr, pod, container)`
+    // (kuberuntime_container_linux.go:151): sets `memory_swap_limit_in_bytes`
+    // (cgroup v1) or the unified `memory.swap.max` (cgroup v2).
+    if let (Some(r), Some(env)) = (resources.as_mut(), swap) {
+        crate::swap_util::configure_container_swap_resources(env, r, pod, container);
+    }
+    resources
+}
+
 /// Port of upstream `calculateLinuxResources`
 /// (`pkg/kubelet/kuberuntime/kuberuntime_container_linux.go`).
 ///
@@ -1534,7 +1568,7 @@ fn pod_level_limits(pod: &Pod) -> Option<&HashMap<String, String>> {
 /// (the api-server defaults request→limit, but controller-created pods written
 /// straight to storage may lack it), else `MinShares`. A CPU limit additionally
 /// sets the CFS quota/period; a memory limit sets `memory_limit_in_bytes`.
-/// Also used by the in-place-resize path (`super::runtime`), so a resize sends
+/// Part of [`generate_linux_container_resources`], so a resize sends
 /// byte-identical cgroup values to what the container was created with. A
 /// hand-rolled second copy of this math skipped the `MinQuotaPeriod` floor and
 /// had the kernel reject sub-10m CPU limits.
@@ -2031,31 +2065,7 @@ pub fn container_config_with_mounts(
     labels.insert(labels::CONTAINER_NAME.to_string(), container.name.clone());
 
     let linux = {
-        let mut resources = linux_resources(pod, container);
-        // `generateLinuxContainerResources` (kuberuntime_container_linux.go:145):
-        // `lcr.OomScoreAdj = GetContainerOOMScoreAdjust(pod, container,
-        // machineInfo.MemoryCapacity)`. Left at 0 when the machine memory is
-        // unreadable (upstream always has it).
-        let memory_capacity = crate::qos_policy::machine_memory_capacity();
-        if let (Some(r), true) = (resources.as_mut(), memory_capacity > 0) {
-            r.oom_score_adj =
-                crate::qos_policy::get_container_oom_score_adjust(pod, container, memory_capacity);
-        }
-        // `lcr.HugepageLimits = GetHugepageLimitsFromResources(ctx, pod,
-        // container.Resources)` (:148).
-        if let Some(r) = resources.as_mut() {
-            r.hugepage_limits = crate::hugepages::hugepage_limits(
-                pod,
-                container,
-                crate::hugepages::host_page_sizes(),
-            );
-        }
-        // `m.configureContainerSwapResources(ctx, lcr, pod, container)`
-        // (kuberuntime_container_linux.go:151): sets `memory_swap_limit_in_bytes`
-        // (cgroup v1) or the unified `memory.swap.max` (cgroup v2).
-        if let (Some(r), Some(env)) = (resources.as_mut(), swap) {
-            crate::swap_util::configure_container_swap_resources(env, r, pod, container);
-        }
+        let resources = generate_linux_container_resources(pod, container, swap);
         let security_context = linux_security_context(pod, container);
         if resources.is_some() || security_context.is_some() {
             Some(v1::LinuxContainerConfig {

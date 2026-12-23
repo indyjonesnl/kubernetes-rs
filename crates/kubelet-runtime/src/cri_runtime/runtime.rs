@@ -3872,8 +3872,8 @@ impl CriContainerRuntime {
     /// the container by name; no-op if it is not found.
     /// Apply `container`'s spec resources to the running container's cgroups.
     ///
-    /// The cgroup values come from [`translate::linux_resources`] — the same
-    /// helper the create path uses — so a resize can never disagree with a
+    /// The values come from [`translate::generate_linux_container_resources`] — the
+    /// same helper the create path uses — so a resize can never disagree with a
     /// create about how a milliCPU value maps to shares/quota.
     pub async fn update_container_resources(
         &self,
@@ -3881,7 +3881,11 @@ impl CriContainerRuntime {
         container: &Container,
         container_id: Option<&str>,
     ) -> Result<()> {
-        let Some(resources) = translate::linux_resources(pod, container) else {
+        let Some(resources) = translate::generate_linux_container_resources(
+            pod,
+            container,
+            self.swap_environment.as_ref(),
+        ) else {
             return Ok(());
         };
         // The exact container of the kubelet's runtime status

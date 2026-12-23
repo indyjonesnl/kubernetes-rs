@@ -1089,3 +1089,74 @@ fn container_gc_removes_the_content_of_a_terminated_evicted_pod() {
         assert!(t.fake.sandboxes().is_empty(), "{:?}", t.fake.sandboxes());
     });
 }
+
+/// `DeleteAllUnusedContainers` GCs with `evictNonDeletedPods`
+/// (container_gc.go:85-88): a terminated pod that is still configured keeps a
+/// dead container for the periodic pass, but not under disk pressure. Its
+/// stored container status stays terminated (`convertToAPIContainerStatuses`
+/// keeps the old terminated status of a container the runtime has forgotten).
+#[test]
+#[serial_test::serial]
+fn disk_pressure_gc_removes_the_containers_of_a_terminated_pod() {
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let mut p = pod("default", "job-0", "uid-done");
+        p.spec.as_mut().unwrap().restart_policy = Some("Never".to_string());
+        p.status = Some(
+            serde_json::from_value(serde_json::json!({
+                "phase": "Succeeded",
+                "containerStatuses": [{
+                    "name": "app", "image": "img", "imageID": "", "ready": false,
+                    "restartCount": 0,
+                    "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}
+                }]
+            }))
+            .unwrap(),
+        );
+        store(&t, &p).await;
+        t.kubelet.sync_pod(&p).await.unwrap();
+
+        t.fake.add_pod_sandbox(v1::PodSandbox {
+            id: "sb-done".to_string(),
+            state: v1::PodSandboxState::SandboxNotready as i32,
+            metadata: Some(v1::PodSandboxMetadata {
+                uid: "uid-done".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        t.fake.add_container_created_at(
+            "c-done",
+            "sb-done",
+            &[
+                ("io.kubernetes.pod.uid", "uid-done"),
+                ("io.kubernetes.container.name", "app"),
+            ],
+            v1::ContainerState::ContainerExited,
+            1,
+        );
+        t.kubelet.set_pods_synced_for_test();
+
+        t.kubelet.container_gc().await;
+        assert_eq!(t.fake.containers().len(), 1);
+        assert_eq!(t.fake.sandboxes().len(), 1);
+
+        t.kubelet.delete_all_unused_containers().await;
+        assert!(t.fake.containers().is_empty(), "{:?}", t.fake.containers());
+        assert!(t.fake.sandboxes().is_empty(), "{:?}", t.fake.sandboxes());
+
+        // The next resyncs publish the terminal status again.
+        for _ in 0..2 {
+            let stored: Pod = t.storage.get("/registry/pods/default/job-0").await.unwrap();
+            t.kubelet.sync_pod(&stored).await.unwrap();
+        }
+        let stored: Pod = t.storage.get("/registry/pods/default/job-0").await.unwrap();
+        let cs = stored.status.unwrap().container_statuses.unwrap();
+        let state = cs[0].state.as_ref().unwrap();
+        assert_eq!(
+            state.terminated.as_ref().map(|t| t.exit_code),
+            Some(0),
+            "{state:?}"
+        );
+    });
+}

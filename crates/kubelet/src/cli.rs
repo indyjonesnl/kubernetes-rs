@@ -758,6 +758,12 @@ pub async fn run_cli() -> Result<()> {
         .map(|c| c.memory_swap.swap_behavior.clone())
         .unwrap_or_default();
 
+    let memory_throttling_factor = config_file
+        .as_ref()
+        .map_or(crate::config::DEFAULT_MEMORY_THROTTLING_FACTOR, |c| {
+            c.effective_memory_throttling_factor()
+        });
+
     let node_status_max_images = config_file
         .as_ref()
         .map_or(50, |c| c.effective_node_status_max_images());
@@ -1121,6 +1127,13 @@ pub async fn run_cli() -> Result<()> {
         .with_node_status_report_frequency(node_status_report_frequency)
         .with_runtime_request_timeout(runtime_request_timeout)
         .with_memory_swap_behavior(&memory_swap_behavior)
+        .with_memory_qos(
+            memory_throttling_factor,
+            config_file
+                .as_ref()
+                .and_then(|c| c.system_reserved.as_ref()),
+            config_file.as_ref().and_then(|c| c.kube_reserved.as_ref()),
+        )
         .with_crash_loop_backoff_max(crash_loop_backoff_max)
         .with_image_pulls(serialize_image_pulls, max_parallel_image_pulls)
         .with_image_gc_policy(image_gc_policy)

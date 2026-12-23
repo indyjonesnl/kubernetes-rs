@@ -82,6 +82,9 @@ pub struct MemorySwapConfiguration {
     pub swap_behavior: String,
 }
 
+/// `DefaultMemoryThrottlingFactor` (v1beta1/defaults.go:44).
+pub const DEFAULT_MEMORY_THROTTLING_FACTOR: f64 = 0.9;
+
 /// KubeletConfiguration contains the configuration for the Kubelet
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -654,6 +657,12 @@ pub struct KubeletConfiguration {
     #[serde(default)]
     pub memory_swap: MemorySwapConfiguration,
 
+    /// `memoryThrottlingFactor` (v1beta1/types.go, MemoryQoS gate): sets
+    /// `memory.high` of a container. Defaults to 0.9
+    /// (v1beta1/defaults.go:44, :295-297).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_throttling_factor: Option<f64>,
+
     /// `systemReserved` (v1beta1/types.go:694): reserved resources for system
     /// daemons (`ResourceName=ResourceQuantity` pairs). Stored verbatim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1209,6 +1218,7 @@ impl Default for KubeletConfiguration {
             server_tls_bootstrap: false,
             run_once: false,
             fail_swap_on: None,
+            memory_throttling_factor: None,
             local_storage_capacity_isolation: None,
             memory_swap: MemorySwapConfiguration::default(),
             system_reserved: None,
@@ -1253,6 +1263,11 @@ impl KubeletConfiguration {
     /// `registryBurst` with the upstream default applied: 10 when unset
     /// (v1beta1/defaults.go:113-115). A 0 here came from the command line;
     /// [`Self::parse_file`] defaults the file's 0.
+    pub fn effective_memory_throttling_factor(&self) -> f64 {
+        self.memory_throttling_factor
+            .unwrap_or(DEFAULT_MEMORY_THROTTLING_FACTOR)
+    }
+
     pub fn effective_registry_burst(&self) -> i32 {
         self.registry_burst.unwrap_or(10)
     }
@@ -2031,6 +2046,15 @@ impl KubeletConfiguration {
             local_gates.enabled_by_name("NodeSwap"),
         ) {
             errs.push(e.to_string());
+        }
+
+        // validation.go:347-349. The "required" check before it cannot fire:
+        // the factor is defaulted.
+        let factor = self.effective_memory_throttling_factor();
+        if factor <= 0.0 || factor > 1.0 {
+            errs.push(format!(
+                "invalid configuration: memoryThrottlingFactor {factor} must be greater than 0 and less than or equal to 1.0"
+            ));
         }
 
         errs

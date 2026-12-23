@@ -362,6 +362,47 @@ mod tests {
         assert!(readiness_after_observation(&mut st, true, 1, 3));
     }
 
+    /// `generateContainerResources` carries the MemoryQoS values on a resize
+    /// (kuberuntime_container_linux.go:250-260).
+    #[tokio::test]
+    async fn a_resize_sends_memory_min_and_high_when_memory_qos_is_on() {
+        let fake = kubernetes_rs_cri::fake::FakeCri::new();
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cri.sock");
+        fake.serve(&sock);
+        fake.add_container("c1", &[], v1::ContainerState::ContainerRunning);
+        let mut runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+            .await
+            .expect("connect to fake CRI");
+        runtime.memory_qos = Some(kubernetes_rs_kubelet_runtime::memory_qos::MemoryQos {
+            throttling_factor: 0.5,
+            node_allocatable_memory: 0,
+            page_size: 4096,
+        });
+        let container: Container = serde_json::from_value(serde_json::json!({
+            "name": "app",
+            "image": "busybox",
+            "resources": {"requests": {"memory": "64Mi"}, "limits": {"memory": "128Mi"}}
+        }))
+        .unwrap();
+        let pod = Pod::new(
+            "qos",
+            PodSpec {
+                containers: vec![container.clone()],
+                ..Default::default()
+            },
+        );
+
+        runtime
+            .update_container_resources(&pod, &container, Some("c1"))
+            .await
+            .unwrap();
+
+        let unified = fake.resource_updates()[0].linux.clone().unwrap().unified;
+        assert_eq!(unified["memory.min"], (64 * 1024 * 1024).to_string());
+        assert_eq!(unified["memory.high"], (96 * 1024 * 1024).to_string());
+    }
+
     #[tokio::test]
     async fn apply_readiness_updates_restartable_init_sidecars_only() {
         let fake = kubernetes_rs_cri::fake::FakeCri::new();

@@ -2066,6 +2066,23 @@ impl Kubelet {
         self
     }
 
+    /// Apply `memoryThrottlingFactor` and the reservations to the MemoryQoS
+    /// configuration (`kubeGenericRuntimeManager.{memoryThrottlingFactor,
+    /// getNodeAllocatable}`); a no-op unless the MemoryQoS gate is on. Must be
+    /// called right after construction, before the runtime handle is shared.
+    pub fn with_memory_qos(
+        mut self,
+        throttling_factor: f64,
+        system_reserved: Option<&HashMap<String, String>>,
+        kube_reserved: Option<&HashMap<String, String>>,
+    ) -> Self {
+        let rt = Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time");
+        rt.memory_qos =
+            crate::memory_qos::MemoryQos::detect(throttling_factor, system_reserved, kube_reserved);
+        self
+    }
+
     /// Set the host resolver file (`--resolv-conf`; empty disables the host
     /// base and falls back to localhost, `dns.go:431`).
     pub fn with_resolv_conf(mut self, path: &str) -> Self {

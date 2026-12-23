@@ -552,3 +552,21 @@ async fn unresolvable_probe_port_is_a_prober_error() {
         assert_eq!(calls(&fake, "StopContainer"), 0, "{action}");
     }
 }
+
+/// `setTerminationGracePeriod` (kuberuntime_container.go:1415-1433): with no
+/// pod grace period the kill gets `minimumGracePeriodInSeconds` (2), and the
+/// probe-level override is only read when the pod sets one.
+#[tokio::test]
+async fn probe_kill_of_a_pod_without_a_grace_period_uses_the_minimum() {
+    let liveness = exec_probe_with(
+        &["/bin/false"],
+        serde_json::json!({"failureThreshold": 1, "terminationGracePeriodSeconds": 7}),
+    );
+    let mut pod = sidecar_pod(None, None, Some(liveness));
+    pod.spec.as_mut().unwrap().termination_grace_period_seconds = None;
+    let (fake, rt, _tmp) = runtime_with_sidecar(&mut pod, 60).await;
+    fake.set_exec_exit_code("/bin/false", 1);
+
+    rt.check_liveness(&pod).await.unwrap();
+    assert_eq!(fake.stop_timeouts(), vec![2]);
+}

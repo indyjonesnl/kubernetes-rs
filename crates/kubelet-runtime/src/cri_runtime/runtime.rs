@@ -17,6 +17,7 @@
 //! networking fully to containerd-CNI — tracked in the migration issue.
 
 use crate::eviction::ContainerDiskUsage;
+use crate::lifecycle::set_termination_grace_period;
 use crate::server_metrics_endpoints::{observe_probe, ProbeResult, ProbeType};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -226,7 +227,7 @@ pub struct ProbeFailure {
     pub container: String,
     /// The CRI id of the instance that failed the probe.
     pub container_id: String,
-    /// The probe's `terminationGracePeriodSeconds`, else the pod's, else 30.
+    /// [`set_termination_grace_period`] for the failed probe.
     pub grace_period_seconds: i64,
 }
 
@@ -2673,13 +2674,8 @@ impl CriContainerRuntime {
             "PostStartHook failed",
         )
         .await;
-        // gracePeriodOverride is nil upstream → the pod's grace period applies
-        // (default 30s when unset).
-        let grace = pod
-            .spec
-            .as_ref()
-            .and_then(|s| s.termination_grace_period_seconds)
-            .unwrap_or(30);
+        // gracePeriodOverride is nil upstream.
+        let grace = set_termination_grace_period(pod, None);
         if let Err(kill_err) = cri.stop_container(container_id, grace).await {
             warn!(
                 "container {}: failed to kill after postStart failure: {kill_err}",
@@ -3945,12 +3941,7 @@ impl CriContainerRuntime {
             &format!("Container {container_name} resize requires restart"),
         )
         .await;
-        // `setTerminationGracePeriod` (kuberuntime_container.go:1415-1433).
-        let grace = pod
-            .metadata
-            .deletion_grace_period_seconds
-            .or_else(|| pod.spec.as_ref()?.termination_grace_period_seconds)
-            .unwrap_or(MINIMUM_GRACE_PERIOD_SECONDS);
+        let grace = set_termination_grace_period(pod, None);
         self.kill_container(pod, &c, grace, None).await
     }
 
@@ -3968,13 +3959,7 @@ impl CriContainerRuntime {
             .filter_map(|(kind, probe)| {
                 let probe = probe.as_ref()?;
                 let st = states.get(&self.probe_key(pod, &container.name, kind))?;
-                let grace = probe
-                    .termination_grace_period_seconds
-                    .or(pod
-                        .spec
-                        .as_ref()
-                        .and_then(|s| s.termination_grace_period_seconds))
-                    .unwrap_or(30);
+                let grace = set_termination_grace_period(pod, Some(probe));
                 st.on_hold.then(|| (st.container_id.clone(), grace))
             })
             .collect()

@@ -5487,6 +5487,9 @@ mod sync_pod_fake_cri_tests {
         restart_pod(
             serde_json::json!({
                 "nodeName": "node-test",
+                // As API defaulting does; without it the probe-level grace
+                // period is not read.
+                "terminationGracePeriodSeconds": 30,
                 "restartPolicy": restart_policy,
                 "containers": [
                     {"name": "app", "image": "busybox", "imagePullPolicy": "Never",

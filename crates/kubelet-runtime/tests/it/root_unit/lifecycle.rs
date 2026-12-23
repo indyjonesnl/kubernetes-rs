@@ -266,3 +266,45 @@ mod tests {
         }
     }
 }
+
+/// `TestKillContainerGracePeriod` (kuberuntime_container_test.go), release-1.35.
+#[test]
+fn set_termination_grace_period_follows_upstream_table() {
+    use kubernetes_rs_common::resources::Pod;
+    use kubernetes_rs_kubelet_runtime::lifecycle::set_termination_grace_period;
+
+    let pod = |pod_grace: Option<i64>, deletion: Option<i64>| -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "deletionGracePeriodSeconds": deletion},
+            "spec": {"terminationGracePeriodSeconds": pod_grace,
+                "containers": [{"name": "foo", "image": "i",
+                    "livenessProbe": {"terminationGracePeriodSeconds": 20}}]}
+        }))
+        .unwrap()
+    };
+    let probe = |p: &Pod| {
+        p.spec.as_ref().unwrap().containers[0]
+            .liveness_probe
+            .clone()
+    };
+
+    // (pod grace, deletion grace, probe kill, expected)
+    for (pod_grace, deletion, probe_kill, want) in [
+        (None, None, false, 2),
+        (None, None, true, 2),
+        (Some(30), None, false, 30),
+        (Some(30), None, true, 20),
+        (Some(30), Some(10), false, 10),
+        (Some(30), Some(10), true, 10),
+        (None, Some(10), false, 10),
+        (Some(0), None, false, 0),
+    ] {
+        let p = pod(pod_grace, deletion);
+        let probe = probe(&p).filter(|_| probe_kill);
+        assert_eq!(
+            set_termination_grace_period(&p, probe.as_ref()),
+            want,
+            "pod {pod_grace:?} deletion {deletion:?} probe {probe_kill}"
+        );
+    }
+}

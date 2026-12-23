@@ -18,6 +18,7 @@
 //!     codes surface as `reason="Error"`, 137 as `reason="OOMKilled"`
 //!     (unless the runtime supplied a specific `error` string).
 
+use kubernetes_rs_common::resources::pod::Probe;
 use kubernetes_rs_common::resources::{ContainerState, ContainerStateTerminated, Lifecycle, Pod};
 use kubernetes_rs_common::types::Phase;
 use std::collections::HashMap;
@@ -525,6 +526,28 @@ pub fn default_image_pull_policy(image: &str) -> &'static str {
 #[inline]
 pub fn effective_termination_grace_period(spec_grace: Option<i64>) -> i64 {
     spec_grace.unwrap_or(30).max(0)
+}
+
+/// `setTerminationGracePeriod` (kuberuntime_container.go:1415-1433): the grace
+/// period a container kill starts from. `probe` is the probe whose failure is
+/// the reason for the kill (`reasonLivenessProbe` / `reasonStartupProbe`); its
+/// override is only read when the pod sets a grace period. The 30s default is
+/// API defaulting, not the kubelet's: an unset value is
+/// `minimumGracePeriodInSeconds`.
+pub fn set_termination_grace_period(pod: &Pod, probe: Option<&Probe>) -> i64 {
+    if let Some(grace) = pod.metadata.deletion_grace_period_seconds {
+        return grace;
+    }
+    match pod
+        .spec
+        .as_ref()
+        .and_then(|s| s.termination_grace_period_seconds)
+    {
+        Some(pod_grace) => probe
+            .and_then(|p| p.termination_grace_period_seconds)
+            .unwrap_or(pod_grace),
+        None => MINIMUM_GRACE_PERIOD_SECS,
+    }
 }
 
 /// Map a Docker exit code → [`ContainerState::Terminated`] in the canonical

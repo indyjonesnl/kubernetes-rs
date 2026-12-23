@@ -10,12 +10,17 @@
 //!   (`LeaderElector.Check`): fails when the lease is held but the observed
 //!   record is older than `leaseDuration + maxTolerableExpiredLease`.
 //!
-//! Deliberate reduction: the per-controller `NamedPingChecker`/`NamedHealthChecker`
-//! checks and the `CoordinatedLeaderElection` informer-sync check are not
-//! ported — there is no Rust equivalent for them in this tree.
+//! * `cmd/kube-controller-manager/app/controllermanager.go` `BuildControllers`
+//!   — every built controller adds a `NamedPingChecker` under its name. No
+//!   kube-controller-manager controller implements `HealthCheckable`, so no
+//!   other per-controller check exists to port.
+//!
+//! Not ported: the `CoordinatedLeaderElection` informer-sync check, which
+//! belongs to the `LeaseCandidate` controller this tree does not have yet.
 
+use crate::{ControllerManagerConfig, NAMESPACE_CONTROLLER_CLIENT};
 use kubernetes_rs_common::leaderelection::LeaderElector;
-use kubernetes_rs_middleware::healthz::HealthChecker;
+use kubernetes_rs_middleware::healthz::{named_check, HealthChecker};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -99,4 +104,134 @@ impl Default for LeaderElectionWatchdog {
     fn default() -> Self {
         Self::with_default_timeout()
     }
+}
+
+/// `controllerhealthz.NamedPingChecker` for each controller name.
+pub fn named_ping_checks(names: &[&str]) -> Vec<Arc<dyn HealthChecker>> {
+    names
+        .iter()
+        .map(|name| Arc::new(named_check(name, || Ok(()))) as Arc<dyn HealthChecker>)
+        .collect()
+}
+
+/// What in the configuration decides whether a controller is built.
+#[derive(Debug, Default)]
+pub struct BuildFacts {
+    /// The CSR signing controller is selected and has a signer.
+    pub csr_signing: bool,
+    /// The CSR approving controller is selected.
+    pub csr_approving: bool,
+    /// A root CA is configured.
+    pub root_ca: bool,
+    /// `--service-account-private-key-file` is set.
+    pub service_account_key: bool,
+}
+
+impl From<&ControllerManagerConfig> for BuildFacts {
+    fn from(config: &ControllerManagerConfig) -> Self {
+        let csr = &config.csr_signing;
+        let set = |f: &Option<String>| f.as_deref().is_some_and(|f| !f.is_empty());
+        Self {
+            // No signing files, no signing controller (certificates.go:55-60).
+            csr_signing: csr.signing_enabled
+                && ((set(&csr.cluster_cert_file) && set(&csr.cluster_key_file))
+                    || csr.flags.any_specific_files_set()),
+            csr_approving: csr.approving_enabled,
+            root_ca: set(&config.ca_cert_pem),
+            service_account_key: config.service_account_private_key_file.is_some(),
+        }
+    }
+}
+
+/// The controller names (`cmd/kube-controller-manager/names`) that the lib's
+/// `storage_for` client `client` is built for. Clients of controllers that
+/// kube-controller-manager does not have map to nothing.
+fn controller_names(client: &str, facts: &BuildFacts) -> Vec<&'static str> {
+    let name = match client {
+        "Deployment" => "deployment-controller",
+        "ReplicationController" => "replicationcontroller-controller",
+        "ReplicaSet" => "replicaset-controller",
+        "StatefulSet" => "statefulset-controller",
+        "DaemonSet" => "daemonset-controller",
+        "Job" => "job-controller",
+        "CronJob" => "cronjob-controller",
+        "PVBinder" => "persistentvolume-binder-controller",
+        "PvcProtection" => "persistentvolumeclaim-protection-controller",
+        "EphemeralVolume" => "ephemeral-volume-controller",
+        "PvProtection" => "persistentvolume-protection-controller",
+        "VacProtection" => "volumeattributesclass-protection-controller",
+        "AttachDetach" => "persistentvolume-attach-detach-controller",
+        "BootstrapSigner" => "bootstrap-signer-controller",
+        "TokenCleaner" => "token-cleaner-controller",
+        "SELinuxWarning" => "selinux-warning-controller",
+        "VolumeExpansion" => "persistentvolume-expander-controller",
+        "Endpoints" => "endpoints-controller",
+        "EndpointSlice" => "endpointslice-controller",
+        "EndpointSliceMirroring" => "endpointslice-mirroring-controller",
+        "ResourceQuota" => "resourcequota-controller",
+        "GarbageCollector" => "garbage-collector-controller",
+        "HorizontalPodAutoscaler" => "horizontal-pod-autoscaler-controller",
+        "TTLController" => "ttl-controller",
+        "TTL" => "ttl-after-finished-controller",
+        "PodDisruptionBudget" => "disruption-controller",
+        // One client for both roles.
+        "CertificateSigningRequest" => {
+            return [
+                (
+                    facts.csr_signing,
+                    "certificatesigningrequest-signing-controller",
+                ),
+                (
+                    facts.csr_approving,
+                    "certificatesigningrequest-approving-controller",
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(built, name)| built.then_some(name))
+            .collect();
+        }
+        "CertificateSigningRequestCleaner" => "certificatesigningrequest-cleaner-controller",
+        "PodGarbageCollector" => "pod-garbage-collector-controller",
+        "DeviceTaintEviction" => "device-taint-eviction-controller",
+        "StorageVersionMigrator" => "storage-version-migrator-controller",
+        "ResourceClaim" => "resourceclaim-controller",
+        // Not built without a CA (certificates.go:289-353).
+        "ClusterTrustBundlePublisher" if facts.root_ca => {
+            "kube-apiserver-serving-clustertrustbundle-publisher-controller"
+        }
+        "PodCertificateRequestCleaner" => "podcertificaterequest-cleaner-controller",
+        "ValidatingAdmissionPolicyStatus" => "validatingadmissionpolicy-status-controller",
+        NAMESPACE_CONTROLLER_CLIENT => "namespace-controller",
+        "RootCACertPublisher" => "root-ca-certificate-publisher-controller",
+        "TaintEviction" => "taint-eviction-controller",
+        "ClusterRoleAggregation" => "clusterrole-aggregation-controller",
+        "ServiceAccount" => {
+            let mut names = vec!["serviceaccount-controller"];
+            // The tokens controller needs the key (service_accounts.go:47-53).
+            if facts.service_account_key {
+                names.push("serviceaccount-token-controller");
+            }
+            return names;
+        }
+        "LegacyServiceAccountTokenCleaner" => "legacy-serviceaccount-token-cleaner-controller",
+        "Node" => "node-lifecycle-controller",
+        "NodeIPAM" => "node-ipam-controller",
+        "ServiceCIDR" => "service-cidr-controller",
+        "StorageVersionGC" => "storageversion-garbage-collector-controller",
+        _ => return Vec::new(),
+    };
+    vec![name]
+}
+
+/// The checks `BuildControllers` registers for the controllers built with the
+/// clients `clients`.
+pub fn built_controller_checks(
+    clients: &[&str],
+    facts: &BuildFacts,
+) -> Vec<Arc<dyn HealthChecker>> {
+    let names: Vec<&str> = clients
+        .iter()
+        .flat_map(|client| controller_names(client, facts))
+        .collect();
+    named_ping_checks(&names)
 }

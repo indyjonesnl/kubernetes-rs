@@ -12,6 +12,7 @@
 //! answers "not recognized" (fail closed). There is no SubjectAccessReview
 //! here; that is a separate step upstream (`sarApprover.handle`).
 
+use kubernetes_rs_common::go_pem;
 use kubernetes_rs_common::resources::certificates::{CertificateSigningRequest, KeyUsage};
 use x509_parser::certification_request::X509CertificationRequest;
 use x509_parser::extensions::{GeneralName, ParsedExtension};
@@ -42,11 +43,11 @@ pub fn parse_csr(request: &str) -> Result<ParsedCsr, String> {
     let bytes = general_purpose::STANDARD
         .decode(request.trim())
         .unwrap_or_else(|_| request.as_bytes().to_vec());
-    let block = pem::parse(&bytes).map_err(|e| format!("invalid PEM: {e}"))?;
-    if block.tag() != "CERTIFICATE REQUEST" {
-        return Err("PEM block type must be CERTIFICATE REQUEST".to_string());
-    }
-    let (rest, csr) = X509CertificationRequest::from_der(block.contents())
+    let block = match go_pem::decode(&bytes) {
+        Some((block, _)) if block.kind == "CERTIFICATE REQUEST" => block,
+        _ => return Err("PEM block type must be CERTIFICATE REQUEST".to_string()),
+    };
+    let (rest, csr) = X509CertificationRequest::from_der(&block.der)
         .map_err(|e| format!("invalid certificate request: {e}"))?;
     if !rest.is_empty() {
         return Err("trailing data after certificate request".to_string());

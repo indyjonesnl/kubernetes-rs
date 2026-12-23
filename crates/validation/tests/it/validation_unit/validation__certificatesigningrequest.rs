@@ -97,6 +97,28 @@ mod request_signature_tests {
         assert_eq!(parse_csr_request_error(&request), None);
     }
 
+    // `pem.Decode` skips a malformed block and ignores what follows the first
+    // good one; `x509.ParseCertificateRequest` rejects trailing DER bytes.
+    #[test]
+    fn pem_is_read_as_go_reads_it() {
+        let good = valid_csr_pem();
+        let bad = "-----BEGIN CERTIFICATE REQUEST-----\n!!!\n-----END CERTIFICATE REQUEST-----\n";
+        assert_eq!(
+            parse_csr_request_error(&b64(&format!("{bad}{good}junk\n"))),
+            None
+        );
+
+        let after_end = format!("{} junk\n", good.trim_end());
+        assert!(parse_csr_request_error(&b64(&after_end)).is_some());
+
+        let block = pem::parse(&good).expect("pem");
+        let mut der = block.contents().to_vec();
+        der.push(0);
+        let trailing = pem::encode(&pem::Pem::new("CERTIFICATE REQUEST", der));
+        let err = parse_csr_request_error(&b64(&trailing)).expect("trailing DER");
+        assert!(err.contains("trailing data"), "{err}");
+    }
+
     #[test]
     fn empty_request_rejected() {
         assert!(parse_csr_request_error("").is_some());

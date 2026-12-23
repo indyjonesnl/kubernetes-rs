@@ -32,6 +32,7 @@ pub mod fieldmanager;
 pub mod flagz;
 pub mod go_base64;
 pub mod go_duration;
+pub mod go_pem;
 pub mod go_time;
 pub mod image_name;
 pub mod jsonpath;

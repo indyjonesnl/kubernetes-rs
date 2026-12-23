@@ -6,6 +6,7 @@ mod cert_authority;
 mod certificate_signing_request;
 mod csr_approver_recognizers;
 mod csr_cleaner;
+mod csr_pem;
 mod csr_sar_approver;
 mod csr_signer_verify;
 mod flags_csr_signing;

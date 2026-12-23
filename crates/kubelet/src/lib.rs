@@ -210,7 +210,9 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeletConfig) -> anyhow:
             config.network,
             config.kubernetes_service_host,
             eviction_root,
-            eviction::EvictionManager::new(),
+            // The all-in-one binary runs upstream's defaults
+            // (`enforceNodeAllocatable: [pods]`).
+            eviction::EvictionManager::new().with_allocatable_thresholds(&["pods".to_string()]),
             config.metrics_port,
             // The all-in-one binary doesn't expose --allowed-unsafe-sysctls;
             // default to none (unsafe sysctls rejected with SysctlForbidden).

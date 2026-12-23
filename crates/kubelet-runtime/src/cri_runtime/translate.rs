@@ -677,6 +677,11 @@ impl PodCgroupParent {
         }))
     }
 
+    /// `GetPodCgroupRoot`: the literal path of the pods (`kubepods`) cgroup.
+    pub fn root(&self) -> Option<String> {
+        self.qos.guaranteed.name_for_driver(self.use_systemd).ok()
+    }
+
     /// `Kubelet.GetPodCgroupParent` (`kubelet_pods.go:621`): the literal
     /// cgroupfs form returned by `podContainerManagerImpl.GetPodContainerName`
     /// (`pod_container_manager_linux.go:109`), i.e. `ToSystemd` or `ToCgroupfs`

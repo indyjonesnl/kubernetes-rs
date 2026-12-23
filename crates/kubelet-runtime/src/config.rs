@@ -257,6 +257,11 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eviction_max_pod_grace_period: Option<i32>,
 
+    /// `kernelMemcgNotification` (v1beta1/types.go): use memcg threshold
+    /// notifications for memory eviction. Unset is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel_memcg_notification: Option<bool>,
+
     /// `evictionHard` (v1beta1/types.go:559): signal to quantity or percentage.
     /// Unset means the defaults, an empty map disables hard eviction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1138,6 +1143,7 @@ impl Default for KubeletConfiguration {
             runtime_request_timeout: None,
             eviction_pressure_transition_period: None,
             eviction_max_pod_grace_period: None,
+            kernel_memcg_notification: None,
             eviction_hard: None,
             eviction_soft: None,
             eviction_soft_grace_period: None,

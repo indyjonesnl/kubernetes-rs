@@ -173,6 +173,7 @@ fn test_memory_pressure_detection_hard_threshold() {
         pid_available: 30000,
         pid_total: 32768,
         imagefs: None,
+        allocatable_memory: None,
     };
 
     let signals = manager.check_eviction_needed(&low_memory_stats);
@@ -197,6 +198,7 @@ fn test_disk_pressure_detection_hard_threshold() {
         pid_available: 30000,
         pid_total: 32768,
         imagefs: None,
+        allocatable_memory: None,
     };
 
     let signals = manager.check_eviction_needed(&low_disk_stats);
@@ -221,6 +223,7 @@ fn test_inode_pressure_detection() {
         pid_available: 30000,
         pid_total: 32768,
         imagefs: None,
+        allocatable_memory: None,
     };
 
     let signals = manager.check_eviction_needed(&low_inode_stats);
@@ -245,6 +248,7 @@ fn test_no_pressure_with_sufficient_resources() {
         pid_available: 30000,
         pid_total: 32768,
         imagefs: None,
+        allocatable_memory: None,
     };
 
     let signals = manager.check_eviction_needed(&healthy_stats);
@@ -541,6 +545,7 @@ fn test_eviction_threshold_percentage() {
         pid_available: 30000,
         pid_total: 32768,
         imagefs: None,
+        allocatable_memory: None,
     };
 
     let signals = manager.check_eviction_needed(&stats);
@@ -639,6 +644,7 @@ async fn sync_pod_over_limit_by_etc_hosts(isolation: bool) -> Option<String> {
     .unwrap();
 
     kubelet.update_node_status().await.unwrap();
+    kubelet.synchronize_eviction().await;
 
     let node: kubernetes_rs_common::resources::Node =
         storage.get("/registry/nodes/node").await.unwrap();

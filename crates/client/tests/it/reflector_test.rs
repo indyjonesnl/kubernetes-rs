@@ -1223,18 +1223,50 @@ async fn relist_to_empty_list_emits_deletions_for_all_stale_keys() {
     assert_eq!(names, vec!["a".to_string(), "b".to_string()]);
 }
 
-/// A transform failure on a watch event makes `sync_once` fail; as `run` does
-/// after any error, the held rv is dropped and the next cycle re-lists and
-/// recovers (upstream: `watchHandler` error -> `ListAndWatch` returns ->
-/// relist).
-#[tokio::test]
+/// `run`'s first watch delivers `flaky`; the object exists from then on, so
+/// the next LIST returns it. The second watch stays open.
+struct FlakyRelistLw {
+    list_calls: std::sync::atomic::AtomicUsize,
+    watch_calls: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ListWatch<Obj> for FlakyRelistLw {
+    async fn list(&self) -> anyhow::Result<(Vec<Obj>, String)> {
+        let calls = self
+            .list_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(if calls == 0 {
+            (vec![obj("l", 1)], "10".into())
+        } else {
+            (vec![obj("l", 1), obj("flaky", 1)], "11".into())
+        })
+    }
+    async fn watch<'a>(
+        &'a self,
+        rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<Obj>>> {
+        let first = {
+            let mut calls = self.watch_calls.lock().unwrap();
+            calls.push(rv);
+            calls.len() == 1
+        };
+        if first {
+            let added = (WatchEvent::Added(obj("flaky", 1)), Some("11".into()));
+            Ok(Box::pin(futures::stream::iter([Ok(added)])))
+        } else {
+            Ok(Box::pin(futures::stream::pending()))
+        }
+    }
+}
+
+/// A transform failure on a watch event ends the cycle; `run` drops the held
+/// rv, backs off and lists again, and the object that failed reaches the store
+/// (upstream: `watchHandler` error -> `ListAndWatch` returns -> relist).
+#[tokio::test(start_paused = true)]
 async fn transform_failure_on_watch_then_relist_recovers() {
-    let lw = Arc::new(MockLw {
-        batches: Mutex::new(vec![
-            vec![(WatchEvent::Added(obj("flaky", 1)), Some("11".into()))],
-            vec![],
-        ]),
-        list_result: (vec![obj("l", 1)], "10".into()),
+    let lw = Arc::new(FlakyRelistLw {
+        list_calls: Default::default(),
         watch_calls: Mutex::new(vec![]),
     });
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1245,15 +1277,28 @@ async fn transform_failure_on_watch_then_relist_recovers() {
         }
         Ok(o)
     });
-    assert!(r.sync_once().await.is_err());
-    assert!(r.store().get("flaky").is_none());
-    r.reset_for_relist();
-    // The second watch session is empty, so this may report a short watch; the
-    // point is that the relist ran and the store is coherent.
-    let _ = r.sync_once().await;
-    assert!(r.has_synced());
-    assert!(r.store().get("l").is_some());
-    assert_eq!(lw.watch_calls.lock().unwrap().len(), 2);
+    let r = Arc::new(r);
+    let runner = Arc::clone(&r);
+    let started = tokio::time::Instant::now();
+    let handle = tokio::spawn(async move { runner.run().await });
+
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while r.store().get("flaky").is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("run() re-lists and stores the object");
+    handle.abort();
+
+    // `backoffManager`'s first delay is 800ms.
+    assert!(started.elapsed() >= std::time::Duration::from_millis(800));
+    assert_eq!(lw.list_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // Each cycle watches from its own LIST's revision.
+    assert_eq!(
+        *lw.watch_calls.lock().unwrap(),
+        vec![Some("10".to_string()), Some("11".to_string())]
+    );
 }
 
 /// A subscriber that joins after the initial sync gets the existing objects

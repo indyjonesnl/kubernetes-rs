@@ -350,7 +350,9 @@ impl ApiServerLifecycle {
     /// caller once the HTTP server stopped listening.
     ///
     /// The pre-shutdown hooks run as soon as `stop` is signaled, while the
-    /// server still serves (genericapiserver.go:545-556).
+    /// server still serves (genericapiserver.go:545-556). Their error is the
+    /// sequence's, returned without waiting for the drain
+    /// (genericapiserver.go:715-719).
     pub fn graceful_termination(
         &self,
         cfg: &ShutdownConfig,
@@ -358,7 +360,7 @@ impl ApiServerLifecycle {
         listener_stopped: LifecycleSignal,
     ) -> (
         LifecycleSignal,
-        impl std::future::Future<Output = ()> + Send + 'static,
+        impl std::future::Future<Output = Result<(), String>> + Send + 'static,
     ) {
         let seq = ShutdownSequence::new(
             self.signals.clone(),
@@ -390,13 +392,28 @@ impl ApiServerLifecycle {
             }),
             listener_stopped: Box::pin(async move { listener_stopped.signaled().await }),
         };
-        let fut = async move {
-            if let Err(e) = seq.run(stop, hooks).await {
-                tracing::error!("{e}");
-            }
-        };
+        let fut = async move { seq.run(stop, hooks).await };
         (stop_http, fut)
     }
+}
+
+/// The end of `RunWithContext` (genericapiserver.go:705-735): the HTTP server
+/// (`serve`) runs beside the `[graceful-termination]` sequence
+/// (`termination`). An error of the sequence (`RunPreShutdownHooks`,
+/// genericapiserver.go:715-719) is `Run`'s error at once, without waiting for
+/// the server to drain; otherwise both have to finish. `listener_stopped` is
+/// signaled when `serve` returns.
+pub async fn run_to_termination<E>(
+    serve: impl std::future::Future<Output = Result<(), E>>,
+    listener_stopped: LifecycleSignal,
+    termination: impl std::future::Future<Output = Result<(), E>>,
+) -> Result<(), E> {
+    let server = async {
+        serve.await?;
+        listener_stopped.signal();
+        Ok(())
+    };
+    tokio::try_join!(server, termination).map(|_| ())
 }
 
 /// Run `fut` until `signal` fires; `None` when the signal ended it.
@@ -512,6 +529,33 @@ mod tests {
     /// `TestWithRetryAfter` / `TestWaitGroup`: nothing changes until the
     /// signals fire; then 429 + `Retry-After: 5` + `Connection: close`, and
     /// the health paths stay exempt.
+    /// `RunWithContext` returns the pre-shutdown hooks' error while the server
+    /// is still serving (genericapiserver.go:715-719).
+    #[tokio::test]
+    async fn a_termination_error_ends_the_run_while_the_server_still_serves() {
+        let run = run_to_termination(
+            std::future::pending::<Result<(), String>>(),
+            LifecycleSignal::new("ListenerStopped"),
+            async { Err("boom".to_string()) },
+        );
+        let out = tokio::time::timeout(Duration::from_secs(5), run).await;
+        assert_eq!(out.expect("run must return"), Err("boom".to_string()));
+    }
+
+    /// Without an error `Run` waits for the server to stop and for the
+    /// sequence, which learns that the listener stopped.
+    #[tokio::test]
+    async fn the_run_ends_once_server_and_termination_are_done() {
+        let stopped = LifecycleSignal::new("ListenerStopped");
+        let waits = stopped.clone();
+        let out = run_to_termination(async { Ok::<(), String>(()) }, stopped, async move {
+            waits.signaled().await;
+            Ok(())
+        });
+        let out = tokio::time::timeout(Duration::from_secs(5), out).await;
+        assert_eq!(out.expect("run must return"), Ok(()));
+    }
+
     #[tokio::test]
     async fn filters_are_inert_until_signaled_then_reject() {
         let l = leaked(true, Duration::from_secs(1));
@@ -667,7 +711,7 @@ mod tests {
 
         drop(guard_resp);
         listener.signal();
-        task.await.unwrap();
+        task.await.unwrap().unwrap();
         assert!(l.signals.in_flight_requests_drained.is_signaled());
         assert!(l.signals.http_server_stopped_listening.is_signaled());
         // `ShutdownSendRetryAfter` is off (no 429 filter): the wait group
@@ -698,8 +742,29 @@ mod tests {
         let task = tokio::spawn(run);
         stop.signal();
         listener.signal();
-        task.await.unwrap();
+        task.await.unwrap().unwrap();
         assert!(ran.is_signaled());
+    }
+
+    /// A failed hook is the sequence's error, at once: a request still in
+    /// flight does not hold it back (genericapiserver.go:715-719).
+    #[tokio::test]
+    async fn graceful_termination_returns_the_pre_shutdown_hook_error() {
+        let l: &'static ApiServerLifecycle = Box::leak(Box::new(ApiServerLifecycle::new()));
+        kubernetes_rs_apiserver_core::pre_shutdown_hooks::global()
+            .add("failing-hook", || async { Err("boom".to_string()) })
+            .unwrap();
+        let cfg = ShutdownConfig::from_flags(0, false, 0, Duration::from_secs(60));
+        let stop = LifecycleSignal::new("stop");
+        let listener = LifecycleSignal::new("listener");
+        let (_stop_http, run) = l.graceful_termination(&cfg, stop.clone(), listener);
+        let _in_flight = app(l).oneshot(req("/api/v1/pods")).await.unwrap();
+        stop.signal();
+        let out = tokio::time::timeout(Duration::from_secs(5), run).await;
+        assert_eq!(
+            out.expect("sequence must return"),
+            Err("PreShutdownHook \"failing-hook\" failed: boom".to_string())
+        );
     }
 
     /// `ShutdownSendRetryAfter` keeps the listener until drained and uses a 2s timeout.

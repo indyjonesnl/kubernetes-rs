@@ -148,13 +148,9 @@ cargo run --release --bin kubernetes-rs
           <span class="code-title">terminal</span>
         </div>
         <code>
-<span class="comment"># Point kubectl at the local API server (no TLS)</span>
-kubectl <span class="flag">--server</span>=<span class="value">http://localhost:6443</span> get nodes
-
-<span class="comment"># Or set up a kubeconfig</span>
-kubectl config set-cluster kubernetes-rs <span class="flag">--server</span>=<span class="value">http://localhost:6443</span>
-kubectl config set-context kubernetes-rs <span class="flag">--cluster</span>=<span class="value">kubernetes-rs</span>
-kubectl config use-context kubernetes-rs
+<span class="comment"># The first start writes a PKI and an administrator kubeconfig next to the database</span>
+export KUBECONFIG=<span class="value">$PWD/data/pki/admin.conf</span>
+kubectl get nodes
 </code>
       </pre>
 
@@ -248,20 +244,20 @@ kubectl config use-context kubernetes-rs
           <tr>
             <td><code><span class="flag">--tls</span></code></td>
             <td>bool</td>
-            <td><code><span class="value">false</span></code></td>
-            <td>Enable TLS on the API server. When enabled, <code>--tls-cert-file</code> and <code>--tls-key-file</code> must be provided.</td>
+            <td><code><span class="value">true</span></code></td>
+            <td>Accepted for existing command lines: the API server always serves TLS.</td>
           </tr>
           <tr>
             <td><code><span class="flag">--tls-cert-file</span></code></td>
             <td>Option&lt;String&gt;</td>
             <td><code><span class="value">None</span></code></td>
-            <td>Path to the PEM-encoded TLS certificate file. Required when <code>--tls</code> is enabled.</td>
+            <td>Path to the PEM-encoded TLS certificate file. Without it and <code>--tls-key-file</code>, a PKI and <code>admin.conf</code> are generated in <code>pki/</code> next to <code>--data-dir</code> (<code>--cert-dir</code> to move it).</td>
           </tr>
           <tr>
             <td><code><span class="flag">--tls-key-file</span></code></td>
             <td>Option&lt;String&gt;</td>
             <td><code><span class="value">None</span></code></td>
-            <td>Path to the PEM-encoded TLS private key file. Required when <code>--tls</code> is enabled.</td>
+            <td>Path to the PEM-encoded TLS private key file.</td>
           </tr>
           <tr>
             <td><code><span class="flag">--tls-san</span></code></td>
@@ -616,7 +612,7 @@ steps:
     run: |
       ./kubernetes-rs <span class="flag">--log-level</span>=<span class="value">warn</span> &amp;
       sleep 2
-      kubectl <span class="flag">--server</span>=<span class="value">http://localhost:6443</span> cluster-info
+      kubectl <span class="flag">--kubeconfig</span>=<span class="value">data/pki/admin.conf</span> cluster-info
 
   - name: Run integration tests
     run: |

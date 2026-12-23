@@ -145,6 +145,14 @@ cargo build -p kubernetes-rs --features redis --release
 ./target/release/kubernetes-rs --storage-backend redis --redis-url redis://localhost:6379
 ```
 
+The api-server serves TLS and authorizes with `Node,RBAC`, as a kubeadm cluster
+does. Without `--tls-cert-file`/`--tls-key-file`, the first start writes a PKI
+and `admin.conf` into `pki/` next to the database (`--cert-dir` to move it):
+
+```bash
+kubectl --kubeconfig ./pki/admin.conf get nodes   # with --data-dir ./cluster.db
+```
+
 **Note:** The all-in-one binary still needs a CRI runtime (containerd) reachable at `CONTAINER_RUNTIME_ENDPOINT` (default `unix:///run/containerd/containerd.sock`) for the kubelet to create containers.
 
 ## Common Operations

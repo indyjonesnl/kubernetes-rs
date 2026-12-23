@@ -9,21 +9,82 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-/// The text of a manifest source (a file path, or `-` for stdin).
-pub fn read_source(source: &str) -> Result<String> {
-    if source == "-" {
-        let mut buf = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-            .context("failed to read manifest from stdin")?;
-        Ok(buf)
-    } else {
-        std::fs::read_to_string(source)
-            .with_context(|| format!("failed to read manifest file {source}"))
+/// `FilenameParam` takes these as URLs, by prefix
+/// (staging/src/k8s.io/cli-runtime/pkg/resource/builder.go:266).
+pub fn is_url(source: &str) -> bool {
+    source.starts_with("http://") || source.starts_with("https://")
+}
+
+/// `defaultHttpGetAttempts` (builder.go:47).
+const HTTP_GET_ATTEMPTS: u32 = 3;
+
+/// `readHttpWithRetries` (visitor.go:286-315): transport errors and 5xx are
+/// tried again a second apart, any other status is final.
+async fn get_with_retries(source: &str) -> Result<String> {
+    let url = reqwest::Url::parse(source)
+        .map_err(|e| anyhow::anyhow!("the URL passed to filename {source:?} is not valid: {e}"))?;
+    let client = reqwest::Client::builder().build()?;
+    let mut attempt = 1;
+    loop {
+        let error = match client.get(url.clone()).send().await {
+            Ok(response) if response.status() == reqwest::StatusCode::OK => {
+                return Ok(response.text().await?);
+            }
+            Ok(response) => {
+                let status = response.status();
+                let error = anyhow::anyhow!(
+                    "unable to read URL {source:?}, server reported {status}, status code={}",
+                    status.as_u16()
+                );
+                if !status.is_server_error() {
+                    return Err(error);
+                }
+                error
+            }
+            Err(e) => e.into(),
+        };
+        if attempt == HTTP_GET_ATTEMPTS {
+            return Err(error);
+        }
+        attempt += 1;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }
 
-/// Read a manifest source (a file path, or `-` for stdin) and parse it into its
-/// YAML documents.
+/// Fetch `source`. The readers of manifests are synchronous and may already run
+/// on a runtime, so the request gets a thread and a runtime of its own.
+fn read_url(source: &str) -> Result<String> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(get_with_retries(source))
+            })
+            .join()
+            .map_err(|_| anyhow::anyhow!("reading URL {source:?} panicked"))?
+    })
+}
+
+/// The text of a manifest source (a file path, `-` for stdin, or an http(s)
+/// URL).
+pub fn read_source(source: &str) -> Result<String> {
+    Ok(if source == "-" {
+        let mut buf = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
+            .context("failed to read manifest from stdin")?;
+        buf
+    } else if is_url(source) {
+        read_url(source)?
+    } else {
+        std::fs::read_to_string(source)
+            .with_context(|| format!("failed to read manifest file {source}"))?
+    })
+}
+
+/// Read a manifest source (a file path, `-` for stdin, or an http(s) URL) and
+/// parse it into its YAML documents.
 ///
 /// Multi-document YAML (documents separated by `---`) is supported. Empty
 /// documents — including a trailing `---` with nothing after it — are skipped,

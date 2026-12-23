@@ -402,8 +402,8 @@ pub async fn rollout_status_run(
             }
         }
     }
-    for f in filenames {
-        for doc in crate::manifest::read_documents(f)? {
+    for f in crate::commands::apply::collect_files(filenames, false)? {
+        for doc in crate::manifest::read_documents(&f)? {
             let doc: Value = serde_json::to_value(doc)?;
             let kind = str_at(&doc, &["kind"]).to_string();
             let ns = match str_at(&doc, &["metadata", "namespace"]) {

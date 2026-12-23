@@ -533,7 +533,11 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
         // as names and selectors, so `--ignore-not-found`, `--timeout` and the
         // UID-aware `--wait` apply to `-f` too. Selectors are ignored with
         // paths (visitorResult returns visitByPaths first).
-        for value in crate::manifest::read_documents(f)? {
+        let mut documents = Vec::new();
+        for source in crate::commands::apply::collect_files(std::slice::from_ref(f), false)? {
+            documents.extend(crate::manifest::read_documents(&source)?);
+        }
+        for value in documents {
             let (kind, name, ns) = document_target(&value)?;
             let ns = ns.unwrap_or_else(|| a.namespace.clone());
             let kind = kind.as_str();

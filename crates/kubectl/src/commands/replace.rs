@@ -1,9 +1,7 @@
 use crate::discovery::ResourceMapping;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
-use std::fs;
-use std::io::{self, Read};
 use std::time::Duration;
 
 /// Compute the API path for a given resource kind, apiVersion, namespace, and name.
@@ -264,20 +262,17 @@ pub async fn execute(client: &ApiClient, file: &str) -> Result<()> {
 
 /// `ReplaceOptions.Run` (replace.go:262-300) and `forceReplace` (:303-420).
 pub async fn execute_with(client: &ApiClient, file: &str, opts: &ReplaceOptions) -> Result<()> {
-    let contents = if file == "-" {
-        let mut buffer = String::new();
-        io::stdin()
-            .read_to_string(&mut buffer)
-            .context("Failed to read from stdin")?;
-        buffer
-    } else {
-        fs::read_to_string(file).context("Failed to read file")?
-    };
-    let source = if file == "-" { "STDIN" } else { file };
-    execute_str(client, &contents, source, opts, &mut |line| {
-        println!("{line}")
-    })
-    .await
+    // `FilenameParam` (replace.go:262-270): a directory or pattern names
+    // several files.
+    let mut objects = Vec::new();
+    for path in crate::commands::apply::collect_files(&[file.to_string()], false)? {
+        let contents = crate::manifest::read_source(&path)?;
+        let source = if path == "-" { "STDIN".into() } else { path };
+        for object in crate::manifest::parse_objects(&contents)? {
+            objects.push((source.clone(), object));
+        }
+    }
+    replace_objects(client, &objects, opts, &mut |line| println!("{line}")).await
 }
 
 /// `execute_with` on already-read manifest text. `out` receives the lines
@@ -289,17 +284,31 @@ pub async fn execute_str(
     opts: &ReplaceOptions,
     out: &mut (dyn FnMut(String) + Send),
 ) -> Result<()> {
-    let objects = crate::manifest::parse_objects(contents)?;
+    let objects = crate::manifest::parse_objects(contents)?
+        .into_iter()
+        .map(|object| (source.to_string(), object))
+        .collect::<Vec<_>>();
+    replace_objects(client, &objects, opts, out).await
+}
+
+/// Replace the built objects, each with the source it was read from.
+async fn replace_objects(
+    client: &ApiClient,
+    objects: &[(String, Value)],
+    opts: &ReplaceOptions,
+    out: &mut (dyn FnMut(String) + Send),
+) -> Result<()> {
     let mapper = crate::discovery::RestMapper::from_server(client).await?;
     if opts.force {
-        force_replace(client, &mapper, &objects, source, opts, out).await
+        force_replace(client, &mapper, objects, opts, out).await
     } else {
-        run_replace(client, &mapper, &objects, source, opts, out).await
+        run_replace(client, &mapper, objects, opts, out).await
     }
 }
 
 /// One built `resource.Info`.
 struct Info {
+    source: String,
     mapping: ResourceMapping,
     namespace: Option<String>,
     name: String,
@@ -331,16 +340,15 @@ fn with_source(verb: &str, source: &str, err: impl std::fmt::Display) -> String 
 /// accepts `generateName`).
 fn build_infos(
     mapper: &crate::discovery::RestMapper,
-    objects: &[Value],
-    source: &str,
+    objects: &[(String, Value)],
     opts: &ReplaceOptions,
     schema: bool,
     need_name: bool,
 ) -> (Vec<Info>, Vec<String>) {
     let mut infos = Vec::new();
     let mut errs = Vec::new();
-    for object in objects {
-        match build_info(mapper, object, opts, schema, need_name) {
+    for (source, object) in objects {
+        match build_info(mapper, source, object, opts, schema, need_name) {
             Ok(info) => infos.push(info),
             Err(e) => errs.push(format!("error validating \"{source}\": {e}")),
         }
@@ -350,6 +358,7 @@ fn build_infos(
 
 fn build_info(
     mapper: &crate::discovery::RestMapper,
+    source: &str,
     object: &Value,
     opts: &ReplaceOptions,
     schema: bool,
@@ -408,6 +417,7 @@ fn build_info(
         None
     };
     Ok(Info {
+        source: source.to_string(),
         mapping,
         namespace,
         name,
@@ -427,12 +437,11 @@ fn aggregate(errs: Vec<String>) -> Result<()> {
 async fn run_replace(
     client: &ApiClient,
     mapper: &crate::discovery::RestMapper,
-    objects: &[Value],
-    source: &str,
+    objects: &[(String, Value)],
     opts: &ReplaceOptions,
     out: &mut (dyn FnMut(String) + Send),
 ) -> Result<()> {
-    let (infos, mut errs) = build_infos(mapper, objects, source, opts, true, true);
+    let (infos, mut errs) = build_infos(mapper, objects, opts, true, true);
     let client_dry_run = opts.dry_run == "client";
     let suffix = match opts.dry_run.as_str() {
         "client" => " (dry run)",
@@ -446,7 +455,7 @@ async fn run_replace(
             let path = format!("{}{}", info.path(), replace_query(opts));
             // `Helper.Replace(ns, name, true, obj)`: PUT.
             if let Err(e) = client.put::<_, Value>(&path, &info.object).await {
-                errs.push(with_source("replacing", source, e));
+                errs.push(with_source("replacing", &info.source, e));
                 continue;
             }
         }
@@ -491,13 +500,12 @@ async fn poll_until_gone(
 async fn force_replace(
     client: &ApiClient,
     mapper: &crate::discovery::RestMapper,
-    objects: &[Value],
-    source: &str,
+    objects: &[(String, Value)],
     opts: &ReplaceOptions,
     out: &mut (dyn FnMut(String) + Send),
 ) -> Result<()> {
     // First builder: no Schema, resources only need an identity.
-    let (infos, mut errs) = build_infos(mapper, objects, source, opts, false, true);
+    let (infos, mut errs) = build_infos(mapper, objects, opts, false, true);
 
     // `DeleteResult` with IgnoreNotFound, GracePeriod 1, WaitForDeletion
     // (replace.go:190-196 Complete).
@@ -555,7 +563,7 @@ async fn force_replace(
     }
 
     // Second builder: with Schema; `Create` accepts generateName.
-    let (infos, mut errs) = build_infos(mapper, objects, source, opts, true, false);
+    let (infos, mut errs) = build_infos(mapper, objects, opts, true, false);
     let mut count = 0;
     for mut info in infos {
         create_or_update_annotation(opts, &mut info.object);

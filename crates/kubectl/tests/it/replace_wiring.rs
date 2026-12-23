@@ -586,3 +586,28 @@ async fn field_manager_reserved_characters_are_url_encoded() {
         ["PUT /api/v1/namespaces/default/pods/p?fieldManager=a%26b%3Dc%2Bd+e"]
     );
 }
+
+/// `replace -f` goes through `FilenameParam` (replace.go:262-270): directories
+/// and shell patterns name several files.
+#[tokio::test]
+async fn filename_may_be_a_directory_or_a_pattern() {
+    let m = start(Arc::new(|_: &str, _: &str, _: &str| (200, ok_obj()))).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.yaml"), POD).unwrap();
+    std::fs::write(dir.path().join("b.yaml"), POD_Q).unwrap();
+    let root = dir.path().to_str().unwrap();
+    for source in [root.to_string(), format!("{root}/*.yaml")] {
+        m.seen.lock().unwrap().clear();
+        kubernetes_rs_kubectl::commands::replace::execute_with(&m.client(), &source, &opts())
+            .await
+            .unwrap();
+        assert_eq!(
+            m.calls(),
+            [
+                "PUT /api/v1/namespaces/default/pods/p?fieldManager=kubectl-replace",
+                "PUT /api/v1/namespaces/default/pods/q?fieldManager=kubectl-replace"
+            ],
+            "{source}"
+        );
+    }
+}

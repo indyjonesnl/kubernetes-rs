@@ -3383,4 +3383,39 @@ mod tests {
         assert_eq!(sc.run_as_user.as_ref().map(|u| u.value), Some(1000));
         assert_eq!(sc.run_as_username, "");
     }
+
+    /// `generateLinuxContainerResources` (kuberuntime_container_linux.go:148):
+    /// every host page size is limited, to 0 when the container asks for none.
+    #[test]
+    fn container_config_carries_hugepage_limits() {
+        // No hugepage support in this kernel: nothing to limit.
+        if !Path::new("/sys/kernel/mm/hugepages/hugepages-2048kB").exists() {
+            return;
+        }
+        let container: Container = serde_json::from_value(serde_json::json!({
+            "name": "app", "image": "i",
+            "resources": {"limits": {"hugepages-2Mi": "4Mi"}}
+        }))
+        .unwrap();
+        let pod = pod_with(PodSpec {
+            containers: vec![container.clone()],
+            ..Default::default()
+        });
+        let config = container_config(
+            &pod,
+            &container,
+            "i",
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .unwrap();
+        let limits = config.linux.unwrap().resources.unwrap().hugepage_limits;
+        assert!(
+            limits
+                .iter()
+                .any(|l| l.page_size == "2MB" && l.limit == 4 * 1024 * 1024),
+            "{limits:?}"
+        );
+    }
 }

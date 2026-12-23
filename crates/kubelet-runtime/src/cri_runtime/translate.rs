@@ -2014,6 +2014,15 @@ pub fn container_config_with_mounts(
             r.oom_score_adj =
                 crate::qos_policy::get_container_oom_score_adjust(pod, container, memory_capacity);
         }
+        // `lcr.HugepageLimits = GetHugepageLimitsFromResources(ctx, pod,
+        // container.Resources)` (:148).
+        if let Some(r) = resources.as_mut() {
+            r.hugepage_limits = crate::hugepages::hugepage_limits(
+                pod,
+                container,
+                crate::hugepages::host_page_sizes(),
+            );
+        }
         // `m.configureContainerSwapResources(ctx, lcr, pod, container)`
         // (kuberuntime_container_linux.go:151): sets `memory_swap_limit_in_bytes`
         // (cgroup v1) or the unified `memory.swap.max` (cgroup v2).

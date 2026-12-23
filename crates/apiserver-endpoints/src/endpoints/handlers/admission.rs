@@ -1836,26 +1836,33 @@ impl Admission<'_> {
         let old = old.map(to_value).transpose()?;
 
         if plugin_enabled("ValidatingAdmissionPolicy") {
-            self.state
-                .webhook_manager
-                .run_validating_admission_policies_authz(
-                    &op,
-                    self.kind,
-                    obj.as_ref(),
-                    old.as_ref(),
-                    Some(&self.request_resource().resource),
-                    self.namespace,
-                    // The policy plugin's `SetAuthorizer` (WantsAuthorizer) value,
-                    // wrapped per dispatch (validating/dispatcher.go:117).
-                    Some(&VapAuthorizer {
-                        user: self.user.clone(),
-                        authorizer: Arc::new(new_caching_authorizer(
-                            self.state.unfiltered_authorizer.clone(),
-                        )),
-                        subresource: self.subresource.unwrap_or_default().to_string(),
-                    }),
-                )
-                .await?;
+            // `Warn` and `Audit` actions report through the same collector as
+            // the webhooks.
+            let (result, side_effects) =
+                kubernetes_rs_admission_webhook::side_effects::collect(Box::pin(
+                    self.state
+                        .webhook_manager
+                        .run_validating_admission_policies_authz(
+                            &op,
+                            self.kind,
+                            obj.as_ref(),
+                            old.as_ref(),
+                            Some(&self.request_resource().resource),
+                            self.namespace,
+                            // The policy plugin's `SetAuthorizer` (WantsAuthorizer) value,
+                            // wrapped per dispatch (validating/dispatcher.go:117).
+                            Some(&VapAuthorizer {
+                                user: self.user.clone(),
+                                authorizer: Arc::new(new_caching_authorizer(
+                                    self.state.unfiltered_authorizer.clone(),
+                                )),
+                                subresource: self.subresource.unwrap_or_default().to_string(),
+                            }),
+                        ),
+                ))
+                .await;
+            forward_webhook_side_effects(side_effects);
+            result?;
         }
 
         if plugin_enabled("ValidatingAdmissionWebhook") {

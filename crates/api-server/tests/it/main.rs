@@ -353,6 +353,7 @@ mod upstream_openapi_golden;
 mod vap_param_authz_test;
 mod vap_typechecking;
 mod vap_v1beta1_test;
+mod vap_validation_actions_test;
 mod vap_validation_test;
 mod volumeattachment_update_immutable_test;
 mod watch_all_rolebindings_test;

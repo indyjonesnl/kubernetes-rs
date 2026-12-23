@@ -106,6 +106,9 @@ pub enum AuditAnnotationOutcome {
     Skip,
     /// `valueExpression` errored. Caller honours `failurePolicy`.
     Error { message: String },
+    /// Neither string nor null: a denial whatever `failurePolicy` says
+    /// (`validator.go`, `AuditAnnotationActionError`).
+    UnsupportedType { message: String },
 }
 
 /// Evaluator dedicated to webhook & VAP `matchConditions[*]`.
@@ -545,9 +548,11 @@ pub fn audit_annotations_budgeted(
                 key: key.to_string(),
                 value: s.trim().to_string(),
             },
-            Ok(other) => AuditAnnotationOutcome::Emit {
-                key: key.to_string(),
-                value: format!("{other:?}"),
+            Ok(other) => AuditAnnotationOutcome::UnsupportedType {
+                message: format!(
+                    "valueExpression '{expr}' resulted in unsupported return type: {}. Return type must be either string or null.",
+                    other.type_of()
+                ),
             },
             Err(e) => AuditAnnotationOutcome::Error {
                 message: format!("auditAnnotation '{key}' valueExpression '{expr}' failed: {e}"),

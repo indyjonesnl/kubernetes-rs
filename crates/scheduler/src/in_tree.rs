@@ -1737,6 +1737,12 @@ impl PreFilterPlugin for DynamicResources {
             // Claims (and thus their devices) are treated as "allocated" when
             // they carry an allocation; this does not change during
             // filtering, so it is determined once.
+            // The in-flight claims are read before the list: PreBind writes
+            // a claim before it drops the in-flight entry, so an entry that
+            // is already gone means the list has the allocation. Read the
+            // other way round, a claim bound in between is in neither
+            // (`ListAllAllocatedDevices`, dra_manager.go:222-262).
+            let in_flight = handle.claims_pending_allocation();
             let all_claims = match handle.resource_claims().await {
                 Ok(c) => c,
                 Err(e) => {
@@ -1746,10 +1752,8 @@ impl PreFilterPlugin for DynamicResources {
                     )
                 }
             };
-            let allocated_devices = crate::dra_allocated::list_all_allocated_devices(
-                &all_claims,
-                &handle.claims_pending_allocation(),
-            );
+            let allocated_devices =
+                crate::dra_allocated::list_all_allocated_devices(&all_claims, &in_flight);
             let mut classes = crate::dra_setup::ClassMap::default();
             for claim in claims.iter().filter(|c| claim_allocation(c).is_none()) {
                 for request in &claim.spec.devices.requests {

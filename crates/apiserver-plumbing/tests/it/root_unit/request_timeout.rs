@@ -496,4 +496,30 @@ mod tests {
             .unwrap();
         assert_eq!(&body[..], b"true 4 true");
     }
+
+    /// `WithAuditInit` is outside the timeout filter, and the audit ID is on
+    /// the request context the handler goroutine keeps (timeout.go:98-116).
+    #[tokio::test]
+    async fn the_audit_id_follows_the_handler_to_its_task() {
+        use kubernetes_rs_apiserver_core::audit::{audit_id_from_context, with_audit_init};
+        let app = axum::Router::new()
+            .route(
+                "/api/v1/namespaces/:ns/locals",
+                axum::routing::get(|| async { audit_id_from_context().unwrap_or_default() }),
+            )
+            .layer(axum::middleware::from_fn(request_timeout_middleware))
+            .layer(axum::middleware::from_fn(
+                kubernetes_rs_apiserver_core::request_scope::request_info_middleware,
+            ))
+            .layer(axum::middleware::from_fn(with_audit_init));
+        let resp = app
+            .oneshot(get("/api/v1/namespaces/default/locals"))
+            .await
+            .unwrap();
+        let id = resp.headers()["Audit-ID"].to_str().unwrap().to_string();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], id.as_bytes());
+    }
 }

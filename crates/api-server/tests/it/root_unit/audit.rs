@@ -351,6 +351,58 @@ rules:
             }))
     }
 
+    /// The event carries the ID `WithAuditInit` generated and echoed
+    /// (filters/audit_init.go:44-50), not one of its own.
+    #[tokio::test]
+    async fn the_event_has_the_audit_id_of_audit_init() {
+        let cap = Arc::new(Capture(Default::default()));
+        let cfg = Arc::new(AuditConfig {
+            policy: Policy::from_yaml(POLICY).unwrap(),
+            sink: cap.clone(),
+        });
+        let resp = app(cfg)
+            .layer(axum::middleware::from_fn(
+                kubernetes_rs_api_server::audit::with_audit_init,
+            ))
+            .oneshot(
+                axum::http::Request::get("/api/v1/namespaces/ns/secrets/s")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ids: Vec<_> = resp.headers().get_all("Audit-ID").iter().cloned().collect();
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let ev = cap.0.lock().await;
+        assert_eq!(ids.len(), 1);
+        assert_eq!(ids[0].to_str().unwrap(), ev[0].audit_id);
+    }
+
+    /// `withAuditInit` keeps a response `Audit-ID` only when it is not empty
+    /// (filters/audit_init.go:55-57).
+    #[tokio::test]
+    async fn audit_init_replaces_an_empty_response_header_only() {
+        for (inner, want) in [("", "client-id"), ("inner-id", "inner-id")] {
+            let resp = Router::new()
+                .route("/x", get(move || async move { [("Audit-ID", inner)] }))
+                .layer(axum::middleware::from_fn(
+                    kubernetes_rs_api_server::audit::with_audit_init,
+                ))
+                .oneshot(
+                    axum::http::Request::get("/x")
+                        .header("Audit-ID", "client-id")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let ids: Vec<_> = resp.headers().get_all("Audit-ID").iter().collect();
+            assert_eq!(ids, [want], "inner {inner:?}");
+        }
+    }
+
     #[tokio::test]
     async fn filter_emits_events_per_stage_with_annotations() {
         let cap = Arc::new(Capture(Default::default()));

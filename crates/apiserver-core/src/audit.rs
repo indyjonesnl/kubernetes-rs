@@ -541,6 +541,51 @@ tokio::task_local! {
     /// `audit.WithAuditContext` / `AuditContextFrom`: the context of the
     /// request being served.
     pub static AUDIT_CONTEXT: Arc<AuditContext>;
+    /// The request's audit ID, which [`with_audit_init`] attaches to every
+    /// request, audited or not.
+    static AUDIT_ID: String;
+}
+
+/// `audit.HeaderAuditID` (apiserver/pkg/apis/audit/types.go).
+const HEADER_AUDIT_ID: &str = "Audit-ID";
+
+/// `WithAuditInit` (apiserver/pkg/endpoints/filters/audit_init.go:33-60), the
+/// outermost filter (server/config.go:1095): the request's audit ID is the
+/// client's `Audit-ID` header, or else a new UUID, and it is echoed in the
+/// `Audit-ID` response header unless one is already there.
+pub async fn with_audit_init(mut req: Request, next: Next) -> Response {
+    let header = req
+        .headers()
+        .get(HEADER_AUDIT_ID)
+        .filter(|v| !v.is_empty())
+        .cloned()
+        .or_else(|| HeaderValue::from_str(&uuid::Uuid::new_v4().to_string()).ok());
+    let Some(header) = header else {
+        return next.run(req).await;
+    };
+    let audit_id = String::from_utf8_lossy(header.as_bytes()).into_owned();
+    // `WithHTTPLogging` reads it from the request (httplog.go:261).
+    req.extensions_mut()
+        .insert(kubernetes_rs_middleware::secure_serving::http_logging::AuditID(audit_id.clone()));
+    let mut resp = AUDIT_ID.scope(audit_id, next.run(req)).await;
+    // `len(w.Header().Get(..)) == 0`: an empty value counts as none.
+    if resp
+        .headers()
+        .get(HEADER_AUDIT_ID)
+        .is_none_or(HeaderValue::is_empty)
+    {
+        resp.headers_mut().insert(HEADER_AUDIT_ID, header);
+    }
+    resp
+}
+
+/// Run `f` with `audit_id` as the request's audit ID: for a handler moved to
+/// its own task, where Go's request context would follow it.
+pub async fn scope_audit_id<F: std::future::Future>(audit_id: Option<String>, f: F) -> F::Output {
+    match audit_id {
+        Some(id) => AUDIT_ID.scope(id, f).await,
+        None => f.await,
+    }
 }
 
 impl AuditContext {
@@ -830,11 +875,12 @@ fn add_annotation_locked(ev: &mut AuditEvent, key: &str, value: &str) {
     ann.insert(key.to_string(), value.to_string());
 }
 
-/// `audit.AuditIDFrom(ctx)` (context.go): the current request's audit ID, or
-/// `None` when the request is not audited.
+/// `audit.AuditIDFrom(ctx)` (context.go:395-401): the current request's audit
+/// ID, or `None` outside [`with_audit_init`] and [`with_audit`].
 pub fn audit_id_from_context() -> Option<String> {
     AUDIT_CONTEXT
         .try_with(|ac| ac.audit_id())
+        .or_else(|_| AUDIT_ID.try_with(Clone::clone))
         .ok()
         .filter(|id| !id.is_empty())
 }
@@ -980,11 +1026,16 @@ fn new_audit_context(
     rac: RequestAuditConfig,
 ) -> Arc<AuditContext> {
     let received = Utc::now();
-    let audit_id = headers
-        .get("Audit-ID")
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
+    // `WithAuditInit`'s ID; the header and the new UUID serve a chain
+    // without that filter.
+    let audit_id = audit_id_from_context()
+        .or_else(|| {
+            headers
+                .get(HEADER_AUDIT_ID)
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let event = AuditEvent {
         api_version: "audit.k8s.io/v1".to_string(),

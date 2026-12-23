@@ -189,6 +189,7 @@ pub async fn request_timeout_middleware(req: Request, next: Next) -> Response {
     // not cross `tokio::spawn`, so re-scope them inside.
     let request_info = crate::request_scope::current_request_info();
     let payload = kubernetes_rs_common::dump::current_payload();
+    let audit_id = crate::audit::audit_id_from_context();
     let handler = Box::pin(next.run(req)) as Pin<Box<dyn Future<Output = Response> + Send>>;
     let handler: Pin<Box<dyn Future<Output = Response> + Send>> = match request_info {
         Some(info) => Box::pin(crate::request_scope::with_request_info(info, handler)),
@@ -198,6 +199,7 @@ pub async fn request_timeout_middleware(req: Request, next: Next) -> Response {
         Some(p) => Box::pin(kubernetes_rs_common::dump::scope_payload(p, handler)),
         None => handler,
     };
+    let handler = crate::audit::scope_audit_id(audit_id, handler);
     let handler = crate::list_options::with_list_snapshot(handler);
     let handler = with_request_cancellation(ctx, handler).instrument(tracing::Span::current());
     let mut detached = DetachedHandler {

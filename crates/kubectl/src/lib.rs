@@ -6,5 +6,6 @@ pub mod manifest;
 pub mod ops;
 pub mod plugin_handler;
 pub mod printers;
+pub mod resource_builder;
 pub mod types;
 pub mod websocket;

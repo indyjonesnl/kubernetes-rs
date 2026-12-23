@@ -48,6 +48,7 @@ mod kc_unit;
 mod label_wiring;
 mod logs_tests;
 mod mock_client_example;
+mod pair_builder;
 mod patch_wiring;
 mod plugin_binary;
 mod plugin_completion;

@@ -127,7 +127,7 @@ fn patched_locally(original: &Value, patch: &Value, patch_type: PatchType) -> Re
 
 /// `PrintFlags.ToPrinter` for `NewPrintFlags("patched")`: `None` and `name`
 /// use the name printer; an unknown format is an error before any work.
-fn printer(output: Option<&str>) -> Result<Option<OutputFormat>> {
+pub(crate) fn printer(output: Option<&str>) -> Result<Option<OutputFormat>> {
     let Some(o) = output.filter(|o| !o.is_empty()) else {
         return Ok(None);
     };
@@ -167,23 +167,43 @@ fn print(
     out: &mut dyn Write,
     a: &PatchArgs,
     format: Option<&OutputFormat>,
-    mut obj: Value,
+    obj: Value,
     changed: bool,
 ) -> Result<()> {
+    // `patchOperation`.
+    let no_change = if changed { "" } else { " (no change)" };
+    print_object(
+        out,
+        format,
+        obj,
+        &format!("patched{no_change}"),
+        &a.dry_run,
+        a.show_managed_fields,
+    )
+}
+
+/// The printer [`printer`] chose; `operation` is the name printer's verb,
+/// which `PrintFlagsWithDryRunStrategy` suffixes with the dry run.
+pub(crate) fn print_object(
+    out: &mut dyn Write,
+    format: Option<&OutputFormat>,
+    mut obj: Value,
+    operation: &str,
+    dry_run: &str,
+    show_managed_fields: bool,
+) -> Result<()> {
     // `OmitManagedFieldsPrinter` wraps every printer but the name one.
-    if !a.show_managed_fields && !matches!(format, None | Some(OutputFormat::Name)) {
+    if !show_managed_fields && !matches!(format, None | Some(OutputFormat::Name)) {
         crate::commands::diff::omit_managed_fields(&mut obj);
     }
     match format {
         None => {
-            // `patchOperation`, then `PrintFlagsWithDryRunStrategy`.
-            let no_change = if changed { "" } else { " (no change)" };
-            let dry_run = match a.dry_run.as_str() {
+            let dry_run = match dry_run {
                 "client" => " (dry run)",
                 "server" => " (server dry run)",
                 _ => "",
             };
-            writeln!(out, "{} patched{no_change}{dry_run}", resource_name(&obj))?;
+            writeln!(out, "{} {operation}{dry_run}", resource_name(&obj))?;
         }
         Some(OutputFormat::Name) => writeln!(out, "{}", resource_name(&obj))?,
         Some(OutputFormat::Json) => writeln!(out, "{}", serde_json::to_string_pretty(&obj)?)?,
@@ -244,7 +264,7 @@ pub async fn execute(client: &ApiClient, a: &PatchArgs, out: &mut dyn Write) -> 
     if a.local {
         // `LocalParam`: no server, so no mapping and no namespace defaulting.
         let objects = if selection.from_files() {
-            read_objects(&selection)?
+            read_objects(&selection, &mut errs)?
         } else {
             Vec::new()
         };

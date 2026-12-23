@@ -25,7 +25,11 @@ pub struct Selection<'a> {
     /// `-k/--kustomize`.
     pub kustomize: Option<&'a str>,
     pub selector: Option<&'a str>,
+    /// `--field-selector` (`FieldSelectorParam`).
+    pub field_selector: Option<&'a str>,
     pub all: bool,
+    /// `-A/--all-namespaces`.
+    pub all_namespaces: bool,
 }
 
 impl Selection<'_> {
@@ -59,8 +63,10 @@ pub fn aggregate(mut errs: Vec<anyhow::Error>) -> Option<anyhow::Error> {
     }
 }
 
-/// The objects of `-f`/`-k`, lists flattened.
-pub fn read_objects(s: &Selection<'_>) -> Result<Vec<Value>> {
+/// The objects of `-f`/`-k`, lists flattened. A file that cannot be read or
+/// parsed goes to `errs` and the others are still visited (`ContinueOnError`:
+/// `visitByPaths` with `EagerVisitorList`).
+pub fn read_objects(s: &Selection<'_>, errs: &mut Vec<anyhow::Error>) -> Result<Vec<Value>> {
     // `FilenameOptions.validate` (builder.go:150).
     if !s.filenames.is_empty() && s.kustomize.is_some() {
         bail!("only one of -f or -k can be specified");
@@ -78,11 +84,41 @@ pub fn read_objects(s: &Selection<'_>) -> Result<Vec<Value>> {
     }
     let mut out = Vec::new();
     for f in crate::commands::apply::collect_files(s.filenames, s.recursive)? {
-        out.extend(crate::manifest::parse_objects(
-            &crate::manifest::read_source(&f)?,
-        )?);
+        let objects =
+            crate::manifest::read_source(&f).and_then(|c| crate::manifest::parse_objects(&c));
+        match objects {
+            Ok(objects) => out.extend(objects),
+            // `StreamVisitor.Visit`.
+            Err(e) => errs.push(anyhow!("error parsing {f}: {e:#}")),
+        }
     }
     Ok(out)
+}
+
+/// `SplitResourceArgument` (builder.go): the comma-separated types, once each.
+fn split_resource_argument(arg: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for s in arg.split(',') {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// `normalizeMultipleResourcesArgs` (builder.go): several types followed by
+/// names are every `type/name` pair.
+pub fn normalize_multiple_resources_args(args: &[String]) -> Vec<String> {
+    if let [first, names @ ..] = args {
+        let types = split_resource_argument(first);
+        if types.len() > 1 && !names.is_empty() {
+            return types
+                .iter()
+                .flat_map(|t| names.iter().map(move |n| format!("{t}/{n}")))
+                .collect();
+        }
+    }
+    args.to_vec()
 }
 
 /// The resources the command acts on. Per-object failures are returned apart
@@ -95,7 +131,7 @@ pub async fn build_targets(
     let mut targets: Vec<Target> = Vec::new();
     let mut errs: Vec<anyhow::Error> = Vec::new();
     if s.from_files() {
-        let objects = read_objects(s)?;
+        let objects = read_objects(s, &mut errs)?;
         // builder.go:1158-1164: `LabelSelectorParam` filters the path visitor too.
         let selector = match s.selector.map(str::trim).filter(|s| !s.is_empty()) {
             Some(sel) => Some(
@@ -117,27 +153,33 @@ pub async fn build_targets(
         }
         return Ok((targets, errs));
     }
-    let (first, rest) = s.args.split_first().ok_or_else(|| {
+    let args = normalize_multiple_resources_args(s.args);
+    let (first, rest) = args.split_first().ok_or_else(|| {
         anyhow!("You must provide one or more resources by argument or filename.")
     })?;
     let pairs: Vec<(String, Option<String>)> = if first.contains('/') {
-        s.args
-            .iter()
+        args.iter()
             .map(|x| {
                 let (t, n) = crate::commands::get::parse_resource_slash(x);
                 (t.to_string(), n.map(String::from))
             })
             .collect()
     } else if rest.is_empty() {
-        first.split(',').map(|t| (t.to_string(), None)).collect()
+        split_resource_argument(first)
+            .into_iter()
+            .map(|t| (t.to_string(), None))
+            .collect()
     } else {
+        let kind = split_resource_argument(first)[0];
         rest.iter()
-            .map(|n| (first.clone(), Some(n.clone())))
+            .map(|n| (kind.to_string(), Some(n.clone())))
             .collect()
     };
     // builder.go:visitBySelector: a selector (or --all, which is the
     // everything-selector) cannot be combined with names or resource/name.
-    if s.all || s.selector.is_some_and(|s| !s.trim().is_empty()) {
+    let non_empty = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
+    let by_selector = s.all || non_empty(s.selector) || non_empty(s.field_selector);
+    if by_selector {
         if first.contains('/') {
             bail!("selectors and the all flag cannot be used when passing resource/name arguments");
         }
@@ -151,6 +193,10 @@ pub async fn build_targets(
             .await
             .ok_or_else(|| anyhow!("the server doesn't have a resource type \"{t}\""))?;
         match name {
+            // `visitByName` / `visitByResource` (builder.go:1035, :1096).
+            Some(_) if s.all_namespaces && m.namespaced => {
+                bail!("a resource cannot be retrieved by name across all namespaces");
+            }
             Some(n) => targets.push(Target {
                 mapping: m.clone(),
                 namespace: s.namespace.to_string(),
@@ -158,11 +204,26 @@ pub async fn build_targets(
                 object: None,
             }),
             None => {
-                if !s.all && s.selector.is_none() {
+                if !s.all && s.selector.is_none() && !non_empty(s.field_selector) {
                     bail!("resource(s) were provided, but no name was specified");
                 }
-                let q = label_selector_query(s.selector);
-                for it in list_value(client, m, Some(s.namespace), false, &q).await? {
+                let mut q = label_selector_query(s.selector);
+                if let Some(f) = s.field_selector.map(str::trim).filter(|f| !f.is_empty()) {
+                    q.push(if q.is_empty() { '?' } else { '&' });
+                    q.push_str("fieldSelector=");
+                    q.push_str(&crate::commands::get::urlencoding::encode(f));
+                }
+                // `ContinueOnError` / `EagerVisitorList` (visitor.go): a failed
+                // list does not keep the other types from being visited.
+                let items =
+                    match list_value(client, m, Some(s.namespace), s.all_namespaces, &q).await {
+                        Ok(items) => items,
+                        Err(e) => {
+                            errs.push(e);
+                            continue;
+                        }
+                    };
+                for it in items {
                     if let Some(n) = value_name(&it) {
                         targets.push(Target {
                             mapping: m.clone(),

@@ -3,16 +3,19 @@
 //! Port of `staging/src/k8s.io/kubectl/pkg/cmd/annotate/annotate.go`
 //! (release-1.35): `parseAnnotations` (`cmdutil.ParsePairs`),
 //! `validateAnnotations` (:445), `validateNoAnnotationOverwrites` (:459),
-//! `updateAnnotations` (:477) and the patch step of `RunAnnotate`.
-//! `--resource-version`, `--dry-run` and `--list` are supported for one named
-//! object; the flags that need the resource builder are tracked in #4957.
+//! `updateAnnotations` (:477), `ToOptions` and `RunAnnotate`.
 
-use anyhow::{Context, Result};
+use super::label::{create_merge_patch, set_string_map, string_map};
+use super::pair_command::{
+    get_resources_and_pairs, infos, print_list, validate, Info, Infos, PairArgs,
+};
+use super::patch::{print_object, printer};
+use crate::resource_builder::aggregate;
+use anyhow::{bail, Result};
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 use std::collections::BTreeMap;
-
-use super::label::{create_merge_patch, object_path, resolve_target, set_string_map, string_map};
+use std::io::Write;
 
 /// `polymorphichelpers.ChangeCauseAnnotation` (history.go:45).
 pub const CHANGE_CAUSE_ANNOTATION: &str = "kubernetes.io/change-cause";
@@ -114,107 +117,85 @@ pub fn update_annotations(
     Ok(())
 }
 
-/// Update annotations on a resource (`RunAnnotate`, for one named object).
-pub async fn execute(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-    annotations: &[String],
-    overwrite: bool,
-) -> Result<()> {
-    let opts = AnnotateOptions {
-        overwrite,
-        dry_run: "none".to_string(),
-        field_manager: "kubectl-annotate".to_string(),
-        ..Default::default()
-    };
-    execute_with(client, resource_type, name, namespace, annotations, &opts).await
-}
-
-/// The per-run flags of `AnnotateOptions` (annotate.go:84-108) supported here.
-#[derive(Debug, Clone, Default)]
-pub struct AnnotateOptions {
-    pub overwrite: bool,
-    /// `--resource-version`: sent in the patch as an optimistic lock.
-    pub resource_version: String,
-    /// `--dry-run`: `none` (default), `client` or `server`
-    /// (`cmdutil.GetDryRunStrategy`).
-    pub dry_run: String,
-    /// `--list`: print the object's annotations instead of the change message.
-    pub list: bool,
-    /// `--field-manager` (default `kubectl-annotate`, annotate.go:163).
-    pub field_manager: String,
-}
-
-/// `RunAnnotate` with the `--resource-version`, `--dry-run` and `--list` flags.
-pub async fn execute_with(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-    annotations: &[String],
-    opts: &AnnotateOptions,
-) -> Result<()> {
-    let dry_run = super::label::validate_dry_run(&opts.dry_run).map_err(anyhow::Error::msg)?;
-    let (new_annotations, remove) = parse_annotations(annotations).map_err(anyhow::Error::msg)?;
-    // Validate (annotate.go:276): at least one update (unless --list), no
-    // modify+remove clash.
-    if new_annotations.is_empty() && remove.is_empty() && !opts.list {
-        anyhow::bail!("at least one annotation update is required");
+/// `AnnotateFlags.ToOptions` and `RunAnnotate` (annotate.go:196-420).
+pub async fn execute(client: &ApiClient, a: &PairArgs, out: &mut dyn Write) -> Result<()> {
+    let mut a = a.clone();
+    a.dry_run = super::label::validate_dry_run(&a.dry_run)
+        .map_err(anyhow::Error::msg)?
+        .to_string();
+    let format = printer(a.output.as_deref())?;
+    let (resources, annotation_args) = get_resources_and_pairs(&a.args, "annotation")?;
+    let (new_annotations, remove) =
+        parse_annotations(&annotation_args).map_err(anyhow::Error::msg)?;
+    if a.list && a.output.as_deref().is_some_and(|o| !o.is_empty()) {
+        bail!("--list and --output may not be specified together");
+    }
+    validate(&a, &resources, "rsrc")?;
+    if new_annotations.is_empty() && remove.is_empty() && !a.list {
+        bail!("at least one annotation update is required");
     }
     validate_annotations(&remove, &new_annotations).map_err(anyhow::Error::msg)?;
-    let target = resolve_target(resource_type)?;
-    let path = object_path(&target, namespace, name);
 
-    let mut obj: Value = client
-        .get(&path)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))
-        .with_context(|| format!("Failed to get {}/{name}", target.print_name))?;
-    let local_only = dry_run == "client" || opts.list;
-    if !local_only && !opts.resource_version.is_empty() {
-        // Clear it from the starting JSON so it is always in the patch
-        // (annotate.go:338-345).
-        if let Some(Value::Object(m)) = obj.get_mut("metadata") {
-            m.insert("resourceVersion".into(), Value::String(String::new()));
-        }
+    let Infos {
+        infos,
+        mut errors,
+        single,
+    } = infos(client, &a, &resources).await?;
+    if !single && !a.resource_version.is_empty() {
+        bail!("--resource-version may only be used with a single resource");
     }
-    let old = obj.clone();
-    update_annotations(
-        &mut obj,
-        opts.overwrite,
-        &opts.resource_version,
-        &new_annotations,
-        &remove,
-    )
-    .map_err(anyhow::Error::msg)?;
 
-    let result = if local_only {
-        obj
-    } else {
-        let patch = create_merge_patch(&old, &obj);
-        // resource.Helper.WithFieldManager (annotate.go:362) and dryRun=All for
-        // the server strategy; an explicit empty manager omits the parameter
-        // (helper.go:256).
-        let patch_path = super::label::patch_url(&path, dry_run == "server", &opts.field_manager);
-        client
-            .patch(&patch_path, &patch, "application/merge-patch+json")
-            .await
-            .context("Failed to update annotations")?
-    };
-
-    if opts.list {
-        for (k, v) in string_map(&result, "annotations") {
-            println!("{k}={v}");
+    for Info { path, mut object } in infos {
+        let server = path.filter(|_| a.dry_run != "client" && !a.list);
+        if server.is_some() && !a.resource_version.is_empty() {
+            // Cleared from the starting JSON so it is always in the patch.
+            if let Some(Value::Object(m)) = object.get_mut("metadata") {
+                m.insert("resourceVersion".into(), Value::String(String::new()));
+            }
         }
-        return Ok(());
+        let old = object.clone();
+        if server.is_some() {
+            a.recorder.record(&mut object);
+        }
+        if let Err(e) = update_annotations(
+            &mut object,
+            a.overwrite,
+            &a.resource_version,
+            &new_annotations,
+            &remove,
+        ) {
+            errors.push(anyhow::Error::msg(e));
+            continue;
+        }
+        let output = match server {
+            Some(path) => {
+                let patch = create_merge_patch(&old, &object);
+                let url = super::label::patch_url(&path, a.dry_run == "server", &a.field_manager);
+                match client
+                    .patch::<_, Value>(&url, &patch, "application/merge-patch+json")
+                    .await
+                {
+                    Ok(response) => response,
+                    Err(e) => {
+                        errors.push(e);
+                        continue;
+                    }
+                }
+            }
+            None => object.clone(),
+        };
+        if a.list {
+            print_list(out, "annotations", "annotations", &object, &output, single)?;
+            continue;
+        }
+        print_object(
+            out,
+            format.as_ref(),
+            output,
+            "annotated",
+            &a.dry_run,
+            a.show_managed_fields,
+        )?;
     }
-    let suffix = match dry_run {
-        "client" => " (dry run)",
-        "server" => " (server dry run)",
-        _ => "",
-    };
-    println!("{}/{} annotated{}", target.print_name, name, suffix);
-    Ok(())
+    aggregate(errors).map_or(Ok(()), Err)
 }

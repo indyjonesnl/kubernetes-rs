@@ -938,24 +938,50 @@ enum Commands {
 
     /// Update labels on a resource
     Label {
-        /// Resource type
-        resource_type: String,
-
-        /// Resource name
-        name: String,
-
-        /// Labels to set (key=value) or remove (key-)
-        labels: Vec<String>,
+        /// `(TYPE NAME... | TYPE/NAME...) KEY_1=VAL_1 ... KEY_N=VAL_N KEY-...`
+        args: Vec<String>,
 
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
 
+        /// Filename, directory, or URL to files identifying the resource
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
+
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+
+        /// Selector (field query) to filter on
+        #[arg(long)]
+        field_selector: Option<String>,
+
+        /// Select all resources, in the namespace of the specified resource types
+        #[arg(long)]
+        all: bool,
+
+        /// If true, check the specified action in all namespaces
+        #[arg(short = 'A', long)]
+        all_namespaces: bool,
+
+        /// If true, label will NOT contact api-server but run locally
+        #[arg(long)]
+        local: bool,
+
         /// Overwrite existing labels
         #[arg(long)]
         overwrite: bool,
 
-        /// If non-empty, the labels update will only succeed if this is the current resource-version for the object
+        /// If non-empty, the label update will only succeed if this is the current resource-version for the object
         #[arg(long = "resource-version", default_value = "")]
         resource_version: String,
 
@@ -963,35 +989,74 @@ enum Commands {
         #[arg(long = "dry-run", default_value = "none", num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
         dry_run: String,
 
-        /// When specified, list the labels of the object instead of updating
+        /// If true, display the labels of a given resource
         #[arg(long)]
         list: bool,
 
         /// Name of the manager used to track field ownership
         #[arg(long = "field-manager", default_value = "kubectl-label")]
         field_manager: String,
+
+        /// Output format: json, yaml, name, jsonpath
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+
+        /// If true, keep the managedFields when printing objects in JSON or YAML format
+        #[arg(long)]
+        show_managed_fields: bool,
+
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
     },
 
     /// Update annotations on a resource
     Annotate {
-        /// Resource type
-        resource_type: String,
-
-        /// Resource name
-        name: String,
-
-        /// Annotations to set (key=value) or remove (key-)
-        annotations: Vec<String>,
+        /// `(TYPE NAME... | TYPE/NAME...) KEY_1=VAL_1 ... KEY_N=VAL_N KEY-...`
+        args: Vec<String>,
 
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
 
+        /// Filename, directory, or URL to files identifying the resource
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
+
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+
+        /// Selector (field query) to filter on
+        #[arg(long)]
+        field_selector: Option<String>,
+
+        /// Select all resources, in the namespace of the specified resource types
+        #[arg(long)]
+        all: bool,
+
+        /// If true, check the specified action in all namespaces
+        #[arg(short = 'A', long)]
+        all_namespaces: bool,
+
+        /// If true, annotate will NOT contact api-server but run locally
+        #[arg(long)]
+        local: bool,
+
         /// Overwrite existing annotations
         #[arg(long)]
         overwrite: bool,
 
-        /// If non-empty, the annotation update will only succeed if this is the current resource-version for the object
+        /// If non-empty, the annotate update will only succeed if this is the current resource-version for the object
         #[arg(long = "resource-version", default_value = "")]
         resource_version: String,
 
@@ -999,13 +1064,26 @@ enum Commands {
         #[arg(long = "dry-run", default_value = "none", num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
         dry_run: String,
 
-        /// If true, display the annotations for a given resource
+        /// If true, display the annotations of a given resource
         #[arg(long)]
         list: bool,
 
         /// Name of the manager used to track field ownership
         #[arg(long = "field-manager", default_value = "kubectl-annotate")]
         field_manager: String,
+
+        /// Output format: json, yaml, name, jsonpath
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+
+        /// If true, keep the managedFields when printing objects in JSON or YAML format
+        #[arg(long)]
+        show_managed_fields: bool,
+
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
     },
 
     /// Explain resource documentation
@@ -2293,58 +2371,90 @@ async fn main() -> Result<()> {
             commands::top::execute(&client, command, &default_namespace).await?;
         }
         Commands::Label {
-            resource_type,
-            name,
-            labels,
+            args,
             namespace,
+            filename,
+            recursive,
+            kustomize,
+            selector,
+            field_selector,
+            all,
+            all_namespaces,
+            local,
             overwrite,
             resource_version,
             dry_run,
             list,
             field_manager,
+            output,
+            show_managed_fields,
+            record,
         } => {
-            commands::label::execute_with(
-                &client,
-                &resource_type,
-                &name,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                &labels,
-                &commands::label::LabelOptions {
-                    overwrite,
-                    resource_version,
-                    dry_run,
-                    list,
-                    field_manager,
-                },
-            )
-            .await?;
+            let a = commands::pair_command::PairArgs {
+                args,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                enforce_namespace,
+                filenames: filename,
+                recursive,
+                kustomize,
+                selector,
+                field_selector,
+                all,
+                all_namespaces,
+                local,
+                overwrite,
+                resource_version,
+                dry_run,
+                list,
+                field_manager,
+                output,
+                show_managed_fields,
+                recorder: recorder(record),
+            };
+            commands::label::execute(&client, &a, &mut std::io::stdout()).await?;
         }
         Commands::Annotate {
-            resource_type,
-            name,
-            annotations,
+            args,
             namespace,
+            filename,
+            recursive,
+            kustomize,
+            selector,
+            field_selector,
+            all,
+            all_namespaces,
+            local,
             overwrite,
             resource_version,
             dry_run,
             list,
             field_manager,
+            output,
+            show_managed_fields,
+            record,
         } => {
-            commands::annotate::execute_with(
-                &client,
-                &resource_type,
-                &name,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                &annotations,
-                &commands::annotate::AnnotateOptions {
-                    overwrite,
-                    resource_version,
-                    dry_run,
-                    list,
-                    field_manager,
-                },
-            )
-            .await?;
+            let a = commands::pair_command::PairArgs {
+                args,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                enforce_namespace,
+                filenames: filename,
+                recursive,
+                kustomize,
+                selector,
+                field_selector,
+                all,
+                all_namespaces,
+                local,
+                overwrite,
+                resource_version,
+                dry_run,
+                list,
+                field_manager,
+                output,
+                show_managed_fields,
+                recorder: recorder(record),
+            };
+            commands::annotate::execute(&client, &a, &mut std::io::stdout()).await?;
         }
         Commands::Explain {
             resource,

@@ -41,6 +41,9 @@ use kubernetes_rs_common::fieldmanager::ResetFields;
 /// requests). Upstream's codec applies them on every decode, before
 /// `ValidatePod` sees the object.
 pub fn convert_to_internal(pod: &mut Pod) {
+    if let Some(status) = pod.status.as_mut() {
+        kubernetes_rs_apiserver_defaults::defaults::apply_pod_status_resource_defaults(status);
+    }
     if let Some(spec) = pod.spec.as_mut() {
         kubernetes_rs_apiserver_defaults::defaults::apply_pod_spec_defaults(spec);
         kubernetes_rs_apiserver_defaults::defaults::apply_pod_defaults(spec);

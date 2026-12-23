@@ -807,6 +807,8 @@ pub async fn run_cli() -> Result<()> {
                 client_key.clone().map(|p| p.into_bytes()),
                 token.clone(),
             )?
+            // `tokenFile` and `exec` users.
+            .with_kubeconfig_credentials(&cfg)?
             // `rest.SetKubernetesDefaults`: the component's default User-Agent.
             .with_default_user_agent(
                 kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),

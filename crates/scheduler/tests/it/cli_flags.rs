@@ -154,9 +154,17 @@ mod tests {
     #[test]
     fn zero_qps_and_burst_mean_the_client_go_defaults() {
         let limits = |qps: f64, burst: f64| {
-            let (client, events) =
-                build_scheduler_clients("http://127.0.0.1:1", true, None, None, None, qps, burst)
-                    .unwrap();
+            let (client, events) = build_scheduler_clients(
+                "http://127.0.0.1:1",
+                true,
+                None,
+                None,
+                None,
+                None,
+                qps,
+                burst,
+            )
+            .unwrap();
             assert_eq!(
                 (client.qps(), client.burst()),
                 (events.qps(), events.burst())

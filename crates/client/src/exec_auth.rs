@@ -121,6 +121,9 @@ pub struct Cluster {
         default
     )]
     pub disable_compression: bool,
+    /// The cluster's `client.authentication.k8s.io/exec` extension.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub config: Option<serde_json::Value>,
 }
 
 mod b64 {

@@ -321,6 +321,9 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
                         certificate_authority_data,
                         insecure_skip_tls_verify,
                         tls_server_name: None,
+                        proxy_url: None,
+                        disable_compression: false,
+                        extensions: Vec::new(),
                     },
                 });
             }

@@ -7,11 +7,13 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use kubernetes_rs_client::http::{ApiClient, GetError};
 use kubernetes_rs_common::quantity::parse_resource_value;
 use kubernetes_rs_common::resources::CrossVersionObjectReference;
 use kubernetes_rs_common::types::LabelSelector;
 use reqwest::Client;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Per-pod metric reading. `value` is the raw metric in milli-units for cpu
 /// (e.g. 500 = 500m) and for custom (Pods) metrics (`Quantity.MilliValue()`,
@@ -234,6 +236,22 @@ pub struct HttpMetricsConfig {
     /// rustls rejects as `CaUsedAsEndEntity`. Matches the repo convention for
     /// the other in-cluster api-server clients (e.g. kubectl).
     pub insecure_skip_tls_verify: bool,
+    /// The component's REST client. Upstream builds the metrics clients from
+    /// the same `rest.Config` as everything else
+    /// (cmd/kube-controller-manager/app/autoscaling.go), so a rotated
+    /// `tokenFile` and an `exec` user apply. When set, requests go through it
+    /// and the CA, certificate and `token` fields above are not used.
+    pub api_client: Option<MetricsApiClient>,
+}
+
+/// [`HttpMetricsConfig::api_client`].
+#[derive(Clone)]
+pub struct MetricsApiClient(pub Arc<ApiClient>);
+
+impl std::fmt::Debug for MetricsApiClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MetricsApiClient")
+    }
 }
 
 impl Default for HttpMetricsConfig {
@@ -251,6 +269,7 @@ impl Default for HttpMetricsConfig {
             client_key_path: Some("/etc/kubernetes/pki/api-server.key".to_string()),
             token: None,
             insecure_skip_tls_verify: true,
+            api_client: None,
         }
     }
 }
@@ -258,6 +277,7 @@ impl Default for HttpMetricsConfig {
 pub struct HttpMetricsClient {
     pub base: String,
     pub http: Client,
+    api_client: Option<MetricsApiClient>,
     /// `qualResourceForKind` results (`Kind.group` -> `resource[.group]`); the
     /// upstream REST mapper is likewise discovery-backed and cached.
     pub resources: std::sync::Mutex<HashMap<String, String>>,
@@ -322,6 +342,7 @@ impl HttpMetricsClient {
         Ok(Self {
             base: cfg.api_server_url.trim_end_matches('/').to_string(),
             http,
+            api_client: cfg.api_client,
             resources: std::sync::Mutex::new(HashMap::new()),
         })
     }
@@ -340,14 +361,7 @@ impl HttpMetricsClient {
             "{}/apis/metrics.k8s.io/v1beta1/namespaces/{}/pods",
             self.base, namespace
         );
-        let body: serde_json::Value = self
-            .http
-            .get(&url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let body = self.get_json(&url, &[]).await?;
 
         // Per-pod request denominator (sum of the relevant containers' requests).
         let requests = self
@@ -420,18 +434,8 @@ impl HttpMetricsClient {
     ) -> HashMap<String, i64> {
         let mut out = HashMap::new();
         let url = format!("{}/api/v1/namespaces/{}/pods", self.base, namespace);
-        let body: serde_json::Value = match self
-            .http
-            .get(&url)
-            .send()
-            .await
-            .and_then(|r| r.error_for_status())
-        {
-            Ok(resp) => match resp.json().await {
-                Ok(b) => b,
-                Err(_) => return out,
-            },
-            Err(_) => return out,
+        let Ok(body) = self.get_json(&url, &[]).await else {
+            return out;
         };
         if let Some(items) = body.get("items").and_then(|v| v.as_array()) {
             for item in items {
@@ -645,15 +649,33 @@ impl HttpMetricsClient {
             .copied()
             .filter(|(_, v)| !v.is_empty())
             .collect();
-        Ok(self
-            .http
-            .get(url)
-            .query(&params)
-            .send()
+        self.fetch(url, &params)
             .await?
-            .error_for_status()?
-            .json()
-            .await?)
+            .ok_or_else(|| anyhow::anyhow!("{url}: 404 Not Found"))
+    }
+
+    /// GET and decode JSON; `None` is a 404.
+    async fn fetch(&self, url: &str, params: &[(&str, &str)]) -> Result<Option<serde_json::Value>> {
+        let mut url = reqwest::Url::parse(url)?;
+        if !params.is_empty() {
+            url.query_pairs_mut().extend_pairs(params);
+        }
+        if let Some(MetricsApiClient(client)) = &self.api_client {
+            let path = url
+                .as_str()
+                .strip_prefix(&self.base)
+                .ok_or_else(|| anyhow::anyhow!("metrics URL {url} is not under {}", self.base))?;
+            return match client.get(path).await {
+                Ok(body) => Ok(Some(body)),
+                Err(GetError::NotFound(_)) => Ok(None),
+                Err(e) => Err(anyhow::anyhow!("{e}")),
+            };
+        }
+        let resp = self.http.get(url).send().await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(resp.error_for_status()?.json().await?))
     }
 
     /// `GetForObjects(Pod, selector, metricName, metricSelector)`:
@@ -746,11 +768,9 @@ impl HttpMetricsClient {
             vec!["v1".to_string()]
         } else {
             let url = format!("{}/apis/{}", self.base, group);
-            let resp = self.http.get(&url).send().await?;
-            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            let Some(doc) = self.fetch(&url, &[]).await? else {
                 return Err(no_match());
-            }
-            let doc: serde_json::Value = resp.error_for_status()?.json().await?;
+            };
             let preferred = doc
                 .get("preferredVersion")
                 .and_then(|p| p.get("version"))

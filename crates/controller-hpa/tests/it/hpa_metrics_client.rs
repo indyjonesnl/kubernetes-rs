@@ -126,6 +126,7 @@ mod tests {
             client_key_path: None,
             token: Some("test-bearer-token".to_string()),
             insecure_skip_tls_verify: true,
+            api_client: None,
         };
         let client = HttpMetricsClient::new(cfg).expect("in-cluster (token, insecure) builds");
         // Trailing slash is trimmed off the base.
@@ -206,8 +207,51 @@ mod tests {
             client_key_path: None,
             token: None,
             insecure_skip_tls_verify: true,
+            api_client: None,
         })
         .unwrap()
+    }
+
+    /// With the component's client, a metrics request carries that client's
+    /// credentials (here a `tokenFile`, which a fixed `token` cannot follow).
+    #[tokio::test]
+    async fn requests_go_through_the_component_client() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            sock.write_all(
+                b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("token");
+        std::fs::write(&token, "from-file").unwrap();
+        let api_client = kubernetes_rs_client::http::ApiClient::new(&url, false, None)
+            .unwrap()
+            .with_bearer_token_file(&token)
+            .unwrap();
+        let client = HttpMetricsClient::new(HttpMetricsConfig {
+            api_server_url: url,
+            client_cert_path: None,
+            client_key_path: None,
+            ca_cert_path: None,
+            api_client: Some(MetricsApiClient(std::sync::Arc::new(api_client))),
+            ..HttpMetricsConfig::default()
+        })
+        .unwrap();
+        assert!(client
+            .get_resource_metric("cpu", "default", &pod_selector("web"))
+            .await
+            .is_err());
+        let head = seen.await.unwrap();
+        assert!(head.contains("authorization: bearer from-file"), "{head}");
     }
 
     fn pod_selector(app: &str) -> LabelSelector {

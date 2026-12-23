@@ -330,12 +330,14 @@ pub fn aggregate_errors(errs: &[String]) -> String {
 /// (client-go rest/config.go:626-630), so the event client built from it
 /// afterwards carries the `/scheduler` suffix too. Returns
 /// `(client, event_client)`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_scheduler_clients(
     base_url: &str,
     insecure: bool,
     ca_pem: Option<Vec<u8>>,
     client_cert: Option<String>,
     client_key: Option<String>,
+    kubeconfig: Option<&kubernetes_rs_client::kubeconfig::KubeConfig>,
     qps: f64,
     burst: f64,
 ) -> Result<(
@@ -346,22 +348,27 @@ pub fn build_scheduler_clients(
     let build_client = || -> Result<Arc<ApiClient>> {
         // The CA validates the server's TLS cert; client cert/key (when the
         // kubeconfig provides them) authenticate this component via mTLS (#1578).
-        let client = ApiClient::with_tls(
+        let mut client = ApiClient::with_tls(
             base_url,
             insecure,
             ca_pem.clone(),
             client_cert.clone().map(|p| p.into_bytes()),
             client_key.clone().map(|p| p.into_bytes()),
             None,
-        )?
-        // `rest.SetKubernetesDefaults`: the component's default User-Agent.
-        .with_default_user_agent(
-            kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-        )
-        // `kubeConfig.QPS/Burst = config.QPS/Burst` (options.go:390-391); QPS 0 and
-        // burst 0 take client-go's defaults (rest/config.go:370-381).
-        .with_client_go_rate_limit(qps, burst)
-        .with_added_user_agent("scheduler");
+        )?;
+        // The kubeconfig user's `token`, `tokenFile` or `exec`.
+        if let Some(cfg) = kubeconfig {
+            client = client.with_kubeconfig_credentials(cfg)?;
+        }
+        let client = client
+            // `rest.SetKubernetesDefaults`: the component's default User-Agent.
+            .with_default_user_agent(
+                kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
+            )
+            // `kubeConfig.QPS/Burst = config.QPS/Burst` (options.go:390-391); QPS 0 and
+            // burst 0 take client-go's defaults (rest/config.go:370-381).
+            .with_client_go_rate_limit(qps, burst)
+            .with_added_user_agent("scheduler");
         Ok(Arc::new(client))
     };
     Ok((build_client()?, build_client()?))
@@ -961,6 +968,7 @@ pub async fn run_api_mode(
 
     // Resolve connection params. A kubeconfig wins for both server URL and CA;
     // --api-server-url overrides the server URL when provided.
+    let mut kubeconfig = None;
     let (base_url, ca_pem, kube_insecure, client_cert, client_key) =
         if let Some(path) = args.kubeconfig.as_deref() {
             let cfg = KubeConfig::load_from_file_resolved(path)?;
@@ -974,6 +982,7 @@ pub async fn run_api_mode(
             // Client cert/key for mTLS auth (#1578).
             let cert = cfg.get_client_cert_pem()?;
             let key = cfg.get_client_key_pem()?;
+            kubeconfig = Some(cfg);
             (server, ca, insecure, cert, key)
         } else {
             let server = args.api_server_url.clone().ok_or_else(|| {
@@ -1003,6 +1012,7 @@ pub async fn run_api_mode(
         ca_pem.clone(),
         client_cert.clone(),
         client_key.clone(),
+        kubeconfig.as_ref(),
         f64::from(cc.qps),
         f64::from(cc.burst),
     )?;
@@ -1029,6 +1039,7 @@ pub async fn run_api_mode(
             ca_pem,
             client_cert,
             client_key,
+            kubeconfig.as_ref(),
             f64::from(cc.qps),
             f64::from(cc.burst),
         )?;

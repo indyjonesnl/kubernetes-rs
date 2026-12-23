@@ -2925,7 +2925,8 @@ async fn event_recorder_posts_through_the_event_client_only() {
 async fn scheduler_clients_have_independent_limiters_and_user_agents() {
     use kubernetes_rs_scheduler::cli::build_scheduler_clients;
     let (url, seen) = capture_server().await;
-    let (main, events) = build_scheduler_clients(&url, true, None, None, None, 1.0, 1.0).unwrap();
+    let (main, events) =
+        build_scheduler_clients(&url, true, None, None, None, None, 1.0, 1.0).unwrap();
     assert!(!main.shares_limiter_with(&events));
     let _: serde_json::Value = main.get("/main").await.unwrap(); // spends main's only token
     let t = std::time::Instant::now();

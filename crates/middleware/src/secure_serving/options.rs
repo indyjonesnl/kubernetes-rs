@@ -1290,8 +1290,9 @@ pub fn get_client(
             cfg.get_client_key_pem()
                 .map_err(|e| wrap(format!("{e:#}")))?
                 .map(String::into_bytes),
-            cfg.get_token().ok().flatten(),
+            None,
         )
+        .and_then(|c| c.with_kubeconfig_credentials(&cfg))
         .map_err(|e| wrap(format!("{e:#}")))?
     } else {
         // without the remote kubeconfig file, try to use the in-cluster config.

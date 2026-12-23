@@ -1415,8 +1415,9 @@ pub fn new_webhook_token_authenticator(
         cfg.get_client_key_pem()
             .map_err(|e| format!("{e:#}"))?
             .map(String::into_bytes),
-        cfg.get_token().ok().flatten(),
+        None,
     )
+    .and_then(|c| c.with_kubeconfig_credentials(&cfg))
     .map_err(|e| format!("{e:#}"))?;
     let review: Arc<dyn ReviewClient> =
         Arc::new(super::webhook::ApiClientReviewClient(Arc::new(client)));

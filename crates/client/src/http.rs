@@ -1333,6 +1333,70 @@ impl ApiClient {
         self
     }
 
+    /// Apply the current-context user's `token`, `tokenFile` and `exec`, the
+    /// credentials [`Self::with_tls`]'s arguments cannot carry (clientcmd
+    /// `getUserIdentificationPartialConfig`, client_config.go:273-314).
+    pub fn with_kubeconfig_credentials(
+        mut self,
+        config: &crate::kubeconfig::KubeConfig,
+    ) -> Result<Self> {
+        // No context or user is an empty `AuthInfo`: nothing to apply.
+        let Ok(context) = config.get_current_context() else {
+            return Ok(self);
+        };
+        let Ok(user) = config.get_user(context) else {
+            return Ok(self);
+        };
+        if self.token.is_none() {
+            self.token = user.token.clone().filter(|t| !t.is_empty());
+        }
+        if let Some(path) = user.token_file.as_deref().filter(|p| !p.is_empty()) {
+            self = self.with_bearer_token_file(path)?;
+        }
+        let Some(mut exec) = user.exec.clone() else {
+            return Ok(self);
+        };
+        // `SetDefaults_ExecConfig` (clientcmd/api/v1/defaults.go:27-37), then
+        // `validateAuthInfo` (clientcmd/validation.go:308-335).
+        if exec.interactive_mode.is_empty() {
+            if exec.api_version != "client.authentication.k8s.io/v1beta1" {
+                anyhow::bail!(
+                    "interactiveMode must be specified to use exec authentication plugin"
+                );
+            }
+            exec.interactive_mode = "IfAvailable".to_string();
+        }
+        if exec.command.is_empty() {
+            anyhow::bail!("command must be specified to use exec authentication plugin");
+        }
+        // `ConfigToExecCluster` (rest/exec.go:31-61).
+        let cluster = if exec.provide_cluster_info {
+            let cluster = config.get_cluster(context)?;
+            Some(crate::exec_auth::Cluster {
+                server: self.base_url.clone(),
+                tls_server_name: cluster.tls_server_name.clone().unwrap_or_default(),
+                insecure_skip_tls_verify: cluster.insecure_skip_tls_verify.unwrap_or(false),
+                certificate_authority_data: config
+                    .get_ca_cert_pem()
+                    .context("failed to load CA bundle for execProvider")?
+                    .unwrap_or_default(),
+                proxy_url: cluster.proxy_url.clone().unwrap_or_default(),
+                disable_compression: cluster.disable_compression,
+                // `clusterExtensionKey` (client_config.go:313).
+                config: cluster
+                    .extensions
+                    .iter()
+                    .find(|e| e.name == "client.authentication.k8s.io/exec")
+                    .map(|e| e.extension.clone()),
+            })
+        } else {
+            None
+        };
+        let authenticator =
+            crate::exec_auth::Authenticator::new(&exec, cluster).map_err(anyhow::Error::msg)?;
+        Ok(self.with_exec_authenticator(Arc::new(authenticator)))
+    }
+
     /// `roundTripper.RoundTrip` (exec.go:346-366), request half: unless an
     /// `Authorization` header is already set, `getCreds` and send
     /// `Authorization: Bearer <token>` when the token is non-empty. The

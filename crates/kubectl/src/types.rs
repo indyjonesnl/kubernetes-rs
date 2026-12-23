@@ -454,6 +454,10 @@ pub enum ServiceCommands {
         /// Port mappings (port:targetPort)
         #[arg(long, value_delimiter = ',')]
         tcp: Vec<String>,
+        /// Assign your own ClusterIP or set to 'None' for a 'headless'
+        /// service (no loadbalancing).
+        #[arg(long = "clusterip")]
+        cluster_ip: Option<String>,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,

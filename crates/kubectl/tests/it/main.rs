@@ -15,6 +15,7 @@ mod command_tests;
 mod config_flags_tests;
 mod cp_file_spec;
 mod create_generator_flags;
+mod create_service_clusterip;
 mod create_subcommand_flags;
 mod describe_core_a;
 mod describe_events_tests;

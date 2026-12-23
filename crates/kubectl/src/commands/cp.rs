@@ -23,16 +23,17 @@ pub async fn execute_with(
     container: Option<&str>,
     no_preserve: bool,
 ) -> Result<()> {
-    // Parse source and destination to determine direction
-    let (is_upload, pod_name, pod_path, local_path) = parse_copy_spec(source, destination)?;
+    let spec = parse_copy_spec(source, destination)?;
+    // The file spec's namespace wins over the context's (cp.go `execute`).
+    let namespace = spec.namespace.as_deref().unwrap_or(namespace);
 
-    if is_upload {
+    if spec.upload {
         copy_to_pod(
             client,
             namespace,
-            &pod_name,
-            &pod_path,
-            &local_path,
+            &spec.pod,
+            &spec.pod_path,
+            &spec.local_path,
             container,
             no_preserve,
         )
@@ -41,44 +42,79 @@ pub async fn execute_with(
         copy_from_pod(
             client,
             namespace,
-            &pod_name,
-            &pod_path,
-            &local_path,
+            &spec.pod,
+            &spec.pod_path,
+            &spec.local_path,
             container,
         )
         .await
     }
 }
 
-pub fn parse_copy_spec(source: &str, dest: &str) -> Result<(bool, String, String, String)> {
-    // pod:path format
-    if source.contains(':') && !dest.contains(':') {
-        // Copy from pod to local
-        let parts: Vec<&str> = source.splitn(2, ':').collect();
-        if parts.len() != 2 {
-            anyhow::bail!("Invalid source format: {}", source);
-        }
-        Ok((
-            false,
-            parts[0].to_string(),
-            parts[1].to_string(),
-            dest.to_string(),
-        ))
-    } else if dest.contains(':') && !source.contains(':') {
-        // Copy from local to pod
-        let parts: Vec<&str> = dest.splitn(2, ':').collect();
-        if parts.len() != 2 {
-            anyhow::bail!("Invalid destination format: {}", dest);
-        }
-        Ok((
-            true,
-            parts[0].to_string(),
-            parts[1].to_string(),
-            source.to_string(),
-        ))
-    } else {
-        anyhow::bail!("One of source or destination must be in pod:path format");
+/// `fileSpec` (filespec.go): `[[namespace/]pod:]file/path`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct FileSpec {
+    pub namespace: Option<String>,
+    pub pod: Option<String>,
+    pub file: String,
+}
+
+/// `extractFileSpec` (cp.go:171-205).
+pub fn extract_file_spec(arg: &str) -> Result<FileSpec> {
+    const MISMATCH: &str = "filespec must match the canonical format: [[namespace/]pod:]file/path";
+    let Some((pod, file)) = arg.split_once(':') else {
+        return Ok(FileSpec {
+            file: new_local_path(arg),
+            ..Default::default()
+        });
+    };
+    let (namespace, pod) = match pod.split('/').collect::<Vec<_>>()[..] {
+        _ if pod.is_empty() => anyhow::bail!(MISMATCH),
+        [pod] => ("", pod),
+        [namespace, pod] => (namespace, pod),
+        _ => anyhow::bail!(MISMATCH),
+    };
+    let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    Ok(FileSpec {
+        namespace: non_empty(namespace),
+        pod: non_empty(pod),
+        file: new_remote_path(file),
+    })
+}
+
+/// The direction and both ends of one copy.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CopySpec {
+    /// Local to pod.
+    pub upload: bool,
+    pub namespace: Option<String>,
+    pub pod: String,
+    pub pod_path: String,
+    pub local_path: String,
+}
+
+/// `CopyOptions.Run` (cp.go:236-262).
+pub fn parse_copy_spec(source: &str, dest: &str) -> Result<CopySpec> {
+    let source = extract_file_spec(source)?;
+    let dest = extract_file_spec(dest)?;
+    if source.pod.is_some() && dest.pod.is_some() {
+        anyhow::bail!("one of src or dest must be a local file specification");
     }
+    if source.file.is_empty() || dest.file.is_empty() {
+        anyhow::bail!("filepath can not be empty");
+    }
+    let (upload, remote, local) = match (&source.pod, &dest.pod) {
+        (Some(_), _) => (false, source, dest),
+        (None, Some(_)) => (true, dest, source),
+        (None, None) => anyhow::bail!("one of src or dest must be a remote file specification"),
+    };
+    Ok(CopySpec {
+        upload,
+        namespace: remote.namespace,
+        pod: remote.pod.expect("the remote end names a pod"),
+        pod_path: remote.file,
+        local_path: local.file,
+    })
 }
 
 /// `copyToPod` (cp.go:302). Mirrors upstream: probe whether the destination
@@ -163,24 +199,33 @@ fn new_local_path(p: &str) -> String {
     strip_trailing_slash(p)
 }
 
-/// `path.Dir` / `filepath.Dir` (Unix), wrapped like `remotePath.Dir`.
-pub fn go_dir(p: &str) -> String {
+/// `filepath.Dir` (Unix), as `localPath.Dir`: a backslash is an ordinary
+/// character (a pattern escape for `Glob`).
+fn local_dir(p: &str) -> String {
     let i = p.rfind('/').map(|i| i + 1).unwrap_or(0);
-    let dir = go_clean(&p[..i]);
-    new_remote_path(&dir)
+    go_clean(&p[..i])
 }
 
-/// `path.Base` / `filepath.Base` (Unix), wrapped like `remotePath.Base`.
-pub fn go_base(p: &str) -> String {
+/// `filepath.Base` (Unix), as `localPath.Base`.
+fn local_base(p: &str) -> &str {
     if p.is_empty() {
-        return ".".to_string();
+        return ".";
     }
     let t = p.trim_end_matches('/');
     if t.is_empty() {
-        return "/".to_string();
+        return "/";
     }
-    let t = t.rsplit('/').next().unwrap_or(t);
-    new_remote_path(t)
+    t.rsplit('/').next().unwrap_or(t)
+}
+
+/// `path.Dir`, wrapped like `remotePath.Dir`.
+pub fn go_dir(p: &str) -> String {
+    new_remote_path(&local_dir(p))
+}
+
+/// `path.Base`, wrapped like `remotePath.Base`.
+pub fn go_base(p: &str) -> String {
+    new_remote_path(local_base(p))
 }
 
 fn go_join_remote(a: &str, b: &str) -> String {
@@ -196,8 +241,8 @@ pub fn make_tar(src: &str, dest: &str) -> Result<Vec<u8>> {
     {
         let mut tw = tar::Builder::new(&mut output);
         recursive_tar(
-            &go_dir(&src_path),
-            &go_base(&src_path),
+            &local_dir(&src_path),
+            local_base(&src_path),
             &go_base(&dest_path),
             &mut tw,
         )?;
@@ -206,43 +251,50 @@ pub fn make_tar(src: &str, dest: &str) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-/// `recursiveTar` (cp.go:436). Upstream globs `srcDir/srcFile`; the source has
-/// already passed `os.Stat`, so only a literal match is archived here.
+/// `recursiveTar` (cp.go:436-503): `srcDir/srcFile` is a pattern. As upstream,
+/// the first matching file or directory ends the walk; only symlinks let it go
+/// on to the next match.
 fn recursive_tar<W: std::io::Write>(
     src_dir: &str,
     src_file: &str,
     dest_file: &str,
     tw: &mut tar::Builder<W>,
 ) -> Result<()> {
-    let fpath = go_join(src_dir, src_file);
-    let stat = fs::symlink_metadata(&fpath)?;
-    let mut hdr = tar::Header::new_gnu();
-    hdr.set_metadata(&stat);
-    if stat.is_dir() {
-        let mut names: Vec<String> = fs::read_dir(&fpath)?
-            .map(|e| e.map(|e| e.file_name().to_string_lossy().to_string()))
-            .collect::<std::io::Result<_>>()?;
-        names.sort();
-        if names.is_empty() {
-            // case empty directory
+    let pattern = go_join(src_dir, src_file);
+    let found = crate::go_filepath::glob(&pattern)
+        .with_context(|| format!("syntax error in pattern {pattern:?}"))?;
+    for fpath in found {
+        let stat = fs::symlink_metadata(&fpath)?;
+        let mut hdr = tar::Header::new_gnu();
+        hdr.set_metadata(&stat);
+        if stat.is_dir() {
+            let mut names: Vec<String> = fs::read_dir(&fpath)?
+                .map(|e| e.map(|e| e.file_name().to_string_lossy().to_string()))
+                .collect::<std::io::Result<_>>()?;
+            names.sort();
+            if names.is_empty() {
+                // case empty directory
+                tw.append_data(&mut hdr, dest_file, std::io::empty())?;
+            }
+            for f in names {
+                recursive_tar(
+                    src_dir,
+                    &go_join(src_file, &f),
+                    &go_join_remote(dest_file, &f),
+                    tw,
+                )?;
+            }
+            return Ok(());
+        } else if stat.file_type().is_symlink() {
+            // case soft link
+            hdr.set_link_name(fs::read_link(&fpath)?)?;
             tw.append_data(&mut hdr, dest_file, std::io::empty())?;
+        } else {
+            // case regular file or other file type like pipe
+            let f = fs::File::open(&fpath)?;
+            tw.append_data(&mut hdr, dest_file, f)?;
+            return Ok(());
         }
-        for f in names {
-            recursive_tar(
-                src_dir,
-                &go_join(src_file, &f),
-                &go_join_remote(dest_file, &f),
-                tw,
-            )?;
-        }
-    } else if stat.file_type().is_symlink() {
-        // case soft link
-        hdr.set_link_name(fs::read_link(&fpath)?)?;
-        tw.append_data(&mut hdr, dest_file, std::io::empty())?;
-    } else {
-        // case regular file or other file type like pipe
-        let f = fs::File::open(&fpath)?;
-        tw.append_data(&mut hdr, dest_file, f)?;
     }
     Ok(())
 }

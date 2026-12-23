@@ -2,6 +2,7 @@ pub mod commands;
 pub mod config_flags;
 pub mod discovery;
 pub mod discovery_cache;
+pub mod go_filepath;
 pub mod manifest;
 pub mod ops;
 pub mod plugin_handler;

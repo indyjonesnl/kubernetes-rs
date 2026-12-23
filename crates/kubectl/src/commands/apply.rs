@@ -151,16 +151,8 @@ fn expand_if_file_pattern(pattern: &str) -> Result<Vec<String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         _ => return Ok(vec![pattern.to_string()]),
     }
-    // Go negates a class with `^`, and reads `**` as two `*`.
-    let mut go_pattern = pattern.replace("[^", "[!");
-    while go_pattern.contains("**") {
-        go_pattern = go_pattern.replace("**", "*");
-    }
-    let matches = glob::glob(&go_pattern)
-        .map_err(|e| anyhow::anyhow!("pattern {pattern:?} is not valid: {e}"))?
-        .filter_map(|m| m.ok())
-        .map(|m| m.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
+    let matches = crate::go_filepath::glob(pattern)
+        .map_err(|e| anyhow::anyhow!("pattern {pattern:?} is not valid: {e}"))?;
     if matches.is_empty() {
         return Err(missing());
     }

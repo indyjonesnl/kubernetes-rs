@@ -17,6 +17,7 @@ mod conformance_scheduling_priority_preemption_hostport;
 mod coverage_affinity_taints;
 mod coverage_topology_preempt_score;
 mod dra_claim_feed;
+mod dra_post_filter;
 mod dra_taints;
 mod extender;
 mod extender_bind_preempt;

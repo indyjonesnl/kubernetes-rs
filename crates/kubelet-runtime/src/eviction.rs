@@ -315,6 +315,15 @@ impl EvictionManager {
     /// `MaxPodGracePeriodSeconds`, capped by the pod's
     /// `terminationGracePeriodSeconds` when set. The runtime applies its own
     /// 2s minimum (`minimumGracePeriodInSeconds`).
+    ///
+    /// Deliberate determinism: upstream classifies per threshold, not per
+    /// signal. `thresholdToReclaim` comes from `thresholdsMetGracePeriod`
+    /// (helpers.go:1031-1033, which iterates a map) and is sorted by
+    /// `byEvictionPriority` (helpers.go:842-845) with no hard-before-soft
+    /// tie-break, so with a hard and a soft threshold met on one signal it may
+    /// pick either. Here the hard one always wins, one of those outcomes. A
+    /// per-threshold representation would need a test for hard and soft on
+    /// one signal.
     pub fn grace_period_override(&self, pod: &Pod, signal: &EvictionSignal) -> i64 {
         if self.hard_pressure_signals.contains(signal) {
             return IMMEDIATE_EVICTION_GRACE_PERIOD_SECONDS;

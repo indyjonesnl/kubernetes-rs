@@ -1075,6 +1075,7 @@ mod template_hash {
                 "apiVersion": "apps/v1", "kind": "ReplicaSet",
                 "metadata": {
                     "name": name, "namespace": "default", "uid": name,
+                    "labels": {"app": "web"},
                     "creationTimestamp": created,
                     "annotations": {"deployment.kubernetes.io/revision": revision},
                     "ownerReferences": [{

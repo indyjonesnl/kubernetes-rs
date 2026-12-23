@@ -329,3 +329,32 @@ async fn warnings_reach_the_default_handler_without_a_client_handler() {
     assert_eq!(w.warning_count(), 1);
     set_default_warning_handler(Some(Arc::new(WarningLogger)));
 }
+
+/// `Request.Watch` hands the watch response's `Warning` headers to
+/// `handleWarnings` too (client-go `rest/request.go`).
+#[tokio::test]
+async fn warnings_on_watch_responses_reach_the_handler() {
+    use kubernetes_rs_client::http::ApiClient;
+    use kubernetes_rs_client::watch::watch_stream;
+
+    struct Collect(Arc<Mutex<Vec<String>>>);
+    impl WarningHandler for Collect {
+        fn handle_warning_header(&self, _code: i32, _agent: &str, text: &str) {
+            self.0.lock().unwrap().push(text.to_string());
+        }
+    }
+    let url = spawn_warning_server("200 OK", "warning: 299 - \"watch is deprecated\"\r\n").await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let client = ApiClient::new(&url, false, None)
+        .unwrap()
+        .with_warning_handler(Arc::new(Collect(seen.clone())));
+
+    let _stream = watch_stream::<serde_json::Value>(&client, "/api/v1/pods", None)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["watch is deprecated".to_string()]
+    );
+}

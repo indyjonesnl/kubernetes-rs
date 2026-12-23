@@ -16,6 +16,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::authorization_config::{each_item, unknown_fields};
+use crate::egress_selector::parse_yaml_strict;
 use base64::Engine;
 use kubernetes_rs_common::storage_value::{
     self, aes, aescbc, new_prefix_transformers, secretbox, PrefixTransformer, Transformer,
@@ -68,6 +70,54 @@ pub struct Key {
     pub name: String,
     #[serde(default)]
     pub secret: String,
+}
+
+/// The fields of `apiserver/pkg/apis/apiserver/v1/types_encryption.go`,
+/// for the strict decoder.
+const TOP_KEYS: [&str; 3] = ["apiVersion", "kind", "resources"];
+const RESOURCE_KEYS: [&str; 2] = ["resources", "providers"];
+const PROVIDER_KEYS: [&str; 5] = ["aesgcm", "aescbc", "secretbox", "identity", "kms"];
+const KMS_KEYS: [&str; 5] = ["apiVersion", "name", "cachesize", "endpoint", "timeout"];
+
+/// The unknown fields `serializer.EnableStrict` reports (config.go:145).
+fn strict_errors(doc: &serde_yaml::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    unknown_fields(doc, "", &TOP_KEYS, &mut out, |key, val, full, out| {
+        if key != "resources" {
+            return;
+        }
+        each_item(val, full, out, |conf, path, out| {
+            unknown_fields(conf, path, &RESOURCE_KEYS, out, |key, val, full, out| {
+                if key != "providers" {
+                    return;
+                }
+                each_item(val, full, out, provider_strict_errors);
+            });
+        });
+    });
+    out
+}
+
+fn provider_strict_errors(provider: &serde_yaml::Value, path: &str, out: &mut Vec<String>) {
+    unknown_fields(
+        provider,
+        path,
+        &PROVIDER_KEYS,
+        out,
+        |key, val, full, out| match key {
+            "aesgcm" | "aescbc" | "secretbox" => {
+                unknown_fields(val, full, &["keys"], out, |_, val, full, out| {
+                    each_item(val, full, out, |k, p, out| {
+                        unknown_fields(k, p, &["name", "secret"], out, |_, _, _, _| {});
+                    });
+                });
+            }
+            "kms" => unknown_fields(val, full, &KMS_KEYS, out, |_, _, _, _| {}),
+            // `IdentityConfiguration` is an empty struct.
+            "identity" => unknown_fields(val, full, &[], out, |_, _, _, _| {}),
+            _ => {}
+        },
+    );
 }
 
 /// `schema.ParseGroupResource`: `resource.group`, or a bare core resource.
@@ -525,9 +575,15 @@ pub fn load_encryption_config_with_hash(
 
 /// Decode + validate + build, for already-read bytes.
 pub fn parse_and_build(data: &[u8], path: &str) -> Result<StaticTransformers, String> {
-    let config: EncryptionConfiguration = serde_yaml::from_slice(data).map_err(|e| {
+    let decode_error = |e: String| {
         format!("error while parsing file: error decoding encryption provider configuration file {path:?}: {e}")
-    })?;
+    };
+    // YAML to a document first (`yaml.YAMLToJSONStrict`: no repeated keys),
+    // as the universal decoder does.
+    let doc = parse_yaml_strict(&String::from_utf8_lossy(data)).map_err(decode_error)?;
+    let unknown = strict_errors(&doc);
+    let config: EncryptionConfiguration =
+        serde_yaml::from_value(doc).map_err(|e| decode_error(e.to_string()))?;
     if config.kind != "EncryptionConfiguration"
         || config.api_version != "apiserver.config.k8s.io/v1"
     {
@@ -535,6 +591,12 @@ pub fn parse_and_build(data: &[u8], path: &str) -> Result<StaticTransformers, St
             "error while parsing file: got unexpected config type: {}, Kind={}",
             config.api_version, config.kind
         ));
+    }
+    if !unknown.is_empty() {
+        return Err(decode_error(format!(
+            "strict decoding error: {}",
+            unknown.join(", ")
+        )));
     }
     let errs = validate(&config);
     if !errs.is_empty() {
@@ -576,6 +638,49 @@ mod tests {
         set.transformer_for_resource("", res)
             .transform_from_storage(data, &ctx(key))
             .unwrap()
+    }
+
+    /// `serializer.EnableStrict` (config.go:145): config_test.go's
+    /// `invalid-typo.yaml` case.
+    #[test]
+    fn unknown_fields_are_a_strict_decoding_error() {
+        let yaml = cfg(
+            "secrets",
+            "      - identity: {}\n      - kms:\n          apiVersion: v2\n          name: p\n          endpoint: unix:///tmp/p.sock\n          timeout: 10s\n          pandas: are the best\n",
+        );
+        let err = parse_and_build(yaml.as_bytes(), "t").err().unwrap();
+        assert!(
+            err.contains(r#"error decoding encryption provider configuration file "t": strict decoding error: unknown field "resources[0].providers[1].kms.pandas""#),
+            "{err}"
+        );
+
+        let typo = "apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresource: []\nresources:\n  - resources: [secrets]\n    provider: []\n    providers:\n      - aescbc:\n          key: []\n          keys:\n            - name: k\n              secrets: x\n      - secretbox: {kees: []}\n      - identity: {a: 1}\n";
+        let err = parse_and_build(typo.as_bytes(), "t").err().unwrap();
+        for field in [
+            "resource",
+            "resources[0].provider",
+            "resources[0].providers[0].aescbc.key",
+            "resources[0].providers[0].aescbc.keys[0].secrets",
+            "resources[0].providers[1].secretbox.kees",
+            "resources[0].providers[2].identity.a",
+        ] {
+            assert!(
+                err.contains(&format!("unknown field \"{field}\"")),
+                "{field}: {err}"
+            );
+        }
+    }
+
+    /// `yaml.YAMLToJSONStrict`: a repeated key, known or not.
+    #[test]
+    fn duplicate_keys_are_a_strict_decoding_error() {
+        let yaml = cfg("secrets", "      - identity: {}\n        identity: {}\n");
+        let err = parse_and_build(yaml.as_bytes(), "t").err().unwrap();
+        assert!(
+            err.contains("strict decoding error: ")
+                && err.contains(r#"key "identity" already set in map"#),
+            "{err}"
+        );
     }
 
     #[test]

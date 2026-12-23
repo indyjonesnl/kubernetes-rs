@@ -476,6 +476,20 @@ pub fn validate_authentication_configuration(
     errs
 }
 
+/// `CompileAndValidateJWTAuthenticator` (validation.go:95-97): one
+/// authenticator with no parent field path, as `oidc.New` validates the one
+/// built from the `--oidc-*` flags.
+pub fn compile_and_validate_jwt_authenticator(
+    a: &JwtAuthenticator,
+    disallowed_issuers: &[String],
+) -> Vec<String> {
+    validate_jwt_authenticator(a, "", disallowed_issuers)
+        .into_iter()
+        // A nil `field.Path` has no leading dot.
+        .map(|e| e.strip_prefix('.').map(str::to_string).unwrap_or(e))
+        .collect()
+}
+
 /// `validateJWTAuthenticator` (validation.go:99-116).
 fn validate_jwt_authenticator(
     a: &JwtAuthenticator,

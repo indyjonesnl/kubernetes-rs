@@ -3,13 +3,13 @@
 /// Implements the Kubernetes streaming protocol for exec, attach, and port-forward
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
+use futures::stream::FuturesUnordered;
 use futures::{SinkExt, StreamExt};
 use kubernetes_rs_client::http::ApiClient;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::protocol::Role;
-use tokio_tungstenite::{connect_async, tungstenite::Message, WebSocketStream};
-use url::Url;
+use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
 
 /// `remotecommand.StreamProtocolV5Name`
 /// (`apimachinery/pkg/util/remotecommand/constants.go`): `NewWebSocketExecutor`
@@ -17,6 +17,11 @@ use url::Url;
 pub const STREAM_PROTOCOL_V5: &str = "v5.channel.k8s.io";
 /// `remotecommand.StreamProtocolV4Name`: adds the error channel with exit codes.
 pub const STREAM_PROTOCOL_V4: &str = "v4.channel.k8s.io";
+/// `v4BinaryWebsocketProtocol` of the runtime's websocket port-forward
+/// (kubelet/pkg/cri/streaming/portforward/websocket.go).
+pub const PORT_FORWARD_PROTOCOL_V4: &str = "v4.channel.k8s.io";
+/// `dataChannel` of the single requested port; `errorChannel` is 1.
+const PORT_FORWARD_DATA: u8 = 0;
 /// `remotecommand.StreamClose`: a frame `[255, stream id]` closes one stream (v5).
 const STREAM_CLOSE: u8 = 255;
 
@@ -541,52 +546,6 @@ where
     read_err.map_or(Ok(()), Err)
 }
 
-/// Port-forward frame for TCP tunneling
-pub struct PortForwardFrame {
-    pub port: u16,
-    pub stream_type: u8, // 0 = data, 1 = error
-    pub data: Bytes,
-}
-
-impl PortForwardFrame {
-    pub fn new(port: u16, stream_type: u8, data: impl Into<Bytes>) -> Self {
-        Self {
-            port,
-            stream_type,
-            data: data.into(),
-        }
-    }
-
-    pub fn decode(data: &[u8]) -> Result<Self> {
-        if data.len() < 3 {
-            return Err(anyhow!("Port-forward frame too short"));
-        }
-
-        let port = u16::from_be_bytes([data[0], data[1]]);
-        let stream_type = data[2];
-        let payload = if data.len() > 3 {
-            Bytes::copy_from_slice(&data[3..])
-        } else {
-            Bytes::new()
-        };
-
-        Ok(Self {
-            port,
-            stream_type,
-            data: payload,
-        })
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(3 + self.data.len());
-        buf.push((self.port >> 8) as u8);
-        buf.push((self.port & 0xff) as u8);
-        buf.push(self.stream_type);
-        buf.extend_from_slice(&self.data);
-        buf
-    }
-}
-
 /// Bind the local listener for one forwarded port (client-go
 /// `getListener`, tools/portforward/portforward.go:289) and print the
 /// `Forwarding from` line. Binding is separate from serving so that
@@ -625,117 +584,114 @@ impl PortForwardAccept for tokio::net::TcpListener {
 /// Accept loop for one listener (client-go `waitForConnection`,
 /// portforward.go:312). An accept error is reported and ends only THIS
 /// listener's loop; the other listeners keep serving (upstream runs each loop
-/// in its own goroutine and `runtime.HandleError`s the error).
+/// in its own goroutine and `runtime.HandleError`s the error). `path` is the
+/// pod's `portforward` path, asking for `remote_port` alone.
 ///
-/// Transport note: client-go multiplexes every port over ONE shared streaming
-/// connection (`pf.streamConn`, two SPDY streams per local connection). This
-/// repo's port-forward transport opens one WebSocket per accepted local
-/// connection, carrying a single remote port in its frames
-/// (`PortForwardFrame`), so one connection per port is inherent to the
-/// current design, not a per-spec choice.
+/// Transport note: client-go multiplexes every port over ONE shared SPDY
+/// connection (`pf.streamConn`). This repo's port-forward opens one websocket
+/// per accepted local connection, so it carries a single port (#5360).
 pub async fn serve_port_forward_listener<L: PortForwardAccept>(
     mut listener: L,
+    client: &ApiClient,
     local_port: u16,
-    ws_url: String,
+    path: &str,
     remote_port: u16,
 ) {
-    let url = match Url::parse(&ws_url) {
-        Ok(u) => u,
-        Err(e) => {
-            eprintln!("error parsing port-forward URL: {e}");
-            return;
-        }
-    };
+    // Connections are polled here rather than spawned: they borrow `client`.
+    let mut connections = FuturesUnordered::new();
     loop {
-        let tcp_stream = match listener.accept_conn().await {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("error accepting connection on port {}: {}", local_port, e);
-                return;
-            }
-        };
-        println!("Handling connection for {}", local_port);
-        let ws_url = url.clone();
-        tokio::spawn(async move {
-            if let Err(e) = handle_port_forward_connection(tcp_stream, ws_url, remote_port).await {
-                eprintln!("Port-forward error: {}", e);
-            }
-        });
-    }
-}
-
-async fn handle_port_forward_connection(
-    tcp_stream: tokio::net::TcpStream,
-    ws_url: Url,
-    remote_port: u16,
-) -> Result<()> {
-    // Connect WebSocket
-    let (ws_stream, _) = connect_async(ws_url.as_str()).await?;
-    let (mut ws_write, mut ws_read) = ws_stream.split();
-
-    // Split TCP stream
-    let (mut tcp_read, mut tcp_write) = tcp_stream.into_split();
-
-    // Spawn task to forward TCP -> WebSocket
-    let tcp_to_ws = tokio::spawn(async move {
-        let mut buf = vec![0u8; 8192];
-        loop {
-            match tcp_read.read(&mut buf).await {
-                Ok(0) => break, // EOF
-                Ok(n) => {
-                    // Copy data to avoid borrow issues
-                    let data = buf[..n].to_vec();
-                    let frame = PortForwardFrame::new(remote_port, 0, data);
-                    if ws_write
-                        .send(Message::Binary(frame.encode()))
-                        .await
-                        .is_err()
-                    {
+        tokio::select! {
+            accepted = listener.accept_conn() => {
+                let tcp_stream = match accepted {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("error accepting connection on port {local_port}: {e}");
                         break;
                     }
-                }
-                Err(e) => {
-                    eprintln!("port-forward TCP read error: {e}");
-                    break;
-                }
+                };
+                println!("Handling connection for {local_port}");
+                connections.push(async move {
+                    if let Err(e) =
+                        forward_connection(client, tcp_stream, path, local_port, remote_port).await
+                    {
+                        eprintln!("Port-forward error: {e:#}");
+                    }
+                });
             }
+            Some(()) = connections.next(), if !connections.is_empty() => {}
+        }
+    }
+    while connections.next().await.is_some() {}
+}
+
+/// Forward one local connection over a websocket opened through `client` (CA,
+/// client certificate, `Authorization` header; `RoundTripperFor`,
+/// client-go/transport/websocket/roundtripper.go).
+///
+/// The frames are those of the runtime's websocket port-forward
+/// (`handleWebSocketStreams`,
+/// kubelet/pkg/cri/streaming/portforward/websocket.go): `[channel][data]`,
+/// channel 0 the data and channel 1 the error of the one requested port, each
+/// opening with that port as a little-endian u16.
+pub async fn forward_connection(
+    client: &ApiClient,
+    tcp_stream: tokio::net::TcpStream,
+    path: &str,
+    local_port: u16,
+    remote_port: u16,
+) -> Result<()> {
+    let (ws_stream, _) = connect(client, path, &[PORT_FORWARD_PROTOCOL_V4]).await?;
+    let (mut ws_write, mut ws_read) = ws_stream.split();
+    let (mut tcp_read, mut tcp_write) = tcp_stream.into_split();
+
+    let local_to_remote = async {
+        let mut buf = vec![0u8; 8192];
+        loop {
+            let n = tcp_read.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            let mut frame = Vec::with_capacity(n + 1);
+            frame.push(PORT_FORWARD_DATA);
+            frame.extend_from_slice(&buf[..n]);
+            ws_write.send(Message::Binary(frame)).await?;
         }
         let _ = ws_write.close().await;
-    });
-
-    // Spawn task to forward WebSocket -> TCP
-    let ws_to_tcp = tokio::spawn(async move {
+        Ok::<(), anyhow::Error>(())
+    };
+    let remote_to_local = async {
+        let mut port_seen = [false; 2];
         while let Some(msg) = ws_read.next().await {
-            match msg {
-                Ok(Message::Binary(data)) => {
-                    if let Ok(frame) = PortForwardFrame::decode(&data) {
-                        if frame.stream_type == 0 && !frame.data.is_empty() {
-                            if tcp_write.write_all(&frame.data).await.is_err() {
-                                break;
-                            }
-                        } else if frame.stream_type == 1 {
-                            eprintln!(
-                                "Port-forward error: {}",
-                                String::from_utf8_lossy(&frame.data)
-                            );
-                        }
-                    }
-                }
-                Ok(Message::Close(_)) => break,
-                Err(e) => {
-                    eprintln!("port-forward WebSocket read error: {e}");
-                    break;
-                }
-                _ => {}
+            let data = match msg? {
+                Message::Binary(data) => data,
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            let Some((&channel, payload)) = data.split_first() else {
+                continue;
+            };
+            let Some(seen) = port_seen.get_mut(usize::from(channel)) else {
+                continue;
+            };
+            if !std::mem::replace(seen, true) {
+                continue;
+            }
+            if channel == PORT_FORWARD_DATA {
+                tcp_write.write_all(payload).await?;
+            } else if !payload.is_empty() {
+                // portforward.go:handleConnection's error stream message.
+                anyhow::bail!(
+                    "an error occurred forwarding {local_port} -> {remote_port}: {}",
+                    String::from_utf8_lossy(payload)
+                );
             }
         }
-    });
+        Ok(())
+    };
 
-    // Wait for either direction to close
+    // Either direction ending ends the connection.
     tokio::select! {
-        _ = tcp_to_ws => {}
-        _ = ws_to_tcp => {}
+        r = local_to_remote => r,
+        r = remote_to_local => r,
     }
-
-    Ok(())
 }

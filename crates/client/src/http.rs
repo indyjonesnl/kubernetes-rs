@@ -2271,27 +2271,6 @@ impl ApiClient {
             .context("Failed to read response text")
     }
 
-    /// Convert HTTP(S) base URL to WebSocket URL for streaming endpoints
-    pub fn get_ws_url(&self, path: &str) -> Result<String> {
-        let ws_base = if self.base_url.starts_with("https://") {
-            self.base_url.replace("https://", "wss://")
-        } else if self.base_url.starts_with("http://") {
-            self.base_url.replace("http://", "ws://")
-        } else {
-            anyhow::bail!("Invalid base URL: {}", self.base_url);
-        };
-
-        let mut url = format!("{}{}", ws_base, path);
-
-        // Add token as query parameter if present (WebSocket doesn't support headers)
-        if let Some(token) = self.current_token() {
-            let separator = if url.contains('?') { "&" } else { "?" };
-            url.push_str(&format!("{}token={}", separator, token));
-        }
-
-        Ok(url)
-    }
-
     pub fn get_base_url(&self) -> &str {
         &self.base_url
     }

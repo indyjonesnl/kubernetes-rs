@@ -1512,6 +1512,7 @@ impl Admission<'_> {
                     .to_json()
                     .map_err(|e| Error::Internal(format!("failed to encode object: {e}")))?;
                 for w in kubernetes_rs_apiserver_admission::PodSecurityAdmission::new()
+                    .with_request(&format!("{op:?}"), self.subresource)
                     .validate_pod_controller(
                         &self.state.storage,
                         namespace,
@@ -1549,6 +1550,7 @@ impl Admission<'_> {
                     // Warn mode: the request is admitted with warnings
                     // (AdmissionResponse.Warnings -> warning.AddWarning).
                     let outcome = kubernetes_rs_apiserver_admission::PodSecurityAdmission::new()
+                        .with_request(&format!("{op:?}"), self.subresource)
                         .admit_outcome(storage, namespace, pod, &self.user.username)
                         .await?;
                     kubernetes_rs_apiserver_admission::record_pod_security_audit(&outcome);

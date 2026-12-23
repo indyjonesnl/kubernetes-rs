@@ -13,6 +13,7 @@ pub mod plugins;
 pub mod pod_plugins;
 pub mod pod_security_api;
 pub mod pod_security_controller;
+mod pod_security_metrics;
 pub mod pod_security_namespace;
 pub mod pod_security_policy;
 pub mod policy_apply_config;
@@ -457,9 +458,18 @@ pub fn is_significant_pod_update(pod: &Pod, old_pod: &Pod) -> bool {
 /// - <https://kubernetes.io/docs/concepts/security/pod-security-admission/>
 /// - <https://kubernetes.io/docs/concepts/security/pod-security-standards/>
 /// - `staging/src/k8s.io/pod-security-admission/admission/admission.go`
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct PodSecurityAdmission {
     exemptions: PodSecurityExemptions,
+    /// Lower-case, as `operationLabel` reports it.
+    operation: String,
+    subresource: String,
+}
+
+impl Default for PodSecurityAdmission {
+    fn default() -> Self {
+        Self::with_exemptions(PodSecurityExemptions::default())
+    }
 }
 
 /// `PodSecurityExemptions`
@@ -526,14 +536,32 @@ impl PodSecurityAdmission {
     /// Create a new PSA admission plugin instance using the exemptions
     /// installed at startup (none by default).
     pub fn new() -> Self {
-        Self {
-            exemptions: CONFIGURED_EXEMPTIONS.get().cloned().unwrap_or_default(),
-        }
+        Self::with_exemptions(CONFIGURED_EXEMPTIONS.get().cloned().unwrap_or_default())
     }
 
     /// A plugin instance with explicit exemptions.
     pub fn with_exemptions(exemptions: PodSecurityExemptions) -> Self {
-        Self { exemptions }
+        pod_security_metrics::register();
+        Self {
+            exemptions,
+            operation: "create".to_string(),
+            subresource: String::new(),
+        }
+    }
+
+    /// The operation and subresource of the request, for the metrics.
+    pub fn with_request(mut self, operation: &str, subresource: Option<&str>) -> Self {
+        self.operation = operation.to_lowercase();
+        self.subresource = subresource.unwrap_or("").to_string();
+        self
+    }
+
+    fn request<'a>(&'a self, resource: &'a str) -> pod_security_metrics::Request<'a> {
+        pod_security_metrics::Request {
+            operation: &self.operation,
+            resource,
+            subresource: &self.subresource,
+        }
     }
 
     /// Whether a pod CREATE/UPDATE reaches policy evaluation at all: the
@@ -592,6 +620,8 @@ impl PodSecurityAdmission {
         pod: &Pod,
         username: &str,
     ) -> Result<PodSecurityOutcome, kubernetes_rs_common::Error> {
+        use pod_security_metrics::Mode;
+        let request = self.request("pod");
         let exempt = |reason: &str| PodSecurityOutcome {
             warnings: Vec::new(),
             audit_annotations: BTreeMap::from([("exempt".to_string(), reason.to_string())]),
@@ -600,9 +630,11 @@ impl PodSecurityAdmission {
         // (admission.go:334-343); EvaluatePod on exempt runtime classes
         // (admission.go:457-461).
         if self.exemptions.exempt_namespace(namespace) {
+            request.exemption();
             return Ok(exempt("namespace"));
         }
         if self.exemptions.exempt_user(username) {
+            request.exemption();
             return Ok(exempt("user"));
         }
         let ns_key = kubernetes_rs_storage::build_key("namespaces", None, namespace);
@@ -618,6 +650,7 @@ impl PodSecurityAdmission {
             Ok(ns) => ns.metadata.labels,
             Err(e) => {
                 warn!("PodSecurity: failed to fetch pod namespace {namespace:?}: {e}");
+                request.error(true);
                 return Err(kubernetes_rs_common::Error::Internal(format!(
                     "Internal error occurred: failed to lookup namespace {namespace:?}"
                 )));
@@ -630,6 +663,7 @@ impl PodSecurityAdmission {
         // Short-circuit on privileged enforce+audit+warn namespaces
         // (admission.go:353-357).
         if policy_errs.is_empty() && policy.fully_privileged() {
+            request.evaluation(true, policy.enforce, Mode::Enforce);
             return Ok(PodSecurityOutcome {
                 warnings: Vec::new(),
                 audit_annotations: BTreeMap::from([(
@@ -647,6 +681,7 @@ impl PodSecurityAdmission {
                 .as_ref()
                 .and_then(|s| s.runtime_class_name.as_deref()),
         ) {
+            request.exemption();
             return Ok(exempt("runtimeClass"));
         }
 
@@ -661,6 +696,7 @@ impl PodSecurityAdmission {
                 "error".to_string(),
                 format!("Failed to parse policy: [{joined}]"),
             );
+            request.error(false);
         }
         annotations.insert("enforce-policy".to_string(), policy.enforce.to_string());
 
@@ -681,17 +717,26 @@ impl PodSecurityAdmission {
                 .clone()
         };
 
-        if let Some(detail) = eval(policy.enforce) {
-            return Err(kubernetes_rs_common::Error::Forbidden(format!(
-                "pod {pod_name} violates PodSecurity \"{}\": {detail}",
-                policy.enforce
-            )));
-        }
+        let denied = eval(policy.enforce);
+        request.evaluation(denied.is_none(), policy.enforce, Mode::Enforce);
         if let Some(detail) = eval(policy.audit) {
             annotations.insert(
                 "audit-violations".to_string(),
                 format!("would violate PodSecurity \"{}\": {detail}", policy.audit),
             );
+            request.evaluation(false, policy.audit, Mode::Audit);
+        }
+        if let Some(detail) = denied {
+            // A denial carries the audit annotations too (admission.go:527,
+            // podsecurity/admission.go:203-211).
+            record_pod_security_audit(&PodSecurityOutcome {
+                warnings: Vec::new(),
+                audit_annotations: annotations,
+            });
+            return Err(kubernetes_rs_common::Error::Forbidden(format!(
+                "pod {pod_name} violates PodSecurity \"{}\": {detail}",
+                policy.enforce
+            )));
         }
         let mut warnings = Vec::new();
         if let Some(detail) = eval(policy.warn) {
@@ -699,6 +744,7 @@ impl PodSecurityAdmission {
                 "would violate PodSecurity \"{}\": {detail}",
                 policy.warn
             ));
+            request.evaluation(false, policy.warn, Mode::Warn);
         }
         Ok(PodSecurityOutcome {
             warnings,

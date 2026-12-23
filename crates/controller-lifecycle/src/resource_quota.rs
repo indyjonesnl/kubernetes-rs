@@ -1,7 +1,9 @@
 use anyhow::Result;
 use chrono::Utc;
+use kubernetes_rs_common::feature_gates::{enabled, Feature};
 use kubernetes_rs_common::quantity::{Format, Quantity};
 use kubernetes_rs_common::quota;
+use kubernetes_rs_common::resources::dra::{DeviceClass, ResourceClaim};
 use kubernetes_rs_common::resources::{Pod, ResourceQuota, ResourceQuotaStatus, Service};
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
@@ -772,17 +774,21 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
             usage.extend(quota::to_string_map(&totals));
         }
 
-        if hard_keys
-            .iter()
-            .any(|k| quota::resource_claim_matches_resource_name(k))
-        {
+        // `claimEvaluator`'s DeviceClass mapping, only while
+        // `DRAExtendedResource` is on (registry.go:52-58).
+        let mapping = self.extended_resource_mapping(hard_keys).await?;
+        let claim_key = |k: &str| {
+            quota::resource_claim_matches_resource_name(k)
+                || mapping.as_ref().is_some_and(|m| m.matches_resource_name(k))
+        };
+        if hard_keys.iter().any(|k| claim_key(k)) {
             // `claimEvaluator.UsageStats` (resource_claims.go): zero for every
             // tracked key, plus each claim's `Usage`. `MatchesNoScopeFunc`
             // makes a scoped quota match no claim.
             let zero = Quantity::from_value(0, Format::DecimalSI);
             let mut totals: quota::ResourceList = hard_keys
                 .iter()
-                .filter(|k| quota::resource_claim_matches_resource_name(k))
+                .filter(|k| claim_key(k))
                 .map(|k| (k.clone(), zero))
                 .collect();
             let spec = kubernetes_rs_common::resources::ResourceQuotaSpec {
@@ -792,13 +798,26 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
             };
             if quota::scope_selectors_from_quota(&spec).is_empty() {
                 let prefix = format!("/registry/resourceclaims/{}/", namespace);
-                let claims: Vec<kubernetes_rs_common::resources::dra::ResourceClaim> =
+                let claims: Vec<ResourceClaim> =
                     self.storage.list(&prefix).await.unwrap_or_default();
                 for claim in &claims {
-                    totals = quota::add(&totals, &quota::resource_claim_usage(claim));
+                    let mut claim_usage = quota::resource_claim_usage(claim);
+                    if let Some(mapping) = &mapping {
+                        let pod_usage = self.verified_pod_usage(namespace, claim).await;
+                        quota::add_extended_resource_quota(
+                            &mut claim_usage,
+                            mapping,
+                            pod_usage.as_ref(),
+                        );
+                    }
+                    totals = quota::add(&totals, &claim_usage);
                 }
             }
-            usage.extend(quota::to_string_map(&totals));
+            // A pod may already be charged under an extended resource key:
+            // `quota.CalculateUsage` adds the evaluators' usage up.
+            let pods = quota::parse_resource_list(&usage);
+            let both = quota::mask(&pods, &quota::resource_names(&totals));
+            usage.extend(quota::to_string_map(&quota::add(&totals, &both)));
         }
 
         if needs_rcs {
@@ -837,6 +856,38 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
         }
 
         Ok(usage)
+    }
+
+    /// The `DRAExtendedResource` DeviceClass mapping, if the gate is on and
+    /// a hard key could need it.
+    async fn extended_resource_mapping(
+        &self,
+        hard_keys: &[String],
+    ) -> Result<Option<quota::ExtendedResourceMapping>> {
+        if !enabled(Feature::DRAExtendedResource)
+            || !hard_keys
+                .iter()
+                .any(|k| k.starts_with(quota::REQUESTS_PREFIX))
+        {
+            return Ok(None);
+        }
+        let classes: Vec<DeviceClass> = self
+            .storage
+            .list(&build_prefix("deviceclasses", None))
+            .await?;
+        Ok(Some(quota::ExtendedResourceMapping::new(&classes)))
+    }
+
+    /// `claimEvaluator.getVerifiedPodUsage` (resource_claims.go:207-252).
+    async fn verified_pod_usage(
+        &self,
+        namespace: &str,
+        claim: &ResourceClaim,
+    ) -> Option<quota::ResourceList> {
+        let owner = quota::extended_resource_claim_pod(claim)?;
+        let key = build_key("pods", Some(namespace), &owner.name);
+        let pod: Pod = self.storage.get(&key).await.ok()?;
+        quota::verified_pod_usage(claim, &pod, Utc::now())
     }
 
     /// The number of `<resource>[.<group>]` objects in `namespace`. A

@@ -20,6 +20,7 @@
 //! are `kubernetes_rs_common::quota`, shared with the quota controller).
 
 use kubernetes_rs_common::admission::Operation;
+use kubernetes_rs_common::feature_gates::{enabled, Feature};
 use kubernetes_rs_common::quantity::{Format, Quantity};
 use kubernetes_rs_common::quota::{self, ResourceList};
 use kubernetes_rs_common::quota::{
@@ -27,11 +28,12 @@ use kubernetes_rs_common::quota::{
     pvc_requires_quota_replenish, pvc_usage, scope_selectors_from_quota,
 };
 use kubernetes_rs_common::quota::{resource_claim_matches_resource_name, resource_claim_usage};
-use kubernetes_rs_common::resources::dra::ResourceClaim;
+use kubernetes_rs_common::resources::dra::{DeviceClass, ResourceClaim};
 use kubernetes_rs_common::resources::{
     PersistentVolumeClaim, Pod, ResourceQuota, ScopedResourceSelectorRequirement, Service,
     ServiceType,
 };
+use kubernetes_rs_storage::{build_key, build_prefix, Storage};
 use serde_json::Value;
 
 use super::Attributes;
@@ -459,7 +461,18 @@ impl Evaluator for PodEvaluator {
 /// `claimEvaluator` (pkg/quota/v1/evaluator/core/resource_claims.go),
 /// registered while `DynamicResourceAllocation` is on (registry.go:47-60;
 /// locked on since 1.35). It has no scope function.
-pub struct ResourceClaimEvaluator;
+#[derive(Default)]
+pub struct ResourceClaimEvaluator {
+    /// `deviceClassMapping` and what `podsGetter` would return, set while
+    /// `DRAExtendedResource` is on (registry.go:52-58).
+    extended: Option<ExtendedResources>,
+}
+
+struct ExtendedResources {
+    mapping: quota::ExtendedResourceMapping,
+    /// The owner pods of the request's claims.
+    pods: Vec<Pod>,
+}
 
 impl Evaluator for ResourceClaimEvaluator {
     fn group_resource(&self) -> GroupResource {
@@ -473,7 +486,13 @@ impl Evaluator for ResourceClaimEvaluator {
     fn matching_resources(&self, input: &[String]) -> Vec<String> {
         input
             .iter()
-            .filter(|n| resource_claim_matches_resource_name(n))
+            .filter(|n| {
+                resource_claim_matches_resource_name(n)
+                    || self
+                        .extended
+                        .as_ref()
+                        .is_some_and(|e| e.mapping.matches_resource_name(n))
+            })
             .cloned()
             .collect()
     }
@@ -481,7 +500,16 @@ impl Evaluator for ResourceClaimEvaluator {
     fn usage(&self, obj: &Value) -> Result<ResourceList, String> {
         let claim: ResourceClaim = serde_json::from_value(obj.clone())
             .map_err(|e| format!("expect *resource.ResourceClaim or *v1.ResourceClaim, got {e}"))?;
-        Ok(resource_claim_usage(&claim))
+        let mut usage = resource_claim_usage(&claim);
+        if let Some(extended) = &self.extended {
+            let now = chrono::Utc::now();
+            let pod_usage = extended
+                .pods
+                .iter()
+                .find_map(|pod| quota::verified_pod_usage(&claim, pod, now));
+            quota::add_extended_resource_quota(&mut usage, &extended.mapping, pod_usage.as_ref());
+        }
+        Ok(usage)
     }
 }
 
@@ -499,6 +527,41 @@ fn legacy_object_count_alias(gr: &GroupResource) -> Option<&'static str> {
     }
 }
 
+/// [`evaluator_for`] a request: with `DRAExtendedResource` on, the claim
+/// evaluator also gets the DeviceClass mapping and the pods owning `objects`
+/// (upstream reads both from informers).
+pub async fn evaluator_for_request<S: Storage>(
+    storage: &S,
+    gr: &GroupResource,
+    namespace: &str,
+    objects: &[&Value],
+) -> kubernetes_rs_common::Result<Option<Box<dyn Evaluator>>> {
+    let claims = gr.group == "resource.k8s.io" && gr.resource == "resourceclaims";
+    if !claims || !enabled(Feature::DRAExtendedResource) {
+        return Ok(evaluator_for(gr));
+    }
+    let classes: Vec<DeviceClass> = storage.list(&build_prefix("deviceclasses", None)).await?;
+    let mut pods = Vec::new();
+    for object in objects {
+        // An object that does not decode fails in `usage`.
+        let Ok(claim) = serde_json::from_value::<ResourceClaim>((*object).clone()) else {
+            continue;
+        };
+        let Some(owner) = quota::extended_resource_claim_pod(&claim) else {
+            continue;
+        };
+        // `getVerifiedPodUsage` charges in full when the pod cannot be read.
+        let key = build_key("pods", Some(namespace), &owner.name);
+        pods.extend(storage.get::<Pod>(&key).await.ok());
+    }
+    Ok(Some(Box::new(ResourceClaimEvaluator {
+        extended: Some(ExtendedResources {
+            mapping: quota::ExtendedResourceMapping::new(&classes),
+            pods,
+        }),
+    })))
+}
+
 /// The evaluator for `gr`: the registry of `NewEvaluators`
 /// (registry.go:41-70), falling back to an object-count evaluator as
 /// `quotaEvaluator.Evaluate` does for an unregistered resource
@@ -514,7 +577,7 @@ pub fn evaluator_for(gr: &GroupResource) -> Option<Box<dyn Evaluator>> {
         }
     }
     if gr.group == "resource.k8s.io" && gr.resource == "resourceclaims" {
-        return Some(Box::new(ResourceClaimEvaluator));
+        return Some(Box::new(ResourceClaimEvaluator::default()));
     }
     Some(Box::new(ObjectCountEvaluator::new(
         gr,

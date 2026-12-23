@@ -350,6 +350,70 @@ mod tests {
         assert_eq!([&usage[COUNT], &usage[GPU], &usage[TPU]], ["0", "0", "0"]);
     }
 
+    /// With `DRAExtendedResource` on, a claim is also charged under the
+    /// implicit and explicit extended resource names, less what the owning pod
+    /// was already charged for them (resource_claims.go:181-260).
+    #[tokio::test]
+    async fn test_calculate_usage_of_extended_resource_claims() {
+        const IMPLICIT: &str = "requests.deviceclass.resource.kubernetes.io/gpu";
+        const EXPLICIT: &str = "requests.example.com/gpu";
+        let _gate = kubernetes_rs_common::feature_gates::with_feature(
+            kubernetes_rs_common::feature_gates::Feature::DRAExtendedResource,
+            true,
+        );
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = ResourceQuotaController::new(storage.clone());
+        let create = |key: &'static str, value: serde_json::Value| {
+            let storage = storage.clone();
+            async move {
+                storage.create(key, &value).await.unwrap();
+            }
+        };
+        create(
+            "/registry/deviceclasses/gpu",
+            serde_json::json!({
+                "apiVersion": "resource.k8s.io/v1", "kind": "DeviceClass",
+                "metadata": {"name": "gpu"},
+                "spec": {"extendedResourceName": "example.com/gpu"},
+            }),
+        )
+        .await;
+        // The pod asks for one device by the explicit name; the scheduler made
+        // the claim for it.
+        create(
+            "/registry/pods/test-ns/p",
+            serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": "p", "namespace": "test-ns", "uid": "uid"},
+                "spec": {"containers": [{"name": "c", "image": "i",
+                    "resources": {"requests": {"example.com/gpu": "1"}}}]},
+                "status": {"extendedResourceClaimStatus": {
+                    "resourceClaimName": "a", "requestMappings": []}},
+            }),
+        )
+        .await;
+        create(
+            "/registry/resourceclaims/test-ns/a",
+            serde_json::json!({
+                "apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaim",
+                "metadata": {"name": "a", "namespace": "test-ns",
+                    "annotations": {"resource.kubernetes.io/extended-resource-claim": "true"},
+                    "ownerReferences": [{"apiVersion": "v1", "kind": "Pod", "name": "p",
+                        "uid": "uid", "controller": true}]},
+                "spec": {"devices": {"requests": [{"name": "r", "exactly": {
+                    "deviceClassName": "gpu", "allocationMode": "ExactCount", "count": 1}}]}},
+            }),
+        )
+        .await;
+        let keys = [IMPLICIT, EXPLICIT].map(String::from);
+        let usage = controller
+            .calculate_usage("test-ns", &[], None, &keys)
+            .await
+            .unwrap();
+        // The pod's explicit charge is not counted twice.
+        assert_eq!([&usage[IMPLICIT], &usage[EXPLICIT]], ["1", "1"]);
+    }
+
     #[tokio::test]
     async fn test_reconcile_quota_sets_status_used() {
         let storage = Arc::new(MemoryStorage::new());

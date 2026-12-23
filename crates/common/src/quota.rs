@@ -37,12 +37,12 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::label_selector::{LabelOperator, LabelRequirement};
 use crate::quantity::{Format, Quantity};
-use crate::resources::dra::{DeviceAllocationMode, ResourceClaim};
+use crate::resources::dra::{DeviceAllocationMode, DeviceClass, ResourceClaim};
 use crate::resources::{
     ContainerStatus, PersistentVolumeClaim, Pod, PodAffinityTerm, ResourceQuotaSpec,
     ScopedResourceSelectorRequirement,
 };
-use crate::types::{Phase, ResourceRequirements};
+use crate::types::{OwnerReference, Phase, ResourceRequirements};
 
 /// A resource name → quantity map. Upstream `corev1.ResourceList`.
 ///
@@ -696,7 +696,10 @@ pub fn pod_compute_usage(requests: &ResourceList, limits: &ResourceList) -> Reso
             result.insert(name.clone(), *request);
             result.insert(format!("{}{}", REQUESTS_PREFIX, name), *request);
         }
-        if is_extended_resource_name(name) {
+        // `schedutil.IsDRAExtendedResourceName` (pkg/scheduler/util/utils.go:
+        // 147-151): extended resources and the implicit
+        // `deviceclass.resource.kubernetes.io/<class>` names.
+        if is_extended_resource_name(name) || name.starts_with(RESOURCE_DEVICE_CLASS_PREFIX) {
             result.insert(format!("{}{}", REQUESTS_PREFIX, name), *request);
         }
     }
@@ -1053,7 +1056,7 @@ fn requested_devices(mode: Option<&DeviceAllocationMode>, count: Option<i64>) ->
 /// devices of each device class. Of `firstAvailable` subrequests only one is
 /// allocated, so each class is charged its largest.
 ///
-/// The `DRAExtendedResource` additions (alpha, off by default) are not ported.
+/// With `DRAExtendedResource` on, [`add_extended_resource_quota`] adds to it.
 pub fn resource_claim_usage(claim: &ResourceClaim) -> ResourceList {
     let count = |n| Quantity::from_value(n, Format::DecimalSI);
     let mut result = ResourceList::new();
@@ -1080,6 +1083,147 @@ pub fn resource_claim_usage(claim: &ResourceClaim) -> ResourceList {
         }
     }
     result
+}
+
+/// `resourceapi.ResourceDeviceClassPrefix`.
+pub const RESOURCE_DEVICE_CLASS_PREFIX: &str = "deviceclass.resource.kubernetes.io/";
+/// `corev1.ResourceImplicitExtendedClaimsPerClass`.
+const IMPLICIT_EXTENDED_CLAIMS_PER_CLASS: &str = "requests.deviceclass.resource.kubernetes.io/";
+/// `resourceapi.ExtendedResourceClaimAnnotation`.
+const EXTENDED_RESOURCE_CLAIM_ANNOTATION: &str = "resource.kubernetes.io/extended-resource-claim";
+
+/// The DeviceClass to extended resource mapping of
+/// `extendedresourcecache.ExtendedResourceCache`
+/// (dynamic-resource-allocation/deviceclass/extendedresourcecache), built
+/// from the classes that exist. Quota only asks whether a class serves a
+/// name, so the cache's newest-class-wins tie break is not needed.
+#[derive(Debug, Default, Clone)]
+pub struct ExtendedResourceMapping {
+    /// Class name to its `spec.extendedResourceName`.
+    classes: BTreeMap<String, Option<String>>,
+}
+
+impl ExtendedResourceMapping {
+    pub fn new<'a>(classes: impl IntoIterator<Item = &'a DeviceClass>) -> Self {
+        Self {
+            classes: classes
+                .into_iter()
+                .map(|c| {
+                    (
+                        c.metadata.name.clone(),
+                        c.spec.extended_resource_name.clone(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// `GetExtendedResource`.
+    fn extended_resource(&self, class: &str) -> Option<&str> {
+        self.classes
+            .get(class)?
+            .as_deref()
+            .filter(|n| !n.is_empty())
+    }
+
+    /// Whether `GetDeviceClass(resource)` finds a class: by its implicit name
+    /// or its `extendedResourceName`.
+    fn serves(&self, resource: &str) -> bool {
+        resource
+            .strip_prefix(RESOURCE_DEVICE_CLASS_PREFIX)
+            .is_some_and(|class| self.classes.contains_key(class))
+            || self
+                .classes
+                .values()
+                .any(|n| n.as_deref() == Some(resource))
+    }
+
+    /// The `DRAExtendedResource` arm of `claimEvaluator.MatchingResources`
+    /// (resource_claims.go:114-129).
+    pub fn matches_resource_name(&self, name: &str) -> bool {
+        if let Some(class) = name.strip_prefix(IMPLICIT_EXTENDED_CLAIMS_PER_CLASS) {
+            if self.extended_resource(class).is_some() {
+                return true;
+            }
+        }
+        // `isExtendedResourceNameForQuota` (pods.go:86-97).
+        name.strip_prefix(REQUESTS_PREFIX).is_some_and(|resource| {
+            (!is_native_resource_name(name) || name.starts_with(IMPLICIT_EXTENDED_CLAIMS_PER_CLASS))
+                && self.serves(resource)
+        })
+    }
+}
+
+/// The name of the pod whose usage `claimEvaluator.getVerifiedPodUsage`
+/// (resource_claims.go:207-231) looks up: the controller of a claim the
+/// scheduler made for extended resources.
+pub fn extended_resource_claim_pod(claim: &ResourceClaim) -> Option<&OwnerReference> {
+    let annotations = claim.metadata.annotations.as_ref()?;
+    if annotations.get(EXTENDED_RESOURCE_CLAIM_ANNOTATION)? != "true" {
+        return None;
+    }
+    claim
+        .metadata
+        .owner_references
+        .iter()
+        .flatten()
+        .find(|r| r.controller == Some(true))
+        .filter(|r| r.kind == "Pod" && r.api_version == "v1")
+}
+
+/// The rest of `getVerifiedPodUsage` (resource_claims.go:232-252): the usage
+/// of `pod` if it is the claim's owner and does not name another claim.
+pub fn verified_pod_usage(
+    claim: &ResourceClaim,
+    pod: &Pod,
+    now: DateTime<Utc>,
+) -> Option<ResourceList> {
+    let owner = extended_resource_claim_pod(claim)?;
+    if owner.name != pod.metadata.name || owner.uid != pod.metadata.uid {
+        return None;
+    }
+    let status = pod
+        .status
+        .as_ref()
+        .and_then(|s| s.extended_resource_claim_status.as_ref());
+    if status.is_some_and(|s| s.resource_claim_name != claim.metadata.name) {
+        return None;
+    }
+    Some(pod_usage(pod, now))
+}
+
+/// `claimEvaluator.addExtendedResourceQuota` (resource_claims.go:165-197):
+/// charge each device class count under its implicit and explicit extended
+/// resource names too, less what the owning pod is already charged.
+pub fn add_extended_resource_quota(
+    usage: &mut ResourceList,
+    mapping: &ExtendedResourceMapping,
+    pod_usage: Option<&ResourceList>,
+) {
+    let mut extended = ResourceList::new();
+    for (name, quantity) in usage.iter() {
+        let Some(class) = name
+            .strip_suffix(RESOURCE_CLAIMS_PER_CLASS)
+            .filter(|c| !c.is_empty())
+        else {
+            continue;
+        };
+        extended.insert(
+            format!("{IMPLICIT_EXTENDED_CLAIMS_PER_CLASS}{class}"),
+            *quantity,
+        );
+        if let Some(resource) = mapping.extended_resource(class) {
+            extended.insert(format!("{REQUESTS_PREFIX}{resource}"), *quantity);
+        }
+    }
+    if let Some(pod) = pod_usage {
+        extended = subtract(&extended, &mask(pod, &resource_names(&extended)));
+    }
+    for (name, quantity) in extended {
+        if !quantity.is_zero() && !quantity.is_negative() {
+            usage.insert(name, quantity);
+        }
+    }
 }
 
 /// `claimEvaluator.MatchingResources` (resource_claims.go).

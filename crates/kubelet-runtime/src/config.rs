@@ -1238,13 +1238,11 @@ impl KubeletConfiguration {
         self.registry_pull_qps.unwrap_or(5)
     }
 
-    /// `registryBurst` with the upstream default applied: 10 when unset or 0
-    /// (v1beta1/defaults.go:113-115).
+    /// `registryBurst` with the upstream default applied: 10 when unset
+    /// (v1beta1/defaults.go:113-115). A 0 here came from the command line;
+    /// [`Self::parse_file`] defaults the file's 0.
     pub fn effective_registry_burst(&self) -> i32 {
-        match self.registry_burst {
-            None | Some(0) => 10,
-            Some(n) => n,
-        }
+        self.registry_burst.unwrap_or(10)
     }
 
     /// `eventRecordQPS` with the upstream default applied: 50
@@ -1565,8 +1563,14 @@ impl KubeletConfiguration {
         let contents = std::fs::read_to_string(path.as_ref())
             .with_context(|| format!("Failed to read config file: {:?}", path.as_ref()))?;
 
-        let config: KubeletConfiguration = serde_yaml::from_str(&contents)
+        let mut config: KubeletConfiguration = serde_yaml::from_str(&contents)
             .with_context(|| format!("Failed to parse config file: {:?}", path.as_ref()))?;
+        // v1beta1/defaults.go:113-115: the file's `registryBurst: 0` is
+        // defaulted here, before the flags are applied
+        // (kubeletConfigFlagPrecedence), so `--registry-burst=0` stays 0.
+        if config.registry_burst == Some(0) {
+            config.registry_burst = None;
+        }
         Ok(config)
     }
 

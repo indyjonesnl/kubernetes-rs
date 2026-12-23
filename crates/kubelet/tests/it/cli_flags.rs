@@ -117,6 +117,74 @@ mod feature_gates_flag_tests {
         reset_to_defaults();
     }
 
+    /// `options_test.go` / `kubeletConfigFlagPrecedence`: the image-pull flags
+    /// override the config file, and are validated like its fields.
+    #[test]
+    #[serial]
+    fn image_pull_flags_override_the_config_file() {
+        reset_to_defaults();
+        let f = write_cfg(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nregistryPullQPS: 3\nregistryBurst: 4\nserializeImagePulls: false\n",
+        );
+        let path = f.path().to_str().unwrap();
+
+        let file_only = load_config_file(&parse("--feature-gates="), path).unwrap();
+        assert_eq!(file_only.registry_pull_qps, Some(3));
+
+        let args = Args::try_parse_from([
+            "kubelet",
+            "--registry-qps=7",
+            "--registry-burst",
+            "8",
+            "--serialize-image-pulls",
+        ])
+        .unwrap();
+        for cfg in [
+            load_config_file(&args, path).unwrap(),
+            image_pull_config(&args, None).unwrap(),
+        ] {
+            assert_eq!(cfg.effective_registry_pull_qps(), 7);
+            assert_eq!(cfg.effective_registry_burst(), 8);
+            assert!(cfg.effective_serialize_image_pulls());
+        }
+
+        assert!(image_pull_config(&parse("--registry-qps=-1"), None).is_err());
+        assert!(load_config_file(&parse("--registry-burst=-1"), path).is_err());
+        reset_to_defaults();
+    }
+
+    /// Defaulting (defaults.go:113-115) runs before flag precedence: a file's
+    /// `registryBurst: 0` is 10, a flag's 0 stays 0.
+    #[test]
+    #[serial]
+    fn zero_registry_burst_is_defaulted_only_from_the_file() {
+        reset_to_defaults();
+        let f = write_cfg(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nregistryBurst: 0\nserializeImagePulls: true\n",
+        );
+        let path = f.path().to_str().unwrap();
+
+        let file_only = load_config_file(&parse("--feature-gates="), path).unwrap();
+        assert_eq!(file_only.effective_registry_burst(), 10);
+
+        let args = Args::try_parse_from([
+            "kubelet",
+            "--registry-burst=0",
+            "--registry-qps=0",
+            "--serialize-image-pulls=false",
+        ])
+        .unwrap();
+        for cfg in [
+            load_config_file(&args, path).unwrap(),
+            image_pull_config(&args, None).unwrap(),
+        ] {
+            assert_eq!(cfg.effective_registry_burst(), 0);
+            assert_eq!(cfg.effective_registry_pull_qps(), 0);
+            assert!(!cfg.effective_serialize_image_pulls());
+        }
+        reset_to_defaults();
+    }
+
     #[test]
     #[serial]
     fn config_file_gate_reaches_runtime() {

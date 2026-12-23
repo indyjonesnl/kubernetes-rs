@@ -52,8 +52,6 @@ fn config_defaults_and_validation() {
     let mut c = KubeletConfiguration::default();
     assert_eq!(c.effective_registry_pull_qps(), 5);
     assert_eq!(c.effective_registry_burst(), 10);
-    c.registry_burst = Some(0);
-    assert_eq!(c.effective_registry_burst(), 10);
     c.registry_pull_qps = Some(0);
     assert_eq!(c.effective_registry_pull_qps(), 0);
 

@@ -572,6 +572,16 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "omit_empty::coll")]
     pub preloaded_images_verification_allowlist: Option<Vec<String>>,
 
+    /// `serverTLSBootstrap` (v1beta1/types.go:194-201): request the serving
+    /// certificate from the API server instead of self-signing one. Only
+    /// validated so far (validation.go:150-152); the bootstrap itself is #4872.
+    #[serde(
+        default,
+        rename = "serverTLSBootstrap",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub server_tls_bootstrap: bool,
+
     /// `runOnce` (v1beta1/types.go:497-501). Deprecated and rejected by
     /// validation (validation.go:153-155): upstream removed `runonce.go`
     /// ("remove runonce mode", ecf2b402be8), so the mode no longer exists.
@@ -1123,6 +1133,7 @@ impl Default for KubeletConfiguration {
             kube_api_burst: None,
             image_pull_credentials_verification_policy: None,
             preloaded_images_verification_allowlist: None,
+            server_tls_bootstrap: false,
             run_once: false,
             fail_swap_on: None,
             memory_swap: MemorySwapConfiguration::default(),
@@ -1857,6 +1868,13 @@ impl KubeletConfiguration {
             && self.max_parallel_image_pulls.is_some_and(|n| n > 1)
         {
             errs.push("invalid configuration: maxParallelImagePulls cannot be larger than 1 unless SerializeImagePulls (--serialize-image-pulls) is set to false".to_string());
+        }
+
+        // validation.go:150-152.
+        if self.server_tls_bootstrap
+            && !local_gates.enabled_by_name("RotateKubeletServerCertificate")
+        {
+            errs.push("invalid configuration: serverTLSBootstrap true requires feature gate RotateKubeletServerCertificate".to_string());
         }
 
         // validation.go:153-155.

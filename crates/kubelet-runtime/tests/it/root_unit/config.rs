@@ -902,4 +902,21 @@ mod tests {
         assert_eq!(v["imagePullCredentialsVerificationPolicy"], "AlwaysVerify");
         assert_eq!(v["preloadedImagesVerificationAllowlist"][0], "docker.io/*");
     }
+
+    // validation.go:150-152; the case of validation_test.go:316.
+    #[test]
+    fn validate_server_tls_bootstrap_requires_its_feature_gate() {
+        let parse = |gate: bool| -> KubeletConfiguration {
+            serde_yaml::from_str(&format!(
+                "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nserverTLSBootstrap: true\nfeatureGates:\n  RotateKubeletServerCertificate: {gate}\n",
+            ))
+            .unwrap()
+        };
+        assert!(parse(true).server_tls_bootstrap);
+        parse(true).validate().unwrap();
+        assert_eq!(
+            parse(false).validate().unwrap_err().to_string(),
+            "invalid configuration: serverTLSBootstrap true requires feature gate RotateKubeletServerCertificate"
+        );
+    }
 }

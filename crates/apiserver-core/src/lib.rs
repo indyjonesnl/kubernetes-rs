@@ -8,6 +8,8 @@ pub mod apiserver_identity;
 pub mod apiserver_request_metrics;
 pub mod audit;
 pub mod audit_metrics;
+#[cfg(test)]
+mod audit_panic_tests;
 pub mod authorization_config;
 pub mod authorization_config_metrics;
 pub mod authorization_match_conditions;

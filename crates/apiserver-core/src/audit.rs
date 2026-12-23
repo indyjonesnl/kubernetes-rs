@@ -24,10 +24,12 @@ use axum::{
     response::Response,
 };
 use chrono::Utc;
+use futures::FutureExt;
 use kubernetes_rs_common::audit::{
     AuditBackend, AuditEvent, AuditLevel, AuditStage, ObjectReference, ResponseStatus, UserInfo,
 };
 use serde::Deserialize;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::{error, warn};
 
@@ -619,6 +621,25 @@ impl AuditContext {
         }
     }
 
+    /// The `SetEventResponseStatus` of a panicked handler
+    /// (filters/audit.go:70-75).
+    fn set_panic_status(&self, panic: &(dyn std::any::Any + Send)) {
+        let value = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown panic");
+        if let Ok(mut g) = self.inner.lock() {
+            g.event.response_status = Some(ResponseStatus {
+                status: Some("Failure".to_string()),
+                reason: Some("InternalError".to_string()),
+                message: Some(format!("APIServer panic'd: {value}")),
+                code: 500,
+                ..Default::default()
+            });
+        }
+    }
+
     fn level_ord(&self) -> u8 {
         self.inner
             .lock()
@@ -1085,7 +1106,19 @@ pub async fn with_audit(cfg: Arc<AuditConfig>, req: Request, next: Next) -> Resp
     }
 
     let long_running = attrs.verb == "watch" || attrs.verb == "proxy";
-    let mut resp = AUDIT_CONTEXT.scope(ac.clone(), next.run(req)).await;
+    // The deferred func's `recover()` (filters/audit.go:68-78): record the
+    // Panic stage, then panic again for `WithPanicRecovery` outside.
+    let served = AssertUnwindSafe(AUDIT_CONTEXT.scope(ac.clone(), next.run(req)))
+        .catch_unwind()
+        .await;
+    let mut resp = match served {
+        Ok(resp) => resp,
+        Err(panic) => {
+            ac.set_panic_status(panic.as_ref());
+            ac.process_event_stage(AuditStage::Panic).await;
+            std::panic::resume_unwind(panic)
+        }
+    };
     if let Ok(v) = HeaderValue::from_str(&audit_id) {
         resp.headers_mut().insert("Audit-ID", v);
     }

@@ -17,6 +17,10 @@ pub type FlagValues = HashMap<String, String>;
 /// returns an empty list on error, as upstream does (`CompGetFromTemplate`
 /// ignores the error of `o.Run`).
 pub trait CompletionEnv {
+    /// The `PATH` searched for plugins and their completion executables.
+    fn plugin_path(&self) -> String {
+        String::new()
+    }
     /// `compGetResourceList` (completion.go:315) before the prefix filter:
     /// `kubectl api-resources --verbs=get --cached -o name`, in its order.
     fn api_resources(&self, flags: &FlagValues) -> Vec<String>;

@@ -12,13 +12,16 @@
 //! kubectl's own completion functions (`kubectl/pkg/util/completion`) are in
 //! [`funcs`]; the flag model and `pflag` parser are in [`flags`].
 //!
+//! Plugin commands are added and completed by [`plugins`].
+//!
 //! Not ported: flag groups (`enforceFlagGroupsForCompletion`), `ValidArgs` /
-//! `ArgAliases` (kubectl sets none), `__complete` for plugins, and the
+//! `ArgAliases` and active help (kubectl uses none of these), and the
 //! `completion` script generators.
 
 pub mod env;
 pub mod flags;
 pub mod funcs;
+mod plugins;
 
 pub use flags::{FlagSet, Parsed};
 pub use funcs::{CompletionEnv, FlagValues};
@@ -359,6 +362,9 @@ fn complete_require_flags(
 /// `Command.getCompletions` (completions.go:316). `root` must be built
 /// (`Command::build`) so global arguments are propagated.
 pub fn get_completions(root: &Command, args: &[String], env: &dyn CompletionEnv) -> Completions {
+    let path_var = env.plugin_path();
+    let (root, plugin_commands) = plugins::setup(root.clone(), args, &path_var);
+    let root = &root;
     let to_complete = args.last().cloned().unwrap_or_default();
     let trimmed_args = &args[..args.len().saturating_sub(1)];
 
@@ -376,6 +382,38 @@ pub fn get_completions(root: &Command, args: &[String], env: &dyn CompletionEnv)
         }
     };
     let final_cmd = *path.last().unwrap();
+
+    // `DisableFlagParsing`: a plugin gets every argument and completes its own
+    // flags, so only its subcommand names are added to what it answers.
+    let command_path = path
+        .iter()
+        .map(|c| c.get_name())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if plugin_commands.contains(&command_path) {
+        let flag_name = to_complete.starts_with('-') && !to_complete.contains('=');
+        let mut candidates = Vec::new();
+        if !flag_name && final_args.is_empty() {
+            let mut subs: Vec<&Command> = subcommands(final_cmd).collect();
+            subs.sort_by_key(|c| c.get_name());
+            candidates.extend(
+                subs.iter()
+                    .filter(|c| c.get_name().starts_with(&to_complete))
+                    .map(|c| match c.get_about() {
+                        Some(short) => format!("{}\t{short}", c.get_name()),
+                        None => c.get_name().to_string(),
+                    }),
+            );
+        }
+        let (completions, directive) =
+            plugins::complete(&command_path, &final_args, &to_complete, &path_var);
+        candidates.extend(completions);
+        return Completions {
+            candidates,
+            directive,
+            error: None,
+        };
+    }
     let fs = FlagSet::of(&path);
 
     // Flag-value completion has to be detected before parsing, and the flag

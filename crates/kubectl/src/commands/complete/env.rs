@@ -126,6 +126,10 @@ async fn get_object(
 }
 
 impl CompletionEnv for ClusterEnv {
+    fn plugin_path(&self) -> String {
+        std::env::var("PATH").unwrap_or_default()
+    }
+
     fn api_resources(&self, flags: &FlagValues) -> Vec<String> {
         let Some((client, _)) = client(flags) else {
             return Vec::new();

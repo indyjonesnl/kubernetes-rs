@@ -3,10 +3,12 @@ use futures::StreamExt;
 use kubernetes_rs_common::resources::workloads::{
     Job, JobCondition, JobStatus, SuccessPolicy, UncountedTerminatedPods,
 };
-use kubernetes_rs_common::resources::{Pod, PodStatus};
+use kubernetes_rs_common::resources::{EventSource, EventType, ObjectReference, Pod, PodStatus};
 use kubernetes_rs_common::types::{OwnerReference, Phase};
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
+use kubernetes_rs_storage::{
+    build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
+};
 
 use kubernetes_rs_controller_support::controller_utils::{is_pod_ready, sort_active_pods};
 use kubernetes_rs_controller_support::expectations::ControllerExpectations;
@@ -16,7 +18,8 @@ use kubernetes_rs_controller_support::job_tracking::{
     uncounted_has_succeeded, FinalizerExpectations, JOB_TRACKING_FINALIZER,
 };
 use kubernetes_rs_controller_support::pod_creation::{
-    generate_pod_name, slow_start_batches_capped, MAX_NAME_GENERATION_CREATE_ATTEMPTS,
+    generate_pod_name, is_namespace_terminating_rejection, slow_start_batches_capped,
+    MAX_NAME_GENERATION_CREATE_ATTEMPTS,
 };
 use kubernetes_rs_controller_support::pod_informer::{
     ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
@@ -44,6 +47,8 @@ const SLOW_START_INITIAL_BATCH_SIZE: usize = 1;
 
 pub struct JobController<S: Storage> {
     pub storage: Arc<S>,
+    /// `jm.recorder`, component `job-controller` (job_controller.go:184-191).
+    recorder: EventRecorder<S>,
     /// Per-Job ("ns/name") expectations of in-flight pod creates and deletes.
     /// Upstream `jm.expectations` (`job_controller.go:100`,
     /// `controller.NewControllerExpectations()`); shared implementation in
@@ -495,6 +500,7 @@ impl<S: Storage + 'static> JobController<S> {
     /// job_controller.go:172).
     pub fn with_pod_informer(storage: Arc<S>, pod_informer: Arc<SharedPodInformer<S>>) -> Self {
         Self {
+            recorder: EventRecorder::new(storage.clone()),
             storage,
             pod_informer,
             expectations: Arc::new(ControllerExpectations::new()),
@@ -502,6 +508,65 @@ impl<S: Storage + 'static> JobController<S> {
             requeue_delays: std::sync::Mutex::new(HashMap::new()),
             backoff_store: BackoffStore::default(),
             orphan_queue: WorkQueue::named("job_orphan_pod"),
+        }
+    }
+
+    /// `jm.recorder.Event(job, ...)`. A failure to record is logged and
+    /// dropped: it must not mask the sync outcome.
+    async fn record(&self, job: &Job, event_type: EventType, reason: &str, message: &str) {
+        let involved = ObjectReference {
+            kind: Some("Job".to_string()),
+            namespace: job.metadata.namespace.clone(),
+            name: Some(job.metadata.name.clone()),
+            uid: Some(job.metadata.uid.clone()),
+            api_version: Some("batch/v1".to_string()),
+            resource_version: job.metadata.resource_version.clone(),
+            ..Default::default()
+        };
+        let source = EventSource {
+            component: "job-controller".to_string(),
+            host: None,
+        };
+        if let Err(e) = self
+            .recorder
+            .event(&involved, &source, event_type, reason, message)
+            .await
+        {
+            warn!("failed to record {reason} event: {e}");
+        }
+    }
+
+    /// `recordJobFinished` (job_controller.go:1542-1555).
+    async fn record_job_finished(&self, job: &Job) {
+        let Some(status) = job.status.as_ref() else {
+            return;
+        };
+        let Some(finished) = status.conditions.iter().flatten().find(|c| {
+            (c.condition_type == "Complete" || c.condition_type == "Failed") && c.status == "True"
+        }) else {
+            return;
+        };
+        if finished.condition_type == "Complete" {
+            let succeeded = status.succeeded.unwrap_or(0);
+            if job.spec.completions.is_some_and(|c| succeeded > c) {
+                self.record(
+                    job,
+                    EventType::Warning,
+                    "TooManySucceededPods",
+                    "Too many succeeded pods running after completion count reached",
+                )
+                .await;
+            }
+            self.record(job, EventType::Normal, "Completed", "Job completed")
+                .await;
+        } else {
+            self.record(
+                job,
+                EventType::Warning,
+                finished.reason.as_deref().unwrap_or_default(),
+                finished.message.as_deref().unwrap_or_default(),
+            )
+            .await;
         }
     }
 
@@ -517,6 +582,7 @@ impl<S: Storage + 'static> JobController<S> {
     /// benign (neither reduces the success count nor surfaces an error).
     async fn delete_job_pods(
         &self,
+        job: &Job,
         exp_key: &str,
         namespace: &str,
         pods: &[&Pod],
@@ -570,8 +636,18 @@ impl<S: Storage + 'static> JobController<S> {
             if reached_delete && is_pod_ready(pod) {
                 ready += 1;
             }
+            // `RealPodControl.DeletePod` (controller_utils.go): a NotFound
+            // records nothing.
+            if reached_delete && err.is_none() {
+                let message = format!("Deleted pod: {}", pod.metadata.name);
+                self.record(job, EventType::Normal, "SuccessfulDelete", &message)
+                    .await;
+            }
             if let Some(e) = err {
                 if !matches!(e, kubernetes_rs_common::Error::NotFound(_)) {
+                    let message = format!("Error deleting: {e}");
+                    self.record(job, EventType::Warning, "FailedDelete", &message)
+                        .await;
                     warn!("Failed to delete Job pod {}: {}", pod.metadata.name, e);
                     removed -= 1;
                     first_err.get_or_insert(e.into());
@@ -589,14 +665,16 @@ impl<S: Storage + 'static> JobController<S> {
     /// Returns `(may_finish, deleted_ready, deleted, first_error)`.
     async fn delete_active_pods_for_finish(
         &self,
+        job: &Job,
         exp_key: &str,
         namespace: &str,
         job_pods: &[Pod],
         satisfied_expectations: bool,
     ) -> (bool, i32, i32, Option<anyhow::Error>) {
         let active_pods = active_job_pods(job_pods.iter());
-        let (deleted_ready, deleted, err) =
-            self.delete_job_pods(exp_key, namespace, &active_pods).await;
+        let (deleted_ready, deleted, err) = self
+            .delete_job_pods(job, exp_key, namespace, &active_pods)
+            .await;
         let may_finish = deleted == active_pods.len() as i32 && satisfied_expectations;
         (may_finish, deleted_ready, deleted, err)
     }
@@ -1017,6 +1095,9 @@ impl<S: Storage + 'static> JobController<S> {
         // stored object; the error goes to the worker for requeue.
         let written = self.storage.update_status_cas(key, &*job).await?;
         job.metadata.resource_version = written.metadata.resource_version;
+        if !job_is_finished(&persisted) && job_is_finished(job) {
+            self.record_job_finished(job).await;
+        }
         Ok(())
     }
 
@@ -2252,6 +2333,7 @@ impl<S: Storage + 'static> JobController<S> {
             // condition unless everything was deleted and expectations hold.
             let (may_finish, deleted_ready, deleted, derr) = self
                 .delete_active_pods_for_finish(
+                    job,
                     &exp_key,
                     namespace,
                     &job_pods,
@@ -2315,7 +2397,9 @@ impl<S: Storage + 'static> JobController<S> {
             if satisfied_expectations && active > 0 {
                 let active_pods = active_job_pods(job_pods.iter());
                 let to_delete = active_pods_for_removal(job, &active_pods, active as usize);
-                let (rr, r, err) = self.delete_job_pods(&exp_key, namespace, &to_delete).await;
+                let (rr, r, err) = self
+                    .delete_job_pods(job, &exp_key, namespace, &to_delete)
+                    .await;
                 removed_ready = rr;
                 removed = r;
                 manage_err = err;
@@ -2334,13 +2418,17 @@ impl<S: Storage + 'static> JobController<S> {
             // condition. helm-controller (chart.go:439-443, :765-790) waits
             // for it before resuming the Job it created suspended.
             if satisfied_expectations {
-                let (conds, _) = ensure_job_condition_status(
+                let (conds, suspended) = ensure_job_condition_status(
                     existing_conditions.unwrap_or_default(),
                     "Suspended",
                     "True",
                     "JobSuspended",
                     "Job suspended",
                 );
+                if suspended {
+                    self.record(job, EventType::Normal, "Suspended", "Job suspended")
+                        .await;
+                }
                 existing_conditions = (!conds.is_empty()).then_some(conds);
             }
             job.status = Some(JobStatus {
@@ -2385,7 +2473,7 @@ impl<S: Storage + 'static> JobController<S> {
             // only runs when expectations are satisfied (:1016).
             let (deleted_ready, deleted, derr) = if satisfied_expectations {
                 let active_pods = active_job_pods(job_pods.iter());
-                self.delete_job_pods(&exp_key, namespace, &active_pods)
+                self.delete_job_pods(job, &exp_key, namespace, &active_pods)
                     .await
             } else {
                 (0, 0, None)
@@ -2426,6 +2514,7 @@ impl<S: Storage + 'static> JobController<S> {
             // `deleteActivePods` + the finish gate (job_controller.go:1002-1007).
             let (may_finish, deleted_ready, deleted, derr) = self
                 .delete_active_pods_for_finish(
+                    job,
                     &exp_key,
                     namespace,
                     &job_pods,
@@ -2512,7 +2601,9 @@ impl<S: Storage + 'static> JobController<S> {
                         to_delete.len(),
                         want_active
                     );
-                    let (rr, r, err) = self.delete_job_pods(&exp_key, namespace, &to_delete).await;
+                    let (rr, r, err) = self
+                        .delete_job_pods(job, &exp_key, namespace, &to_delete)
+                        .await;
                     active = fresh_active - r;
                     ready -= rr;
                     manage_err = err;
@@ -2664,6 +2755,9 @@ impl<S: Storage + 'static> JobController<S> {
                     for result in results {
                         match result {
                             Ok(pod_name) => {
+                                let message = format!("Created pod: {pod_name}");
+                                self.record(job, EventType::Normal, "SuccessfulCreate", &message)
+                                    .await;
                                 self.expectations.record_created(
                                     &exp_key,
                                     &format!("{}/{}", namespace, pod_name),
@@ -2690,6 +2784,16 @@ impl<S: Storage + 'static> JobController<S> {
                                     continue;
                                 }
                                 warn!("Failed to create pod for Job {}/{}: {}", namespace, name, e);
+                                // `RealPodControl.createPods`: nothing for a
+                                // terminating namespace.
+                                if !e
+                                    .downcast_ref::<kubernetes_rs_common::Error>()
+                                    .is_some_and(is_namespace_terminating_rejection)
+                                {
+                                    let message = format!("Error creating: {e}");
+                                    self.record(job, EventType::Warning, "FailedCreate", &message)
+                                        .await;
+                                }
                                 batch_failed = true;
                                 manage_err.get_or_insert(e);
                             }
@@ -2741,6 +2845,8 @@ impl<S: Storage + 'static> JobController<S> {
                     );
                     existing_conditions = (!conds.is_empty()).then_some(conds);
                     if resumed {
+                        self.record(job, EventType::Normal, "Resumed", "Job resumed")
+                            .await;
                         start_time = Some(chrono::Utc::now());
                     }
                 }

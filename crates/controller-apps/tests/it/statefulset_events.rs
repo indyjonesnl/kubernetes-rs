@@ -7,12 +7,16 @@ use kubernetes_rs_storage::{build_key, build_prefix, MemoryStorage, Storage};
 use serde_json::json;
 use std::sync::Arc;
 
-struct CreateFailingStorage {
-    inner: MemoryStorage,
+pub(crate) struct CreateFailingStorage {
+    pub(crate) inner: MemoryStorage,
     /// Creates under this key prefix fail.
-    failing: Option<&'static str>,
+    pub(crate) failing: Option<&'static str>,
     /// The failure is `AlreadyExists`: a create that lost a race.
-    exists: bool,
+    pub(crate) exists: bool,
+    /// Graceful deletes under this key prefix fail.
+    pub(crate) failing_delete: Option<&'static str>,
+    /// The failure is `Forbidden` with this message.
+    pub(crate) forbidden: Option<&'static str>,
 }
 
 #[async_trait::async_trait]
@@ -22,6 +26,9 @@ impl kubernetes_rs_storage::Storage for CreateFailingStorage {
         T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
     {
         if self.failing.is_some_and(|prefix| key.starts_with(prefix)) {
+            if let Some(message) = self.forbidden {
+                return Err(kubernetes_rs_common::Error::Forbidden(message.to_string()));
+            }
             let message = "API server down".to_string();
             return Err(if self.exists {
                 kubernetes_rs_common::Error::AlreadyExists(message)
@@ -71,6 +78,14 @@ impl kubernetes_rs_storage::Storage for CreateFailingStorage {
     }
 
     async fn delete_gracefully(&self, key: &str) -> kubernetes_rs_common::Result<()> {
+        if self
+            .failing_delete
+            .is_some_and(|prefix| key.starts_with(prefix))
+        {
+            return Err(kubernetes_rs_common::Error::Internal(
+                "API server down".to_string(),
+            ));
+        }
         self.inner.delete_gracefully(key).await
     }
 
@@ -143,6 +158,8 @@ async fn reconcile(failing: Option<&'static str>) -> Arc<CreateFailingStorage> {
         inner: MemoryStorage::new(),
         failing,
         exists: false,
+        failing_delete: None,
+        forbidden: None,
     });
     let key = build_key("statefulsets", Some("default"), "web");
     let mut stored: StatefulSet = storage.create(&key, &set(1)).await.unwrap();
@@ -239,6 +256,8 @@ async fn a_claim_being_deleted_blocks_the_pod() {
         inner: MemoryStorage::new(),
         failing: None,
         exists: false,
+        failing_delete: None,
+        forbidden: None,
     });
     let claim: PersistentVolumeClaim = serde_json::from_value(json!({
         "apiVersion": "v1", "kind": "PersistentVolumeClaim",
@@ -282,6 +301,8 @@ async fn a_pod_that_already_exists_fails_the_sync_without_an_event() {
         inner: MemoryStorage::new(),
         failing: Some("/registry/pods/"),
         exists: true,
+        failing_delete: None,
+        forbidden: None,
     });
     let key = build_key("statefulsets", Some("default"), "web");
     let mut stored: StatefulSet = storage.create(&key, &set(1)).await.unwrap();

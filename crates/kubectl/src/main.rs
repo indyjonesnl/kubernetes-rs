@@ -2374,6 +2374,28 @@ async fn main() -> Result<()> {
         Commands::ApiVersions {} => {
             commands::api_versions::execute(&client).await?;
         }
+        // `config view --minify` honours `--context` (view.go:`Run`).
+        Commands::Config {
+            command:
+                types::ConfigCommands::View {
+                    minify,
+                    flatten,
+                    raw,
+                    merge,
+                    output,
+                },
+        } => {
+            let a = commands::config_view::ViewArgs {
+                kubeconfig: cli.config_flags.kubeconfig.clone(),
+                context: cli.config_flags.context.clone(),
+                minify,
+                flatten,
+                raw,
+                merge,
+                output,
+            };
+            commands::config_view::view(&a, &mut std::io::stdout())?;
+        }
         Commands::Config { command } => {
             commands::config::execute(command, cli.config_flags.kubeconfig.as_deref()).await?;
         }

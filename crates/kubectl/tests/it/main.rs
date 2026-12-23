@@ -13,6 +13,7 @@ mod apply_tests;
 mod auth_tests;
 mod command_tests;
 mod config_flags_tests;
+mod config_view;
 mod cp_file_spec;
 mod create_generator_flags;
 mod create_service_clusterip;

@@ -767,7 +767,7 @@ fn validate_exec(a: &AuthInfo) -> Result<(), String> {
     if e.api_version.is_empty() {
         errs.push("apiVersion must be specified to use exec authentication plugin".into());
     }
-    if e.env.iter().any(|v| v.name.is_empty()) {
+    if e.env.iter().flatten().any(|v| v.name.is_empty()) {
         errs.push("env variable name must be specified to use exec authentication plugin".into());
     }
     match e.interactive_mode.as_str() {

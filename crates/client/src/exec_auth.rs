@@ -67,10 +67,12 @@ pub struct ExecConfig {
     pub api_version: String,
     #[serde(default)]
     pub command: String,
+    /// `None` is Go's nil slice, distinct from `[]`: `config view` prints
+    /// them as `null` and `[]`.
     #[serde(default)]
-    pub args: Vec<String>,
+    pub args: Option<Vec<String>>,
     #[serde(default)]
-    pub env: Vec<ExecEnvVar>,
+    pub env: Option<Vec<ExecEnvVar>>,
     /// `Never | IfAvailable | Always`; empty is rejected, as upstream.
     #[serde(default)]
     pub interactive_mode: String,
@@ -419,11 +421,12 @@ impl Authenticator {
             .collect();
         Ok(Self {
             cmd: clean_path(&config.command),
-            args: config.args.clone(),
+            args: config.args.clone().unwrap_or_default(),
             group_version,
             env: config
                 .env
                 .iter()
+                .flatten()
                 .map(|e| format!("{}={}", e.name, e.value))
                 .collect(),
             cluster,

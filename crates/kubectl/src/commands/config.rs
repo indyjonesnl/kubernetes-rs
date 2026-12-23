@@ -19,12 +19,22 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
             println!("{}", config.current_context);
         }
         ConfigCommands::View {
-            minify: _,
-            flatten: _,
+            minify,
+            flatten,
+            raw,
+            merge,
+            output,
         } => {
-            let config = KubeConfig::load_from_file(&config_path)?;
-            let yaml = serde_yaml::to_string(&config)?;
-            println!("{}", yaml);
+            let a = crate::commands::config_view::ViewArgs {
+                kubeconfig: kubeconfig_path.map(str::to_string),
+                context: None,
+                minify,
+                flatten,
+                raw,
+                merge,
+                output,
+            };
+            crate::commands::config_view::view(&a, &mut std::io::stdout())?;
         }
         ConfigCommands::UseContext { name } => {
             let mut config = KubeConfig::load_from_file(&config_path)?;

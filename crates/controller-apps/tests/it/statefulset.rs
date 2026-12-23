@@ -270,6 +270,41 @@ mod tests {
         );
     }
 
+    /// `newStatefulSetPod` (stateful_set_utils.go) keeps the template's labels:
+    /// `initIdentity`/`updateIdentity` add only the pod-name and pod-index
+    /// labels, and always set the hostname (#5927).
+    #[tokio::test]
+    async fn created_pods_keep_the_template_labels() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = StatefulSetController::new(storage.clone());
+        let ns = "default";
+
+        let mut ss = make_statefulset("ss", ns, 1, "nginx:1.19");
+        let labels = HashMap::from([("app".to_string(), "x".to_string())]);
+        ss.spec.selector = Some(LabelSelector {
+            match_labels: Some(labels.clone()),
+            match_expressions: None,
+        });
+        ss.spec.template.metadata = Some(ObjectMeta::new("").with_labels(labels));
+        ss.spec.service_name = String::new();
+        ss.spec.template.spec.subdomain = Some("from-template".to_string());
+        let key = format!("/registry/statefulsets/{}/ss", ns);
+        storage.create(&key, &ss).await.unwrap();
+        let mut ss: StatefulSet = storage.get(&key).await.unwrap();
+        controller.reconcile(&mut ss).await.unwrap();
+
+        let pod: Pod = storage.get("/registry/pods/default/ss-0").await.unwrap();
+        let labels = pod.metadata.labels.unwrap();
+        assert_eq!(labels["app"], "x");
+        assert_eq!(labels["statefulset.kubernetes.io/pod-name"], "ss-0");
+        assert_eq!(labels["apps.kubernetes.io/pod-index"], "0");
+        assert!(pod.metadata.owner_references.is_some());
+        let spec = pod.spec.unwrap();
+        assert_eq!(spec.hostname.as_deref(), Some("ss-0"));
+        // `initIdentity` assigns the (empty) serviceName over it.
+        assert_eq!(spec.subdomain, None);
+    }
+
     #[tokio::test]
     async fn test_sts_pods_inherit_sa_image_pull_secrets() {
         // #1084: SA imagePullSecrets must reach controller-created pods, which

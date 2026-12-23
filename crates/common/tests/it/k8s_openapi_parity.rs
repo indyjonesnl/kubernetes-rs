@@ -179,8 +179,17 @@ fn build_instance(
             Value::Object(out)
         }
         Some("object") => {
-            // Map type (additionalProperties), no fixed keys.
-            Value::Object(serde_json::Map::new())
+            // Map type (additionalProperties), no fixed keys: give it one entry.
+            // Upstream tags maps `omitempty`, which leaves an empty one out, so
+            // `{}` could not be told from a dropped field.
+            let mut out = serde_json::Map::new();
+            if let Some(values) = obj.get("additionalProperties") {
+                let value = build_instance(values, defs, stack, depth + 1, None, ctx);
+                if !value.is_null() {
+                    out.insert("x".to_string(), value);
+                }
+            }
+            Value::Object(out)
         }
         Some("array") => {
             let items = obj.get("items").cloned().unwrap_or(Value::Bool(true));
@@ -356,22 +365,6 @@ const KNOWN_GAPS: &[(&str, &str)] = &[
     ("Node", "spec.configSource"),
     ("Node", "spec.externalID"),
     ("Node", "status.phase"),
-    // PersistentVolume.spec.capacity is a `HashMap` with
-    // `skip_serializing_if = "is_empty"`; our maximal instance leaves the map
-    // empty (additionalProperties have no fixed keys), so it round-trips to
-    // absent. Presence is modelled; this is a serialization-skip artifact.
-    ("PersistentVolume", "spec.capacity"),
-    // FlexPersistentVolumeSource.options is `map[string]string` with
-    // `json:"options,omitempty"` upstream
-    // (staging/src/k8s.io/api/core/v1/types.go:1338) and a
-    // `skip_serializing_if = "HashMap::is_empty"` HashMap here. The maximal
-    // instance leaves every map empty, so it round-trips to absent in both
-    // implementations; same serialization-skip artifact as `spec.capacity`.
-    ("PersistentVolume", "spec.flexVolume.options"),
-    (
-        "VolumeAttachment",
-        "spec.source.inlineVolumeSpec.flexVolume.options",
-    ),
 ];
 
 fn check(name: &str, upstream_schema: Value, parse_roundtrip: impl Fn(Value) -> Value) {

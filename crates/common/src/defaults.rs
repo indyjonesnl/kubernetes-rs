@@ -257,10 +257,10 @@ pub fn default_huge_page_pod_limits(spec: &mut PodSpec) {
 /// }
 /// ```
 ///
-/// Note the guard is `Limits != nil`, not "limits is non-empty": a container
-/// carrying an explicit empty `limits` map gets an empty `requests` map, and
-/// serialises with `"requests":{}` exactly as upstream does. An **absent**
-/// `limits` leaves `requests` untouched.
+/// The guard is `Limits != nil`, not "limits is non-empty": a container
+/// carrying an explicit empty `limits` map gets an empty `requests` map, which
+/// `omitempty` leaves out of the JSON. An **absent** `limits` leaves
+/// `requests` untouched.
 ///
 /// A request that is already present wins — upstream fills only keys for which
 /// `!exists` holds, so an explicit `requests.cpu` is never overwritten by a

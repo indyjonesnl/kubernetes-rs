@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
+	"strconv"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -35,6 +38,46 @@ type result struct {
 	OK     bool            `json:"ok"`
 	Error  string          `json:"error,omitempty"`
 	Object json.RawMessage `json:"object,omitempty"`
+	// ValueStructs lists the paths (dot separated) of the struct values that
+	// are not pointers: encoding/json always writes them, so an empty one
+	// says nothing, unlike the `{}` of a non-nil pointer.
+	ValueStructs []string `json:"valueStructs,omitempty"`
+}
+
+// valueStructs walks v the way encoding/json does and appends to out the path
+// of every non-pointer struct field or element.
+func valueStructs(v reflect.Value, path []string, pointer bool, out *[]string) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if !v.IsNil() {
+			valueStructs(v.Elem(), path, true, out)
+		}
+	case reflect.Struct:
+		if _, ok := v.Addr().Interface().(json.Marshaler); ok {
+			return
+		}
+		if !pointer && len(path) > 0 {
+			*out = append(*out, strings.Join(path, "."))
+		}
+		for i := 0; i < v.NumField(); i++ {
+			f := v.Type().Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			switch {
+			case name == "-":
+			case name == "" && f.Anonymous:
+				valueStructs(v.Field(i), path, true, out)
+			default:
+				valueStructs(v.Field(i), append(path, name), false, out)
+			}
+		}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			valueStructs(v.Index(i), append(path, strconv.Itoa(i)), false, out)
+		}
+	}
 }
 
 func run(c kase) result {
@@ -54,7 +97,9 @@ func run(c kase) result {
 	if err != nil {
 		return result{ID: c.ID, Error: err.Error()}
 	}
-	return result{ID: c.ID, OK: true, Object: out}
+	var values []string
+	valueStructs(reflect.ValueOf(obj), nil, false, &values)
+	return result{ID: c.ID, OK: true, Object: out, ValueStructs: values}
 }
 
 func main() {

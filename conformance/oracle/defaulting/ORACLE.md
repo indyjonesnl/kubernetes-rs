@@ -21,11 +21,15 @@ are shown NOT to run on templates.
 
 ## Compared per case
 The whole defaulted object as canonical JSON. `canon` drops `null`, `false`,
-`""`, `{}` and `[]` on both sides, and numeric `0` inside `status` (Go emits non-omitempty zero fields). `status` is compared (Node, PVC and
-ResourceQuota status ResourceLists are rounded by the generated chain).
+`""` and `[]` on both sides, and numeric `0` inside `status` (Go emits
+non-omitempty zero fields). `{}` is kept, so a non-nil pointer to an empty
+struct differs from nil; it is dropped only at the paths `oracle.go` reports as
+non-pointer structs (`valueStructs`), which Go always writes. `status` is
+compared (Node, PVC and ResourceQuota status ResourceLists are rounded by the
+generated chain).
 
 ## Blind spots (deliberate)
-- Explicit-empty versus omitted (`{}`/`[]`/`""`/`false`) is not distinguished;
+- Explicit-empty versus omitted (`[]`/`""`/`false`) is not distinguished;
   Go `omitempty` and Rust `skip_serializing_if` disagree on representation.
 - Defaulting only, not conversion between API versions (autoscaling/v1 -> v2
   is a conversion; needs its own oracle).

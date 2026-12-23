@@ -614,13 +614,18 @@ where
     deserializer.deserialize_option(OuterVisitor)
 }
 
+/// A map with `omitempty`: Go writes neither a nil nor an empty one.
+pub fn is_empty_map<K, V>(map: &Option<HashMap<K, V>>) -> bool {
+    map.as_ref().is_none_or(HashMap::is_empty)
+}
+
 /// Resource requirements for compute resources
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceRequirements {
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
+        skip_serializing_if = "is_empty_map",
         serialize_with = "crate::quantity::wire::serialize_opt_map",
         deserialize_with = "deserialize_quantity_map"
     )]
@@ -628,7 +633,7 @@ pub struct ResourceRequirements {
 
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
+        skip_serializing_if = "is_empty_map",
         serialize_with = "crate::quantity::wire::serialize_opt_map",
         deserialize_with = "deserialize_quantity_map"
     )]

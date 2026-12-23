@@ -8,7 +8,7 @@ use crate::cache_watcher::{Dispatcher, WatchReceiver};
 use async_trait::async_trait;
 use kubernetes_rs_storage::StorageBackend;
 use kubernetes_rs_storage::{Storage, WatchEvent, WatchStream};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
@@ -207,6 +207,54 @@ impl WatchEventData {
     }
 }
 
+/// The watch cache settings `StorageFactoryRestOptionsFactory` hands out
+/// (`staging/src/k8s.io/apiserver/pkg/server/options/etcd.go`):
+/// `--watch-cache` and `--watch-cache-sizes`.
+#[derive(Debug)]
+pub struct WatchCacheOptions {
+    enabled: bool,
+    /// `ParseWatchCacheSizes`: `resource[.group]` to the requested size.
+    sizes: BTreeMap<String, i64>,
+    /// Resources already warned about a dropped positive size: upstream warns
+    /// once, when it builds that resource's storage.
+    warned: std::sync::Mutex<BTreeSet<String>>,
+}
+
+impl WatchCacheOptions {
+    pub fn new(enabled: bool, sizes: BTreeMap<String, i64>) -> Self {
+        Self {
+            enabled,
+            sizes,
+            warned: Default::default(),
+        }
+    }
+
+    /// The `Decorator` choice of `GetRESTOptions` (etcd.go:440-458): true for
+    /// `StorageWithCacher`, false for `UndecoratedStorage`.
+    fn uses_watch_cache(&self, group: &str, resource: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        // `schema.GroupResource.String`.
+        let key = if group.is_empty() {
+            resource.to_string()
+        } else {
+            format!("{resource}.{group}")
+        };
+        match self.sizes.get(&key) {
+            Some(&size) if size <= 0 => false,
+            Some(_) => {
+                let mut warned = self.warned.lock().unwrap_or_else(|e| e.into_inner());
+                if warned.insert(key.clone()) {
+                    warn!("Dropping watch-cache-size for {key} - watchCache size is now dynamic");
+                }
+                true
+            }
+            None => true,
+        }
+    }
+}
+
 /// WatchCache manages shared watch streams for resource prefixes.
 /// Instead of one etcd watch per client, we have one per prefix.
 pub struct WatchCache {
@@ -234,6 +282,8 @@ pub struct WatchCache {
     /// between [`LOWER_BOUND_CAPACITY`] and the upper bound. Lock order:
     /// always after `history`.
     pub capacities: Arc<RwLock<HashMap<String, usize>>>,
+    /// Set once at startup; unset means every resource is cached.
+    options: std::sync::OnceLock<WatchCacheOptions>,
 }
 
 impl WatchCache {
@@ -253,7 +303,20 @@ impl WatchCache {
             floors: Arc::new(RwLock::new(HashMap::new())),
             last_write: Arc::new(RwLock::new(HashMap::new())),
             capacities: Arc::new(RwLock::new(HashMap::new())),
+            options: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Install the command line's settings; the first call wins.
+    pub fn configure(&self, options: WatchCacheOptions) {
+        let _ = self.options.set(options);
+    }
+
+    /// Whether watches of `group`/`resource` are served from this cache.
+    pub fn uses_watch_cache(&self, group: &str, resource: &str) -> bool {
+        self.options
+            .get()
+            .is_none_or(|o| o.uses_watch_cache(group, resource))
     }
 
     /// Subscribe to watch events for a resource prefix.

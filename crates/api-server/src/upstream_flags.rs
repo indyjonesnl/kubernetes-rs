@@ -397,24 +397,20 @@ impl UpstreamCompatArgs {
         Ok(())
     }
 
-    /// `--watch-cache-sizes` validation at startup (`StorageFactoryRestOptionsFactory.
-    /// GetRESTOptions`, etcd.go:440-458): `ParseWatchCacheSizes` runs only when
-    /// `--watch-cache` is enabled, and a non-zero size is dropped with a warning
-    /// because the cache is sized dynamically.
-    pub fn apply_watch_cache(&self) -> Result<()> {
-        if !self.watch_cache.unwrap_or(true) {
-            return Ok(());
-        }
-        let sizes =
-            parse_watch_cache_sizes(&self.watch_cache_sizes).map_err(|e| anyhow::anyhow!(e))?;
-        for (resource, size) in sizes {
-            if size > 0 {
-                tracing::warn!(
-                    "Dropping watch-cache-size for {resource} - watchCache size is now dynamic"
-                );
-            }
-        }
-        Ok(())
+    /// `--watch-cache` and `--watch-cache-sizes` as
+    /// `StorageFactoryRestOptionsFactory.GetRESTOptions` reads them
+    /// (etcd.go:440-458): `ParseWatchCacheSizes` runs only when the cache is
+    /// enabled.
+    pub fn watch_cache_options(
+        &self,
+    ) -> Result<kubernetes_rs_apiserver_core::watch_cache::WatchCacheOptions> {
+        let enabled = self.watch_cache.unwrap_or(true);
+        let sizes = if enabled {
+            parse_watch_cache_sizes(&self.watch_cache_sizes).map_err(|e| anyhow::anyhow!(e))?
+        } else {
+            Default::default()
+        };
+        Ok(kubernetes_rs_apiserver_core::watch_cache::WatchCacheOptions::new(enabled, sizes))
     }
 
     /// [`apply_min_request_timeout`] for this command line.
@@ -628,19 +624,6 @@ impl UpstreamCompatArgs {
             notes.push(
                 "--runtime-config is applied over upstream's default resource config only when \
                   the flag is given; without it nothing is gated"
-                    .into(),
-            );
-        }
-        // Only the disabling forms are unsupported; a non-zero size is dropped
-        // upstream too (etcd.go:447).
-        let zero_size = parse_watch_cache_sizes(&self.watch_cache_sizes)
-            .map(|m| m.values().any(|s| *s == 0))
-            .unwrap_or(false);
-        if self.watch_cache == Some(false) || zero_size {
-            notes.push(
-                "--watch-cache=false (global disable) and --watch-cache-sizes=<resource>#0 \
-                  (per-resource disable) are parsed and validated but not effective: the watch \
-                  cache is not yet disabled (tracked in #3826)"
                     .into(),
             );
         }
@@ -947,7 +930,10 @@ pub fn parse_watch_cache_sizes(
         if size < 0 {
             return Err(format!("watch cache size cannot be negative: {c}"));
         }
-        out.insert(tokens[0].to_string(), size);
+        out.insert(
+            tokens[0].strip_suffix('.').unwrap_or(tokens[0]).to_string(),
+            size,
+        );
     }
     Ok(out)
 }
@@ -1014,15 +1000,15 @@ mod tests {
             argv.extend(v.iter().map(|s| s.to_string()));
             Args::try_parse_from(argv).unwrap().upstream
         };
-        assert!(parse(&[]).apply_watch_cache().is_ok());
+        assert!(parse(&[]).watch_cache_options().is_ok());
         let a = parse(&[
             "--watch-cache-sizes=pods#0,nodes#10",
             "--default-watch-cache-size=5",
         ]);
         assert_eq!(a.watch_cache_sizes.len(), 2);
-        assert!(a.apply_watch_cache().is_ok());
+        assert!(a.watch_cache_options().is_ok());
         assert!(parse(&["--watch-cache-sizes=pods"])
-            .apply_watch_cache()
+            .watch_cache_options()
             .is_err());
         // Duplicate entries: last wins (map assignment, etcd.go:478).
         let d = parse_watch_cache_sizes(&["pods#5".to_string(), "pods#7".to_string()]).unwrap();
@@ -1034,18 +1020,8 @@ mod tests {
             vec!["Flag --default-watch-cache-size has been deprecated, watch caches are sized automatically and this flag will be removed in a future version".to_string()]
         );
         // Global and per-resource disable are reported unsupported; a plain size is not.
-        let n = parse(&["--watch-cache=false"]).partial_flags();
-        assert!(n.len() == 1 && n[0].contains("--watch-cache=false") && n[0].contains("#0"));
-        assert_eq!(
-            parse(&["--watch-cache-sizes=pods#0"]).partial_flags().len(),
-            1
-        );
-        assert!(parse(&["--watch-cache-sizes=pods#10"])
-            .partial_flags()
-            .is_empty());
-        // Not consulted when the cache is disabled (etcd.go:440).
         assert!(parse(&["--watch-cache=false", "--watch-cache-sizes=pods"])
-            .apply_watch_cache()
+            .watch_cache_options()
             .is_ok());
     }
 

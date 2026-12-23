@@ -274,6 +274,35 @@ pub type DecoratorFn<T> = Arc<dyn Fn(&mut T) + Send + Sync>;
 /// no TTL, not "expire immediately".
 pub type TtlFn<T> = Arc<dyn Fn(&T, u64, bool) -> Result<u64> + Send + Sync>;
 
+/// The `generic.RESTOptions` fields that come from the etcd options
+/// (server/options/etcd.go:429-430) and that every Store takes in
+/// `CompleteWithOptions` (store.go:1603-1607).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestOptions {
+    /// `--enable-garbage-collector`.
+    pub enable_garbage_collection: bool,
+    /// `--delete-collection-workers`; below 1 counts as 1 (store.go:1246-1249).
+    pub delete_collection_workers: i64,
+}
+
+impl Default for RestOptions {
+    /// `NewEtcdOptions` (server/options/etcd.go:82-83).
+    fn default() -> Self {
+        Self {
+            enable_garbage_collection: true,
+            delete_collection_workers: 1,
+        }
+    }
+}
+
+static REST_OPTIONS: std::sync::OnceLock<RestOptions> = std::sync::OnceLock::new();
+
+/// Set the options of every [`Store`] built from here on. The first call
+/// wins: a process serves one command line.
+pub fn set_rest_options(options: RestOptions) {
+    let _ = REST_OPTIONS.set(options);
+}
+
 /// `genericregistry.Store`, reduced to the fields a resource sets today.
 pub struct Store<T: Object, S: Storage> {
     pub storage: Arc<S>,
@@ -286,9 +315,12 @@ pub struct Store<T: Object, S: Storage> {
     pub create_strategy: Arc<dyn RestCreateStrategy<T>>,
     pub update_strategy: Arc<dyn RestUpdateStrategy<T>>,
     pub delete_strategy: Arc<dyn RestDeleteStrategy<T>>,
-    /// `EnableGarbageCollection`. The api-server always runs with the garbage
-    /// collector enabled, which is upstream's default.
+    /// `EnableGarbageCollection`: when false a delete sets no garbage
+    /// collector finalizer, as nothing would clear it.
     pub enable_garbage_collection: bool,
+    /// `DeleteCollectionWorkers`: the deletes one `DeleteCollection` call runs
+    /// at a time.
+    pub delete_collection_workers: i64,
     /// `ReturnDeletedObject`.
     pub return_deleted_object: bool,
     pub should_delete_during_update: Option<ShouldDeleteDuringUpdateFn<T>>,
@@ -360,6 +392,7 @@ impl<T: Object, S: Storage> Clone for Store<T, S> {
             update_strategy: self.update_strategy.clone(),
             delete_strategy: self.delete_strategy.clone(),
             enable_garbage_collection: self.enable_garbage_collection,
+            delete_collection_workers: self.delete_collection_workers,
             return_deleted_object: self.return_deleted_object,
             should_delete_during_update: self.should_delete_during_update,
             decode_defaulter: self.decode_defaulter,
@@ -419,6 +452,7 @@ impl<T: Object, S: Storage> Store<T, S> {
     where
         St: RestCreateStrategy<T> + RestUpdateStrategy<T> + RestDeleteStrategy<T> + 'static,
     {
+        let options = REST_OPTIONS.get().copied().unwrap_or_default();
         Self {
             storage,
             storage_prefix: qualified_resource.resource.clone(),
@@ -426,7 +460,8 @@ impl<T: Object, S: Storage> Store<T, S> {
             create_strategy: strategy.clone(),
             update_strategy: strategy.clone(),
             delete_strategy: strategy,
-            enable_garbage_collection: true,
+            enable_garbage_collection: options.enable_garbage_collection,
+            delete_collection_workers: options.delete_collection_workers,
             return_deleted_object: false,
             should_delete_during_update: None,
             decode_defaulter: None,
@@ -1402,10 +1437,10 @@ impl<T: Object, S: Storage> Store<T, S> {
     /// Upstream lists through `Store.List` with the request's `ListOptions`;
     /// the caller passes the listed, selector-filtered items instead, since
     /// list and selector handling live in the handlers today. Items are
-    /// deleted one at a time, which is upstream's default
-    /// (`DeleteCollectionWorkers: 1`, server/options/etcd.go:82). Like
-    /// upstream it is not atomic: an error stops the sweep with some items
-    /// already deleted.
+    /// deleted by [`Store::delete_collection_workers`] workers
+    /// (store.go:1246-1293). A worker stops at its first error; the others go
+    /// on with the remaining items, and the call then fails. Like upstream it
+    /// is not atomic: an error leaves some items already deleted.
     pub async fn delete_collection(
         &self,
         ctx: &RequestContext,
@@ -1413,7 +1448,30 @@ impl<T: Object, S: Storage> Store<T, S> {
         delete_validation: Option<&dyn ValidateObject<T>>,
         options: &DeleteOptions,
     ) -> Result<Vec<T>> {
-        for item in &items {
+        // A worker per item at most: more would find the queue empty.
+        let workers = usize::try_from(self.delete_collection_workers)
+            .unwrap_or(0)
+            .min(items.len())
+            .max(1);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let results = futures::future::join_all((0..workers).map(|_| {
+            self.delete_collection_worker(ctx, &items, &next, delete_validation, options)
+        }))
+        .await;
+        results.into_iter().collect::<Result<()>>()?;
+        Ok(items)
+    }
+
+    /// One worker of `DeleteCollection` (store.go:1264-1286).
+    async fn delete_collection_worker(
+        &self,
+        ctx: &RequestContext,
+        items: &[T],
+        next: &std::sync::atomic::AtomicUsize,
+        delete_validation: Option<&dyn ValidateObject<T>>,
+        options: &DeleteOptions,
+    ) -> Result<()> {
+        while let Some(item) = items.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
             // Each delete gets its own copy of the options: a graceful
             // strategy may rewrite them (store.go:1275-1279).
             match self
@@ -1431,7 +1489,7 @@ impl<T: Object, S: Storage> Store<T, S> {
                 Err(e) => return Err(e),
             }
         }
-        Ok(items)
+        Ok(())
     }
 
     /// `finalizeDelete` (store.go:1384-1411): run the `AfterDelete` hook when

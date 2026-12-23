@@ -967,3 +967,158 @@ mod tests {
         }
     }
 }
+
+/// `localStorageEviction` (pkg/kubelet/eviction/eviction_manager.go:508-609).
+mod local_storage_eviction_tests {
+    use super::__parent::*;
+    use kubernetes_rs_kubelet_runtime::eviction::*;
+
+    const MI: u64 = 1 << 20;
+
+    fn pod(spec: serde_json::Value) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": spec,
+        }))
+        .unwrap()
+    }
+
+    fn container(name: &str, limit: Option<&str>) -> serde_json::Value {
+        match limit {
+            Some(l) => serde_json::json!({
+                "name": name, "image": "i",
+                "resources": {"limits": {"ephemeral-storage": l}},
+            }),
+            None => serde_json::json!({"name": name, "image": "i"}),
+        }
+    }
+
+    fn usage(volume: u64, containers: &[(&str, u64, u64)]) -> LocalStorageUsage {
+        LocalStorageUsage {
+            volumes: HashMap::from([("scratch".to_string(), volume)]),
+            containers: containers
+                .iter()
+                .map(|(name, rootfs_bytes, log_bytes)| ContainerDiskUsage {
+                    name: name.to_string(),
+                    rootfs_bytes: *rootfs_bytes,
+                    log_bytes: *log_bytes,
+                })
+                .collect(),
+        }
+    }
+
+    fn empty_dir_pod() -> Pod {
+        pod(serde_json::json!({
+            "containers": [container("c", None)],
+            "volumes": [{"name": "scratch", "emptyDir": {"sizeLimit": "10Mi"}}],
+        }))
+    }
+
+    #[test]
+    fn empty_dir_over_its_size_limit() {
+        let msg = local_storage_eviction(&empty_dir_pod(), &usage(10 * MI + 1, &[]), false);
+        assert_eq!(
+            msg.as_deref(),
+            Some("Usage of EmptyDir volume \"scratch\" exceeds the limit \"10Mi\". ")
+        );
+    }
+
+    #[test]
+    fn empty_dir_at_its_size_limit_stays() {
+        let msg = local_storage_eviction(&empty_dir_pod(), &usage(10 * MI, &[]), false);
+        assert_eq!(msg, None);
+    }
+
+    /// The pod total is rootfs, logs and ephemeral volumes of all containers,
+    /// against the summed container limits.
+    #[test]
+    fn pod_total_over_the_summed_limits() {
+        let p = pod(serde_json::json!({
+            "containers": [container("a", Some("10Mi")), container("b", Some("10Mi"))],
+        }));
+        let over = usage(5 * MI, &[("a", 5 * MI, 3 * MI), ("b", 5 * MI, 3 * MI)]);
+        assert_eq!(
+            local_storage_eviction(&p, &over, false).as_deref(),
+            Some("Pod ephemeral local storage usage exceeds the total limit of containers 20Mi. ")
+        );
+        let under = usage(0, &[("a", 5 * MI, 3 * MI), ("b", 5 * MI, 3 * MI)]);
+        assert_eq!(local_storage_eviction(&p, &under, false), None);
+    }
+
+    /// An unlimited second container leaves the pod limit at the first one's,
+    /// so the per-container case needs the pod total under it.
+    #[test]
+    fn one_container_over_its_limit() {
+        let p = pod(serde_json::json!({
+            "containers": [container("a", Some("10Mi")), container("b", Some("100Mi"))],
+        }));
+        let u = usage(0, &[("a", 8 * MI, 3 * MI), ("b", 0, 0)]);
+        assert_eq!(
+            local_storage_eviction(&p, &u, false).as_deref(),
+            Some("Container a exceeded its local ephemeral storage limit \"10Mi\". ")
+        );
+        // With a separate image filesystem only the logs count.
+        assert_eq!(local_storage_eviction(&p, &u, true), None);
+    }
+
+    /// `Quantity.Cmp` does not round the limit up to a whole byte.
+    #[test]
+    fn a_fractional_limit_is_not_rounded_up() {
+        let p = pod(serde_json::json!({
+            "containers": [container("c", None)],
+            "volumes": [{"name": "scratch", "emptyDir": {"sizeLimit": "500m"}}],
+        }));
+        assert!(local_storage_eviction(&p, &usage(1, &[]), false).is_some());
+    }
+
+    #[test]
+    fn a_pod_without_limits_stays() {
+        let p = pod(serde_json::json!({
+            "containers": [container("a", None)],
+            "volumes": [{"name": "scratch", "emptyDir": {}}],
+        }));
+        let u = usage(1 << 40, &[("a", 1 << 40, 1 << 40)]);
+        assert_eq!(local_storage_eviction(&p, &u, false), None);
+    }
+}
+
+/// Which pods `localStorageEviction` looks at: `synchronize` hands it the
+/// active (non-terminal) pods (eviction_manager.go:363-368), and `evictPod`
+/// (:615-618) spares critical ones.
+mod local_storage_candidate_tests {
+    use super::__parent::*;
+    use kubernetes_rs_kubelet_runtime::eviction::*;
+
+    fn pod(phase: &str, priority: i32) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {
+                "priority": priority,
+                "containers": [{"name": "c", "image": "i"}],
+                "volumes": [{"name": "s", "emptyDir": {"sizeLimit": "1Mi"}}],
+            },
+            "status": {"phase": phase},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn non_terminal_non_critical_pods_are_candidates() {
+        // A pod is Pending while its init containers run.
+        for (phase, priority, want) in [
+            ("Pending", 0, true),
+            ("Running", 0, true),
+            ("Succeeded", 0, false),
+            ("Failed", 0, false),
+            ("Running", SYSTEM_CRITICAL_PRIORITY, false),
+        ] {
+            assert_eq!(
+                is_local_storage_candidate(&pod(phase, priority)),
+                want,
+                "{phase} {priority}"
+            );
+        }
+    }
+}

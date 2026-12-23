@@ -3399,8 +3399,19 @@ impl Kubelet {
             self.status_report_state.lock().unwrap().last_report = Some(std::time::Instant::now());
         }
 
+        // `synchronize` (eviction_manager.go:363-368): pods over their local
+        // storage limits go first, whatever the node's pressure; after such an
+        // eviction the node thresholds wait for the next pass.
+        let evicted = self
+            .local_storage_eviction(node_stats.imagefs.is_some())
+            .await
+            .unwrap_or_else(|e| {
+                error!("Error handling local storage eviction: {}", e);
+                false
+            });
+
         // If eviction is needed, trigger pod eviction
-        if !active_signals.is_empty() {
+        if !evicted && !active_signals.is_empty() {
             if let Err(e) = self.handle_eviction(&active_signals).await {
                 error!("Error handling eviction: {}", e);
             }
@@ -7964,6 +7975,63 @@ impl Kubelet {
             Err(err) => debug!(%err, "Eviction manager: failed to get image filesystem stats"),
         }
         stats
+    }
+
+    /// `localStorageEviction` (pkg/kubelet/eviction/eviction_manager.go:508-532):
+    /// evict every pod of this node over an emptyDir `sizeLimit` or an
+    /// ephemeral-storage limit. Returns whether one was evicted.
+    async fn local_storage_eviction(&self, dedicated_image_fs: bool) -> Result<bool> {
+        let pods: Vec<Pod> = self.storage.list(&build_prefix("pods", None)).await?;
+        let mut evicted = false;
+        for pod in pods.iter().filter(|p| {
+            p.spec.as_ref().and_then(|s| s.node_name.as_ref()) == Some(&self.node_name)
+                && crate::eviction::is_local_storage_candidate(p)
+        }) {
+            // No statistics, no verdict: upstream skips a pod `statsFunc`
+            // cannot answer for (:511-514).
+            let containers = match self.runtime.container_disk_usage(pod).await {
+                Ok(containers) => containers,
+                Err(e) => {
+                    debug!("container stats of pod {}: {e}", pod.metadata.name);
+                    continue;
+                }
+            };
+            let usage = crate::eviction::LocalStorageUsage {
+                volumes: self
+                    .resource_analyzer
+                    .get()
+                    .and_then(|a| a.get_pod_volume_stats(&pod.metadata.uid))
+                    .into_iter()
+                    .flat_map(|s| s.ephemeral_volumes)
+                    .filter_map(|v| Some((v.name, v.used_bytes?)))
+                    .collect(),
+                containers,
+            };
+            let Some(message) =
+                crate::eviction::local_storage_eviction(pod, &usage, dedicated_image_fs)
+            else {
+                continue;
+            };
+            warn!("Evicting pod {}: {message}", pod.metadata.name);
+            crate::volume_plugins::util::node_expander::record_event(
+                &self.node_event_recorder,
+                &crate::events::pod_object_reference(pod),
+                Some(&self.node_name),
+                kubernetes_rs_common::resources::EventType::Warning,
+                "Evicted",
+                &message,
+            )
+            .await;
+            // `immediateEvictionGracePeriodSeconds` (:62).
+            if let Err(e) = self.runtime.stop_pod_for(pod, 1).await {
+                error!("Failed to stop evicted pod {}: {e}", pod.metadata.name);
+                continue;
+            }
+            self.update_pod_status(pod, Phase::Failed, Some("Evicted"), Some(&message))
+                .await?;
+            evicted = true;
+        }
+        Ok(evicted)
     }
 
     /// Handle pod eviction when node resources are exhausted

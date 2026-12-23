@@ -32,6 +32,41 @@ mod fake_cri_tests {
         (rt, tmp)
     }
 
+    /// The pod total counts init containers too.
+    #[tokio::test]
+    async fn container_disk_usage_covers_init_containers() {
+        let fake = FakeCri::new();
+        let (rt, _tmp) = runtime_on(&fake).await;
+        let pod: kubernetes_rs_common::resources::Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {
+                "initContainers": [{"name": "setup", "image": "i"}],
+                "containers": [{"name": "c", "image": "i"}],
+            },
+        }))
+        .unwrap();
+        let usage = rt.container_disk_usage(&pod).await.unwrap();
+        let names: Vec<_> = usage.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(names, ["setup", "c"]);
+    }
+
+    /// A failed stats call must not read as an empty writable layer.
+    #[tokio::test]
+    async fn container_disk_usage_reports_a_stats_failure() {
+        let fake = FakeCri::new();
+        let (rt, _tmp) = runtime_on(&fake).await;
+        let pod: kubernetes_rs_common::resources::Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{"name": "c", "image": "i"}]},
+        }))
+        .unwrap();
+        assert_eq!(rt.container_disk_usage(&pod).await.unwrap().len(), 1);
+        fake.fail_list_container_stats("boom");
+        assert!(rt.container_disk_usage(&pod).await.is_err());
+    }
+
     #[tokio::test]
     async fn container_exists_is_scoped_to_pod_uid_not_name() {
         // StatefulSet replacement: web-0 (uid-old) still has an exited "app"

@@ -50,6 +50,84 @@ mod tests {
         assert!(matches!(result, Err(ApplyError::InvalidBody { .. })));
     }
 
+    /// Conflict paths are `Path.String()`: every level joined with `.`, and a
+    /// `/` inside a label or annotation key is part of the key.
+    #[test]
+    fn conflict_paths_of_labels_and_annotations() {
+        let cm = |value: &str| {
+            json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c",
+                "labels": {"app.kubernetes.io/name": value},
+                "annotations": {"example.com/note": value}}})
+        };
+        let first = match apply_configmap(None, &cm("a"), &ApplyOptions::new("m1")).unwrap() {
+            ApplyOutcome::Applied { object } => *object,
+            ApplyOutcome::Conflicts(c) => panic!("unexpected conflicts: {c:?}"),
+        };
+        let out = apply_configmap(Some(&first), &cm("b"), &ApplyOptions::new("m2")).unwrap();
+        let ApplyOutcome::Conflicts(conflicts) = out else {
+            panic!("expected conflicts");
+        };
+        let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                ".metadata.annotations.example.com/note",
+                ".metadata.labels.app.kubernetes.io/name",
+            ]
+        );
+    }
+
+    /// Conflicts follow `Set.Iterate`: leaf members, then children, each by
+    /// name. Expected order from the oracle cases
+    /// `cm_conflict_order_across_groups` and
+    /// `secret_conflict_order_leaf_before_children`.
+    #[test]
+    fn conflicts_are_in_field_path_order() {
+        fn paths<T: std::fmt::Debug>(out: ApplyOutcome<T>) -> Vec<String> {
+            match out {
+                ApplyOutcome::Conflicts(c) => c.into_iter().map(|c| c.path).collect(),
+                ApplyOutcome::Applied { object } => panic!("expected conflicts: {object:?}"),
+            }
+        }
+        let cm = |value: &str, binary: &str| {
+            json!({"apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {"name": "c", "labels": {"k": value}, "annotations": {"k": value}},
+                "data": {"b": value, "a": value}, "binaryData": {"c": binary}})
+        };
+        let ApplyOutcome::Applied { object } =
+            apply_configmap(None, &cm("1", "YQ=="), &ApplyOptions::new("m1")).unwrap()
+        else {
+            panic!("first apply conflicted");
+        };
+        let out = apply_configmap(Some(&object), &cm("2", "Yg=="), &ApplyOptions::new("m2"));
+        assert_eq!(
+            paths(out.unwrap()),
+            [
+                ".binaryData.c",
+                ".data.a",
+                ".data.b",
+                ".metadata.annotations.k",
+                ".metadata.labels.k",
+            ]
+        );
+
+        let secret = |value: &str, type_: &str| {
+            json!({"apiVersion": "v1", "kind": "Secret",
+                "metadata": {"name": "s", "labels": {"k": value}},
+                "type": type_, "stringData": {"a": value}})
+        };
+        let ApplyOutcome::Applied { object } =
+            apply_secret(None, &secret("1", "a"), &ApplyOptions::new("m1")).unwrap()
+        else {
+            panic!("first apply conflicted");
+        };
+        let out = apply_secret(Some(&object), &secret("2", "b"), &ApplyOptions::new("m2"));
+        assert_eq!(
+            paths(out.unwrap()),
+            [".type", ".metadata.labels.k", ".stringData.a"]
+        );
+    }
+
     /// #2736: `apply_legacy` writes real `FieldsV1` entries (the same
     /// `Set`/`Managed` types the Update path decodes), tracks ownership per
     /// field path rather than per top-level key (`merge.Updater.Apply`,
@@ -112,8 +190,8 @@ mod tests {
             match out {
                 ApplyOutcome::Conflicts(c) => {
                     assert_eq!(c.len(), 1, "{c:?}");
-                    assert_eq!(c[0].path, "spec.holderIdentity");
-                    assert_eq!(c[0].current_manager, "a");
+                    assert_eq!(c[0].path, ".spec.holderIdentity");
+                    assert_eq!(c[0].manager, "a");
                 }
                 _ => panic!("expected a conflict"),
             }

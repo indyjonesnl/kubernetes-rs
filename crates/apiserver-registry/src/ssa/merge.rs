@@ -133,7 +133,7 @@ impl OwnedPaths {
 /// So for the known map-group prefixes the trailing key is kept atomic; every
 /// other pointer (atomic leaves like `type`, `data/<key>` where keys can't
 /// contain `/`) splits normally.
-fn split_pointer_segments(path: &str) -> Vec<&str> {
+pub(super) fn split_pointer_segments(path: &str) -> Vec<&str> {
     // Longest-first so `metadata/labels` wins before any shorter match.
     const MAP_GROUP_PREFIXES: &[&str] = &[
         "metadata/labels",

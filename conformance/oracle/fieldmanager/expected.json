@@ -994,6 +994,356 @@
   ]
  },
  {
+  "name": "cm_conflict_metadata_annotation",
+  "steps": [
+   {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:annotations": {
+         "f:k": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "ConfigMap",
+     "metadata": {
+      "annotations": {
+       "k": "1"
+      },
+      "name": "c",
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   },
+   {
+    "err": {
+     "causes": [
+      {
+       "field": ".metadata.annotations.k",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      }
+     ],
+     "code": 409,
+     "message": "Apply failed with 1 conflict: conflict with \"m1\": .metadata.annotations.k",
+     "reason": "Conflict"
+    },
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:annotations": {
+         "f:k": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  ]
+ },
+ {
+  "name": "cm_conflict_metadata_slash_keys",
+  "steps": [
+   {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:annotations": {
+         "f:example.com/note": {}
+        },
+        "f:labels": {
+         "f:app.kubernetes.io/name": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "ConfigMap",
+     "metadata": {
+      "annotations": {
+       "example.com/note": "1"
+      },
+      "labels": {
+       "app.kubernetes.io/name": "1"
+      },
+      "name": "c",
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   },
+   {
+    "err": {
+     "causes": [
+      {
+       "field": ".metadata.annotations.example.com/note",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      },
+      {
+       "field": ".metadata.labels.app.kubernetes.io/name",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      }
+     ],
+     "code": 409,
+     "message": "Apply failed with 2 conflicts: conflicts with \"m1\":\n- .metadata.annotations.example.com/note\n- .metadata.labels.app.kubernetes.io/name",
+     "reason": "Conflict"
+    },
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:annotations": {
+         "f:example.com/note": {}
+        },
+        "f:labels": {
+         "f:app.kubernetes.io/name": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  ]
+ },
+ {
+  "name": "cm_conflict_order_across_groups",
+  "steps": [
+   {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:binaryData": {
+        "f:c": {}
+       },
+       "f:data": {
+        "f:a": {},
+        "f:b": {}
+       },
+       "f:metadata": {
+        "f:annotations": {
+         "f:k": {}
+        },
+        "f:labels": {
+         "f:k": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "binaryData": {
+      "c": "YQ=="
+     },
+     "data": {
+      "a": "1",
+      "b": "1"
+     },
+     "kind": "ConfigMap",
+     "metadata": {
+      "annotations": {
+       "k": "1"
+      },
+      "labels": {
+       "k": "1"
+      },
+      "name": "c",
+      "uid": "uid-1"
+     }
+    },
+    "ok": true
+   },
+   {
+    "err": {
+     "causes": [
+      {
+       "field": ".binaryData.c",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      },
+      {
+       "field": ".data.a",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      },
+      {
+       "field": ".data.b",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      },
+      {
+       "field": ".metadata.annotations.k",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      },
+      {
+       "field": ".metadata.labels.k",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      }
+     ],
+     "code": 409,
+     "message": "Apply failed with 5 conflicts: conflicts with \"m1\":\n- .binaryData.c\n- .data.a\n- .data.b\n- .metadata.annotations.k\n- .metadata.labels.k",
+     "reason": "Conflict"
+    },
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:binaryData": {
+        "f:c": {}
+       },
+       "f:data": {
+        "f:a": {},
+        "f:b": {}
+       },
+       "f:metadata": {
+        "f:annotations": {
+         "f:k": {}
+        },
+        "f:labels": {
+         "f:k": {}
+        }
+       }
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  ]
+ },
+ {
+  "name": "secret_conflict_order_leaf_before_children",
+  "steps": [
+   {
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:labels": {
+         "f:k": {}
+        }
+       },
+       "f:stringData": {
+        "f:a": {}
+       },
+       "f:type": {}
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "object": {
+     "apiVersion": "v1",
+     "kind": "Secret",
+     "metadata": {
+      "labels": {
+       "k": "1"
+      },
+      "name": "s",
+      "uid": "uid-1"
+     },
+     "stringData": {
+      "a": "1"
+     },
+     "type": "a"
+    },
+    "ok": true
+   },
+   {
+    "err": {
+     "causes": [
+      {
+       "field": ".type",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      },
+      {
+       "field": ".metadata.labels.k",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      },
+      {
+       "field": ".stringData.a",
+       "message": "conflict with \"m1\"",
+       "type": "FieldManagerConflict"
+      }
+     ],
+     "code": 409,
+     "message": "Apply failed with 3 conflicts: conflicts with \"m1\":\n- .type\n- .metadata.labels.k\n- .stringData.a",
+     "reason": "Conflict"
+    },
+    "managed": [
+     {
+      "apiVersion": "v1",
+      "fieldsType": "FieldsV1",
+      "fieldsV1": {
+       "f:metadata": {
+        "f:labels": {
+         "f:k": {}
+        }
+       },
+       "f:stringData": {
+        "f:a": {}
+       },
+       "f:type": {}
+      },
+      "manager": "m1",
+      "operation": "Apply",
+      "time": "<time>"
+     }
+    ],
+    "ok": false
+   }
+  ]
+ },
+ {
   "name": "cm_conflict_with_update_entry",
   "steps": [
    {
@@ -16937,12 +17287,12 @@
      "causes": [
       {
        "field": ".spec.l",
-       "message": "conflict with \"m2\"",
+       "message": "conflict with \"m1\"",
        "type": "FieldManagerConflict"
       },
       {
        "field": ".spec.l",
-       "message": "conflict with \"m1\"",
+       "message": "conflict with \"m2\"",
        "type": "FieldManagerConflict"
       }
      ],

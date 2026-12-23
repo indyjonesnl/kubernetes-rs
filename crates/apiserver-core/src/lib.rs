@@ -44,3 +44,4 @@ pub mod shared_informer_factory;
 pub mod watch_cache;
 
 pub use kubernetes_rs_apiserver_registry as registry;
+pub mod x509_metrics;

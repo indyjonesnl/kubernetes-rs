@@ -12,6 +12,7 @@
 //! transport does the TLS handshake over whatever `DialContext` returned).
 
 use crate::egress_selector::{Conn, Dialer};
+use crate::x509_metrics::{DeprecatedCertificates, DeprecationChecker};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::Uri;
@@ -229,6 +230,28 @@ pub fn tls_client_config(
     insecure: bool,
     identity_pem: Option<&[u8]>,
 ) -> anyhow::Result<rustls::ClientConfig> {
+    client_config(ca_pem, insecure, identity_pem, None)
+}
+
+/// [`tls_client_config`] for a webhook call: verification is the same, and the
+/// deprecated characteristics of the serving certificates are recorded
+/// (`x509metrics.NewDeprecatedCertificateRoundTripperWrapperConstructor`,
+/// `util/webhook/client.go:160-166`). The caller reports them after the call.
+pub fn webhook_tls_client_config(
+    ca_pem: Option<&[u8]>,
+    identity_pem: Option<&[u8]>,
+) -> anyhow::Result<(rustls::ClientConfig, Arc<DeprecatedCertificates>)> {
+    let found = Arc::new(DeprecatedCertificates::default());
+    let config = client_config(ca_pem, false, identity_pem, Some(found.clone()))?;
+    Ok((config, found))
+}
+
+fn client_config(
+    ca_pem: Option<&[u8]>,
+    insecure: bool,
+    identity_pem: Option<&[u8]>,
+    found: Option<Arc<DeprecatedCertificates>>,
+) -> anyhow::Result<rustls::ClientConfig> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()?;
@@ -250,7 +273,19 @@ pub fn tls_client_config(
                 roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
             }
         }
-        builder.with_root_certificates(roots)
+        match found {
+            Some(found) => {
+                let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
+                    Arc::new(roots),
+                    provider,
+                )
+                .build()?;
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(DeprecationChecker { inner, found }))
+            }
+            None => builder.with_root_certificates(roots),
+        }
     };
     Ok(match identity_pem {
         Some(id) => {

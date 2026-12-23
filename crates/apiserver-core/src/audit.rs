@@ -377,6 +377,17 @@ fn rule_matches_resource(r: &PolicyRule, attrs: &Attributes) -> bool {
 /// are `api` and `apis`; `api` is groupless. The selector-bearing parts and the
 /// `?watch=` query handling that decides list vs watch are included.
 pub fn request_info(method: &Method, path: &str, query: Option<&str>) -> Attributes {
+    new_request_info(method, path, query).0
+}
+
+/// [`request_info`] plus whether `NewRequestInfo` failed with "unable to
+/// determine kind and namespace from url" (a special verb with nothing after
+/// it). The `RequestInfo` is still filled in up to that point.
+pub(crate) fn new_request_info(
+    method: &Method,
+    path: &str,
+    query: Option<&str>,
+) -> (Attributes, bool) {
     let mut a = Attributes {
         verb: method.as_str().to_lowercase(),
         path: path.to_string(),
@@ -389,16 +400,16 @@ pub fn request_info(method: &Method, path: &str, query: Option<&str>) -> Attribu
         &all
     };
     if parts.len() < 3 {
-        return a;
+        return (a, false);
     }
     let prefix = parts[0];
     if prefix != "api" && prefix != "apis" {
-        return a;
+        return (a, false);
     }
     parts = &parts[1..];
     if prefix != "api" {
         if parts.len() < 3 {
-            return a;
+            return (a, false);
         }
         a.api_group = parts[0].to_string();
         parts = &parts[1..];
@@ -412,8 +423,7 @@ pub fn request_info(method: &Method, path: &str, query: Option<&str>) -> Attribu
     let mut verb_via_path_prefix = false;
     if parts[0] == "proxy" || parts[0] == "watch" {
         if parts.len() < 2 {
-            a.is_resource_request = false;
-            return a;
+            return (a, true);
         }
         a.verb = parts[0].to_string();
         verb_via_path_prefix = true;
@@ -482,7 +492,7 @@ pub fn request_info(method: &Method, path: &str, query: Option<&str>) -> Attribu
         a.field_selector = first("fieldSelector").unwrap_or_default();
         a.label_selector = first("labelSelector").unwrap_or_default();
     }
-    a
+    (a, false)
 }
 
 /// `fieldSelector.RequiresExactMatch(field)` over the request's `fieldSelector`

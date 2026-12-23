@@ -16,6 +16,7 @@ use kubernetes_rs_api_server::handlers::aggregator::{
 use kubernetes_rs_api_server::middleware::AuthContext;
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_storage::{build_key, memory::MemoryStorage, Storage};
+use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -614,6 +615,11 @@ impl TestCa {
 /// An HTTPS backend serving `localhost` with a leaf signed by `ca`; answers
 /// every request `200 ok`.
 async fn tls_backend(ca: &TestCa) -> std::net::SocketAddr {
+    tls_backend_replying(ca, "ok").await
+}
+
+/// [`tls_backend`] with a chosen response body.
+async fn tls_backend_replying(ca: &TestCa, body: &'static str) -> std::net::SocketAddr {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let leaf_key = rcgen::KeyPair::generate().unwrap();
     let leaf = rcgen::CertificateParams::new(vec!["localhost".to_string()])
@@ -651,11 +657,11 @@ async fn tls_backend(ca: &TestCa) -> std::net::SocketAddr {
                         Ok(n) => buf.extend_from_slice(&chunk[..n]),
                     }
                 }
-                let _ = tls
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                    )
-                    .await;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = tls.write_all(reply.as_bytes()).await;
                 let _ = tls.shutdown().await;
             });
         }
@@ -1498,4 +1504,64 @@ mod upgrade_aware_proxy {
             );
         }
     }
+}
+
+/// A proxied version of a served group is `Current` once the api-server has
+/// the backend's resources (`syncAPIService`, handler_discovery.go).
+#[tokio::test]
+async fn aggregated_discovery_marks_a_fetched_proxied_version_current() {
+    let addr = tls_backend_replying(
+        &TestCa::new("discovery-ca"),
+        r#"{"resources":[{"name":"flunders","kind":"Flunder","namespaced":true,"verbs":["get"]}]}"#,
+    )
+    .await;
+    let server = TestApiServer::new();
+    let apiservice = json!({
+        "metadata": { "name": "v9.apps" },
+        "spec": {
+            "group": "apps", "version": "v9",
+            "versionPriority": 1, "groupPriorityMinimum": 1,
+            "insecureSkipTLSVerify": true,
+            "service": { "name": "backend", "namespace": "wardle", "port": addr.port() },
+        },
+        "status": { "conditions": [{ "type": "Available", "status": "True" }] },
+    });
+    let key = build_key("apiservices", None, "v9.apps");
+    server
+        .storage
+        .create::<Value>(&key, &apiservice)
+        .await
+        .unwrap();
+    let service = json!({
+        "apiVersion": "v1", "kind": "Service",
+        "metadata": { "name": "backend", "namespace": "wardle" },
+        "spec": { "clusterIP": "127.0.0.1", "ports": [{ "port": addr.port() }] },
+    });
+    server
+        .storage
+        .create::<kubernetes_rs_common::resources::Service>(
+            &build_key("services", Some("wardle"), "backend"),
+            &serde_json::from_value(service).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let accept = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList";
+    let (_, _, _, doc) = server
+        .send_with_headers("GET", "/apis", &[("accept", accept)], None)
+        .await;
+    let apps = doc["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["metadata"]["name"] == "apps")
+        .unwrap();
+    let v9 = apps["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["version"] == "v9")
+        .unwrap();
+    assert_eq!(v9["freshness"], "Current");
+    assert_eq!(v9["resources"][0]["resource"], "flunders");
 }

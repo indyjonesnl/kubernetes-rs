@@ -496,27 +496,45 @@ pub async fn get_api_groups(
                 list_registered_apiservices(storage.as_ref()).await;
             services = registered_priorities;
             for (name, versions) in registered {
-                if name.is_empty() || seen_groups.contains(&name) {
+                if name.is_empty() {
                     continue;
                 }
-                // Inline resource fetching via proxy requires the full
-                // ApiServerState; emit an empty resources list here (the group
-                // is still discoverable).
+                // `calculateAPIGroupsLocked` (aggregated/handler.go) merges
+                // per group version and `AggregatorSource` wins, so a proxied
+                // version joins a served group or replaces its version there.
+                // Local APIServices are not tracked by the aggregator
+                // (handler_discovery.go `AddAPIService`): their group versions
+                // come from the built-in and CRD sources.
                 let versions: Vec<serde_json::Value> = versions
                     .iter()
+                    .filter(|version| {
+                        services
+                            .get(&(name.clone(), (*version).clone()))
+                            .is_some_and(|s| s.remote)
+                    })
+                    // The resources come from the backend, which only the
+                    // api-server can reach: `Stale` with no resources until
+                    // it fills them in (`syncAPIService`).
                     .map(|version| {
                         serde_json::json!({
                             "version": version,
                             "resources": [],
-                            "freshness": "Current",
+                            "freshness": "Stale",
                         })
                     })
                     .collect();
-                seen_groups.insert(name.clone());
-                groups.push(serde_json::json!({
-                    "metadata": { "name": name },
-                    "versions": versions,
-                }));
+                if versions.is_empty() {
+                    continue;
+                }
+                if seen_groups.contains(&name) {
+                    replace_group_versions(&mut groups, &name, versions);
+                } else {
+                    seen_groups.insert(name.clone());
+                    groups.push(serde_json::json!({
+                        "metadata": { "name": name },
+                        "versions": versions,
+                    }));
+                }
             }
         }
         sort_aggregated_groups(&mut groups, &services, &custom);
@@ -977,6 +995,31 @@ fn merge_crd_group_versions(
         versions: crd_versions,
         preferred_version,
     });
+}
+
+/// Puts `versions` into the entry of the group `name`, replacing the versions
+/// it already lists.
+fn replace_group_versions(
+    groups: &mut [serde_json::Value],
+    name: &str,
+    versions: Vec<serde_json::Value>,
+) {
+    let Some(existing) = groups
+        .iter_mut()
+        .find(|g| g["metadata"]["name"].as_str() == Some(name))
+        .and_then(|g| g["versions"].as_array_mut())
+    else {
+        return;
+    };
+    for version in versions {
+        match existing
+            .iter_mut()
+            .find(|e| e["version"] == version["version"])
+        {
+            Some(e) => *e = version,
+            None => existing.push(version),
+        }
+    }
 }
 
 /// The aggregated-discovery (`APIGroupDiscoveryList`) counterpart of
@@ -3797,6 +3840,79 @@ mod tests {
         assert_eq!(vs[0]["version"], "v1");
         assert_eq!(vs[1]["version"], "v1beta1");
         assert_eq!(vs[0]["resources"].as_array().unwrap().len(), 2);
+    }
+
+    /// `calculateAPIGroupsLocked` (aggregated/handler.go) merges per group
+    /// version, and `AggregatorSource` wins over `BuiltinSource`: a proxied
+    /// APIService adds its version to a group that is already served, or
+    /// replaces the built-in one. A local APIService (no `spec.service`) is not
+    /// a source (`handler_discovery.go`, `AddAPIService`).
+    #[tokio::test]
+    async fn aggregated_discovery_merges_proxied_versions_into_served_groups() {
+        use kubernetes_rs_storage::Storage;
+        let storage = std::sync::Arc::new(kubernetes_rs_storage::StorageBackend::Memory(
+            std::sync::Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new()),
+        ));
+        let remote = serde_json::json!({ "name": "svc", "namespace": "default" });
+        for (group, version, service) in [
+            ("apps", "v1", serde_json::Value::Null),
+            ("apps", "v9", remote.clone()),
+            ("batch", "v1", remote),
+            ("local.example.com", "v1", serde_json::Value::Null),
+        ] {
+            let name = format!("{version}.{group}");
+            let api_service = serde_json::json!({
+                "metadata": { "name": name },
+                "spec": { "group": group, "version": version, "service": service,
+                          "groupPriorityMinimum": 100, "versionPriority": 200 },
+            });
+            let key = kubernetes_rs_storage::build_key("apiservices", None, &name);
+            storage.create(&key, &api_service).await.unwrap();
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "accept",
+            "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
+                .parse()
+                .unwrap(),
+        );
+        let resp = get_api_groups(Some(storage), headers).await;
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let versions = |group: &str| {
+            let items: Vec<_> = doc["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|g| g["metadata"]["name"] == group)
+                .collect();
+            assert_eq!(items.len(), 1, "{group}");
+            items[0]["versions"].as_array().unwrap().clone()
+        };
+
+        assert!(
+            !doc["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["metadata"]["name"] == "local.example.com"),
+            "a local APIService is not an aggregator source"
+        );
+
+        let apps = versions("apps");
+        assert_eq!(apps[0]["version"], "v9", "version priority 200 sorts first");
+        assert_eq!(apps[0]["freshness"], "Stale");
+        assert_eq!(apps[0]["resources"], serde_json::json!([]));
+        assert_eq!(apps[1]["version"], "v1");
+        assert_eq!(apps[1]["freshness"], "Current");
+        assert!(!apps[1]["resources"].as_array().unwrap().is_empty());
+
+        let batch = versions("batch");
+        assert_eq!(batch.len(), 1, "the proxied v1 replaces the built-in one");
+        assert_eq!(batch[0]["resources"], serde_json::json!([]));
+        assert_eq!(batch[0]["freshness"], "Stale");
     }
 
     /// installer.go:488-498: top-level resources carry the storage-version

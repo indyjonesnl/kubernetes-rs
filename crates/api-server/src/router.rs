@@ -259,6 +259,7 @@ async fn api_groups_with_aggregated_resources(
                         .await
                 {
                     ver["resources"] = serde_json::Value::Array(resources);
+                    ver["freshness"] = serde_json::Value::String("Current".to_string());
                     changed = true;
                 }
             }

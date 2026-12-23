@@ -1583,6 +1583,32 @@ fn recorder(record: Option<bool>) -> Recorder {
     Recorder::change_cause(parse_command_arguments(&Cli::command(), &argv))
 }
 
+/// `kubectl config`.
+async fn config_command(command: ConfigCommands, flags: &ConfigFlags) -> Result<()> {
+    match command {
+        // `config view --minify` honours `--context` (view.go:`Run`).
+        ConfigCommands::View {
+            minify,
+            flatten,
+            raw,
+            merge,
+            output,
+        } => {
+            let a = commands::config_view::ViewArgs {
+                kubeconfig: flags.kubeconfig.clone(),
+                context: flags.context.clone(),
+                minify,
+                flatten,
+                raw,
+                merge,
+                output,
+            };
+            commands::config_view::view(&a, &mut std::io::stdout())
+        }
+        command => commands::config::execute(command, flags.kubeconfig.as_deref()).await,
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // cobra's hidden `__complete` / `__completeNoDesc` command
@@ -1626,6 +1652,16 @@ async fn main() -> Result<()> {
     ));
     kubernetes_rs_client::warnings::set_default_warning_handler(Some(warning_writer.clone()));
 
+    // The `config` subcommands read and write kubeconfig files themselves: no
+    // client, and their flags that share a name with a global one
+    // (`--server`, `--certificate-authority`) are not connection overrides.
+    let command = match cli.command {
+        Commands::Config { command } => {
+            return config_command(command, &cli.config_flags).await;
+        }
+        command => command,
+    };
+
     // `ConfigFlags.ToRESTConfig`: kubeconfig chain (or --kubeconfig) plus the
     // global flag overrides. The namespace is the global `-n/--namespace`, else
     // the context's, else "default".
@@ -1661,7 +1697,7 @@ async fn main() -> Result<()> {
         );
 
     let cli_warnings_as_errors = cli.warnings_as_errors;
-    match cli.command {
+    match command {
         Commands::Get {
             resource_type,
             name,
@@ -2433,31 +2469,7 @@ async fn main() -> Result<()> {
         Commands::ApiVersions {} => {
             commands::api_versions::execute(&client).await?;
         }
-        // `config view --minify` honours `--context` (view.go:`Run`).
-        Commands::Config {
-            command:
-                types::ConfigCommands::View {
-                    minify,
-                    flatten,
-                    raw,
-                    merge,
-                    output,
-                },
-        } => {
-            let a = commands::config_view::ViewArgs {
-                kubeconfig: cli.config_flags.kubeconfig.clone(),
-                context: cli.config_flags.context.clone(),
-                minify,
-                flatten,
-                raw,
-                merge,
-                output,
-            };
-            commands::config_view::view(&a, &mut std::io::stdout())?;
-        }
-        Commands::Config { command } => {
-            commands::config::execute(command, cli.config_flags.kubeconfig.as_deref()).await?;
-        }
+        Commands::Config { .. } => unreachable!("handled before the client is built"),
         Commands::ClusterInfo { command: None } => {
             commands::cluster_info::execute(
                 &client,

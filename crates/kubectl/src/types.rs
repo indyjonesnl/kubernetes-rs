@@ -927,9 +927,14 @@ pub enum ConfigCommands {
     },
     /// Get contexts
     GetContexts {
-        /// Output format
+        /// Contexts to show (all when none are given)
+        names: Vec<String>,
+        /// Output format. One of: (name)
         #[arg(short = 'o', long)]
         output: Option<String>,
+        /// Don't print headers
+        #[arg(long)]
+        no_headers: bool,
     },
     /// Get clusters
     GetClusters {},
@@ -983,13 +988,25 @@ pub enum ConfigCommands {
         #[arg(long)]
         certificate_authority_data: Option<String>,
         /// Skip TLS verification
-        #[arg(long)]
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
         insecure_skip_tls_verify: Option<bool>,
+        /// Server name to use for server certificate validation
+        #[arg(long)]
+        tls_server_name: Option<String>,
+        /// Embed the --certificate-authority file in the kubeconfig
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        embed_certs: Option<bool>,
+        /// Proxy URL for the cluster
+        #[arg(long)]
+        proxy_url: Option<String>,
     },
     /// Set context info in kubeconfig
     SetContext {
         /// Context name
-        name: String,
+        name: Option<String>,
+        /// Modify the current context
+        #[arg(long)]
+        current: bool,
         /// Cluster name
         #[arg(long)]
         cluster: Option<String>,
@@ -997,7 +1014,7 @@ pub enum ConfigCommands {
         #[arg(long)]
         user: Option<String>,
         /// Default namespace
-        #[arg(long)]
+        #[arg(short = 'n', long)]
         namespace: Option<String>,
     },
     /// Set user credentials in kubeconfig

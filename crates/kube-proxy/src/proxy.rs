@@ -10,27 +10,35 @@ use crate::conntrack::{
     clean_stale_entries, new_conntracker, service_conntrack_infos, ConntrackInterface,
     IpFamily as ConntrackFamily, ServiceConntrackInfo,
 };
+use crate::endpointslice_cache::{EndpointsMap, NamespacedName, ServicePortName};
 use crate::iptables::{IpFamily, IptablesManager};
 use crate::service_health::ServiceHealthServer;
+use crate::service_map::ServicePortMap;
 
 /// The `ip_family` label of the (IPv4-only) proxier.
 const IP_FAMILY_LABEL: &str = "IPv4";
 
 /// The deferred latency observations of `syncProxyRules`
-/// (iptables/proxier.go:752-758), always as a full sync: made on drop, so
-/// every exit of a sync is covered.
-struct SyncLatency(std::time::Instant);
+/// (iptables/proxier.go:752-758): made on drop, so every exit of a sync is
+/// covered.
+struct SyncLatency {
+    start: std::time::Instant,
+    full: bool,
+}
 
 impl Drop for SyncLatency {
     fn drop(&mut self) {
         let m = crate::serve_metrics::kube_proxy_metrics();
-        let secs = self.0.elapsed().as_secs_f64();
+        let secs = self.start.elapsed().as_secs_f64();
         m.sync_proxy_rules_latency
             .with_label_values(&[IP_FAMILY_LABEL])
             .observe(secs);
-        m.sync_full_proxy_rules_latency
-            .with_label_values(&[IP_FAMILY_LABEL])
-            .observe(secs);
+        let kind = if self.full {
+            &m.sync_full_proxy_rules_latency
+        } else {
+            &m.sync_partial_proxy_rules_latency
+        };
+        kind.with_label_values(&[IP_FAMILY_LABEL]).observe(secs);
     }
 }
 
@@ -42,16 +50,24 @@ fn record_restore_failure() {
         .inc();
 }
 
-/// `IPTablesRulesTotal` / `IPTablesRulesLastSync` (proxier.go:1470-1473).
-/// Upstream counts the rule lines written to each table's buffer; every sync
-/// here writes all of them, so both gauges carry the same value.
-fn record_rule_counts(nat: &str, filter: &str) {
+/// `IPTablesPartialRestoreFailuresTotal` (proxier.go:771-773).
+fn record_partial_restore_failure() {
+    crate::serve_metrics::kube_proxy_metrics()
+        .iptables_partial_restore_failures_total
+        .with_label_values(&[IP_FAMILY_LABEL])
+        .inc();
+}
+
+/// `IPTablesRulesTotal` / `IPTablesRulesLastSync` (proxier.go:1470-1473):
+/// the total includes the nat rules a partial sync skipped, the last-sync
+/// count only those written.
+fn record_rule_counts(nat: &str, filter: &str, skipped_nat_rules: usize) {
     let m = crate::serve_metrics::kube_proxy_metrics();
-    for (table, text) in [("filter", filter), ("nat", nat)] {
+    for (table, text, skipped) in [("filter", filter, 0), ("nat", nat, skipped_nat_rules)] {
         let rules = text.lines().filter(|l| l.starts_with("-A ")).count() as f64;
         m.iptables_rules_total
             .with_label_values(&[table, IP_FAMILY_LABEL])
-            .set(rules);
+            .set(rules + skipped as f64);
         m.iptables_rules_last_sync
             .with_label_values(&[table, IP_FAMILY_LABEL])
             .set(rules);
@@ -88,6 +104,45 @@ fn full_sync_due(
     since_last_full_sync.is_none_or(|elapsed| elapsed > FULL_SYNC_PERIOD && !large_cluster_mode)
 }
 
+/// `topologyLabels`: the only Node label kube-proxy reads
+/// (pkg/proxy/config/config.go:513-516).
+const LABEL_TOPOLOGY_ZONE: &str = "topology.kubernetes.io/zone";
+
+/// The state the rules were last restored from, to tell which services a
+/// partial sync has to write.
+struct SyncedState {
+    services: ServicePortMap,
+    endpoints: EndpointsMap,
+    zone: Option<String>,
+    node_ip: Option<IpAddr>,
+}
+
+/// `serviceUpdateResult.UpdatedServices` plus
+/// `endpointUpdateResult.UpdatedServices` (proxier.go:760-761). This proxier
+/// re-lists on every sync instead of tracking watch events, so the changed
+/// services are those whose map entries differ.
+fn updated_services(
+    previous: &SyncedState,
+    services: &ServicePortMap,
+    endpoints: &EndpointsMap,
+) -> BTreeSet<NamespacedName> {
+    fn changed<V: PartialEq>(
+        previous: &BTreeMap<ServicePortName, V>,
+        current: &BTreeMap<ServicePortName, V>,
+        out: &mut BTreeSet<NamespacedName>,
+    ) {
+        for name in previous.keys().chain(current.keys()) {
+            if previous.get(name) != current.get(name) {
+                out.insert(name.namespaced_name.clone());
+            }
+        }
+    }
+    let mut updated = BTreeSet::new();
+    changed(&previous.services, services, &mut updated);
+    changed(&previous.endpoints, endpoints, &mut updated);
+    updated
+}
+
 /// KubeProxy manages service networking through iptables rules.
 ///
 /// Generic over the storage seam so the SAME proxy runs against either a real
@@ -109,6 +164,8 @@ pub struct KubeProxy<S: Storage> {
     last_full_sync: Option<std::time::Instant>,
     /// `proxier.largeClusterMode`, as of the last sync that had changes.
     large_cluster_mode: bool,
+    /// What the last successful restore was rendered from.
+    last_synced: Option<SyncedState>,
     /// `proxier.serviceHealthServer` (iptables/proxier.go:171). `None` until
     /// the diagnostics listeners are set up.
     service_health_server: Option<Arc<dyn ServiceHealthServer>>,
@@ -164,6 +221,7 @@ impl<S: Storage> KubeProxy<S> {
             force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             last_full_sync: None,
             large_cluster_mode: false,
+            last_synced: None,
             service_health_server: None,
             conntrack: Some(Arc::new(std::sync::Mutex::new(Box::new(new_conntracker())))),
             last_udp_endpoints: None,
@@ -294,7 +352,24 @@ impl<S: Storage> KubeProxy<S> {
     pub async fn sync(&mut self) -> Result<()> {
         info!("Starting kube-proxy sync");
         // `start := time.Now()` (iptables/proxier.go:735).
-        let _latency = SyncLatency(std::time::Instant::now());
+        let start = std::time::Instant::now();
+
+        // iptables/proxier.go forceSyncProxyRules: after an iptables flush the
+        // unchanged-state shortcut must not skip the rewrite.
+        if self
+            .force_sync
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.last_full_sync = None;
+        }
+        // proxier.go:740-742, decided before anything can fail.
+        let mut latency = SyncLatency {
+            start,
+            full: full_sync_due(
+                self.last_full_sync.map(|t| t.elapsed()),
+                self.large_cluster_mode,
+            ),
+        };
 
         // Get all services
         let services: Vec<Service> = self
@@ -449,18 +524,17 @@ impl<S: Storage> KubeProxy<S> {
             current_hash ^= h.finish();
         }
 
-        // iptables/proxier.go forceSyncProxyRules: after an iptables flush the
-        // unchanged-state shortcut must not skip the rewrite.
+        // OnTopologyChange (proxier.go:626-634) asks for a full sync. So does
+        // a new node IP, which firewall chains of any service may use.
+        let zone = topology_labels.get(LABEL_TOPOLOGY_ZONE).cloned();
         if self
-            .force_sync
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            .last_synced
+            .as_ref()
+            .is_none_or(|s| s.zone != zone || s.node_ip != node_ip)
         {
-            self.last_full_sync = None;
+            latency.full = true;
         }
-        let do_full_sync = full_sync_due(
-            self.last_full_sync.map(|t| t.elapsed()),
-            self.large_cluster_mode,
-        );
+        let do_full_sync = latency.full;
         if !do_full_sync && current_hash == self.last_sync_hash {
             debug!("Kube-proxy: state unchanged, skipping sync");
             // The previous sync succeeded; upstream re-reports health state
@@ -482,6 +556,9 @@ impl<S: Storage> KubeProxy<S> {
         if let Err(e) = self.iptables.sync_nodeport_jumps() {
             error!("Failed to sync node port jump rules: {}", e);
             self.last_full_sync = None;
+            if !do_full_sync {
+                record_partial_restore_failure();
+            }
             return Err(e);
         }
 
@@ -505,22 +582,27 @@ impl<S: Storage> KubeProxy<S> {
             services.len(),
             endpointslice_map.len()
         );
-        let (nat_rules, filter_rules, no_local_endpoints) =
-            self.iptables.build_proxier_rules_with_stats(
-                &svc_port_map,
-                &ep_map,
-                &topology_labels,
-                &self.node_name,
-            );
-        info!("Kube-proxy built {} bytes of NAT rules", nat_rules.len());
-        record_rule_counts(&nat_rules, &filter_rules);
+        let updated = self
+            .last_synced
+            .as_ref()
+            .filter(|_| !do_full_sync)
+            .map(|previous| updated_services(previous, &svc_port_map, &ep_map));
+        let input = self.iptables.build_restore_input(
+            &svc_port_map,
+            &ep_map,
+            &topology_labels,
+            &self.node_name,
+            updated.as_ref(),
+        );
+        info!("Kube-proxy built {} bytes of NAT rules", input.nat.len());
+        record_rule_counts(&input.nat, &input.filter, input.skipped_nat_rules);
 
         // Apply both tables in ONE iptables-restore --noflush, filter first
         // (RestoreAll, proxier.go:1478-1505), so a failure cannot leave the nat
         // `KUBE-FW-*` chains applied without their filter DROP rules.
-        if let Err(e) = self
-            .iptables
-            .apply_all_rules_atomic(&nat_rules, &filter_rules)
+        if let Err(e) =
+            self.iptables
+                .apply_restore_input(&input.nat, &input.filter, &input.skipped_nat_chains)
         {
             // No flush+rebuild fallback: upstream just logs and retries on the
             // next sync (proxier.go:1495-1506). The legacy per-service rebuild
@@ -534,6 +616,10 @@ impl<S: Storage> KubeProxy<S> {
             // Upstream returns on RestoreAll failure before Healthz.Updated
             // (iptables/proxier.go:1497-1506,1521-1522).
             record_restore_failure();
+            // The next sync is a full one (proxier.go:769-779).
+            if !do_full_sync {
+                record_partial_restore_failure();
+            }
             self.last_full_sync = None;
             return Err(e);
         }
@@ -546,9 +632,16 @@ impl<S: Storage> KubeProxy<S> {
             self.last_full_sync = Some(std::time::Instant::now());
         }
 
+        self.last_synced = Some(SyncedState {
+            services: svc_port_map,
+            endpoints: ep_map,
+            zone,
+            node_ip,
+        });
+
         // iptables/proxier.go:1519-1524: the no-local-endpoints gauges and the
         // last-sync timestamp are only updated after a successful restore.
-        record_sync_success(no_local_endpoints);
+        record_sync_success(input.no_local);
 
         // iptables/proxier.go:1527-1535, after Healthz.Updated.
         self.sync_service_health(&services, &all_endpointslices);
@@ -591,6 +684,7 @@ mod tests {
             force_sync: Default::default(),
             last_full_sync: None,
             large_cluster_mode: false,
+            last_synced: None,
             service_health_server: None,
             conntrack: None,
             last_udp_endpoints: None,
@@ -765,12 +859,13 @@ mod tests {
         record_rule_counts(
             "*nat\n:A - [0:0]\n-A A -j B\n-A A -j C\nCOMMIT\n",
             "*filter\n-A X -j DROP\nCOMMIT\n",
+            3,
         );
         assert_eq!(
             m.iptables_rules_total
                 .with_label_values(&["nat", IP_FAMILY_LABEL])
                 .get(),
-            2.0
+            5.0
         );
         assert_eq!(
             m.iptables_rules_last_sync

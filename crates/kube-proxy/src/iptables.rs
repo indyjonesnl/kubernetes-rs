@@ -2568,6 +2568,28 @@ impl IptablesManager {
         topology_labels: &std::collections::BTreeMap<String, String>,
         node_name: &str,
     ) -> (String, String, crate::proxier_rules::NoLocalEndpoints) {
+        let r = self.build_restore_input(
+            svc_port_map,
+            endpoints_map,
+            topology_labels,
+            node_name,
+            None,
+        );
+        (r.nat, r.filter, r.no_local)
+    }
+
+    /// The restore input of a sync; with `updated_services` a partial one
+    /// (proxier.go:1119-1127).
+    pub(crate) fn build_restore_input(
+        &self,
+        svc_port_map: &crate::service_map::ServicePortMap,
+        endpoints_map: &crate::endpointslice_cache::EndpointsMap,
+        topology_labels: &std::collections::BTreeMap<String, String>,
+        node_name: &str,
+        updated_services: Option<
+            &std::collections::BTreeSet<crate::endpointslice_cache::NamespacedName>,
+        >,
+    ) -> RestoreInput {
         let external_chain = self.external_services_chain();
         let firewall_chain = self.firewall_chain();
         let input = crate::proxier_rules::RenderInput {
@@ -2582,6 +2604,7 @@ impl IptablesManager {
             masquerade_all: self.masquerade_all,
             recent_available: self.recent_available,
             large_cluster_mode: self.large_cluster_mode.load(Ordering::Relaxed),
+            updated_services,
         };
         let svc = crate::proxier_rules::render_service_rules(&input, svc_port_map, endpoints_map);
 
@@ -2609,7 +2632,13 @@ impl IptablesManager {
             internal: svc.no_local_endpoints_internal,
             external: svc.no_local_endpoints_external,
         };
-        (nat, filter, stats)
+        RestoreInput {
+            nat,
+            filter,
+            no_local: stats,
+            skipped_nat_chains: svc.skipped_nat_chains,
+            skipped_nat_rules: svc.skipped_nat_rules,
+        }
     }
 
     /// The Service and Endpoints maps for a list of Services and the flat
@@ -2831,6 +2860,18 @@ impl IptablesManager {
     /// committed on its own by iptables-restore, so as upstream this narrows
     /// the window rather than making the two tables atomic together.
     pub fn apply_all_rules_atomic(&self, nat_rules: &str, filter_rules: &str) -> Result<()> {
+        self.apply_restore_input(nat_rules, filter_rules, "")
+    }
+
+    /// [`Self::apply_all_rules_atomic`] for a partial sync:
+    /// `skipped_nat_chains` are not restored but stay active
+    /// (`activeNATChains`, proxier.go:1360-1376).
+    pub(crate) fn apply_restore_input(
+        &self,
+        nat_rules: &str,
+        filter_rules: &str,
+        skipped_nat_chains: &str,
+    ) -> Result<()> {
         debug!(
             "Applying {} bytes of NAT and {} bytes of filter rules via one iptables-restore",
             nat_rules.len(),
@@ -2846,7 +2887,12 @@ impl IptablesManager {
             self.sep_chains.lock().unwrap().extend(old_sep_chains);
             return Err(e);
         }
-        self.cleanup_after_nat_restore(&old_sep_chains, nat_rules);
+        if skipped_nat_chains.is_empty() {
+            self.cleanup_after_nat_restore(&old_sep_chains, nat_rules);
+        } else {
+            let active = [nat_rules, skipped_nat_chains].concat();
+            self.cleanup_after_nat_restore(&old_sep_chains, &active);
+        }
         Ok(())
     }
 
@@ -3048,6 +3094,17 @@ fn is_not_found_error(stderr: &str) -> bool {
     ]
     .iter()
     .any(|m| stderr.contains(m))
+}
+
+/// The two rendered tables of one sync.
+pub(crate) struct RestoreInput {
+    pub nat: String,
+    pub filter: String,
+    pub no_local: crate::proxier_rules::NoLocalEndpoints,
+    /// `skippedNatChains` of a partial sync.
+    pub skipped_nat_chains: String,
+    /// `skippedNatRules.Lines()`.
+    pub skipped_nat_rules: usize,
 }
 
 /// `kubeProxyCanaryChain` (pkg/proxy/iptables/proxier.go).

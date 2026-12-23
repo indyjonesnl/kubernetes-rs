@@ -50,6 +50,7 @@ async fn failed_sync_is_not_cached() {
         force_sync: Default::default(),
         last_full_sync: None,
         large_cluster_mode: false,
+        last_synced: None,
         service_health_server: None,
         conntrack: None,
         last_udp_endpoints: None,
@@ -135,6 +136,7 @@ async fn forced_sync_rewrites_and_failed_forced_sync_retries() {
         force_sync: Default::default(),
         last_full_sync: None,
         large_cluster_mode: false,
+        last_synced: None,
         service_health_server: None,
         conntrack: None,
         last_udp_endpoints: None,
@@ -241,6 +243,7 @@ async fn sync_restores_filter_and_nat_in_one_restore() {
         force_sync: Default::default(),
         last_full_sync: None,
         large_cluster_mode: false,
+        last_synced: None,
         service_health_server: None,
         conntrack: None,
         last_udp_endpoints: None,
@@ -329,6 +332,7 @@ async fn sync_programs_no_pod_hostport_rules() {
         force_sync: Default::default(),
         last_full_sync: None,
         large_cluster_mode: false,
+        last_synced: None,
         service_health_server: None,
         conntrack: None,
         last_udp_endpoints: None,
@@ -409,6 +413,7 @@ exit 0
         force_sync: Default::default(),
         last_full_sync: None,
         large_cluster_mode: false,
+        last_synced: None,
         service_health_server: None,
         conntrack: None,
         last_udp_endpoints: None,
@@ -480,4 +485,191 @@ exit 0
         .unwrap();
     proxy.sync().await.expect("large sync");
     assert!(proxy.large_cluster_mode);
+}
+
+/// Partial syncs (iptables/proxier.go:740-742, 1215-1222): between full syncs
+/// only the chains of changed services are restored, the chains of unchanged
+/// services are kept (`activeNATChains`), and a failed partial restore counts
+/// and leaves a full sync pending (:769-779).
+#[tokio::test]
+async fn partial_sync_restores_only_changed_services() {
+    if std::env::var_os("KUBERNETES_RS_TEST_PARTIAL").is_none() {
+        let directory =
+            std::env::temp_dir().join(format!("kubernetes-rs-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        // `last` holds the latest restore input, `chains` every chain ever
+        // declared, listed back by `iptables -t nat -S`.
+        std::fs::write(
+            directory.join("iptables-restore"),
+            format!(
+                "#!/bin/sh\n/bin/cat > {d}/last\n[ -e {d}/fail ] && exit 1\n\
+                 /usr/bin/sed -n 's/^:\\([^ ]*\\) .*/-N \\1/p' {d}/last >> {d}/chains\nexit 0\n",
+                d = directory.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("iptables"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> {d}/calls\n\
+                 case \"$*\" in *'-t nat -S') /bin/cat {d}/chains ;; esac\nexit 0\n",
+                d = directory.display()
+            ),
+        )
+        .unwrap();
+        for binary in ["iptables", "iptables-restore"] {
+            std::fs::set_permissions(
+                directory.join(binary),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "proxy::failure_tests::partial_sync_restores_only_changed_services",
+                "--nocapture",
+            ])
+            .env(
+                "KUBERNETES_RS_TEST_PARTIAL",
+                directory.display().to_string(),
+            )
+            .env("PATH", &directory)
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+        assert!(status.success());
+        return;
+    }
+    let directory = std::path::PathBuf::from(std::env::var("KUBERNETES_RS_TEST_PARTIAL").unwrap());
+    let read = |f: &str| std::fs::read_to_string(directory.join(f)).unwrap_or_default();
+
+    let storage = Arc::new(MemoryStorage::new());
+    let service = |name: &str, ip: &str| -> Service {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": {"name": name, "namespace": "default"},
+            "spec": {"clusterIP": ip, "ports": [{"port": 80}]}
+        }))
+        .unwrap()
+    };
+    let slice = |svc: &str, ip: &str| -> EndpointSlice {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice", "addressType": "IPv4",
+            "metadata": {"name": format!("{svc}-1"), "namespace": "default",
+                "labels": {"kubernetes.io/service-name": svc}},
+            "ports": [{"name": "", "port": 80, "protocol": "TCP"}],
+            "endpoints": [{"addresses": [ip]}]
+        }))
+        .unwrap()
+    };
+    for (name, cluster_ip, ep) in [
+        ("a", "10.96.0.1", "10.1.0.1"),
+        ("b", "10.96.0.2", "10.1.0.2"),
+    ] {
+        storage
+            .create(
+                &format!("/registry/services/default/{name}"),
+                &service(name, cluster_ip),
+            )
+            .await
+            .unwrap();
+        storage
+            .create(
+                &format!("/registry/endpointslices/default/{name}-1"),
+                &slice(name, ep),
+            )
+            .await
+            .unwrap();
+    }
+    let mut proxy = KubeProxy {
+        storage: storage.clone(),
+        iptables: IptablesManager::for_testing(false).with_iptables_command("iptables"),
+        node_name: "n".into(),
+        last_sync_hash: 0,
+        force_sync: Default::default(),
+        last_full_sync: None,
+        large_cluster_mode: false,
+        last_synced: None,
+        service_health_server: None,
+        conntrack: None,
+        last_udp_endpoints: None,
+    };
+    let m = crate::serve_metrics::kube_proxy_metrics();
+    let partial_latency = m
+        .sync_partial_proxy_rules_latency
+        .with_label_values(&["IPv4"]);
+    let partial_failures = m
+        .iptables_partial_restore_failures_total
+        .with_label_values(&["IPv4"]);
+
+    proxy.sync().await.expect("full sync");
+    assert_eq!(partial_latency.get_sample_count(), 0);
+    let full = read("last");
+    let a = "-A KUBE-SEP-";
+    assert!(full.contains("--to-destination 10.1.0.1:80"), "{full}");
+    assert!(full.contains("--to-destination 10.1.0.2:80"), "{full}");
+    assert!(full.contains(a), "{full}");
+    let chains_of_a: Vec<String> = full
+        .lines()
+        .filter(|l| l.contains("default/a") && l.contains("-j KUBE-SEP-"))
+        .filter_map(|l| l.rsplit(' ').next().map(str::to_string))
+        .collect();
+    assert_eq!(chains_of_a.len(), 1, "{full}");
+
+    storage
+        .update(
+            "/registry/endpointslices/default/b-1",
+            &slice("b", "10.1.0.3"),
+        )
+        .await
+        .unwrap();
+    std::fs::write(directory.join("calls"), "").unwrap();
+    proxy.sync().await.expect("partial sync");
+    let partial = read("last");
+    assert_eq!(partial_latency.get_sample_count(), 1);
+    assert!(
+        partial.contains("--to-destination 10.1.0.3:80"),
+        "{partial}"
+    );
+    assert!(
+        !partial.contains("--to-destination 10.1.0.1:80"),
+        "unchanged service is not rewritten:\n{partial}"
+    );
+    assert!(!partial.contains(&format!(":{} ", chains_of_a[0])));
+    // The shared chains still dispatch to both services.
+    assert!(partial.contains("-d 10.96.0.1 --dport 80"), "{partial}");
+    assert!(partial.contains("-d 10.96.0.2 --dport 80"), "{partial}");
+    let calls = read("calls");
+    assert!(
+        !calls.contains(&format!("-X {}", chains_of_a[0])),
+        "a skipped chain is still active:\n{calls}"
+    );
+    assert!(calls.contains("-X KUBE-SEP-"), "b's old chain:\n{calls}");
+
+    // A failed partial restore is followed by a full one.
+    storage
+        .update(
+            "/registry/endpointslices/default/b-1",
+            &slice("b", "10.1.0.4"),
+        )
+        .await
+        .unwrap();
+    std::fs::write(directory.join("fail"), "").unwrap();
+    assert!(proxy.sync().await.is_err());
+    assert_eq!(partial_failures.get(), 1);
+    std::fs::remove_file(directory.join("fail")).unwrap();
+    proxy.sync().await.expect("full resync");
+    assert!(read("last").contains("--to-destination 10.1.0.1:80"));
+    assert_eq!(partial_failures.get(), 1);
+
+    // OnTopologyChange (proxier.go:626-634): a new zone is a full sync.
+    let node: kubernetes_rs_common::resources::Node = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Node",
+        "metadata": {"name": "n", "labels": {"topology.kubernetes.io/zone": "z1"}}
+    }))
+    .unwrap();
+    storage.create("/registry/nodes/n", &node).await.unwrap();
+    proxy.sync().await.expect("zone change");
+    assert!(read("last").contains("--to-destination 10.1.0.1:80"));
 }

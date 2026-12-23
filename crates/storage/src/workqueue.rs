@@ -52,12 +52,6 @@ pub struct WorkQueueConfig {
     pub base_delay: Duration,
     /// Maximum backoff duration. Default: 5 minutes.
     pub max_delay: Duration,
-    /// kubernetes-rs-only (client-go's queue has none): a key re-dirtied
-    /// within this long of being dequeued is re-queued after the remainder, to
-    /// damp self-write feedback loops. Default
-    /// [`DEFAULT_MIN_REPROCESS_INTERVAL`]; [`Duration::ZERO`] gives
-    /// client-go's `Done` (queue.go:289-305): re-queue immediately.
-    pub min_reprocess_interval: Duration,
 }
 
 impl Default for WorkQueueConfig {
@@ -66,7 +60,6 @@ impl Default for WorkQueueConfig {
             // Match K8s client-go defaults: 5ms base, 1000s max
             base_delay: Duration::from_millis(5),
             max_delay: Duration::from_secs(1000),
-            min_reprocess_interval: DEFAULT_MIN_REPROCESS_INTERVAL,
         }
     }
 }
@@ -112,11 +105,6 @@ pub struct WorkQueueInner {
     /// removed lazily: one is live only while `delayed[key]` still holds the
     /// same deadline (a later `add`/earlier re-insert leaves a stale twin).
     delayed_heap: BinaryHeap<Reverse<(Instant, String)>>,
-    /// When each key was last dequeued for processing.
-    /// Used to prevent self-write feedback loops: if a key is re-dirtied
-    /// within `min_reprocess_interval` of being dequeued, the re-queue
-    /// is delayed to break the cycle.
-    pub last_dequeued: HashMap<String, Instant>,
     /// Whether the queue has been shut down.
     pub shutdown: bool,
     /// `q.drain` (queue.go): set by `ShutDownWithDrain`, cleared by a later
@@ -126,12 +114,6 @@ pub struct WorkQueueInner {
     /// `newQueueMetrics`: an empty name selects `noMetrics`).
     pub metrics: Option<QueueMetrics>,
 }
-
-/// Minimum interval between processing the same key. Prevents tight loops
-/// when a controller writes back to its own watched resource (e.g. status
-/// updates). Set to 200ms — fast enough for test convergence, long enough
-/// to coalesce self-triggered events (status write -> watch -> re-enqueue).
-pub const DEFAULT_MIN_REPROCESS_INTERVAL: Duration = Duration::from_millis(200);
 
 impl Default for WorkQueue {
     fn default() -> Self {
@@ -211,7 +193,6 @@ impl WorkQueue {
                 processing: HashSet::new(),
                 delayed: HashMap::new(),
                 delayed_heap: BinaryHeap::new(),
-                last_dequeued: HashMap::new(),
                 shutdown: false,
                 drain: false,
                 metrics,
@@ -254,15 +235,13 @@ impl WorkQueue {
             // Will be re-queued when done() is called
             return;
         }
-        // Remove from delayed if present (immediate add takes priority)
-        inner.delayed.remove(&key);
         inner.queue.push_back(key);
         drop(inner);
         self.notify.notify_one();
     }
 
-    /// Add a key that will become available after `delay`. Used internally
-    /// for rate-limited re-queues.
+    /// `AddAfter` (delaying_queue.go:248-269): `Add` the key once `delay` has
+    /// passed. A pending `add` or a run in progress does not cancel it.
     pub async fn add_after(&self, key: String, delay: Duration) {
         let mut inner = self.inner.lock().await;
         if inner.shutdown {
@@ -273,14 +252,11 @@ impl WorkQueue {
         if let Some(m) = inner.metrics.as_ref() {
             m.retry();
         }
-        // Don't delay if already queued
-        if inner.dirty.contains(&key) {
+        // "immediately add things with no delay" (:257-261).
+        if delay.is_zero() {
+            drop(inner);
+            self.add(key).await;
             return;
-        }
-        // If processing, mark dirty so done() re-queues with delay
-        // (but for rate-limited requeue we use delayed map directly)
-        if inner.processing.contains(&key) {
-            // Don't mark dirty — requeue_rate_limited should use delayed map
         }
         let deadline = Instant::now() + delay;
         // delaying_queue.go `insert`: "if the entry already exists, update
@@ -391,7 +367,6 @@ impl WorkQueue {
                 if let Some(key) = inner.queue.pop_front() {
                     inner.dirty.remove(&key);
                     inner.processing.insert(key.clone());
-                    inner.last_dequeued.insert(key.clone(), Instant::now());
                     if let Some(m) = inner.metrics.as_mut() {
                         m.get(&key);
                     }
@@ -431,11 +406,8 @@ impl WorkQueue {
         }
     }
 
-    /// Mark a key as done processing. Must be called after `get()`.
-    /// If the key was re-added via `add()` while being processed,
-    /// it will be re-queued — either immediately (if enough time has passed)
-    /// or after a cooldown delay (to prevent self-write feedback loops
-    /// where status updates trigger immediate re-reconciliation).
+    /// `Done` (queue.go:289-305): must be called after `get()`. A key re-added
+    /// while it was being processed is queued again at once.
     pub async fn done(&self, key: &str) {
         let mut inner = self.inner.lock().await;
         // `q.metrics.done(item)` is the first thing `Done` does (queue.go:288).
@@ -443,64 +415,19 @@ impl WorkQueue {
             m.done(key);
         }
         inner.processing.remove(key);
-        let processing_empty = inner.processing.is_empty();
-        // The dequeue time is only needed for the re-queue decision below;
-        // take it out so the map does not keep one entry per key ever
-        // processed (client-go `Done`, queue.go:289-305, keeps no such
-        // per-key history: dirty/processing are cleaned as the key finishes).
-        let last_dequeued = inner.last_dequeued.remove(key);
-        // If add() was called while we were processing, re-queue
-        if inner.dirty.contains(key) {
-            // Check if this key was dequeued recently — if so, delay to
-            // prevent self-write feedback loops (controller writes status,
-            // which triggers watch event, which re-enqueues same key).
-            //
-            // client-go's `Done` has no such cooldown (queue.go:289-305): it
-            // re-pushes a dirty key at once. The HPA queue's fixed-interval
-            // limiter (`When` = the sync period, zero meaning "now") must not
-            // gain an extra 200ms when a matured requeue lands while its key is
-            // still being processed, so the cooldown is skipped for it.
-            let now = Instant::now();
-            if let Some(dequeued_at) = last_dequeued.filter(|_| self.fixed_interval.is_none()) {
-                let elapsed = now - dequeued_at;
-                // The cooldown is ours, not client-go's (`Done` re-queues a dirty
-                // key at once, queue.go:289-299). Once the queue is shutting down a
-                // cooled-down key would never be handed out again (`get()` stops at
-                // an empty queue and nothing promotes `delayed`), so a re-added
-                // key would be lost and a drain could not tell: re-queue at once.
-                if elapsed < self.config.min_reprocess_interval && !inner.shutdown {
-                    // Too soon — delay the re-queue
-                    let remaining = self.config.min_reprocess_interval - elapsed;
-                    if let Some(m) = inner.metrics.as_mut() {
-                        m.defer();
-                    }
-                    inner.dirty.remove(key);
-                    inner.delayed.insert(key.to_string(), now + remaining);
-                    inner
-                        .delayed_heap
-                        .push(Reverse((now + remaining, key.to_string())));
-                    drop(inner);
-                    self.notify.notify_one();
-                    if processing_empty {
-                        self.drained.notify_waiters();
-                    }
-                    return;
-                }
-            }
-            // Enough time has passed — immediate re-queue
+        let requeue = inner.dirty.contains(key);
+        if requeue {
             inner.queue.push_back(key.to_string());
-            drop(inner);
+        }
+        let drained = inner.processing.is_empty();
+        drop(inner);
+        if requeue {
             self.notify.notify_one();
-            // `ShutDownWithDrain` returns once `processing` is empty
-            // (queue.go:339-341) even though this key is queued again; it
-            // does not wait for the queue.
-            if processing_empty {
-                self.drained.notify_waiters();
-            }
-        } else if processing_empty {
-            // `ShutDownWithDrain` waits on `cond.Wait` until processing is
-            // empty (queue.go:327-342); `Done` signals it (:299-300).
-            drop(inner);
+        }
+        // `ShutDownWithDrain` waits on `cond.Wait` until processing is empty
+        // (queue.go:327-342). Upstream's `Done` signals that same condition
+        // for a re-queued key too (:297-300).
+        if drained {
             self.drained.notify_waiters();
         }
     }
@@ -607,18 +534,6 @@ impl WorkQueue {
     pub async fn is_empty(&self) -> bool {
         self.len().await == 0
     }
-}
-
-pub fn backoff_duration(failures: u32, base: Duration, max: Duration) -> Duration {
-    if failures == 0 {
-        return Duration::ZERO;
-    }
-    let multiplier = 1u64
-        .checked_shl(failures.saturating_sub(1))
-        .unwrap_or(u64::MAX);
-    let delay_ms = (base.as_millis() as u64).saturating_mul(multiplier);
-    let delay = Duration::from_millis(delay_ms.min(max.as_millis() as u64));
-    delay.min(max)
 }
 
 #[cfg(test)]

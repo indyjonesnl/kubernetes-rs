@@ -286,7 +286,6 @@ impl<S: Storage + 'static> CertificateSigningRequestController<S> {
         WorkQueueConfig {
             base_delay: std::time::Duration::from_millis(200),
             max_delay: std::time::Duration::from_secs(1000),
-            ..WorkQueueConfig::default()
         }
     }
 

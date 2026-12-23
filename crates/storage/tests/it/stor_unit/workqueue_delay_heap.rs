@@ -58,9 +58,10 @@ async fn key_is_delivered_once() {
     assert_eq!(get_within(&q, Duration::from_millis(250)).await, None);
 }
 
-// An immediate add supersedes a pending delay for the same key.
+// `Add` does not touch the waiting queue (queue.go `Add`), so a pending delay
+// still delivers the key a second time.
 #[tokio::test]
-async fn immediate_add_supersedes_delay() {
+async fn immediate_add_keeps_the_delay() {
     let q = WorkQueue::new();
     q.add_after("a".into(), Duration::from_millis(100)).await;
     q.add("a".into()).await;
@@ -69,5 +70,31 @@ async fn immediate_add_supersedes_delay() {
         Some("a")
     );
     q.done("a").await;
-    assert_eq!(get_within(&q, Duration::from_millis(300)).await, None);
+    assert_eq!(
+        get_within(&q, Duration::from_secs(2)).await.as_deref(),
+        Some("a")
+    );
+}
+
+// `AddAfter` ignores the dirty set: a key already queued is still delayed.
+#[tokio::test]
+async fn add_after_of_a_queued_key_is_delivered_again() {
+    let q = WorkQueue::new();
+    q.add("a".into()).await;
+    q.add_after("a".into(), Duration::from_millis(40)).await;
+    let got = q.get().await.unwrap();
+    q.done(&got).await;
+    assert_eq!(
+        get_within(&q, Duration::from_secs(2)).await.as_deref(),
+        Some("a")
+    );
+}
+
+/// `TestCopyShifting`: entries added latest-first fire earliest-first, and a
+/// zero delay is an immediate `Add`.
+#[tokio::test]
+async fn zero_delay_adds_immediately() {
+    let q = WorkQueue::new();
+    q.add_after("a".into(), Duration::ZERO).await;
+    assert_eq!(q.len().await, 1);
 }

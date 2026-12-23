@@ -80,29 +80,6 @@ mod tests {
         assert_eq!(depth(n), 0.0);
     }
 
-    /// Our re-process cooldown parks a re-dirtied key in `delayed` instead of
-    /// the queue. Depth must still balance and the key must not be counted as
-    /// a second add when it comes back.
-    #[tokio::test]
-    async fn cooldown_requeue_keeps_depth_balanced() {
-        let n = "wqm_cooldown";
-        let q = WorkQueue::named(n);
-        q.add("a".into()).await;
-        let a = q.get().await.unwrap();
-        q.add("a".into()).await;
-        assert_eq!((adds(n), depth(n)), (2.0, 1.0));
-        // Immediately done: inside the cooldown, so the key is held back.
-        q.done(&a).await;
-        assert_eq!(depth(n), 0.0, "held-back key is not in the queue");
-        let a = tokio::time::timeout(Duration::from_secs(5), q.get())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!((adds(n), depth(n)), (2.0, 0.0));
-        assert_eq!(latency_count(n), 2.0);
-        q.done(&a).await;
-    }
-
     /// Every `AddAfter` is a retry (delaying_queue.go:255), including the
     /// rate-limited re-queue.
     #[tokio::test]

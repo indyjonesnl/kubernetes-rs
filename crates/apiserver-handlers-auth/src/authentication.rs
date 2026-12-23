@@ -500,11 +500,43 @@ pub async fn create_self_subject_review(
     ))
 }
 
+/// storage.go:111-114: the authenticator's audiences must intersect the
+/// requested ones, else `badAuthenticatorAuds`.
+fn check_audiences(requested: &[String], matched: &[String]) -> Result<()> {
+    if !requested.is_empty() && !requested.iter().any(|a| matched.contains(a)) {
+        return Err(kubernetes_rs_common::Error::Internal(
+            // `apierrors.NewInternalError(errors.New("error validating audiences"))`
+            "Internal error occurred: error validating audiences".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// The status of an authenticated response (storage.go:116-124).
+fn reviewed(
+    (user, audiences): (kubernetes_rs_common::auth::UserInfo, Vec<String>),
+    requested: &[String],
+) -> Result<TokenReviewStatus> {
+    check_audiences(requested, &audiences)?;
+    Ok(TokenReviewStatus {
+        authenticated: Some(true),
+        user: Some(UserInfo {
+            username: Some(user.username).filter(|s| !s.is_empty()),
+            uid: Some(user.uid).filter(|s| !s.is_empty()),
+            groups: Some(user.groups).filter(|g| !g.is_empty()),
+            extra: Some(user.extra).filter(|e| !e.is_empty()),
+        }),
+        audiences: Some(audiences).filter(|a| !a.is_empty()),
+        error: None,
+    })
+}
+
 /// What `tokenreview.REST.Create` does once it has a token
 /// (`pkg/registry/authentication/tokenreview/storage.go:83-124`): the
 /// requested audiences (else the API audiences) go in the request context,
-/// the authenticator -- the bearer-token request authenticator over the
-/// service-account JWT authenticator (`bearertoken.go:36-75`) -- runs, and the
+/// the authenticator -- the API server's whole one, so the bearer-token request
+/// authenticator (`bearertoken.go:36-75`) over the union of every token
+/// authenticator (`pkg/kubeapiserver/authenticator/config.go:134-200`) -- runs, and the
 /// status is `Authenticated = ok`, `Error = err.Error()`, and, when the
 /// authenticator produced a user, its name/uid/groups/extra and the audiences
 /// the authenticator chose (`resp.Audiences`).
@@ -544,6 +576,13 @@ pub async fn token_review_status(
         spec_audiences.to_vec()
     };
     let mut observations = kubernetes_rs_middleware::AuthObservations::default();
+    let api_audiences = tm.api_audiences();
+    // The token file is the first authenticator of the union (config.go:134).
+    if let Some(found) =
+        kubernetes_rs_middleware::authenticate_static_token(token, api_audiences, &requested)
+    {
+        return Ok((reviewed(found, &requested)?, observations));
+    }
     // jwt.go:383-387 observes a legacy token before the audience check, so
     // one rejected for its audience is still annotated and counted.
     let authenticated = tm.authenticate_token_observed(
@@ -571,32 +610,33 @@ pub async fn token_review_status(
     let (claims, matched_audiences) = match authn {
         Ok(ok) => ok,
         Err(failure) => {
-            return Ok((
-                TokenReviewStatus {
+            // The rest of the union; the ServiceAccount authenticator's error
+            // (empty when it did not claim the token) is aggregated with theirs.
+            let mut errors = vec![tm.authenticator_error_text(token, &failure)];
+            errors.retain(|e| !e.is_empty());
+            let found = kubernetes_rs_middleware::authenticate_non_service_account_token(
+                storage,
+                token,
+                api_audiences,
+                &requested,
+                &mut errors,
+            )
+            .await;
+            let status = match found {
+                Some(found) => reviewed(found, &requested)?,
+                // `Status.Error = err.Error()` (storage.go:88-93).
+                None => TokenReviewStatus {
                     authenticated: Some(false),
                     user: None,
                     audiences: None,
-                    // `Status.Error = err.Error()` (storage.go:88-93), where
-                    // the error is the authenticator's, or `invalidToken`
-                    // when it did not claim the token.
-                    error: Some(match tm.authenticator_error_text(token, &failure) {
-                        e if e.is_empty() => "invalid bearer token".to_string(),
-                        e => e,
-                    }),
+                    error: Some(kubernetes_rs_middleware::token_union_error(&errors)),
                 },
-                observations,
-            ));
+            };
+            return Ok((status, observations));
         }
     };
 
-    // storage.go:111-114: the authenticator's audiences must intersect the
-    // requested ones, else `badAuthenticatorAuds`.
-    if !requested.is_empty() && !requested.iter().any(|a| matched_audiences.contains(a)) {
-        return Err(kubernetes_rs_common::Error::Internal(
-            // `apierrors.NewInternalError(errors.New("error validating audiences"))`
-            "Internal error occurred: error validating audiences".to_string(),
-        ));
-    }
+    check_audiences(&requested, &matched_audiences)?;
 
     let mut extra = std::collections::HashMap::new();
     // `ServiceAccountInfo.UserInfo` (util.go:147-151): only when the token

@@ -418,6 +418,88 @@ pub fn set_webhook_token_authenticator(a: Arc<dyn secure_serving::authn::TokenAu
     let _ = WEBHOOK_TOKEN_AUTHENTICATOR.set(a);
 }
 
+/// `authenticator.WrapAudienceAgnosticToken`
+/// (authenticator/audagnostic.go:26-90): with a context that is not
+/// audience-limited (`target` empty) the response carries no audiences;
+/// otherwise they are `implicit` ∩ `target`, and an empty intersection is not
+/// authenticated (`None`).
+fn audience_agnostic(implicit: &[String], target: &[String]) -> Option<Vec<String>> {
+    if target.is_empty() {
+        return Some(Vec::new());
+    }
+    let auds: Vec<String> = implicit
+        .iter()
+        .filter(|a| target.contains(a))
+        .cloned()
+        .collect();
+    (!auds.is_empty()).then_some(auds)
+}
+
+/// The token authenticators ahead of the ServiceAccount one: the loopback
+/// token, which `AuthorizeClientBearerToken` puts in front of the whole union
+/// (apiserver/pkg/server/config.go:1196-1197), then the static token file
+/// (`config.go:134`). Returns the user and the response audiences.
+pub fn authenticate_static_token(
+    token: &str,
+    implicit_audiences: &[String],
+    target_audiences: &[String],
+) -> Option<(UserInfo, Vec<String>)> {
+    let audiences = audience_agnostic(implicit_audiences, target_audiences)?;
+    let user = authenticate_loopback_token(token).or_else(|| {
+        TOKEN_FILE_AUTHENTICATOR
+            .get()
+            .and_then(|a| a.authenticate_token(token))
+    })?;
+    Some((add_authenticated_group(user), audiences))
+}
+
+/// The token authenticators `config.go:156-200` puts after the ServiceAccount
+/// one: bootstrap, JWT/OIDC, webhook, in that order. `union.New` collects an
+/// authenticator's error into `errors` and tries the next one.
+pub async fn authenticate_non_service_account_token(
+    storage: &StorageBackend,
+    token: &str,
+    implicit_audiences: &[String],
+    target_audiences: &[String],
+    errors: &mut Vec<String>,
+) -> Option<(UserInfo, Vec<String>)> {
+    let agnostic = audience_agnostic(implicit_audiences, target_audiences);
+    if let (Some(a), Some(audiences)) = (BOOTSTRAP_TOKEN_AUTHENTICATOR.get(), &agnostic) {
+        match a.authenticate_token(storage, token).await {
+            Ok(Some(user)) => return Some((add_authenticated_group(user), audiences.clone())),
+            Ok(None) => {}
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+    if let (Some(a), Some(audiences)) = (OIDC_TOKEN_AUTHENTICATOR.get(), &agnostic) {
+        match a.authenticate_token(token).await {
+            Ok(Some(r)) => return Some((add_authenticated_group(r.user), audiences.clone())),
+            Ok(None) => {}
+            Err(e) => errors.push(e),
+        }
+    }
+    if let Some(a) = WEBHOOK_TOKEN_AUTHENTICATOR.get() {
+        match a
+            .authenticate_token_with_audiences(token, target_audiences)
+            .await
+        {
+            Ok(Some(r)) => return Some((add_authenticated_group(r.user), r.audiences)),
+            Ok(None) => {}
+            Err(e) => errors.push(e),
+        }
+    }
+    None
+}
+
+/// `utilerrors.NewAggregate(errs).Error()` of the token union, or the
+/// bearer-token authenticator's `invalidToken` when no authenticator errored
+/// (bearertoken.go:70-73).
+pub fn token_union_error(errors: &[String]) -> String {
+    secure_serving::authn::aggregate(errors)
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| "invalid bearer token".to_string())
+}
+
 /// An error is logged and fails closed (a 401), like every other token
 /// authenticator error here.
 ///
@@ -1344,10 +1426,11 @@ pub async fn auth_middleware(
         // Static token file (`--token-auth-file`): the first token
         // authenticator (config.go:134), audience-agnostic, wrapped by the
         // authenticated-group adder like the rest of the chain.
-        let file_user = TOKEN_FILE_AUTHENTICATOR
-            .get()
-            .and_then(|a| a.authenticate_token(token))
-            .or_else(|| authenticate_loopback_token(token));
+        let file_user = authenticate_loopback_token(token).or_else(|| {
+            TOKEN_FILE_AUTHENTICATOR
+                .get()
+                .and_then(|a| a.authenticate_token(token))
+        });
 
         // A token-file hit ends the chain (union.New returns on the first ok);
         // only a miss falls through to the service account authenticator.

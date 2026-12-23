@@ -195,6 +195,11 @@ struct Args {
     #[command(flatten)]
     logging: kubernetes_rs_logging::LoggingArgs,
 
+    /// Allow privileged containers and Windows HostProcess pods (the embedded
+    /// kube-apiserver's `--allow-privileged`, options.go:107, default false).
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    allow_privileged: Option<bool>,
+
     /// Controller sync interval in seconds
     #[arg(long, default_value = "5")]
     sync_interval: u64,
@@ -520,6 +525,13 @@ fn scheduler_config_from_args(args: &Args) -> Result<kubernetes_rs_scheduler::Sc
     })
 }
 
+/// `capabilities.Setup(opts.AllowPrivileged, ...)`
+/// (cmd/kube-apiserver/app/server.go:212). Once per process, so it must run
+/// before anything validates a pod.
+fn apply_allow_privileged(args: &Args) {
+    kubernetes_rs_common::capabilities::setup(args.allow_privileged.unwrap_or(false));
+}
+
 async fn async_main() -> Result<()> {
     // `fs.Changed` for the legacy authorization flags needs the raw matches.
     let matches = <Args as clap::CommandFactory>::command().get_matches();
@@ -531,6 +543,7 @@ async fn async_main() -> Result<()> {
         .validate_and_install()
         .map_err(|e| anyhow::anyhow!("invalid admission flags: {e}"))?;
     apply_feature_gates(&args)?;
+    apply_allow_privileged(&args);
     // Gates first: the StorageCapacityScoring default for VolumeBinding args reads them.
     let sched_config = scheduler_config_from_args(&args)?;
     // Built before `args` is partially moved below.
@@ -1041,6 +1054,28 @@ mod feature_gates_flag_tests {
         let none = scheduler_config_from_args(&parse("--scheduler-interval=3")).unwrap();
         assert_eq!(none.interval, 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod allow_privileged_tests {
+    use super::*;
+
+    #[test]
+    #[serial_test::serial]
+    fn allow_privileged_flag_reaches_capabilities() {
+        use kubernetes_rs_common::capabilities;
+        for (argv, want) in [
+            (vec!["kubernetes-rs"], false),
+            (vec!["kubernetes-rs", "--allow-privileged"], true),
+            (vec!["kubernetes-rs", "--allow-privileged=true"], true),
+            (vec!["kubernetes-rs", "--allow-privileged=false"], false),
+        ] {
+            capabilities::reset_for_test();
+            apply_allow_privileged(&Args::try_parse_from(argv.clone()).unwrap());
+            assert_eq!(capabilities::get().allow_privileged, want, "{argv:?}");
+        }
+        capabilities::reset_for_test();
     }
 }
 

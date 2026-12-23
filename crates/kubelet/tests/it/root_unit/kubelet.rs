@@ -5181,6 +5181,91 @@ mod sync_pod_fake_cri_tests {
         });
     }
 
+    /// `SyncTerminatingPod` of a pod that finished on its own runs
+    /// `killPodWithSyncResult`, which stops the sandbox and leaves its removal
+    /// to GC (kuberuntime_manager.go:1925-1944, #6125). The sidecar still
+    /// running is killed too.
+    #[test]
+    #[serial_test::serial]
+    fn a_finished_pod_has_its_sandbox_stopped_but_not_removed() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            let p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "restartPolicy": "Never",
+                    "initContainers": [{"name": "side", "image": "busybox", "restartPolicy": "Always"}],
+                    "containers": [{"name": "app", "image": "busybox"}]
+                }),
+                "Succeeded",
+            );
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["side", "app"]).await;
+            exit(&t, &ids[1], 0).await;
+
+            let before = count(&t.fake, "StopContainer");
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            // The sidecar is stopped before its sandbox.
+            assert_eq!(count(&t.fake, "StopContainer"), before + 1);
+            let sandboxes = t.fake.sandboxes();
+            assert_eq!(sandboxes.len(), 1, "{sandboxes:?}");
+            assert_eq!(sandboxes[0].1, v1::PodSandboxState::SandboxNotready);
+            for id in &ids {
+                assert_eq!(
+                    state_of(&t, id),
+                    Some(v1::ContainerState::ContainerExited),
+                    "{id}"
+                );
+            }
+
+            // Nothing left to kill: later syncs do not stop the sandbox again.
+            let stops = count(&t.fake, "StopPodSandbox");
+            for _ in 0..2 {
+                let stored: Pod = t.storage.get(KEY).await.unwrap();
+                Box::pin(t.kubelet.sync_pod(&stored)).await.unwrap();
+            }
+            assert_eq!(count(&t.fake, "StopPodSandbox"), stops);
+        });
+    }
+
+    /// `activeDeadlineHandler` only fails the pod; the kill that follows is the
+    /// same `killPod`, so the containers and their logs survive it.
+    #[test]
+    #[serial_test::serial]
+    fn a_pod_past_its_active_deadline_keeps_its_dead_containers() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            let mut p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "activeDeadlineSeconds": 1,
+                    "containers": [{"name": "app", "image": "busybox"}]
+                }),
+                "Running",
+            );
+            p.status.as_mut().unwrap().start_time =
+                Some(chrono::Utc::now() - chrono::Duration::seconds(60));
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["app"]).await;
+
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            let stored: Pod = t.storage.get(KEY).await.unwrap();
+            assert_eq!(
+                stored.status.unwrap().reason.as_deref(),
+                Some("DeadlineExceeded")
+            );
+            assert_eq!(
+                state_of(&t, &ids[0]),
+                Some(v1::ContainerState::ContainerExited)
+            );
+            let sandboxes = t.fake.sandboxes();
+            assert_eq!(sandboxes.len(), 1, "{sandboxes:?}");
+            assert_eq!(sandboxes[0].1, v1::PodSandboxState::SandboxNotready);
+        });
+    }
+
     /// An `OnFailure` pod whose app containers all exited restarts them one by
     /// one; tearing the sandbox down would take the dead containers with it.
     #[test]

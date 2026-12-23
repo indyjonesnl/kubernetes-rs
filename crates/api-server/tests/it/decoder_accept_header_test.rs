@@ -195,20 +195,13 @@ async fn no_accept_header_defaults_to_json() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. application/yaml — unsupported in kubernetes-rs
+// 4. application/yaml
 // ---------------------------------------------------------------------------
 
-/// `Accept: application/yaml`. Upstream apiserver registers a YAML serializer
-/// and emits a YAML document. kubernetes-rs' router has no YAML response
-/// serializer — handlers always produce JSON via `axum::Json<T>`. Per RFC
-/// 7231 §5.3.2 a non-matching Accept should produce 406 Not Acceptable, but
-/// kubernetes-rs ignores the header and returns JSON regardless.
-///
-/// Pin the actual behavior: 200 + Content-Type: application/json, no 406.
-/// This is a divergence from upstream; flip the assertion if a YAML
-/// serializer ever lands.
+/// `Accept: application/yaml` picks the YAML serializer
+/// (negotiation/negotiate.go:51-63).
 #[tokio::test]
-async fn accept_application_yaml_falls_back_to_json() {
+async fn accept_application_yaml_returns_yaml() {
     let (mem, router) = spawn_router();
     seed_pod(&mem, "p-yaml").await;
 
@@ -219,20 +212,11 @@ async fn accept_application_yaml_falls_back_to_json() {
     )
     .await;
 
-    // kubernetes-rs does NOT honor application/yaml — it serves JSON anyway.
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "kubernetes-rs serves JSON for application/yaml (no 406); status={} body={:?}",
-        status,
-        body
-    );
-    assert!(
-        ct.starts_with("application/json"),
-        "kubernetes-rs does not implement YAML; falls back to JSON; got {}",
-        ct
-    );
-    assert_pod_body("p-yaml", &body);
+    assert_eq!(status, StatusCode::OK, "body={body:?}");
+    assert_eq!(ct, "application/yaml");
+    let v: Value = serde_yaml::from_slice(&body).expect("body must parse as YAML");
+    assert_eq!(v["kind"], "Pod");
+    assert_eq!(v["metadata"]["name"], "p-yaml");
 }
 
 // ---------------------------------------------------------------------------

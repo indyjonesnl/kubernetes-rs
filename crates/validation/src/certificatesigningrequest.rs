@@ -16,6 +16,7 @@
 use crate::field::{Error, ErrorList, Path};
 use crate::metav1::{is_dns1123_label, is_dns1123_subdomain};
 use base64::Engine;
+use kubernetes_rs_common::go_pem;
 use kubernetes_rs_resources::certificates::{
     CertificateSigningRequest, CertificateSigningRequestCondition, KeyUsage,
 };
@@ -40,21 +41,24 @@ pub fn parse_csr_request_error(request: &str) -> Option<String> {
         Ok(b) => b,
         Err(e) => return Some(format!("error parsing request: invalid base64: {e}")),
     };
-    let parsed = match pem::parse(&pem_bytes) {
-        Ok(p) => p,
-        Err(e) => return Some(format!("error parsing request: invalid PEM block: {e}")),
+    // `ParseCSR` (pkg/apis/certificates/v1/helpers.go): `pem.Decode`, whose
+    // remainder is ignored.
+    let der = match go_pem::decode(&pem_bytes) {
+        Some((block, _)) if block.kind == "CERTIFICATE REQUEST" => block.der,
+        _ => {
+            return Some(
+                "error parsing request: PEM block type must be CERTIFICATE REQUEST".to_string(),
+            )
+        }
     };
-    if parsed.tag() != "CERTIFICATE REQUEST" {
-        return Some(format!(
-            "error parsing request: PEM block type must be CERTIFICATE REQUEST, got {:?}",
-            parsed.tag()
-        ));
-    }
-    match x509_parser::certification_request::X509CertificationRequest::from_der(parsed.contents())
-    {
+    match x509_parser::certification_request::X509CertificationRequest::from_der(&der) {
         // Upstream `validateCSR` parses the PKCS#10 request and then calls
         // `csr.CheckSignature()` to confirm it is self-signed by the embedded
         // public key. Parsing alone is not enough — verify the signature too.
+        // `x509.ParseCertificateRequest` rejects bytes after the request.
+        Ok((rest, _)) if !rest.is_empty() => {
+            Some("error parsing request: asn1: syntax error: trailing data".to_string())
+        }
         Ok((_, csr)) => match csr.verify_signature() {
             Ok(()) => None,
             Err(e) => Some(format!(

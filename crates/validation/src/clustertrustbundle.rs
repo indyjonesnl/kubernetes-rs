@@ -9,6 +9,7 @@ use crate::objectmeta::{
     name_is_dns_subdomain, validate_immutable_field,
     validate_object_meta_accessor_with_opts_common, validate_object_meta_update,
 };
+use kubernetes_rs_common::go_pem;
 use kubernetes_rs_resources::ClusterTrustBundle;
 
 /// `certificates.MaxTrustBundleSize` (pkg/apis/certificates/types.go:283).
@@ -135,16 +136,16 @@ fn validate_trust_bundle(path: &Path, input: &str) -> ErrorList {
 
     let mut rest = input.as_bytes();
     let mut idx = 0usize;
-    while let Some((block, next)) = pem_decode(rest) {
+    while let Some((block, next)) = go_pem::decode(rest) {
         rest = next;
         let i = idx;
         idx += 1;
 
-        if block.ty != "CERTIFICATE" {
+        if block.kind != "CERTIFICATE" {
             errs.push(Error::invalid(
                 path,
                 "<value omitted>",
-                format!("entry {i} has bad block type: {}", block.ty),
+                format!("entry {i} has bad block type: {}", block.kind),
             ));
             continue;
         }
@@ -157,7 +158,7 @@ fn validate_trust_bundle(path: &Path, input: &str) -> ErrorList {
             continue;
         }
         // `x509.ParseCertificate` also rejects trailing data.
-        let parsed = match x509_parser::parse_x509_certificate(&block.bytes) {
+        let parsed = match x509_parser::parse_x509_certificate(&block.der) {
             Ok(([], cert)) => cert,
             _ => {
                 errs.push(Error::invalid(
@@ -179,7 +180,7 @@ fn validate_trust_bundle(path: &Path, input: &str) -> ErrorList {
             ));
             continue;
         }
-        block_dedupe.entry(block.bytes).or_default().push(i);
+        block_dedupe.entry(block.der).or_default().push(i);
     }
 
     // If we had a malformed block, don't also output potentially-redundant
@@ -207,134 +208,4 @@ fn validate_trust_bundle(path: &Path, input: &str) -> ErrorList {
         }
     }
     errs
-}
-
-/// A PEM block, as `encoding/pem.Block`; only whether it carried headers
-/// matters here.
-struct PemBlock {
-    ty: String,
-    has_headers: bool,
-    bytes: Vec<u8>,
-}
-
-/// `getLine` (encoding/pem/pem.go:36-50): the first `\r\n`- or `\n`-delimited
-/// line, trailing spaces and tabs trimmed, and the rest.
-fn get_line(data: &[u8]) -> (&[u8], &[u8]) {
-    let (i, j) = match data.iter().position(|&b| b == b'\n') {
-        None => (data.len(), data.len()),
-        Some(i) => (
-            if i > 0 && data[i - 1] == b'\r' {
-                i - 1
-            } else {
-                i
-            },
-            i + 1,
-        ),
-    };
-    let mut line = &data[..i];
-    while let Some((&last, init)) = line.split_last() {
-        if last == b' ' || last == b'\t' {
-            line = init;
-        } else {
-            break;
-        }
-    }
-    (line, &data[j..])
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
-
-/// `pem.Decode` (encoding/pem/pem.go:98-190): the next PEM block in `data`
-/// and the remainder, skipping any text that is not a well-formed block.
-fn pem_decode(data: &[u8]) -> Option<(PemBlock, &[u8])> {
-    use base64::Engine;
-    const START: &[u8] = b"\n-----BEGIN ";
-    const END: &[u8] = b"\n-----END ";
-    const END_OF_LINE: &[u8] = b"-----";
-
-    let mut rest = data;
-    loop {
-        if rest.starts_with(&START[1..]) {
-            rest = &rest[START.len() - 1..];
-        } else {
-            let at = find(rest, START)?;
-            rest = &rest[at + START.len()..];
-        }
-
-        let (type_line, after) = get_line(rest);
-        rest = after;
-        if !type_line.ends_with(END_OF_LINE) {
-            continue;
-        }
-        let type_line = &type_line[..type_line.len() - END_OF_LINE.len()];
-        let mut has_headers = false;
-
-        loop {
-            if rest.is_empty() {
-                return None;
-            }
-            let (line, next) = get_line(rest);
-            if !line.contains(&b':') {
-                break;
-            }
-            // TODO(agl) upstream: values that spread across lines.
-            has_headers = true;
-            rest = next;
-        }
-
-        // If there were no headers, the END line might occur immediately,
-        // without a leading newline.
-        let (end_index, end_trailer_index) = if !has_headers && rest.starts_with(&END[1..]) {
-            (0, END.len() - 1)
-        } else if let Some(at) = find(rest, END) {
-            (at, at + END.len())
-        } else {
-            continue;
-        };
-
-        // After the "-----" of the ending line, there should be the same type
-        // and then a final five dashes.
-        let end_trailer = &rest[end_trailer_index..];
-        let end_trailer_len = type_line.len() + END_OF_LINE.len();
-        if end_trailer.len() < end_trailer_len {
-            continue;
-        }
-        let rest_of_end_line = &end_trailer[end_trailer_len..];
-        let end_trailer = &end_trailer[..end_trailer_len];
-        if !end_trailer.starts_with(type_line) || !end_trailer.ends_with(END_OF_LINE) {
-            continue;
-        }
-        // The line must end with only whitespace.
-        if !get_line(rest_of_end_line).0.is_empty() {
-            continue;
-        }
-
-        // `removeSpacesAndTabs`; the base64 decoder skips newlines.
-        let b64: Vec<u8> = rest[..end_index]
-            .iter()
-            .copied()
-            .filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-            .collect();
-        let engine = base64::engine::GeneralPurpose::new(
-            &base64::alphabet::STANDARD,
-            base64::engine::GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
-        );
-        let Ok(bytes) = engine.decode(&b64) else {
-            continue;
-        };
-
-        // the -1 is because we might have only matched pemEnd without the
-        // leading newline if the PEM block was empty.
-        let (_, remainder) = get_line(&rest[end_index + END.len() - 1..]);
-        return Some((
-            PemBlock {
-                ty: String::from_utf8_lossy(type_line).into_owned(),
-                has_headers,
-                bytes,
-            },
-            remainder,
-        ));
-    }
 }

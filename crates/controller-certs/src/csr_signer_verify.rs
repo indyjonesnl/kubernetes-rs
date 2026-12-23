@@ -10,6 +10,7 @@
 //! Pure functions, no controller wiring. Security: every check fails closed
 //! (unknown signer, unparsable CSR, wrong usages are all errors).
 
+use kubernetes_rs_common::go_pem;
 use std::collections::BTreeSet;
 use x509_parser::certification_request::X509CertificationRequest;
 use x509_parser::extensions::{GeneralName, ParsedExtension};
@@ -35,12 +36,16 @@ pub struct ParsedCsr {
 
 /// `ParseCSR` (helpers.go): PEM block must be `CERTIFICATE REQUEST`.
 pub fn parse_csr(pem_bytes: &[u8]) -> Result<ParsedCsr, String> {
-    let block = match x509_parser::pem::parse_x509_pem(pem_bytes) {
-        Ok((_, b)) if b.label == "CERTIFICATE REQUEST" => b,
+    let block = match go_pem::decode(pem_bytes) {
+        Some((b, _)) if b.kind == "CERTIFICATE REQUEST" => b,
         _ => return Err("PEM block type must be CERTIFICATE REQUEST".to_string()),
     };
-    let (_, req) = X509CertificationRequest::from_der(&block.contents)
+    let (rest, req) = X509CertificationRequest::from_der(&block.der)
         .map_err(|e| format!("x509: malformed certificate request: {e}"))?;
+    // `x509.ParseCertificateRequest` rejects bytes after the request.
+    if !rest.is_empty() {
+        return Err("asn1: syntax error: trailing data".to_string());
+    }
     let subject = &req.certification_request_info.subject;
     let mut out = ParsedCsr {
         organization: subject

@@ -9,7 +9,7 @@
 //! `RequestAttributes`, so the version is filled in where the attributes are
 //! consumed instead of at ~200 call sites.
 
-use crate::audit::{request_info, Attributes};
+use crate::audit::{new_request_info, request_info, Attributes};
 
 /// `request.RequestInfo`. The api-server binary compiles its own copy of
 /// `crate::audit`, so code compiled into both must name the type through
@@ -32,13 +32,48 @@ pub fn current_request_info() -> Option<Attributes> {
     REQUEST_INFO.try_with(|info| info.clone()).ok()
 }
 
-/// Axum layer: install `NewRequestInfo` of each request.
+/// Axum layer: install `NewRequestInfo` of each request (`WithRequestInfo`,
+/// filters/requestinfo.go).
 pub async fn request_info_middleware(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let info = request_info(req.method(), req.uri().path(), req.uri().query());
+    let (info, failed) = new_request_info(req.method(), req.uri().path(), req.uri().query());
+    if failed {
+        return request_info_error(req.uri());
+    }
     with_request_info(info, next.run(req)).await
+}
+
+/// `responsewriters.InternalError` (handlers/responsewriters/errors.go:83) of
+/// "failed to create RequestInfo": an `http.Error` 500, not a `Status`.
+fn request_info_error(uri: &axum::http::Uri) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let target = uri
+        .path_and_query()
+        .map_or_else(|| uri.path(), |p| p.as_str());
+    let err = format!(
+        "failed to create RequestInfo: unable to determine kind and namespace from url, {target}"
+    );
+    // `utilruntime.HandleError(err)` (errors.go:86).
+    tracing::error!(error = %err, "Unhandled Error");
+    let body = format!("Internal Server Error: {target:?}: {err}")
+        // `sanitizer` (errors.go:33).
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    (
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            ),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        format!("{body}\n"),
+    )
+        .into_response()
 }
 
 /// `RequestScope.Kind` per `(group, version, resource, subresource)`: the

@@ -20,6 +20,8 @@ use crate::queue::{
     hints, node_scheduling_properties_change, pod_scheduling_properties_change, priority_sort_less,
     ActionType, ClusterEvent, EventObject, EventResource, NominatingInfo, PriorityQueue,
     PriorityQueueOptions, QueuedPodInfo, EVENT_ASSIGNED_POD_ADD, EVENT_ASSIGNED_POD_DELETE,
+    EVENT_ASSIGNED_POD_UPDATE, EVENT_UNSCHEDULED_POD_ADD, EVENT_UNSCHEDULED_POD_DELETE,
+    EVENT_UNSCHEDULED_POD_UPDATE,
 };
 use crate::volume_binding;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -118,6 +120,36 @@ pub enum ScheduleOutcome {
         std::collections::HashSet<String>,
         std::collections::HashSet<String>,
     ),
+}
+
+/// `metrics.EventHandlingLatency.WithLabelValues(evt.Label()).Observe(secs)`.
+fn observe_event_handling(evt: &ClusterEvent, seconds: f64) {
+    crate::metrics::metrics()
+        .event_handling_latency
+        .with_label_values(&[evt.label().as_str()])
+        .observe(seconds);
+}
+
+/// The handlers' `start := time.Now(); defer
+/// metrics.EventHandlingLatency...Observe(metrics.SinceInSeconds(start))`.
+struct EventTimer {
+    evt: ClusterEvent,
+    start: std::time::Instant,
+}
+
+impl EventTimer {
+    fn new(evt: ClusterEvent) -> Self {
+        Self {
+            evt,
+            start: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Drop for EventTimer {
+    fn drop(&mut self) {
+        observe_event_handling(&self.evt, self.start.elapsed().as_secs_f64());
+    }
 }
 
 /// Last-seen pods (by `ns/name`) and nodes (by name): the `oldObj` the
@@ -1218,7 +1250,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         if assigned_pod(pod) {
             self.add_assigned_pod_to_cache(queue, pod);
         } else if self.responsible_for_pod(pod) {
-            // `addPodToSchedulingQueue` (eventhandlers.go:228-238)
+            // `addPodToSchedulingQueue` (eventhandlers.go:244-253)
+            let _timer = EventTimer::new(EVENT_UNSCHEDULED_POD_ADD);
             debug!(pod = %pod_key(pod), "Add event for unscheduled pod");
             queue.add(pod.clone());
         }
@@ -1251,6 +1284,14 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         if old_pod.metadata.resource_version == new_pod.metadata.resource_version {
             return;
         }
+        // eventhandlers.go:321-328: the general label, plus one per more
+        // specific event of this update.
+        let _timer = EventTimer::new(EVENT_UNSCHEDULED_POD_UPDATE);
+        let _timers: Vec<EventTimer> = pod_scheduling_properties_change(new_pod, old_pod)
+            .into_iter()
+            .filter(|evt| evt.label() != EVENT_UNSCHEDULED_POD_UPDATE.label())
+            .map(EventTimer::new)
+            .collect();
         // An assumed pod is in its binding cycle, not in the queue: "we can't
         // update such pod in any structure directly" (:318-327).
         if self.cache.is_assumed_pod(new_pod).unwrap_or(false) {
@@ -1322,6 +1363,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
 
     /// `deletePodFromSchedulingQueue` (eventhandlers.go:346-377).
     fn delete_pod_from_scheduling_queue(&self, queue: &PriorityQueue, pod: &Pod, in_binding: bool) {
+        let _timer = EventTimer::new(EVENT_UNSCHEDULED_POD_DELETE);
         debug!(pod = %pod_key(pod), "Delete event for unscheduled pod");
         queue.delete(pod);
         if in_binding {
@@ -1352,6 +1394,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// `addAssignedPodToCache` (eventhandlers.go:385-409), the queue half
     /// (the node snapshot is rebuilt from the lister every cycle).
     fn add_assigned_pod_to_cache(&self, queue: &PriorityQueue, pod: &Pod) {
+        let _timer = EventTimer::new(EVENT_ASSIGNED_POD_ADD);
         debug!(pod = %pod_key(pod), "Add event for scheduled pod");
         if let Err(e) = self.cache.add_pod(pod) {
             error!(error = %e, pod = %pod_key(pod), "Scheduler cache AddPod failed");
@@ -1366,24 +1409,31 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
 
     /// `updateAssignedPodInCache` (eventhandlers.go:412-453).
     fn update_assigned_pod_in_cache(&self, queue: &PriorityQueue, old_pod: &Pod, new_pod: &Pod) {
+        let timer = EventTimer::new(EVENT_ASSIGNED_POD_UPDATE);
         debug!(pod = %pod_key(old_pod), "Update event for scheduled pod");
         if let Err(e) = self.cache.update_pod(old_pod, new_pod) {
             error!(error = %e, pod = %pod_key(old_pod), "Scheduler cache UpdatePod failed");
         }
         let old: Arc<EventObject> = Arc::new(old_pod.clone());
         let new: Arc<EventObject> = Arc::new(new_pod.clone());
-        for evt in pod_scheduling_properties_change(new_pod, old_pod) {
+        let events = pod_scheduling_properties_change(new_pod, old_pod);
+        // "Save the time it takes to update the pod in the cache."
+        let updating = timer.start.elapsed();
+        for evt in events {
+            let start_moving = std::time::Instant::now();
             queue.move_all_to_active_or_backoff_queue(
                 &evt,
                 Some(Arc::clone(&old)),
                 Some(Arc::clone(&new)),
                 None,
             );
+            observe_event_handling(&evt, (updating + start_moving.elapsed()).as_secs_f64());
         }
     }
 
     /// `deleteAssignedPodFromCache` (eventhandlers.go:455-467).
     fn delete_assigned_pod_from_cache(&self, queue: &PriorityQueue, pod: &Pod) {
+        let _timer = EventTimer::new(EVENT_ASSIGNED_POD_DELETE);
         debug!(pod = %pod_key(pod), "Delete event for scheduled pod");
         if let Err(e) = self.cache.remove_pod(pod) {
             error!(error = %e, pod = %pod_key(pod), "Scheduler cache RemovePod failed");
@@ -1400,17 +1450,15 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// `preCheckForNode` is nil with QueueingHints enabled
     /// (eventhandlers.go:727-736).
     fn on_node_event(&self, queue: &PriorityQueue, seen: &mut SeenObjects, node: Node) {
+        let start = std::time::Instant::now();
         self.cache.add_node(&node);
         let name = node.metadata.name.clone();
         match seen.nodes.insert(name, node.clone()) {
             None => {
+                let evt = ClusterEvent::new(EventResource::Node, ActionType::ADD);
+                let _timer = EventTimer { evt, start };
                 debug!(node = %node.metadata.name, "Add event for node");
-                queue.move_all_to_active_or_backoff_queue(
-                    &ClusterEvent::new(EventResource::Node, ActionType::ADD),
-                    None,
-                    Some(Arc::new(node)),
-                    None,
-                );
+                queue.move_all_to_active_or_backoff_queue(&evt, None, Some(Arc::new(node)), None);
             }
             Some(old_node) => {
                 if old_node.metadata.resource_version == node.metadata.resource_version {
@@ -1420,13 +1468,18 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 let old: Arc<EventObject> = Arc::new(old_node.clone());
                 let new: Arc<EventObject> = Arc::new(node.clone());
                 // Only requeue unschedulable pods if the node became more schedulable.
-                for evt in node_scheduling_properties_change(&node, &old_node) {
+                let events = node_scheduling_properties_change(&node, &old_node);
+                // "Save the time it takes to update the node in the cache."
+                let updating = start.elapsed();
+                for evt in events {
+                    let start_moving = std::time::Instant::now();
                     queue.move_all_to_active_or_backoff_queue(
                         &evt,
                         Some(Arc::clone(&old)),
                         Some(Arc::clone(&new)),
                         None,
                     );
+                    observe_event_handling(&evt, (updating + start_moving.elapsed()).as_secs_f64());
                 }
             }
         }
@@ -1437,16 +1490,13 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         if seen.nodes.remove(&node.metadata.name).is_none() {
             return;
         }
+        let evt = ClusterEvent::new(EventResource::Node, ActionType::DELETE);
+        let _timer = EventTimer::new(evt);
         debug!(node = %node.metadata.name, "Delete event for node");
         if let Err(e) = self.cache.remove_node(node) {
             error!(error = %e, "Scheduler cache RemoveNode failed");
         }
-        queue.move_all_to_active_or_backoff_queue(
-            &ClusterEvent::new(EventResource::Node, ActionType::DELETE),
-            Some(Arc::new(node.clone())),
-            None,
-            None,
-        );
+        queue.move_all_to_active_or_backoff_queue(&evt, Some(Arc::new(node.clone())), None, None);
     }
 
     /// Periodic relist (the reflector's resync, which upstream's informers

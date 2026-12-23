@@ -309,10 +309,11 @@ fn is_watch_query(method: &str, query: &str) -> bool {
     if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("LIST") {
         return false;
     }
-    query
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("watch="))
-        .is_some_and(|v| {
+    // `req.URL.Query()`: keys and values are form-decoded, and a bare `watch`
+    // has an empty value.
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == "watch")
+        .is_some_and(|(_, v)| {
             let v = v.to_ascii_lowercase();
             v != "0" && v != "false"
         })
@@ -343,6 +344,25 @@ fn clean_verb(verb: String, r: &RequestMeta) -> String {
 
 fn reported_verb(r: &RequestMeta, scope: &str) -> String {
     clean_verb(canonical_verb(&r.method.to_ascii_uppercase(), scope), r)
+}
+
+/// `WithHTTPLogging` (server/config.go:1083, filters/wrap.go:62-64) with the
+/// verb a RequestInfo yields (`NormalizedVerb`, metrics.go:669-681).
+pub async fn with_http_logging(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use kubernetes_rs_middleware::secure_serving::http_logging;
+    if !http_logging::enabled() {
+        return next.run(req).await;
+    }
+    let meta = request_meta(&req);
+    req.extensions_mut()
+        .insert(http_logging::LogVerb(reported_verb(
+            &meta,
+            clean_scope(&meta),
+        )));
+    http_logging::http_logging_middleware(req, next).await
 }
 
 /// `cleanDryRun` (metrics.go:805-820); `ValidateDryRun` allows only `All`

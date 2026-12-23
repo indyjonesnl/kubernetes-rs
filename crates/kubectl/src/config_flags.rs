@@ -104,8 +104,8 @@ pub struct Cluster {
     pub certificate_authority: String,
     pub certificate_authority_data: String,
     pub disable_compression: bool,
-    /// `proxy-url` (clientcmd/api/v1 `Cluster.ProxyURL`). Not yet applied to
-    /// the HTTP client; reported to exec plugins via `ConfigToExecCluster`.
+    /// `proxy-url` (clientcmd/api/v1 `Cluster.ProxyURL`): the client's proxy,
+    /// also reported to exec plugins via `ConfigToExecCluster`.
     pub proxy_url: String,
 }
 
@@ -654,7 +654,8 @@ fn bearer_token(a: &AuthInfo) -> Option<String> {
 /// `--request-timeout` sets the per-request timeout. `--tls-server-name`
 /// overrides the SNI and certificate-verification name
 /// (`rest.TLSClientConfig.ServerName`). `--disable-compression` sets
-/// `rest.Config.DisableCompression` (no `Accept-Encoding: gzip`).
+/// `rest.Config.DisableCompression` (no `Accept-Encoding: gzip`). The
+/// cluster's `proxy-url` is `rest.Config.Proxy`.
 pub fn build_api_client(
     r: &ResolvedConfig,
 ) -> Result<kubernetes_rs_client::http::ApiClient, String> {
@@ -703,6 +704,7 @@ pub fn build_api_client(
         &kubernetes_rs_client::http::TransportOptions {
             tls_server_name: Some(c.tls_server_name.clone()),
             disable_compression: c.disable_compression,
+            proxy_url: Some(c.proxy_url.clone()),
         },
     )
     .map_err(|e| format!("{e:#}"))?

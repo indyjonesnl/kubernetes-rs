@@ -374,6 +374,39 @@ contexts:
         assert!(head.contains("impersonate-group: g1"), "{head}");
     }
 
+    /// The cluster's `proxy-url` is `rest.Config.Proxy`
+    /// (tools/clientcmd/client_config.go:198-204).
+    #[tokio::test]
+    async fn config_flags_build_api_client_uses_the_proxy_url() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+            )
+            .await
+            .unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        let mut r = resolve(
+            &Config::default(),
+            &flags(&["--server", "http://apiserver.invalid:6443"]).to_overrides(),
+        )
+        .unwrap();
+        r.cluster.proxy_url = proxy;
+        let c = build_api_client(&r).unwrap();
+        let _: serde_json::Value = c.get("/x").await.unwrap();
+        let head = task.await.unwrap();
+        assert!(
+            head.starts_with("GET http://apiserver.invalid:6443/x "),
+            "{head}"
+        );
+    }
+
     /// `--request-timeout` reaches the HTTP client (rest.Config.Timeout): a
     /// server that never answers fails the request instead of hanging.
     #[tokio::test]

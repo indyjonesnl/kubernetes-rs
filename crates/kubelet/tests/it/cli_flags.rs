@@ -295,6 +295,27 @@ mod eviction_config_file_tests {
     }
 
     #[test]
+    fn the_minimum_reclaim_reaches_the_eviction_manager() {
+        let memory = EvictionSignal::MemoryAvailable;
+        let manager = |flags: &[&str]| {
+            let mut argv = vec!["kubelet"];
+            argv.extend_from_slice(flags);
+            let args = Args::try_parse_from(argv).unwrap();
+            let yaml = "evictionMinimumReclaim:\n  memory.available: 1Gi\n";
+            build_eviction_manager(&args, Some(&file(yaml))).unwrap()
+        };
+        assert_eq!(
+            manager(&[]).minimum_reclaim[&memory],
+            EvictionValue::Absolute(1 << 30)
+        );
+        assert_eq!(
+            manager(&["--eviction-minimum-reclaim", "memory.available=2Gi"]).minimum_reclaim
+                [&memory],
+            EvictionValue::Absolute(2 << 30)
+        );
+    }
+
+    #[test]
     fn unknown_signal_in_minimum_reclaim_is_an_error() {
         assert!(build(&[], "evictionMinimumReclaim:\n  memory.free: 1Gi\n").is_err());
     }

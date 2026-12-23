@@ -9,5 +9,6 @@ mod deployment_util;
 mod pod_control;
 mod replicaset;
 mod replicationcontroller;
+mod replicationcontroller_claim;
 mod stateful_set_utils;
 mod statefulset;

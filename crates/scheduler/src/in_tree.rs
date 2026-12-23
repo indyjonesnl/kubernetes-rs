@@ -1350,6 +1350,7 @@ const DYNAMIC_RESOURCES_STATE_KEY: &str = "PreFilterDynamicResources";
 
 /// `dynamicresources.stateData`: the pod's resolved claims, and the
 /// ResourceSlices when an allocated claim has devices to place.
+#[derive(Default)]
 struct DynamicResourcesState {
     claims: Vec<kubernetes_rs_common::resources::ResourceClaim>,
     slices: Vec<kubernetes_rs_common::resources::ResourceSlice>,
@@ -1617,6 +1618,13 @@ impl PreFilterPlugin for DynamicResources {
         _all_pods: &[Pod],
         handle: &dyn Handle,
     ) -> (Option<PreFilterResult>, Status) {
+        // "We just initialize an empty state to record that observation for
+        // the other functions" (dynamicresources.go:407-413): PostFilter
+        // reads it for pods without claims and after a rejection below.
+        state.write(
+            DYNAMIC_RESOURCES_STATE_KEY,
+            DynamicResourcesState::default(),
+        );
         let refs = pod
             .spec
             .as_ref()

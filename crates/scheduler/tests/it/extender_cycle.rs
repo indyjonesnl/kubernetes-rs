@@ -477,6 +477,13 @@ async fn post_filter_extender_failure_keeps_the_nomination() {
     let s = scheduler(vec![preempt_cfg(&url)]);
     let o = post_filter(&s, 0).await;
     assert!(matches!(o, PostFilterOutcome::Wait), "{o:?}");
+    // RunPostFilterPlugins reports the plugin's Error status
+    // (framework.go:1103-1109).
+    let errors = kubernetes_rs_scheduler::metrics::metrics()
+        .framework_extension_point_duration
+        .with_label_values(&["PostFilter", "Error", "default-scheduler"])
+        .get_sample_count();
+    assert!(errors > 0, "PostFilter was not observed as Error");
     // An ignorable failure is skipped: preemption proceeds.
     let mut c = preempt_cfg(&url);
     c.ignorable = true;

@@ -84,22 +84,37 @@ async fn compare_signal_wakes_the_listener_each_time() {
     }
 }
 
-// A failed node listing says nothing about whether a node exists: the dump must
-// not claim every cached node was deleted (upstream reads `Node() == nil` off
-// the cache itself, dumper.go:70-87).
+// cache.go `Dump`/`RemoveNode`: empty nodes are cached, and a removed node
+// stays, without its object, until its pods are gone.
 #[test]
-fn a_failed_node_listing_does_not_report_nodes_as_deleted() {
+fn dump_has_empty_nodes_and_keeps_a_removed_node_with_pods() {
     let cache = SchedulerCache::default();
-    cache.add_pod(&pod("a", "n1", "100m")).unwrap();
-    let none = |_: &str| Vec::new();
-    let unknown = dump_nodes(&cache, None, none).join("\n");
-    assert!(!unknown.contains("Deleted: true"), "{unknown}");
-    assert!(unknown.contains("Deleted: unknown"), "{unknown}");
-    // A successful listing without the node still means deleted.
-    let gone = dump_nodes(&cache, Some(&[]), none).join("\n");
-    assert!(gone.contains("Deleted: true"), "{gone}");
-    let node: Node =
-        serde_json::from_value(serde_json::json!({"metadata": {"name": "n1"}})).unwrap();
-    let live = dump_nodes(&cache, Some(&[node]), none).join("\n");
-    assert!(live.contains("Deleted: false"), "{live}");
+    let node = |name: &str| -> Node {
+        serde_json::from_value(serde_json::json!({"metadata": {"name": name}})).unwrap()
+    };
+    cache.add_node(&node("empty"));
+    cache.add_node(&node("n1"));
+    let p = pod("a", "n1", "100m");
+    cache.add_pod(&p).unwrap();
+    let names = |c: &SchedulerCache| c.dump().into_keys().collect::<Vec<_>>();
+    assert_eq!(names(&cache), s(&["empty", "n1"]));
+    let dumped = dump_nodes(&cache, |_| Vec::new()).join("\n");
+    assert!(
+        dumped.contains("Node name: empty\nDeleted: false"),
+        "{dumped}"
+    );
+    assert!(dumped.contains("Scheduled Pods(number: 0):"), "{dumped}");
+
+    cache.remove_node(&node("n1")).unwrap();
+    assert!(cache.dump()["n1"].node.is_none());
+    assert_eq!(names(&cache), s(&["empty", "n1"]));
+    cache.remove_pod(&p).unwrap();
+    assert_eq!(names(&cache), s(&["empty"]));
+
+    cache.remove_node(&node("empty")).unwrap();
+    assert!(names(&cache).is_empty());
+    assert_eq!(
+        cache.remove_node(&node("empty")).unwrap_err(),
+        "node empty is not found"
+    );
 }

@@ -14,7 +14,7 @@
 //! the node lister and the cached pods (`Requested` is the sum of the pods'
 //! requests, printed with `{:?}` where Go prints `%+v`).
 
-use crate::cache::SchedulerCache;
+use crate::cache::{NodeDump, SchedulerCache};
 use kubernetes_rs_common::resources::{Node, Pod};
 use std::collections::BTreeMap;
 
@@ -68,30 +68,16 @@ pub fn compare_nodes(nodes: &[Node], cached_nodes: &[String]) -> (Vec<String>, V
 pub fn compare_pods(
     pods: &[Pod],
     waiting_pods: &[Pod],
-    cached: &BTreeMap<String, Vec<Pod>>,
+    cached: &BTreeMap<String, NodeDump>,
 ) -> (Vec<String>, Vec<String>) {
     let actual = pods.iter().map(|p| p.metadata.uid.clone()).collect();
     let mut cached_uids: Vec<String> = cached
         .values()
-        .flatten()
+        .flat_map(|n| &n.pods)
         .map(|p| p.metadata.uid.clone())
         .collect();
     cached_uids.extend(waiting_pods.iter().map(|p| p.metadata.uid.clone()));
     compare_strings(actual, cached_uids)
-}
-
-/// `cache.Dump()` (cache.go): the cache's pods by node (assumed or confirmed).
-pub fn dump_cache(cache: &SchedulerCache) -> BTreeMap<String, Vec<Pod>> {
-    let mut out: BTreeMap<String, Vec<Pod>> = BTreeMap::new();
-    for pod in cache.all_pods() {
-        let node = pod
-            .spec
-            .as_ref()
-            .and_then(|s| s.node_name.clone())
-            .unwrap_or_default();
-        out.entry(node).or_default().push(pod);
-    }
-    out
 }
 
 /// `CacheComparer.Compare` (comparer.go:40-70): log the mismatches. Listing
@@ -110,13 +96,11 @@ pub fn compare(
 
 fn compare_lists(nodes: &[Node], pods: &[Pod], cache: &SchedulerCache, pending: &[Pod]) {
     tracing::debug!("Cache comparer started");
-    let dump = dump_cache(cache);
-    let cached_nodes: Vec<String> = dump.keys().filter(|n| !n.is_empty()).cloned().collect();
-    // The node half is only meaningful for nodes carrying pods here (see the
-    // module deviation note): report only cached nodes missing from the lister.
-    let (_, redundant_nodes) = compare_nodes(nodes, &cached_nodes);
-    if !redundant_nodes.is_empty() {
-        tracing::info!(?redundant_nodes, "Cache mismatch");
+    let dump = cache.dump();
+    let cached_nodes: Vec<String> = dump.keys().cloned().collect();
+    let (missed, redundant) = compare_nodes(nodes, &cached_nodes);
+    if !missed.is_empty() || !redundant.is_empty() {
+        tracing::info!(missed_nodes = ?missed, redundant_nodes = ?redundant, "Cache mismatch");
     }
     let (missed, redundant) = compare_pods(pods, pending, &dump);
     if !missed.is_empty() || !redundant.is_empty() {
@@ -148,18 +132,6 @@ pub fn print_pod(p: &Pod) -> String {
 /// `podQueue.NominatedPodsForNode(name)`; `node` is the node object, `None`
 /// when the cache still holds pods for a node that is gone (`Deleted`).
 pub fn print_node_info(name: &str, node: Option<&Node>, pods: &[Pod], nominated: &[Pod]) -> String {
-    node_info_text(name, node, &node.is_none().to_string(), pods, nominated)
-}
-
-/// [`print_node_info`] with the `Deleted:` value spelled out, for a caller
-/// that cannot tell whether the node still exists.
-fn node_info_text(
-    name: &str,
-    node: Option<&Node>,
-    deleted: &str,
-    pods: &[Pod],
-    nominated: &[Pod],
-) -> String {
     use kubernetes_rs_common::quota::{add, pod_requests, ResourceList};
     let requested = pods
         .iter()
@@ -169,7 +141,8 @@ fn node_info_text(
         .and_then(|s| s.allocatable.as_ref())
         .map(|a| a.iter().collect::<BTreeMap<_, _>>());
     let mut s = format!(
-        "Node name: {name}\nDeleted: {deleted}\nRequested Resources: {requested:?}\nAllocatable Resources:{allocatable:?}\nScheduled Pods(number: {}):\n",
+        "Node name: {name}\nDeleted: {}\nRequested Resources: {requested:?}\nAllocatable Resources:{allocatable:?}\nScheduled Pods(number: {}):\n",
+        node.is_none(),
         pods.len()
     );
     for p in pods {
@@ -184,31 +157,21 @@ fn node_info_text(
     s
 }
 
-/// `dumpNodes` (dumper.go:70-87), one entry per cached node. Upstream reads
-/// `Node() == nil` off the cache's own `NodeInfo`; here the node comes from the
-/// lister, so `nodes` is `None` when listing failed and a node's existence is
-/// unknown: it is then reported as such, not as deleted.
+/// `dumpNodes` (dumper.go:70-87), one entry per cached node.
 pub fn dump_nodes(
     cache: &SchedulerCache,
-    nodes: Option<&[Node]>,
     nominated_for_node: impl Fn(&str) -> Vec<Pod>,
 ) -> Vec<String> {
-    dump_cache(cache)
+    cache
+        .dump()
         .iter()
-        .map(|(name, pods)| match nodes {
-            Some(nodes) => print_node_info(
+        .map(|(name, info)| {
+            print_node_info(
                 name,
-                nodes.iter().find(|n| &n.metadata.name == name),
-                pods,
+                info.node.as_ref(),
+                &info.pods,
                 &nominated_for_node(name),
-            ),
-            None => node_info_text(
-                name,
-                None,
-                "unknown (node list unavailable)",
-                pods,
-                &nominated_for_node(name),
-            ),
+            )
         })
         .collect()
 }
@@ -216,12 +179,11 @@ pub fn dump_nodes(
 /// `DumpAll` (dumper.go:40-67): nodes then the scheduling queue, to the log.
 pub fn dump_all(
     cache: &SchedulerCache,
-    nodes: Option<&[Node]>,
     nominated_for_node: impl Fn(&str) -> Vec<Pod>,
     pending: &[Pod],
     summary: &str,
 ) {
-    let dumped = dump_nodes(cache, nodes, nominated_for_node);
+    let dumped = dump_nodes(cache, nominated_for_node);
     tracing::info!(nodes = %dumped.join("\n\n"), "Dump of cached NodeInfo");
     let pod_data: String = pending.iter().map(print_pod).collect();
     tracing::info!(summary, pods = %pod_data, "Dump of scheduling queue");

@@ -2693,6 +2693,30 @@ mod tests {
         let _ = p;
     }
 
+    /// `addNodeToCache` / `deleteNodeFromCache` (eventhandlers.go:53-128):
+    /// node events reach the cache, so an empty node is in its dump.
+    #[tokio::test]
+    async fn node_events_maintain_the_cache_nodes() {
+        let storage = Arc::new(MemoryStorage::new());
+        storage
+            .create("/registry/nodes/node-1", &make_node("node-1"))
+            .await
+            .unwrap();
+        let scheduler = running(Scheduler::new_with_name(
+            storage.clone(),
+            1,
+            "default-scheduler".to_string(),
+        ));
+        let queue = test_queue();
+        let mut seen = SeenObjects::default();
+        scheduler.resync(&queue, &mut seen).await;
+        assert!(scheduler.cache.dump().contains_key("node-1"));
+
+        storage.delete("/registry/nodes/node-1").await.unwrap();
+        scheduler.resync(&queue, &mut seen).await;
+        assert!(scheduler.cache.dump().is_empty());
+    }
+
     /// A second cycle for a pod that is still assumed must not assume it
     /// twice ("This is most probably result of a BUG in retrying logic").
     #[tokio::test]

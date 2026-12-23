@@ -273,7 +273,8 @@ kubernetes-rs-kube-proxy --node-name <NAME> [OPTIONS]
 | `--data-dir` | `./data/kubernetes-rs.db` | SQLite path |
 | `--log-level` | `info` | Log level |
 | `--sync-interval` | `1` | Sync interval (seconds) |
-| `--cluster-cidr` | *(built-in default)* | ClusterIP CIDR; must match the apiserver's `--service-cluster-ip-range`. Scopes the POSTROUTING MASQUERADE rule. |
+| `--cluster-cidr` | *(none)* | Pod CIDR(s); the `ClusterCIDR` local-traffic detection. |
+| `--service-cluster-ip-range` | `10.96.0.0/12` | kubernetes-rs-only: the apiserver's service range; scopes the extra masquerade rules. |
 | `--node-port-range` | *(built-in default)* | NodePort range as `start:end` (hyphen form accepted and normalized). |
 
 Kube-proxy runs in host-network mode and needs `CAP_NET_ADMIN` (see
@@ -336,7 +337,8 @@ Selected flags (run `kubernetes-rs --help` for the complete list):
 | `--skip-auth` | `true` | Skip authn/authz (development default for this binary) |
 | `--kubernetes-service-host` | *(env `KUBERNETES_SERVICE_HOST_OVERRIDE`)* | API host injected into pod env |
 | `--disable-proxy` | `false` | Disable the in-process kube-proxy (when iptables is unavailable) |
-| `--cluster-cidr` | `10.96.0.0/12` | Service ClusterIP CIDR (kube-proxy scope) |
+| `--cluster-cidr` | *(none)* | Pod CIDR(s), as kube-proxy's `--cluster-cidr` |
+| `--service-cluster-ip-range` | `10.96.0.0/12` | Service ClusterIP range (kubernetes-rs-only; scopes extra masquerade rules) |
 | `--node-port-range` | `30000:32767` | NodePort range (`start:end`) |
 | `--sync-interval` / `--scheduler-interval` / `--kubelet-sync-interval` / `--proxy-sync-interval` | `5` / `2` / `3` / `1` | Per-component loop intervals (seconds) |
 | `--log-level` | `info` | Log level |

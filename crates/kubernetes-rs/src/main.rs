@@ -321,10 +321,8 @@ struct Args {
     ///   `spec.podCIDR` subnets, as kube-controller-manager's `--cluster-cidr`
     ///   (`cmd/kube-controller-manager/app/options/nodeipamcontroller.go`).
     ///   Required when `--allocate-node-cidrs` is set.
-    /// * kube-proxy: the CIDR it scopes its POSTROUTING MASQUERADE rule to.
-    ///   Defaults to the IPv4 range of `--service-cluster-ip-range` (kube-proxy
-    ///   here is IPv4-only), so a non-default service range needs no second
-    ///   flag (#2446).
+    /// * kube-proxy: the pod CIDRs of its `ClusterCIDR` local-traffic
+    ///   detection (kube-proxy `--cluster-cidr`).
     #[arg(long)]
     cluster_cidr: Option<String>,
 
@@ -881,10 +879,11 @@ async fn async_main() -> Result<()> {
         let proxy_config = kubernetes_rs_kube_proxy::KubeProxyConfig {
             node_name: args.node_name,
             sync_interval: args.proxy_sync_interval,
-            cluster_cidr: args
-                .cluster_cidr
-                .clone()
-                .unwrap_or_else(|| kube_proxy_cluster_cidr(&service_ranges)),
+            service_cluster_ip_range: kube_proxy_service_range(&service_ranges),
+            // kube-proxy's `platformApplyDefaults` (server_linux.go:61-64).
+            detect_local_mode: kubernetes_rs_kube_proxy::config::LOCAL_MODE_CLUSTER_CIDR
+                .to_string(),
+            detect_local_cluster_cidrs: kube_proxy_cluster_cidrs(args.cluster_cidr.as_deref()),
             // Accept hyphen form as a convenience; iptables wants colon.
             nodeport_range: args.node_port_range.replace('-', ":"),
             // The all-in-one binary is a single node in a single network
@@ -950,11 +949,21 @@ async fn serve_until_shutdown(
 /// The recycler plugin config the `--pv-recycler-*` flags describe, built as
 /// `newPersistentVolumeBinderController` (`cmd/kube-controller-manager/app/core.go:322-325`)
 /// probes the volume plugins; failure aborts startup.
-/// kube-proxy's ClusterIP CIDR when `--cluster-cidr` is unset: the IPv4 entry
+/// kube-proxy's `DetectLocal.ClusterCIDRs` from `--cluster-cidr`.
+fn kube_proxy_cluster_cidrs(cluster_cidr: Option<&str>) -> Vec<String> {
+    cluster_cidr
+        .unwrap_or_default()
+        .split(',')
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// kube-proxy's ClusterIP range: the IPv4 entry
 /// of the service ranges (kube-proxy programs iptables only), else the primary.
 /// kubernetes-rs-only: upstream kube-proxy has no service-range flag (it learns
 /// ClusterIPs from the Services themselves), so there is no Go source to port.
-fn kube_proxy_cluster_cidr(
+fn kube_proxy_service_range(
     ranges: &kubernetes_rs_api_server::registry::core::service::ipranges::ServiceIpRanges,
 ) -> String {
     let cidrs = ranges.cidrs();
@@ -1311,12 +1320,12 @@ mod controller_manager_metrics_tests {
 }
 
 #[cfg(test)]
-mod kube_proxy_cluster_cidr_tests {
+mod kube_proxy_cidr_tests {
     use super::*;
     use kubernetes_rs_api_server::registry::core::service::ipranges::ServiceIpRanges;
 
     #[test]
-    fn follows_service_range_when_flag_unset() {
+    fn service_range_follows_the_service_flag() {
         for (flag, want) in [
             ("", "10.96.0.0/12"),
             ("10.0.0.0/24", "10.0.0.0/24"),
@@ -1325,10 +1334,20 @@ mod kube_proxy_cluster_cidr_tests {
             ("10.0.0.0/24,2000::/108", "10.0.0.0/24"),
         ] {
             let r = ServiceIpRanges::parse(flag).unwrap();
-            assert_eq!(kube_proxy_cluster_cidr(&r), want, "{flag}");
+            assert_eq!(kube_proxy_service_range(&r), want, "{flag}");
         }
         let a = Args::try_parse_from(["kubernetes-rs"]).unwrap();
         assert!(a.cluster_cidr.is_none());
+    }
+
+    /// `--cluster-cidr` is the pod CIDRs, as kube-proxy's.
+    #[test]
+    fn cluster_cidr_is_the_pod_cidrs_of_local_detection() {
+        assert_eq!(
+            kube_proxy_cluster_cidrs(Some("10.244.0.0/16,fd00::/56")),
+            ["10.244.0.0/16", "fd00::/56"]
+        );
+        assert!(kube_proxy_cluster_cidrs(None).is_empty());
     }
 }
 

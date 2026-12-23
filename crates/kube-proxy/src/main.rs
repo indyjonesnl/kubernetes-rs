@@ -373,7 +373,7 @@ fn resolve_client_connection(
     in_cluster_env: bool,
 ) -> Result<Option<ClientConnection>> {
     use kubernetes_rs_client::config::ClientConfig;
-    use kubernetes_rs_client::kubeconfig::{resolve_local_paths, KubeConfig};
+    use kubernetes_rs_client::kubeconfig::KubeConfig;
 
     let master = master.filter(|m| !m.is_empty());
     let kubeconfig = kubeconfig.filter(|k| !k.is_empty());
@@ -381,10 +381,7 @@ fn resolve_client_connection(
         (None, None) if in_cluster_env => ClientConfig::in_cluster()?,
         (None, None) => return Ok(None),
         (Some(path), master) => {
-            let mut cfg = KubeConfig::load_from_file(&std::path::PathBuf::from(path))?;
-            // clientcmd `ResolveLocalPaths` (loader.go:497): relative file
-            // references are relative to the kubeconfig's directory.
-            resolve_local_paths(&mut cfg, path).map_err(|e| anyhow::anyhow!(e))?;
+            let cfg = KubeConfig::load_from_file_resolved(path)?;
             let base_url = match master {
                 Some(m) => m.to_string(),
                 None => cfg.get_server()?,

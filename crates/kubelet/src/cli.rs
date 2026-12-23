@@ -758,13 +758,13 @@ pub async fn run_cli() -> Result<()> {
         use kubernetes_rs_client::http::ApiClient;
         use kubernetes_rs_client::kubeconfig::KubeConfig;
 
-        let cfg = KubeConfig::load_from_file(&std::path::PathBuf::from(kubeconfig))?;
-        let ca_pem = cfg.get_ca_cert_pem().ok().flatten();
+        let cfg = KubeConfig::load_from_file_resolved(kubeconfig)?;
+        let ca_pem = cfg.get_ca_cert_pem()?;
         let insecure =
             args.insecure_skip_tls_verify || cfg.should_skip_tls_verify().unwrap_or(false);
         // Client cert/key for mTLS auth (#1578).
-        let client_cert = cfg.get_client_cert_pem().ok().flatten();
-        let client_key = cfg.get_client_key_pem().ok().flatten();
+        let client_cert = cfg.get_client_cert_pem()?;
+        let client_key = cfg.get_client_key_pem()?;
         // Bearer token, when the kubeconfig user carries one (token auth).
         let token = cfg.get_token().ok().flatten();
         // Upstream kubelet takes the api-server endpoint from the kubeconfig's

@@ -959,8 +959,8 @@ pub async fn run_api_mode(
 
     let (ca_pem, kube_insecure, token, client_cert, client_key) =
         if let Some(path) = args.kubeconfig.as_deref() {
-            let cfg = KubeConfig::load_from_file(&std::path::PathBuf::from(path))?;
-            let ca = cfg.get_ca_cert_pem().ok().flatten();
+            let cfg = KubeConfig::load_from_file_resolved(path)?;
+            let ca = cfg.get_ca_cert_pem()?;
             let insecure = cfg.should_skip_tls_verify().unwrap_or(false);
             // Bearer token for the HPA metrics client (the data plane runs
             // against an api-server with --skip-auth today, so the token is
@@ -969,8 +969,8 @@ pub async fn run_api_mode(
             let token = cfg.get_token().ok().flatten();
             // Client cert/key for mTLS auth (#1578): required when the
             // api-server authenticates clients by certificate.
-            let cert = cfg.get_client_cert_pem().ok().flatten();
-            let key = cfg.get_client_key_pem().ok().flatten();
+            let cert = cfg.get_client_cert_pem()?;
+            let key = cfg.get_client_key_pem()?;
             (ca, insecure, token, cert, key)
         } else {
             (None, false, None, None, None)

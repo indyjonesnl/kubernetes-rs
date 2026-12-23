@@ -458,3 +458,24 @@ fn kubeconfig_loading_relativize_relative_backstep_is_error() {
     let err = relativize_config_paths(&mut c, std::path::Path::new("/base")).unwrap_err();
     assert_eq!(err, "../ca.pem requires backsteps and is not absolute");
 }
+
+/// The `--kubeconfig` path of a component (`clientcmd.BuildConfigFromFlags`,
+/// client_config.go) goes through the loading rules, which resolve relative
+/// references against the kubeconfig's directory (`ResolveLocalPaths`,
+/// loader.go:497), not the process working directory.
+#[test]
+fn load_from_file_resolved_reads_files_next_to_the_kubeconfig() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("ca.crt"), "PEM").unwrap();
+    let path = dir.path().join("kubeconfig");
+    std::fs::write(
+        &path,
+        "apiVersion: v1\nkind: Config\ncurrent-context: c\n\
+         clusters: [{name: c, cluster: {server: \"https://x\", certificate-authority: ca.crt}}]\n\
+         users: [{name: u, user: {}}]\n\
+         contexts: [{name: c, context: {cluster: c, user: u}}]\n",
+    )
+    .unwrap();
+    let cfg = KubeConfig::load_from_file_resolved(path.to_str().unwrap()).unwrap();
+    assert_eq!(cfg.get_ca_cert_pem().unwrap(), Some(b"PEM".to_vec()));
+}

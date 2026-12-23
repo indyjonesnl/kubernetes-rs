@@ -148,6 +148,16 @@ impl KubeConfig {
             .map_err(|e| anyhow::anyhow!("Failed to parse kubeconfig from {:?}: {}", path, e))
     }
 
+    /// Load the file a component's `--kubeconfig` names, the way
+    /// `clientcmd.BuildConfigFromFlags` does: through the loading rules with
+    /// an explicit path, which resolve relative file references against the
+    /// kubeconfig's directory (`ResolveLocalPaths`, loader.go:497).
+    pub fn load_from_file_resolved(path: &str) -> Result<Self> {
+        let mut config = Self::load_from_file(&PathBuf::from(path))?;
+        resolve_local_paths(&mut config, path).map_err(|e| anyhow::anyhow!(e))?;
+        Ok(config)
+    }
+
     /// `clientcmd.Load`: decode, then reject duplicate names the way the
     /// list-to-map conversion does.
     pub fn parse(contents: &str) -> Result<Self, String> {

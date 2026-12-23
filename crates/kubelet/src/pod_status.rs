@@ -167,10 +167,11 @@ pub fn generate_api_pod_status_with_resize(
 fn generate_api_pod_status_inner(pod: &Pod, input: ApiPodStatusInput) -> PodStatus {
     let api_phase = pod.status.as_ref().and_then(|s| s.phase.clone());
     // `pod.Status` is the API pod's status. A static pod's is the file pod's,
-    // which has none, and upstream never gives a static pod a terminal phase
-    // (`getPhase`, kubelet_pods.go:1841, TODO(#116484)). Here the pod passed
-    // in is the stored mirror, whose terminal phase is not the static pod's
-    // and must not be forced back onto it (#5403).
+    // which has none. Here the pod passed in is the stored mirror, and a
+    // terminal phase inherited from it is not authoritative for the static pod
+    // (TODO(#116484)): it must not be forced back onto it. The phase is
+    // recomputed from runtime state, which can itself yield a terminal one
+    // (#5403).
     let api_phase = if crate::lifecycle_predicate::is_static_pod(pod)
         && crate::lifecycle::phase_is_terminal(api_phase.as_ref())
     {

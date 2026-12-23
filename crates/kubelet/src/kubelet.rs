@@ -351,10 +351,11 @@ pub(crate) fn backoff_from_error(err: &anyhow::Error) -> std::time::Duration {
 }
 
 /// `should_skip_phase_write` for the pod found in storage. A static pod's
-/// storage object is its mirror, and upstream never gives a static pod a
-/// terminal phase (`getPhase`, kubelet_pods.go:1841; status_manager.go:784,
-/// TODO(#116484)), so a terminal phase on the mirror is not the static pod's
-/// and never blocks a write, a restart or a start (#5403).
+/// storage object is its mirror, and a terminal phase inherited from it is not
+/// authoritative for the static pod (`getPhase`'s `podIsTerminal` branch and
+/// status_manager.go:784 leave static pods out, TODO(#116484)). The phase is
+/// recomputed from runtime state, which can itself yield a terminal one. So the
+/// stored phase never blocks a write, a restart or a start (#5403).
 fn should_skip_phase_write_for(pod: &Pod, current: Option<&Phase>, incoming: &Phase) -> bool {
     !crate::lifecycle_predicate::is_static_pod(pod) && should_skip_phase_write(current, incoming)
 }
@@ -4697,9 +4698,9 @@ impl Kubelet {
             let key = build_key("pods", Some(namespace), pod_name);
             if let Ok(fresh) = self.storage.get::<Pod>(&key).await {
                 let fresh_phase = fresh.status.as_ref().and_then(|s| s.phase.as_ref());
-                // A static pod is never terminal upstream (`getPhase`,
-                // kubelet_pods.go:1841, TODO(#116484)): the terminal phase on
-                // its mirror is not a concurrent transition (#5403).
+                // A terminal phase inherited from a static pod's mirror is not
+                // authoritative (TODO(#116484)): the phase is recomputed from
+                // the runtime, so it is not a concurrent transition (#5403).
                 if phase_is_terminal(fresh_phase)
                     && !phase_is_terminal(Some(current_phase))
                     && !crate::lifecycle_predicate::is_static_pod(pod)

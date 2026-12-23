@@ -215,12 +215,24 @@ pub fn is_decode_error(e: &crate::Error) -> bool {
 }
 
 /// The JSON text of a persisted value, whichever media type wrote it.
+///
+/// Fails on a string, number, boolean or list: the YAML fallback of
+/// [`decode_from_storage`] reads `not json` as a string, which upstream's
+/// decode into an object rejects (etcd3/store.go `getState`, etcd3/watcher.go
+/// `prepareObjs`). `null` (also an empty value) passes through: upstream
+/// accepts it for a typed object and rejects it for an unstructured one.
 pub fn decode_value(stored: &[u8]) -> crate::Result<String> {
     let json = decode_from_storage(stored).ok_or_else(|| {
         crate::Error::Storage(format!(
-            "{DECODE_ERROR_PREFIX}: failed to decode stored protobuf value"
+            "{DECODE_ERROR_PREFIX}: failed to decode stored value"
         ))
     })?;
+    let first = json.iter().find(|b| !b.is_ascii_whitespace());
+    if !matches!(first, Some(b'{' | b'n')) {
+        return Err(crate::Error::Storage(format!(
+            "{DECODE_ERROR_PREFIX}: stored value is not an object"
+        )));
+    }
     String::from_utf8(json).map_err(|e| {
         crate::Error::Storage(format!(
             "{DECODE_ERROR_PREFIX}: invalid UTF-8 in value: {e}"

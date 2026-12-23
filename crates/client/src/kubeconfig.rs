@@ -29,28 +29,16 @@ pub struct ContextEntry {
     pub context: Context,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Context {
     #[serde(default)]
     pub cluster: String,
     #[serde(default)]
     pub user: String,
-    #[serde(default = "default_namespace")]
+    /// Empty when the context names none (api/v1/types.go:159, `omitempty`);
+    /// resolve with [`KubeConfig::get_namespace`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub namespace: String,
-}
-
-fn default_namespace() -> String {
-    "default".to_string()
-}
-
-impl Default for Context {
-    fn default() -> Self {
-        Self {
-            cluster: String::new(),
-            user: String::new(),
-            namespace: default_namespace(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -357,9 +345,13 @@ impl KubeConfig {
         Ok(cluster.server.clone())
     }
 
-    /// Get the namespace for the current context
+    /// Get the namespace for the current context, "default" if it names none
+    /// (`DirectClientConfig.Namespace`, client_config.go:417-421).
     pub fn get_namespace(&self) -> Result<String> {
         let context = self.get_current_context()?;
+        if context.namespace.is_empty() {
+            return Ok("default".to_string());
+        }
         Ok(context.namespace.clone())
     }
 
@@ -1188,5 +1180,19 @@ users:
         let config: KubeConfig = serde_yaml::from_str(yaml).unwrap();
         assert!(config.get_client_cert_pem().unwrap().is_none());
         assert!(config.get_client_key_pem().unwrap().is_none());
+    }
+
+    /// `Context.Namespace` is a plain `omitempty` string (api/v1/types.go:159):
+    /// it decodes as "" and only `DirectClientConfig.Namespace()`
+    /// (client_config.go:417-419) substitutes "default".
+    #[test]
+    fn test_context_without_namespace_stays_empty() {
+        let yaml = "current-context: c\ncontexts:\n- name: c\n  context: {cluster: c, user: u}\n";
+        let config = KubeConfig::parse(yaml).unwrap();
+        assert_eq!(config.contexts[0].context.namespace, "");
+        assert_eq!(config.get_namespace().unwrap(), "default");
+        assert!(!serde_yaml::to_string(&config)
+            .unwrap()
+            .contains("namespace"));
     }
 }

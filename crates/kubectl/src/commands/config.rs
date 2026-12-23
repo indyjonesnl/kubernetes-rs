@@ -355,7 +355,7 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
                     context: Context {
                         cluster: cluster.unwrap_or_default(),
                         user: user.unwrap_or_default(),
-                        namespace: namespace.unwrap_or_else(|| "default".to_string()),
+                        namespace: namespace.unwrap_or_default(),
                     },
                 });
             }

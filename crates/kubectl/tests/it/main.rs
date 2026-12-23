@@ -41,6 +41,7 @@ mod kc_unit;
 mod label_wiring;
 mod mock_client_example;
 mod patch_wiring;
+mod plugin_binary;
 mod plugin_handler;
 mod printers;
 mod replace_wiring;

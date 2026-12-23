@@ -451,14 +451,13 @@ case "$JOIN_WORKER" in
   *) bad "CONTAINERD_STREAM_HOST must be localhost for a netns-sharing kubelet" ;;
 esac
 
-# The stacks whose kubelet is NOT co-located keep relying on the DNS-name default,
-# so it must not be changed globally.
+# compose.node-conformance.yml co-locates them too, so it needs loopback as well.
 NC_COMPOSE="$SCRIPT_DIR/../compose.node-conformance.yml"
 if [ -f "$NC_COMPOSE" ]; then
-  if grep -q "network_mode" "$NC_COMPOSE"; then
-    bad "compose.node-conformance.yml now shares a netns — revisit the stream-host default"
+  if grep -q 'CONTAINERD_STREAM_HOST=localhost' "$NC_COMPOSE"; then
+    ok "node-conformance kubelet streams over loopback (shares the runtime netns)"
   else
-    ok "node-conformance kubelet still has its own netns (default 'containerd' must stay)"
+    bad "compose.node-conformance.yml kubelet must set CONTAINERD_STREAM_HOST=localhost"
   fi
 fi
 

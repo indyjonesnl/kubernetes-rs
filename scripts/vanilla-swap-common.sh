@@ -601,11 +601,11 @@ vs_swap_join_worker() {
   # network), which the api-server still reaches for the :10250 log/exec proxy.
   #
   # CONTAINERD_STREAM_HOST=localhost follows from that netns sharing. The kubelet
-  # PROXIES exec/attach upgrades itself to stream_target()
-  # (crates/cri/src/stream.rs), whose host defaults to the DNS name "containerd" —
-  # correct only where the runtime is a compose service of that name
-  # (compose.node-conformance.yml), and unresolvable here, where the runtime
-  # container is vanilla-swap-<cluster>-containerd. Without it every exec failed:
+  # PROXIES exec/attach upgrades itself to the URL the runtime returned, with the
+  # host replaced by CONTAINERD_STREAM_HOST when set (crates/cri/src/stream.rs
+  # stream_target). Loopback is right here; a DNS name such as "containerd" is
+  # unresolvable, the runtime container being vanilla-swap-<cluster>-containerd.
+  # With the wrong host every exec failed:
   #
   #   exec_proxy: ... target=http://containerd:10010/exec/wvXcjx6u
   #   proxy_upgrade: backend request failed: client error (Connect)

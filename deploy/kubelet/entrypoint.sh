@@ -20,7 +20,12 @@ if [ -z "$POD_NET_GW" ]; then
     # The containerd CRI service owns the pod network; resolve it via compose DNS.
     POD_NET_GW="$(getent hosts containerd 2>/dev/null | awk '{ print $1; exit }')"
 fi
-if [ -n "$POD_NET_GW" ]; then
+# A kubelet sharing its runtime's network namespace (network_mode:
+# service:containerd) resolves "containerd" to itself. It already reaches the
+# pods over cni0, and a route via its own address would shadow that one.
+if [ -n "$POD_NET_GW" ] && ip -o addr show 2>/dev/null | grep -qF " inet $POD_NET_GW/"; then
+    echo "kubelet entrypoint: sharing the runtime's network namespace; no pod CIDR route needed"
+elif [ -n "$POD_NET_GW" ]; then
     if ip route replace "$POD_CIDR" via "$POD_NET_GW" 2>/dev/null; then
         echo "kubelet entrypoint: routed pod CIDR $POD_CIDR via $POD_NET_GW (containerd) for probes/lifecycle hooks"
     else

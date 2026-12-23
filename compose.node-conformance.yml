@@ -137,22 +137,10 @@ services:
       - rhino
       - api-server
       - containerd
-    networks:
-      - nc-net
-    ports:
-      # 10250 is the single kubelet HTTP server port. The kubelet binary
-      # merges metrics + /configz + the read-only server router (/healthz,
-      # /pods, /runningpods, /stats/summary) onto one axum app behind
-      # `--metrics-port` (crates/kubelet/src/main.rs). The api-server's
-      # node-proxy handler reaches the kubelet at whatever port
-      # `node.status.daemonEndpoints.kubeletEndpoint.port` advertises —
-      # set to 10250 in kubelet.rs:518-522. The earlier 10249/10250 split
-      # was a placeholder for a separate HTTP server that never landed;
-      # with the merged router an api-server -> kubelet proxy to :10250
-      # hit a closed port and SynchronizedBeforeSuite's kubelet-pods dump
-      # failed (PR #788 follow-up). Pin metrics to 10250 so the advertised
-      # port and the listening port match.
-      - "10250:10250"
+    # Share the runtime's network namespace (#1691), as compose.sqlite.yml does:
+    # the kubelet must reach containerd's streaming server and the pods. Its
+    # port is therefore published on the containerd service.
+    network_mode: "service:containerd"
     volumes:
       # CRI socket shared from the containerd service — the kubelet drives pod
       # lifecycle over CRI v1, not a Docker/Podman socket.
@@ -174,6 +162,7 @@ services:
       - RUST_MIN_STACK=8388608
       - CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
       - KUBERNETES_SERVICE_HOST_OVERRIDE=api-server
+      - CONTAINERD_STREAM_HOST=localhost
       - KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH:-./.kubernetes-rs/volumes}
     # Pod networking is handled by CNI inside the containerd runtime (cni0,
     # 10.244.0.0/16), so the old bollard-only `--network` flag (which attached
@@ -242,6 +231,20 @@ services:
     privileged: true
     networks:
       - nc-net
+    ports:
+      # 10250 is the single kubelet HTTP server port. The kubelet binary
+      # merges metrics + /configz + the read-only server router (/healthz,
+      # /pods, /runningpods, /stats/summary) onto one axum app behind
+      # `--metrics-port` (crates/kubelet/src/main.rs). The api-server's
+      # node-proxy handler reaches the kubelet at whatever port
+      # `node.status.daemonEndpoints.kubeletEndpoint.port` advertises —
+      # set to 10250 in kubelet.rs:518-522. The earlier 10249/10250 split
+      # was a placeholder for a separate HTTP server that never landed;
+      # with the merged router an api-server -> kubelet proxy to :10250
+      # hit a closed port and SynchronizedBeforeSuite's kubelet-pods dump
+      # failed (PR #788 follow-up). Pin metrics to 10250 so the advertised
+      # port and the listening port match.
+      - "10250:10250"
     volumes:
       - containerd-run:/run/containerd
       # /var/lib/containerd (overlayfs snapshotter root) must live on a real

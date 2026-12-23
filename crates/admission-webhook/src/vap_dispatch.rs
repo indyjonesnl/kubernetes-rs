@@ -4,12 +4,14 @@
 //! Source: staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/validating/.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use kubernetes_rs_common::types::{Status, StatusCause, StatusDetails};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::side_effects;
+use crate::vap_metrics::{observe, Enforcement};
 
 /// `publishValidationFailureAnnotation` (dispatcher.go:311-330).
 const VALIDATION_FAILURE_KEY: &str = "validation.policy.admission.k8s.io/validation_failure";
@@ -99,6 +101,7 @@ impl Dispatch {
         expression_index: usize,
         message: &str,
         reason: Option<&str>,
+        elapsed: Duration,
     ) {
         let binding_name = binding
             .pointer("/metadata/name")
@@ -110,6 +113,13 @@ impl Dispatch {
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_else(|| vec!["Deny"]);
         for action in &actions {
+            let enforcement = match *action {
+                "Deny" => Enforcement::Deny,
+                "Audit" => Enforcement::Audit,
+                "Warn" => Enforcement::Warn,
+                _ => continue,
+            };
+            observe(enforcement, elapsed, policy_name, binding_name, message);
             match *action {
                 "Deny" => self.deny(policy_name, Some(binding_name), message, reason),
                 "Audit" => {
@@ -141,9 +151,28 @@ impl Dispatch {
         }
     }
 
+    /// An `ActionAdmit` decision is only observed when its evaluation errored,
+    /// which `failurePolicy: Ignore` admits (dispatcher.go:229-232).
+    pub(crate) fn ignored_error(
+        &mut self,
+        policy_name: &str,
+        binding: &str,
+        message: &str,
+        elapsed: Duration,
+    ) {
+        observe(Enforcement::Allow, elapsed, policy_name, binding, message);
+    }
+
     /// `AuditAnnotationActionError` (dispatcher.go:265-279): a denial whatever
     /// the binding's `validationActions` say.
-    pub(crate) fn audit_annotation_error(&mut self, policy_name: &str, binding: &str, error: &str) {
+    pub(crate) fn audit_annotation_error(
+        &mut self,
+        policy_name: &str,
+        binding: &str,
+        error: &str,
+        elapsed: Duration,
+    ) {
+        observe(Enforcement::Deny, elapsed, policy_name, binding, error);
         self.deny(policy_name, Some(binding), error, None);
     }
 

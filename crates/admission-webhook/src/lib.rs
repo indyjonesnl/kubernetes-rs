@@ -16,6 +16,7 @@ pub mod service_resolver;
 pub mod side_effects;
 pub mod transport;
 mod vap_dispatch;
+mod vap_metrics;
 pub mod webhook_match;
 
 #[cfg(test)]
@@ -28,6 +29,8 @@ mod vap_actions_tests;
 mod vap_authorizer_tests;
 #[cfg(test)]
 mod vap_cost_budget_tests;
+#[cfg(test)]
+mod vap_metrics_tests;
 
 use cancellation::{current_request_cancellation, RequestCancellation};
 use kubernetes_rs_common::latency_trackers::latency_trackers_from_context;
@@ -3548,13 +3551,6 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         policy_name,
                         message
                     );
-                    if policy
-                        .pointer("/spec/failurePolicy")
-                        .and_then(|f| f.as_str())
-                        == Some("Ignore")
-                    {
-                        continue;
-                    }
                     match_error = Some(message);
                 }
             }
@@ -3614,8 +3610,17 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 }
             };
             if let Some(message) = match_error {
+                let ignore = policy
+                    .pointer("/spec/failurePolicy")
+                    .and_then(|f| f.as_str())
+                    == Some("Ignore");
+                // One decision per param, with no `Elapsed`.
                 for _ in &param_values {
-                    dispatch.decision(policy_name, binding, 0, &message, None);
+                    if ignore {
+                        dispatch.ignored_error(policy_name, binding_name, &message, Duration::ZERO);
+                    } else {
+                        dispatch.decision(policy_name, binding, 0, &message, None, Duration::ZERO);
+                    }
                 }
                 continue;
             }
@@ -3751,19 +3756,24 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 // validator.go:108-119, 185-195: running out of budget is the one
                 // decision, an error handled by `failurePolicy`
                 // (`policyDecisionActionForError`); it replaces every other decision.
-                let evaluated = crate::cel_evaluators::validate_budgeted(
+                let mut validation_elapsed = Vec::new();
+                let mut audit_elapsed = Vec::new();
+                let evaluated = crate::cel_evaluators::validate_timed(
                     &validation_items,
                     &mut evaluator,
                     &context,
                     &message_context,
                     &variable_defs,
+                    kubernetes_rs_cel::cel_cost::RUNTIME_CEL_COST_BUDGET,
+                    &mut validation_elapsed,
                 )
                 .and_then(|outcomes| {
-                    crate::cel_evaluators::audit_annotations_budgeted(
+                    crate::cel_evaluators::audit_annotations_timed(
                         &audit_items,
                         &mut evaluator,
                         &context,
                         &variable_defs,
+                        &mut audit_elapsed,
                     )
                     .map(|audits| (outcomes, audits))
                 });
@@ -3776,16 +3786,31 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             message
                         );
                         if failure_policy == "Fail" {
-                            dispatch.decision(policy_name, binding, 0, &message, None);
+                            dispatch.decision(
+                                policy_name,
+                                binding,
+                                0,
+                                &message,
+                                None,
+                                Duration::ZERO,
+                            );
+                        } else {
+                            dispatch.ignored_error(
+                                policy_name,
+                                binding_name,
+                                &message,
+                                Duration::ZERO,
+                            );
                         }
                         continue;
                     }
                 };
 
                 {
-                    for (index, (validation, outcome)) in validation_nodes
+                    for (index, ((validation, outcome), elapsed)) in validation_nodes
                         .into_iter()
                         .zip(validation_outcomes)
+                        .zip(validation_elapsed)
                         .enumerate()
                     {
                         let expression = validation
@@ -3814,6 +3839,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     index,
                                     &message,
                                     validation.get("reason").and_then(|r| r.as_str()),
+                                    elapsed,
                                 );
                             }
                             crate::cel_evaluators::ValidationOutcome::Error { message } => {
@@ -3824,7 +3850,21 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 );
                                 // On error, honour the policy's failure policy.
                                 if failure_policy == "Fail" {
-                                    dispatch.decision(policy_name, binding, index, &message, None);
+                                    dispatch.decision(
+                                        policy_name,
+                                        binding,
+                                        index,
+                                        &message,
+                                        None,
+                                        elapsed,
+                                    );
+                                } else {
+                                    dispatch.ignored_error(
+                                        policy_name,
+                                        binding_name,
+                                        &message,
+                                        elapsed,
+                                    );
                                 }
                             }
                         }
@@ -3832,7 +3872,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 }
 
                 // Report auditAnnotations (evaluated above).
-                for outcome in audit_outcomes {
+                for (outcome, elapsed) in audit_outcomes.into_iter().zip(audit_elapsed) {
                     use crate::cel_evaluators::AuditAnnotationOutcome as Outcome;
                     match outcome {
                         Outcome::Emit { key, value } => {
@@ -3845,11 +3885,17 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     policy_name,
                                     binding_name,
                                     &message,
+                                    elapsed,
                                 );
                             }
                         }
                         Outcome::UnsupportedType { message } => {
-                            dispatch.audit_annotation_error(policy_name, binding_name, &message);
+                            dispatch.audit_annotation_error(
+                                policy_name,
+                                binding_name,
+                                &message,
+                                elapsed,
+                            );
                         }
                     }
                 }

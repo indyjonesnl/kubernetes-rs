@@ -16,6 +16,7 @@
 //! replaced). Remaining: pod DNS config, unsafe-sysctl plumbing, and moving pod
 //! networking fully to containerd-CNI — tracked in the migration issue.
 
+use crate::eviction::ContainerDiskUsage;
 use crate::server_metrics_endpoints::{observe_probe, ProbeResult, ProbeType};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -414,6 +415,25 @@ fn is_https_to_http_error(err: &reqwest::Error) -> bool {
         current = source.source();
     }
     false
+}
+
+/// Bytes of a container's log file and its rotations in the pod log directory.
+fn container_log_bytes(log_dir: &Path, container: &str) -> u64 {
+    let current = format!("{container}.log");
+    let Ok(entries) = std::fs::read_dir(log_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix(&current))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
 }
 
 /// Read the tail of a container log file for the `FallbackToLogsOnError` path,
@@ -1771,6 +1791,44 @@ impl CriContainerRuntime {
         )
         .await?;
         Ok(())
+    }
+
+    /// Writable layer (CRI `ContainerStats`) and log file bytes of the pod's
+    /// init, app and ephemeral containers, for `localStorageEviction`. A CRI failure is an error:
+    /// unknown usage is not zero usage.
+    pub async fn container_disk_usage(&self, pod: &Pod) -> Result<Vec<ContainerDiskUsage>> {
+        let filter = v1::ContainerStatsFilter {
+            label_selector: std::collections::HashMap::from([(
+                translate::labels::POD_UID.to_string(),
+                pod.metadata.uid.clone(),
+            )]),
+            ..Default::default()
+        };
+        let mut cri = self.cri.clone();
+        let stats = cri.list_container_stats(Some(filter)).await?;
+        let log_dir = self.log_dir_for(pod);
+        let names = pod.spec.iter().flat_map(|s| {
+            let init = s.init_containers.iter().flatten().map(|c| &c.name);
+            let app = s.containers.iter().map(|c| &c.name);
+            let ephemeral = s.ephemeral_containers.iter().flatten().map(|c| &c.name);
+            init.chain(app).chain(ephemeral)
+        });
+        Ok(names
+            .map(|name| ContainerDiskUsage {
+                name: name.clone(),
+                rootfs_bytes: stats
+                    .iter()
+                    .filter(|s| {
+                        s.attributes.as_ref().is_some_and(|a| {
+                            a.labels.get(translate::labels::CONTAINER_NAME) == Some(name)
+                        })
+                    })
+                    .filter_map(|s| s.writable_layer.as_ref()?.used_bytes.as_ref())
+                    .map(|used| used.value)
+                    .sum(),
+                log_bytes: container_log_bytes(Path::new(&log_dir), name),
+            })
+            .collect())
     }
 
     /// Per-pod log directory: `<log_root>/<namespace>_<name>_<uid>`.

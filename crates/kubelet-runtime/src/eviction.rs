@@ -22,8 +22,10 @@
 use crate::lifecycle_predicate::{toleration_tolerates_taint, PodAdmitResult};
 use anyhow::{anyhow, Result};
 use kubernetes_rs_common::qos::get_pod_qos;
-use kubernetes_rs_common::quantity::Quantity;
+use kubernetes_rs_common::quantity::{Format, Quantity};
+use kubernetes_rs_common::quota::pod_limits;
 use kubernetes_rs_common::resources::{Node, NodeCondition, Pod, Taint};
+use kubernetes_rs_common::types::Phase;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -1261,6 +1263,132 @@ fn get_pid_stats() -> (u64, u64) {
     let pid_available = pid_max.saturating_sub(pid_used);
 
     (pid_available, pid_max)
+}
+
+/// What `localStorageEviction` reads from a pod's stats.
+#[derive(Debug, Clone, Default)]
+pub struct LocalStorageUsage {
+    /// Used bytes per ephemeral (not PVC backed) volume name.
+    pub volumes: HashMap<String, u64>,
+    pub containers: Vec<ContainerDiskUsage>,
+}
+
+/// One container's writable layer and log file bytes.
+#[derive(Debug, Clone, Default)]
+pub struct ContainerDiskUsage {
+    pub name: String,
+    pub rootfs_bytes: u64,
+    pub log_bytes: u64,
+}
+
+/// Whether any limit [`local_storage_eviction`] enforces is set, so that
+/// usage is only collected for pods that have one.
+pub fn has_local_storage_limit(pod: &Pod) -> bool {
+    pod_limits(pod).contains_key("ephemeral-storage")
+        || pod.spec.iter().any(|s| {
+            s.volumes
+                .iter()
+                .flatten()
+                .any(|v| v.empty_dir.as_ref().is_some_and(|e| e.size_limit.is_some()))
+        })
+}
+
+/// Whether [`local_storage_eviction`] has to look at this pod: active (not in
+/// a terminal phase), with a limit, and not critical.
+pub fn is_local_storage_candidate(pod: &Pod) -> bool {
+    let phase = pod.status.as_ref().and_then(|s| s.phase.as_ref());
+    !matches!(phase, Some(Phase::Succeeded | Phase::Failed))
+        && has_local_storage_limit(pod)
+        && !is_critical_pod(pod)
+}
+
+/// `localStorageEviction` for one pod (pkg/kubelet/eviction/eviction_manager.go
+/// :508-609): the message to evict it with when an emptyDir `sizeLimit`, the
+/// pod's ephemeral-storage limit or a container's is exceeded, in that order.
+pub fn local_storage_eviction(
+    pod: &Pod,
+    usage: &LocalStorageUsage,
+    dedicated_image_fs: bool,
+) -> Option<String> {
+    let spec = pod.spec.as_ref()?;
+    // `Quantity.Cmp`: exact, without rounding the limit to whole bytes.
+    let exceeds = |used: u64, limit: &Quantity| {
+        let used = i64::try_from(used).unwrap_or(i64::MAX);
+        limit.cmp_value(&Quantity::from_value(used, Format::BinarySI)) == std::cmp::Ordering::Less
+    };
+
+    // `emptyDirLimitEviction` (:534-556).
+    for volume in spec.volumes.iter().flatten() {
+        let Some(limit) = volume
+            .empty_dir
+            .as_ref()
+            .and_then(|e| e.size_limit.as_deref())
+            .and_then(|l| Quantity::parse(l).ok())
+            .filter(|l| !l.is_zero() && !l.is_negative())
+        else {
+            continue;
+        };
+        if usage
+            .volumes
+            .get(&volume.name)
+            .is_some_and(|used| exceeds(*used, &limit))
+        {
+            return Some(format!(
+                "Usage of EmptyDir volume {:?} exceeds the limit {:?}. ",
+                volume.name,
+                limit.canonical_string()
+            ));
+        }
+    }
+
+    // `podEphemeralStorageLimitEviction` (:558-581).
+    if let Some(limit) = pod_limits(pod).get("ephemeral-storage") {
+        let total = usage
+            .containers
+            .iter()
+            .flat_map(|c| [c.rootfs_bytes, c.log_bytes])
+            .chain(usage.volumes.values().copied())
+            .fold(0u64, u64::saturating_add);
+        if exceeds(total, limit) {
+            return Some(format!(
+                "Pod ephemeral local storage usage exceeds the total limit of containers {}. ",
+                limit.canonical_string()
+            ));
+        }
+    }
+
+    // `containerEphemeralStorageLimitEviction` (:583-609).
+    for stats in &usage.containers {
+        let Some(limit) = spec
+            .containers
+            .iter()
+            .find(|c| c.name == stats.name)
+            .and_then(|c| {
+                c.resources
+                    .as_ref()?
+                    .limits
+                    .as_ref()?
+                    .get("ephemeral-storage")
+            })
+            .and_then(|l| Quantity::parse(l).ok())
+            .filter(|l| !l.is_zero())
+        else {
+            continue;
+        };
+        let rootfs = if dedicated_image_fs {
+            0
+        } else {
+            stats.rootfs_bytes
+        };
+        if exceeds(stats.log_bytes.saturating_add(rootfs), &limit) {
+            return Some(format!(
+                "Container {} exceeded its local ephemeral storage limit {:?}. ",
+                stats.name,
+                limit.canonical_string()
+            ));
+        }
+    }
+    None
 }
 
 /// Get pod resource usage statistics from the container runtime.

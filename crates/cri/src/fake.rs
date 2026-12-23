@@ -85,6 +85,7 @@ struct FakeState {
     /// `ListPodSandboxStats` fails `INTERNAL` with this message (a legitimate
     /// runtime failure, not `UNIMPLEMENTED`).
     pod_sandbox_stats_error: Option<String>,
+    container_stats_error: Option<String>,
     /// Stats returned by `ListPodSandboxStats`.
     pod_sandbox_stats: Vec<v1::PodSandboxStats>,
     /// Stats returned by `ListContainerStats`.
@@ -236,6 +237,11 @@ impl FakeCri {
     /// that does not support the RPC does.
     pub fn unimplement_list_pod_sandbox_stats(&self) {
         self.state.lock().unwrap().pod_sandbox_stats_unimplemented = true;
+    }
+
+    /// Make `ListContainerStats` fail with `INTERNAL` and this message.
+    pub fn fail_list_container_stats(&self, message: &str) {
+        self.state.lock().unwrap().container_stats_error = Some(message.to_string());
     }
 
     /// Make `ListPodSandboxStats` fail with `INTERNAL` and this message.
@@ -458,6 +464,9 @@ fake_runtime_service! {
     ) -> Result<Response<v1::ListContainerStatsResponse>, Status> {
         let mut st = self.state.lock().unwrap();
         st.record("ListContainerStats");
+        if let Some(msg) = &st.container_stats_error {
+            return Err(Status::internal(msg.clone()));
+        }
         Ok(Response::new(v1::ListContainerStatsResponse {
             stats: st.container_stats.clone(),
         }))

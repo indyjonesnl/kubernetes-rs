@@ -69,8 +69,6 @@ cmd = svc.get("command") or []
 for i, a in enumerate(cmd):
     if a == "--csi-attacher":
         print("attacher=" + cmd[i + 1])
-    elif a == "--attach-detach-controller":
-        print("adc")
 for v in svc.get("volumes") or []:
     if v.get("type") == "bind":
         print("bind=%s:%s:%s" % (v["source"], v["target"], bool(v.get("read_only"))))
@@ -80,7 +78,7 @@ for v in svc.get("volumes") or []:
 check_default() {
     local f="$1" facts
     facts="$(render "$REPO_ROOT/$f" | service_facts)" || facts="<render-failed>"
-    assert_eq "" "$(printf '%s\n' "$facts" | grep -E '^(attacher=|adc$)' || true)" \
+    assert_eq "" "$(printf '%s\n' "$facts" | grep '^attacher=' || true)" \
         "$f: default command carries no CSI attach flags"
     assert_eq "" "$(printf '%s\n' "$facts" | grep '^bind=/var/lib/kubelet/plugins' || true)" \
         "$f: default has no CSI socket-dir mount"
@@ -99,8 +97,6 @@ check_opt_in() {
         return
     fi
     PASS_COUNT=$((PASS_COUNT + 1))
-    assert_eq "adc" "$(printf '%s\n' "$facts" | grep -x 'adc' || true)" \
-        "$f: opt-in enables --attach-detach-controller"
     # Strip the scheme the way the client does (crates/csi/src/lib.rs
     # normalize_endpoint) and take the socket's directory.
     sock="${attacher#*=}"

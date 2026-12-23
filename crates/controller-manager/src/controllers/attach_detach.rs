@@ -80,7 +80,8 @@
 //!
 //! NOT ported (tracked on #3053): ephemeral
 //! inline CSI volumes (never attachable, `CanAttach`).
-//! Off by default; enabled with `--attach-detach-controller`.
+//! On by default, as upstream; `--controllers=-persistentvolume-attach-detach-controller`
+//! turns it off.
 
 use super::pv_binder::is_pod_terminated;
 use anyhow::Result;
@@ -102,15 +103,27 @@ use kubernetes_rs_common::resources::{Node, PersistentVolume, PersistentVolumeCl
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
 use kubernetes_rs_common::Error;
 use kubernetes_rs_storage::{build_key, build_prefix, EventRecorder, Storage};
+use prometheus::{register_int_counter_vec, IntCounterVec};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
 /// Resync when no event arrives (upstream `reconcilerLoopPeriod`, 100ms, is a
 /// poll over an informer cache; this one lists storage, so it is coarser).
 const RESYNC: Duration = Duration::from_secs(5);
+
+/// `ForceDetachMetricCounter`
+/// (`pkg/controller/volume/attachdetach/metrics/metrics.go`).
+static FORCED_DETACHES: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    register_int_counter_vec!(
+        "attach_detach_controller_attachdetach_controller_forced_detaches",
+        "Number of times the A/D Controller performed a forced detach",
+        &["reason"]
+    )
+    .expect("metric registers once")
+});
 
 /// `getAttachmentName` (`csi_attacher.go:593-596`).
 pub fn attachment_name(volume_handle: &str, driver: &str, node: &str) -> String {
@@ -904,6 +917,16 @@ impl<S: Storage + 'static> AttachDetachController<S> {
             self.storage
                 .delete_gracefully(&build_key("volumeattachments", None, &va.metadata.name))
                 .await?;
+            // reconciler.go:280-288: a detach that skipped the safe-to-detach
+            // check was forced.
+            if force_timeout_expired || out_of_service {
+                let reason = if force_timeout_expired {
+                    "timeout"
+                } else {
+                    "out-of-service"
+                };
+                FORCED_DETACHES.with_label_values(&[reason]).inc();
+            }
             self.detach_requested
                 .lock()
                 .unwrap()

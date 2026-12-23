@@ -486,6 +486,45 @@ async fn out_of_service_taint_detaches_mounted_volume_immediately() {
     assert!(vas(&s).await.is_empty());
 }
 
+// ---- attachdetach_controller_forced_detaches (reconciler.go:280-288) ----
+
+/// The counter as `/metrics` serves it
+/// (`pkg/controller/volume/attachdetach/metrics/metrics.go`).
+fn forced_detaches(reason: &str) -> u64 {
+    let line = format!(
+        "attach_detach_controller_attachdetach_controller_forced_detaches{{reason=\"{reason}\"}} "
+    );
+    kubernetes_rs_controller_manager::controllers::gather_metrics()
+        .lines()
+        .find_map(|l| l.strip_prefix(&line))
+        .map_or(0, |v| v.parse().unwrap())
+}
+
+#[tokio::test]
+async fn forced_detach_after_timeout_is_counted() {
+    let s = Arc::new(MemoryStorage::new());
+    seed_mounted_node(&s, "False", false).await;
+    let c = controller(&s).with_max_wait_for_unmount(WAIT);
+    attach_then_orphan(&s, &c).await;
+    let before = forced_detaches("timeout");
+    c.reconcile_all().await.unwrap();
+    tokio::time::sleep(WAIT * 2).await;
+    c.reconcile_all().await.unwrap();
+    // The counter is process-global: other tests may add to it.
+    assert!(forced_detaches("timeout") > before);
+}
+
+#[tokio::test]
+async fn forced_detach_of_out_of_service_node_is_counted() {
+    let s = Arc::new(MemoryStorage::new());
+    seed_mounted_node(&s, "True", true).await;
+    let c = controller(&s).with_disable_force_detach_on_timeout(true);
+    attach_then_orphan(&s, &c).await;
+    let before = forced_detaches("out-of-service");
+    c.reconcile_all().await.unwrap();
+    assert!(forced_detaches("out-of-service") > before);
+}
+
 // ---- reportMultiAttachError (reconciler.go:376, Test_ReportMultiAttachError
 // reconciler_test.go:1279) ----
 

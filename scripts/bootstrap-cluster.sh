@@ -181,10 +181,9 @@ node_ipam_cluster_cidr() {
     printf '%s' "$cidr"
 }
 
-# CSI external-attacher(s) + AttachDetachController for the controller-manager
-# (#3128): CSI_ATTACHERS="drv1=/sock1,drv2=unix:///sock2" -> one --csi-attacher
-# each; ATTACH_DETACH_CONTROLLER=1 -> --attach-detach-controller. Both off by
-# default.
+# CSI external-attacher(s) for the controller-manager (#3128):
+# CSI_ATTACHERS="drv1=/sock1,drv2=unix:///sock2" -> one --csi-attacher each.
+# Off by default.
 #
 # The controller-manager dials each driver socket from inside its static pod,
 # so the socket's directory has to be a hostPath volume of that pod (#3133).
@@ -226,9 +225,6 @@ template_csi_attach() {
         for spec in "${specs[@]}"; do
             args+='    - "--csi-attacher"\n    - "'"${spec}"'"\n'
         done
-    fi
-    if [ "${ATTACH_DETACH_CONTROLLER:-}" = "1" ]; then
-        args+='    - "--attach-detach-controller"\n'
     fi
     while IFS= read -r dir; do
         [ -n "$dir" ] || continue

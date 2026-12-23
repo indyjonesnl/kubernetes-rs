@@ -128,11 +128,6 @@ struct Args {
     #[arg(long, value_delimiter = ',')]
     controllers: Vec<String>,
 
-    /// Run the CSI half of the AttachDetachController (#3048). Off by default;
-    /// enable together with `--csi-attacher`.
-    #[arg(long = "attach-detach-controller", default_value_t = false)]
-    attach_detach_controller: bool,
-
     /// Run the bootstrap signer (`bootstrapsigner`). Upstream registers it
     /// `isDisabledByDefault: true` (cmd/kube-controller-manager/app/bootstrap.go:60),
     /// so it is opt-in here too; same flag as the standalone controller-manager.
@@ -777,7 +772,6 @@ async fn async_main() -> Result<()> {
         // `--allocate-node-cidrs`, exactly as the standalone controller-manager.
         node_ipam,
         csi_attachers,
-        attach_detach_controller: args.attach_detach_controller,
         bootstrap_signer_controller: args.bootstrap_signer_controller,
         selinux_warning_controller: args.selinux_warning_controller,
         terminated_pod_gc_threshold:

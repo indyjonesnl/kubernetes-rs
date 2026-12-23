@@ -155,7 +155,6 @@ mod per_controller_client_tests {
                 legacy_sa_token_clean_up_period:
                     controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEAN_UP_PERIOD,
                 csi_attachers: Vec::new(),
-                attach_detach_controller: false,
                 bootstrap_signer_controller: false,
                 selinux_warning_controller: false,
                 terminated_pod_gc_threshold:
@@ -208,7 +207,7 @@ mod csi_attach_wiring_tests {
     use kubernetes_rs_controller_manager::*;
     use kubernetes_rs_storage::MemoryStorage;
 
-    fn count(csi_attachers: Vec<(String, String)>, attach_detach_controller: bool) -> usize {
+    fn count(csi_attachers: Vec<(String, String)>) -> usize {
         let storage = Arc::new(MemoryStorage::new());
         let handles = spawn_controllers(
             |_| storage.clone(),
@@ -224,7 +223,6 @@ mod csi_attach_wiring_tests {
                 legacy_sa_token_clean_up_period:
                     controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEAN_UP_PERIOD,
                 csi_attachers,
-                attach_detach_controller,
                 bootstrap_signer_controller: false,
                 selinux_warning_controller: false,
                 terminated_pod_gc_threshold:
@@ -243,24 +241,21 @@ mod csi_attach_wiring_tests {
         handles.len()
     }
 
-    /// #3128: the all-in-one / API-mode controller set starts the CSI
-    /// external-attacher (one per driver) and the AttachDetachController only
-    /// when asked, exactly like the standalone binary's `--csi-attacher` /
-    /// `--attach-detach-controller` (both opt-in).
+    /// #3128: one CSI external-attacher per `--csi-attacher`, on top of the
+    /// default set (which includes the AttachDetachController, #5701).
     #[tokio::test]
-    async fn csi_attacher_and_attach_detach_are_opt_in() {
-        let base = count(Vec::new(), false);
-        assert_eq!(count(Vec::new(), true), base + 1);
+    async fn csi_attacher_is_opt_in() {
+        let base = count(Vec::new());
         let one = vec![(
             "hostpath.csi.k8s.io".to_string(),
             "/tmp/csi.sock".to_string(),
         )];
-        assert_eq!(count(one.clone(), false), base + 1);
+        assert_eq!(count(one.clone()), base + 1);
         let two = vec![
             one[0].clone(),
             ("b.csi".to_string(), "/tmp/b.sock".to_string()),
         ];
-        assert_eq!(count(two, true), base + 3);
+        assert_eq!(count(two), base + 2);
     }
 }
 
@@ -294,7 +289,6 @@ mod controllers_flag_tests {
                 legacy_sa_token_clean_up_period:
                     controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEAN_UP_PERIOD,
                 csi_attachers: Vec::new(),
-                attach_detach_controller: false,
                 bootstrap_signer_controller: false,
                 selinux_warning_controller: false,
                 terminated_pod_gc_threshold:
@@ -311,6 +305,16 @@ mod controllers_flag_tests {
             h.abort();
         }
         names.into_inner().unwrap()
+    }
+
+    /// `persistentvolume-attach-detach-controller` is registered without
+    /// `isDisabledByDefault` (cmd/kube-controller-manager/app/core.go
+    /// `newAttachDetachControllerDescriptor`).
+    #[tokio::test]
+    async fn attach_detach_controller_is_on_by_default() {
+        assert!(started(&[], true).await.contains(&"AttachDetach"));
+        let off = started(&["*", "-persistentvolume-attach-detach-controller"], true).await;
+        assert!(!off.contains(&"AttachDetach"));
     }
 
     #[tokio::test]

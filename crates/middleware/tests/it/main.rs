@@ -28,6 +28,7 @@ mod legacy_token_observations;
 mod lifecycle_filters;
 mod lifecycle_signals;
 mod mw_unit;
+mod pretty_response;
 mod retry_after_filter;
 mod secure_serving;
 mod secure_serving_sni_ip;

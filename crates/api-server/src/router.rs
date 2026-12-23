@@ -1566,6 +1566,11 @@ pub fn build_router_with_lifecycle(
             .layer(axum_middleware::from_fn(
                 crate::request_scope::request_scope_gvk_middleware,
             ))
+            // `NegotiateOutputMediaType`'s PrettySerializer
+            // (negotiate.go:59-61), on the negotiated (e.g. Table) body.
+            .layer(axum_middleware::from_fn(
+                kubernetes_rs_middleware::pretty::pretty_response_middleware,
+            ))
             // `SerializeObject` negotiates gzip for every API response
             // (responsewriters/writers.go:104-110); outside the content
             // negotiation above so it sees the final body.
@@ -1678,6 +1683,11 @@ pub fn build_router_with_lifecycle(
             ))
             .layer(axum_middleware::from_fn(
                 crate::request_scope::request_scope_gvk_middleware,
+            ))
+            // `NegotiateOutputMediaType`'s PrettySerializer
+            // (negotiate.go:59-61), on the negotiated (e.g. Table) body.
+            .layer(axum_middleware::from_fn(
+                kubernetes_rs_middleware::pretty::pretty_response_middleware,
             ))
             // `SerializeObject` negotiates gzip for every API response
             // (responsewriters/writers.go:104-110); outside the content

@@ -920,6 +920,8 @@ async fn proxy_request_via(
                 };
 
                 // Build final response
+                axum_response =
+                    axum_response.extension(kubernetes_rs_middleware::pretty::ProxiedResponse);
                 return axum_response.body(final_body).map_err(|e| {
                     kubernetes_rs_common::Error::Internal(format!(
                         "Failed to build response: {}",

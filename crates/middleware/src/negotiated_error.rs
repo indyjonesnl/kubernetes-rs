@@ -33,14 +33,14 @@ const PROTOBUF: &str = "application/vnd.kubernetes.protobuf";
 
 /// A `runtime.SerializerInfo` of the negotiated serializer, in
 /// `SupportedMediaTypes()` order.
-struct Serializer {
+pub(crate) struct Serializer {
     media_type: &'static str,
     ty: &'static str,
     sub_type: &'static str,
     /// `StreamSerializer != nil`: json and protobuf.
     streams: bool,
     /// `PrettySerializer != nil`: json only.
-    pretty: bool,
+    pub(crate) pretty: bool,
 }
 
 const SERIALIZERS: [Serializer; 3] = [
@@ -190,7 +190,7 @@ fn accept_media_type_options(
 }
 
 /// `NegotiateMediaTypeOptions`: the serializer and its `pretty` option.
-fn negotiate_media_type_options(header: &str) -> Option<(&'static Serializer, bool)> {
+pub(crate) fn negotiate_media_type_options(header: &str) -> Option<(&'static Serializer, bool)> {
     if header.is_empty() {
         return Some((&SERIALIZERS[0], false));
     }
@@ -210,7 +210,7 @@ fn negotiate_media_type_options(header: &str) -> Option<(&'static Serializer, bo
 }
 
 /// `isPrettyPrint` (negotiate.go:102-118).
-fn is_pretty_print(headers: &HeaderMap, raw_query: Option<&str>) -> bool {
+pub(crate) fn is_pretty_print(headers: &HeaderMap, raw_query: Option<&str>) -> bool {
     if let Some(q) = raw_query.filter(|q| q.contains("pretty")) {
         let pp = url::form_urlencoded::parse(q.as_bytes())
             .find(|(k, _)| k == "pretty")

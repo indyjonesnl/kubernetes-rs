@@ -253,6 +253,7 @@ mod pod_volume_source_validation_test;
 mod podtemplate_limitrange_generic_store_test;
 mod podtemplate_update_validation_test;
 mod policy_decode_when_absent_test;
+mod pretty_print_test;
 mod priorityclass_http_crud_test;
 mod priorityclass_store_test;
 mod protobuf_pvc_empty_storage_class_test;

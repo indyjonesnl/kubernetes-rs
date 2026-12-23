@@ -1275,8 +1275,9 @@ pub async fn run_cli() -> Result<()> {
             args.upstream.contention_profiling,
             Some(true)
         ));
+        let stop = stop.clone();
         tokio::spawn(async move {
-            if let Err(e) = crate::debug_socket::run_debug_socket(&socket_path, app).await {
+            if let Err(e) = crate::debug_socket::run_debug_socket(&socket_path, app, stop).await {
                 warn!("debug socket: {e:#}");
             }
         });

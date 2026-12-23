@@ -176,9 +176,12 @@ pub async fn validate_pod_certificate_request_sign(
 pub const KUBE_APISERVER_CLIENT_SIGNER_NAME: &str = "kubernetes.io/kube-apiserver-client";
 
 /// `certificatesapi.ParseCSR` (pkg/apis/certificates/helpers.go:31-41) over
-/// `spec.request`, whose JSON form is the base64 of the PEM. Returns the
-/// organizations of the subject, or the error text.
-fn parse_csr_organizations(request: &str) -> Result<Vec<String>, String> {
+/// `spec.request`, whose JSON form is the base64 of the PEM. `read` takes what
+/// it needs from the parsed request; the error is the parse error text.
+fn parse_csr<T>(
+    request: &str,
+    read: impl FnOnce(&x509_parser::certification_request::X509CertificationRequest<'_>) -> T,
+) -> Result<T, String> {
     use base64::Engine;
     use x509_parser::prelude::FromDer;
     const NOT_CSR: &str = "PEM block type must be CERTIFICATE REQUEST";
@@ -192,12 +195,32 @@ fn parse_csr_organizations(request: &str) -> Result<Vec<String>, String> {
     let (_, csr) =
         x509_parser::certification_request::X509CertificationRequest::from_der(block.contents())
             .map_err(|e| e.to_string())?;
-    Ok(csr
-        .certification_request_info
-        .subject
-        .iter_organization()
-        .filter_map(|o| o.as_str().ok().map(str::to_string))
-        .collect())
+    Ok(read(&csr))
+}
+
+/// The organizations of the CSR's subject.
+fn parse_csr_organizations(request: &str) -> Result<Vec<String>, String> {
+    parse_csr(request, |csr| {
+        csr.certification_request_info
+            .subject
+            .iter_organization()
+            .filter_map(|o| o.as_str().ok().map(str::to_string))
+            .collect()
+    })
+}
+
+/// `x509cr.Subject.CommonName`: the last CN of the subject (Go's
+/// `pkix.Name.FillFromRDNSequence`), empty when there is none.
+pub fn parse_csr_common_name(request: &str) -> Result<String, String> {
+    parse_csr(request, |csr| {
+        csr.certification_request_info
+            .subject
+            .iter_common_name()
+            .filter_map(|cn| cn.as_str().ok())
+            .last()
+            .unwrap_or_default()
+            .to_string()
+    })
 }
 
 /// `subjectrestriction.Plugin.Validate` (subjectrestriction/admission.go:64-93).

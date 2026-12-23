@@ -447,6 +447,58 @@ impl Admission<'_> {
         })
     }
 
+    /// The Lease, CSINode, ResourceSlice and CertificateSigningRequest cases
+    /// of NodeRestriction's `Admit` (noderestriction/admission.go:231-244).
+    /// `obj` is absent on DELETE, `old` on CREATE.
+    fn admit_node_restriction_node_objects(
+        &self,
+        op: &Operation,
+        obj: Option<&dyn AdmissionObject>,
+        old: Option<&dyn AdmissionObject>,
+    ) -> Result<()> {
+        use kubernetes_rs_apiserver_core::node_restriction as nr;
+        type Slice = kubernetes_rs_common::resources::ResourceSlice;
+        type Csr = kubernetes_rs_common::resources::CertificateSigningRequest;
+        let Some(target) = obj.or(old) else {
+            return Ok(());
+        };
+        let auth = kubernetes_rs_middleware::AuthContext {
+            user: self.user.clone(),
+        };
+        let name = old.unwrap_or(target).meta().name.as_str();
+        let result = match (
+            self.resource.group.as_str(),
+            self.resource.resource.as_str(),
+        ) {
+            ("coordination.k8s.io", "leases") => {
+                nr::admit_lease(&auth, self.namespace.unwrap_or(""), name)
+            }
+            ("storage.k8s.io", "csinodes") => nr::admit_csi_node(&auth, name),
+            ("resource.k8s.io", "resourceslices") => {
+                let verb = match op {
+                    Operation::Create => "create",
+                    Operation::Delete => "delete",
+                    _ => return Ok(()),
+                };
+                let slice: Slice = recast_obj(target)?;
+                nr::admit_resource_slice(&auth, verb, slice.spec.node_name.as_deref())
+            }
+            ("certificates.k8s.io", "certificatesigningrequests") if *op == Operation::Create => {
+                let csr: Csr = recast_obj(target)?;
+                nr::admit_csr(&auth, &csr.spec.signer_name, || {
+                    kubernetes_rs_apiserver_admission::certificates::parse_csr_common_name(
+                        &csr.spec.request,
+                    )
+                })
+            }
+            _ => Ok(()),
+        };
+        result.map_err(|e| match e {
+            Error::Forbidden(m) => self.forbidden(name, m),
+            other => other,
+        })
+    }
+
     /// The in-tree mutating plugins, each run through [`Self::plugin`]. For a
     /// Pod they are NodeRestriction, LimitRanger, ServiceAccount, Priority,
     /// DefaultTolerationSeconds, RuntimeClass and PodTopologyLabels;
@@ -522,6 +574,8 @@ impl Admission<'_> {
                     Error::Forbidden(m) => self.forbidden(&pcr.metadata.name, m),
                     other => other,
                 })?;
+            } else {
+                self.admit_node_restriction_node_objects(op, Some(&*obj), old)?;
             }
             Ok(())
         })
@@ -1789,6 +1843,8 @@ impl Admission<'_> {
                 })?;
             } else if self.is_core("nodes") {
                 self.admit_node_restriction(None, Some(old))?;
+            } else {
+                self.admit_node_restriction_node_objects(&op, None, Some(old))?;
             }
             Ok(())
         })

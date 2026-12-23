@@ -1482,7 +1482,10 @@ pub async fn execute_inline(client: &ApiClient, args: &[String], namespace: &str
 pub async fn execute(client: &ApiClient, file: &str, namespace: Option<&str>) -> Result<()> {
     // Read + split the source into its YAML documents. Empty documents (e.g. a
     // trailing `---`) are skipped by the shared helper.
-    let documents = crate::manifest::read_documents(file)?;
+    let mut documents = Vec::new();
+    for source in crate::commands::apply::collect_files(&[file.to_string()], false)? {
+        documents.extend(crate::manifest::read_documents(&source)?);
+    }
 
     // Discovery is a pair of HTTP round-trips; build the mapper once up front
     // so multi-document manifests do not re-fetch it per document.

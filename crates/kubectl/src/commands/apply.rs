@@ -115,50 +115,75 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
 // File collection
 // ---------------------------------------------------------------------------
 
-/// Collect file paths from the supplied list, expanding directories.
+/// The sources `-f` names (`FilenameParam`, cli-runtime/pkg/resource/
+/// builder.go:255-301): `-` and URLs as given, shell patterns and directories
+/// expanded to files.
 pub fn collect_files(inputs: &[String], recursive: bool) -> Result<Vec<String>> {
     let mut result = Vec::new();
 
     for input in inputs {
-        if input == "-" {
-            result.push("-".to_string());
+        if input == "-" || crate::manifest::is_url(input) {
+            result.push(input.clone());
             continue;
         }
-
-        let path = Path::new(input);
-        if path.is_dir() {
-            if recursive {
-                for entry in WalkDir::new(path).sort_by_file_name() {
-                    let entry = entry.with_context(|| {
-                        format!("Failed to read directory entry under {}", input)
-                    })?;
-                    if entry.file_type().is_file() && is_manifest_file(entry.path()) {
-                        result.push(entry.path().to_string_lossy().to_string());
-                    }
-                }
-            } else {
-                // Non-recursive: only direct children.
-                let mut entries: Vec<_> = fs::read_dir(path)
-                    .with_context(|| format!("Failed to read directory: {}", input))?
-                    .filter_map(|e| e.ok())
-                    .filter(|e| {
-                        e.file_type().map(|ft| ft.is_file()).unwrap_or(false)
-                            && is_manifest_file(&e.path())
-                    })
-                    .collect();
-                entries.sort_by_key(|e| e.file_name());
-                for entry in entries {
-                    result.push(entry.path().to_string_lossy().to_string());
-                }
-            }
-        } else if path.is_file() || input == "-" {
-            result.push(input.to_string());
-        } else {
-            anyhow::bail!("path does not exist: {}", input);
+        let matches = expand_if_file_pattern(input)?;
+        for path in &matches {
+            collect_path(path, recursive, &mut result)?;
+        }
+        // `Builder.Path` (builder.go:448-450): nothing named so far is a
+        // manifest.
+        if result.is_empty() {
+            anyhow::bail!(
+                "error reading [{}]: recognized file extensions are [.json .yaml .yml]",
+                matches.join(" ")
+            );
         }
     }
 
     Ok(result)
+}
+
+/// `expandIfFilePattern` (builder.go:1229-1241): only a path that does not
+/// exist is taken as a pattern.
+fn expand_if_file_pattern(pattern: &str) -> Result<Vec<String>> {
+    let missing = || anyhow::anyhow!("the path {pattern:?} does not exist");
+    match fs::metadata(pattern) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Ok(vec![pattern.to_string()]),
+    }
+    // Go negates a class with `^`, and reads `**` as two `*`.
+    let mut go_pattern = pattern.replace("[^", "[!");
+    while go_pattern.contains("**") {
+        go_pattern = go_pattern.replace("**", "*");
+    }
+    let matches = glob::glob(&go_pattern)
+        .map_err(|e| anyhow::anyhow!("pattern {pattern:?} is not valid: {e}"))?
+        .filter_map(|m| m.ok())
+        .map(|m| m.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    if matches.is_empty() {
+        return Err(missing());
+    }
+    Ok(matches)
+}
+
+/// `ExpandPathsToFileVisitors` (visitor.go:506-537): a file named directly is
+/// read whatever its extension; in a directory, everything that is not itself
+/// a directory (symlinks included) is read if the extension matches.
+fn collect_path(path: &str, recursive: bool, result: &mut Vec<String>) -> Result<()> {
+    if !Path::new(path).is_dir() {
+        result.push(path.to_string());
+        return Ok(());
+    }
+    let depth = if recursive { usize::MAX } else { 1 };
+    for entry in WalkDir::new(path).max_depth(depth).sort_by_file_name() {
+        let entry =
+            entry.with_context(|| format!("Failed to read directory entry under {path}"))?;
+        if !entry.file_type().is_dir() && is_manifest_file(entry.path()) {
+            result.push(entry.path().to_string_lossy().into_owned());
+        }
+    }
+    Ok(())
 }
 
 /// Return true if the file extension indicates a Kubernetes manifest.
@@ -481,29 +506,10 @@ pub fn flatten_lists(docs: Vec<Value>) -> Vec<Value> {
     out
 }
 
-/// `FilenameParam` sources: stdin, http(s) URLs (builder.go:262-284), files
-/// and directories (`-R` recurses). Returns every document, unflattened.
-async fn read_filename_documents(filenames: &[String], recursive: bool) -> Result<Vec<Value>> {
+/// Every document of the `-f` sources (`collect_files`), unflattened.
+fn read_filename_documents(filenames: &[String], recursive: bool) -> Result<Vec<Value>> {
     let mut docs = Vec::new();
     for f in filenames {
-        if f.starts_with("http://") || f.starts_with("https://") {
-            let url = reqwest::Url::parse(f).map_err(|e| {
-                anyhow::anyhow!("the URL passed to filename {f:?} is not valid: {e}")
-            })?;
-            let body = reqwest::get(url)
-                .await
-                .and_then(|r| r.error_for_status())
-                .with_context(|| format!("unable to read URL {f:?}"))?
-                .text()
-                .await?;
-            for de in serde_yaml::Deserializer::from_str(&body) {
-                let v = <serde_yaml::Value as serde::Deserialize>::deserialize(de)?;
-                if !v.is_null() {
-                    docs.push(serde_json::to_value(&v)?);
-                }
-            }
-            continue;
-        }
         for path in collect_files(std::slice::from_ref(f), recursive)? {
             for v in crate::manifest::read_documents(&path)? {
                 docs.push(serde_json::to_value(&v)?);
@@ -547,7 +553,7 @@ async fn run_set_last_applied(
     };
     // Validate
     let mut mapper = RestMapper::from_server(client).await?;
-    let docs = flatten_lists(read_filename_documents(filenames, recursive).await?);
+    let docs = flatten_lists(read_filename_documents(filenames, recursive)?);
     let mut pending: Vec<PendingSetLastApplied> = Vec::new();
     for mut file_obj in docs {
         let kind = file_obj

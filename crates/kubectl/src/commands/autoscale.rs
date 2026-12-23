@@ -3,6 +3,7 @@ use kubernetes_rs_client::http::ApiClient;
 use serde_json::{json, Value};
 
 use super::create_common::DryRunStrategy;
+use crate::record::Recorder;
 
 /// Create a HorizontalPodAutoscaler for a deployment, replica set, stateful set,
 /// or replication controller.
@@ -30,6 +31,7 @@ pub async fn execute(
         hpa_name,
         DryRunStrategy::None,
         None,
+        &Recorder::default(),
     )
     .await
 }
@@ -49,6 +51,7 @@ pub async fn execute_with(
     hpa_name: Option<&str>,
     dry_run: DryRunStrategy,
     field_manager: Option<&str>,
+    recorder: &Recorder,
 ) -> Result<()> {
     if max < 1 {
         anyhow::bail!(
@@ -156,6 +159,9 @@ pub async fn execute_with(
         }
     }
 
+    // handleHPA records before the client dry run (autoscale.go:296).
+    recorder.record(&mut hpa);
+
     let suffix = match dry_run {
         DryRunStrategy::Client => " (dry run)",
         DryRunStrategy::Server => " (server dry run)",
@@ -184,7 +190,7 @@ pub async fn execute_with(
         }
         Err(e) => {
             // Fall back to autoscaling/v1
-            let hpa_v1 = build_hpa_v1(
+            let mut hpa_v1 = build_hpa_v1(
                 hpa_name,
                 namespace,
                 api_version,
@@ -194,6 +200,7 @@ pub async fn execute_with(
                 max,
                 cpu_percent,
             );
+            recorder.record(&mut hpa_v1);
             let hpa_v1_path = format!(
                 "/apis/autoscaling/v1/namespaces/{}/horizontalpodautoscalers{}",
                 namespace, query

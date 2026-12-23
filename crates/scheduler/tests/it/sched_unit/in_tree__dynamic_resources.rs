@@ -17,6 +17,10 @@ struct Dra {
     pending: std::sync::Mutex<std::collections::HashMap<String, ResourceClaim>>,
     /// Every claim written through the handle, in order.
     written: std::sync::Mutex<Vec<ResourceClaim>>,
+    /// The uid of a claim whose PreBind completes while the claims are being
+    /// listed: the list is from before the write, and the in-flight entry is
+    /// gone by the time the list returns.
+    bound_during_list: Option<String>,
 }
 
 #[async_trait]
@@ -61,6 +65,9 @@ impl Handle for Dra {
         Ok(claim.clone())
     }
     async fn resource_claims(&self) -> Result<Vec<ResourceClaim>, String> {
+        if let Some(uid) = &self.bound_during_list {
+            self.remove_claim_pending_allocation(uid);
+        }
         Ok(self.claims.clone())
     }
     async fn device_class(&self, name: &str) -> Result<Option<DeviceClass>, String> {
@@ -190,6 +197,31 @@ async fn a_device_already_allocated_to_another_claim_is_not_reused() {
         classes: vec![gpu_class()],
         ..Default::default()
     };
+    let (code, reasons) = filter(&h, &pod(Some("c")), &node("n", "a")).await;
+    assert_eq!(code, Code::Unschedulable);
+    assert_eq!(reasons, vec!["cannot allocate all claims"]);
+}
+
+/// `ListAllAllocatedDevices` (`dra_manager.go:241-262`): a claim that leaves
+/// the in-flight map while the allocated devices are gathered must not be
+/// lost, or its device is handed out twice.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_device_whose_claim_is_bound_while_claims_are_listed_is_not_reused() {
+    let in_flight = claim(
+        "taken",
+        json!({"allocation": {"devices": {"results": [
+            {"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}
+        ]}}}),
+    );
+    let h = Dra {
+        claims: vec![requesting_claim("c")],
+        slices: vec![slice("n")],
+        classes: vec![gpu_class()],
+        bound_during_list: Some("u-taken".to_string()),
+        ..Default::default()
+    };
+    h.signal_claim_pending_allocation("u-taken", &in_flight);
     let (code, reasons) = filter(&h, &pod(Some("c")), &node("n", "a")).await;
     assert_eq!(code, Code::Unschedulable);
     assert_eq!(reasons, vec!["cannot allocate all claims"]);

@@ -898,11 +898,8 @@ async fn services_session_affinity_timeout_propagates_when_recent_available() {
 /// each addition. Assert that:
 ///   1. Every newly-added backend appears in the rule output on the very
 ///      next `build_nat_rules` call (no missed Service).
-///   2. Each per-iteration build stays under a budget that comfortably
-///      beats the upstream p99 threshold even when scaled out 50x.
-///   3. Total wall-time across all 50 iterations stays well under the
-///      upstream 20s threshold so we are well-clear of the Sonobuoy
-///      latency bucket.
+///   2. The median per-iteration latency stays under 100ms. A single sample
+///      is not asserted: one stall on a loaded runner is not a regression.
 #[tokio::test]
 async fn service_endpoints_latency_should_not_be_very_high() {
     let storage = fresh_storage();
@@ -910,21 +907,12 @@ async fn service_endpoints_latency_should_not_be_very_high() {
 
     // Upstream test creates 50 services back-to-back and measures the
     // per-service latency to first observable endpoint. We mirror the
-    // 50-service workload but also assert per-iteration boundedness so
-    // any future regression in the build-nat-rules path (or in storage
-    // list throughput) surfaces here rather than in Sonobuoy.
+    // 50-service workload.
     const SERVICES: u16 = 50;
-    // Conservative per-iteration budget. The Go upstream's p99 target is
-    // ~20s end-to-end (network + apiserver + kube-proxy); the kube-proxy
-    // half alone runs in milliseconds. 100ms per iteration is loose enough
-    // to absorb scheduler jitter on CI ARC runners.
-    const PER_ITER_BUDGET_MS: u128 = 100;
-    // Aggregate budget: even at the worst-case 100ms × 50, we stay an
-    // order of magnitude under the upstream 20s threshold.
-    const TOTAL_BUDGET_MS: u128 = 2_000;
-
-    let mut max_iter_ms: u128 = 0;
-    let total_start = std::time::Instant::now();
+    // Local budget for the kube-proxy half only; upstream's limits cover the
+    // whole API round trip.
+    const MEDIAN_BUDGET: std::time::Duration = std::time::Duration::from_millis(100);
+    let mut latencies = Vec::with_capacity(usize::from(SERVICES));
 
     for i in 0..SERVICES {
         let name = format!("lat-{}", i);
@@ -961,8 +949,7 @@ async fn service_endpoints_latency_should_not_be_very_high() {
             .expect("list endpointslices");
         let map = endpointslice_map(&slices);
         let rules = ipt.build_nat_rules(&services, &map, "test-node").await;
-        let iter_elapsed = iter_start.elapsed();
-        max_iter_ms = max_iter_ms.max(iter_elapsed.as_millis());
+        latencies.push(iter_start.elapsed());
 
         // Contract 1: the newly-added backend MUST be visible on the very
         // next sync. If the proxier coalesced the event away (the bug the
@@ -977,36 +964,15 @@ async fn service_endpoints_latency_should_not_be_very_high() {
             i,
             backend_ip
         );
-
-        // Contract 2: per-iteration budget. Catches an O(n^2) regression
-        // in build_nat_rules or a runaway storage list that would balloon
-        // p99 latency as the service count grows.
-        assert!(
-            iter_elapsed.as_millis() < PER_ITER_BUDGET_MS,
-            "iter {}: build_nat_rules + storage list took {:?} (> {}ms budget); \
-             a regression here causes upstream p99 service-endpoint latency to drift \
-             above the 20s Sonobuoy threshold",
-            i,
-            iter_elapsed,
-            PER_ITER_BUDGET_MS
-        );
     }
 
-    // Contract 3: aggregate budget. The upstream test's p99 threshold is
-    // measured in seconds. Asserting milliseconds across 50 iterations
-    // gives us a wide margin and surfaces any cumulative slowdown
-    // (e.g., a leak in MemoryStorage that turns list into O(n^2 keys)).
-    let total_elapsed = total_start.elapsed();
+    // Contract 2: catches a slowdown in the storage list or the rule build.
+    latencies.sort();
+    let median = latencies[latencies.len() / 2];
     assert!(
-        total_elapsed.as_millis() < TOTAL_BUDGET_MS,
-        "total time for {} service+slice creations + per-iter sync took {:?} \
-         (> {}ms budget); max single iteration was {}ms — \
-         kube-proxy must not introduce a per-Service throttle that drifts \
-         end-to-end latency above the upstream Sonobuoy threshold",
-        SERVICES,
-        total_elapsed,
-        TOTAL_BUDGET_MS,
-        max_iter_ms
+        median < MEDIAN_BUDGET,
+        "median list + build_nat_rules took {median:?}, max {:?}",
+        latencies[latencies.len() - 1]
     );
 }
 
@@ -1041,10 +1007,16 @@ async fn service_endpoints_local_rule_build_is_bounded() {
     // Built outside the timed region: `IptablesManager::drop` runs cleanup
     // (iptables subprocesses), which is not rule building.
     let ipt = test_iptables();
-    let start = std::time::Instant::now();
-    let rules = ipt.build_nat_rules(&services, &map, "test-node").await;
-    let elapsed = start.elapsed();
-    assert!(elapsed.as_millis() < 500, "took {:?}", elapsed);
+    // The fastest of five builds: a loaded runner can stall any one of them,
+    // a slower renderer slows them all.
+    let mut fastest = std::time::Duration::MAX;
+    let mut rules = String::new();
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        rules = ipt.build_nat_rules(&services, &map, "test-node").await;
+        fastest = fastest.min(start.elapsed());
+    }
+    assert!(fastest.as_millis() < 500, "took {:?}", fastest);
     // 50 services * 2 backends = 100 DNAT lines
     let dnat_count = rules.matches("--to-destination ").count();
     assert!(

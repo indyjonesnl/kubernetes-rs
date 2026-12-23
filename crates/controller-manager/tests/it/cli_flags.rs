@@ -817,6 +817,36 @@ mod enable_garbage_collector_flag_tests {
         assert!(check(false, false).is_ok());
         assert!(check(true, true).is_ok());
     }
+
+    /// `--master` overrides the server address
+    /// (kube-controller-manager/app/options/options.go:308) and
+    /// `--node-monitor-period` sets the health-monitor period
+    /// (cloud-provider/options/kubecloudshared.go:61).
+    #[test]
+    fn master_and_node_monitor_period_are_applied() {
+        let mut args = Args::try_parse_from(["controller-manager"]).unwrap();
+        args.apply_master();
+        assert_eq!(args.api_server_url, "https://api-server:6443");
+        let config = api_mode_config(&args, None, None, false).unwrap();
+        assert_eq!(
+            config.node_lifecycle.node_monitor_period,
+            chrono::Duration::seconds(5)
+        );
+
+        let mut args = Args::try_parse_from([
+            "controller-manager",
+            "--master=https://10.0.0.1:6443",
+            "--node-monitor-period=10s",
+        ])
+        .unwrap();
+        args.apply_master();
+        assert_eq!(args.api_server_url, "https://10.0.0.1:6443");
+        let config = api_mode_config(&args, None, None, false).unwrap();
+        assert_eq!(
+            config.node_lifecycle.node_monitor_period,
+            chrono::Duration::seconds(10)
+        );
+    }
 }
 
 /// `--root-ca-file` goes through `readCA` (controllermanager.go): its bytes

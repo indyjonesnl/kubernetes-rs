@@ -146,6 +146,7 @@ mod per_controller_client_tests {
             ControllerManagerConfig {
                 controllers: Vec::new(),
                 enable_garbage_collector: true,
+                node_lifecycle: Default::default(),
                 sync_interval: 3600,
                 endpointslice_mirroring: Default::default(),
                 pv_recycler: Default::default(),
@@ -215,6 +216,7 @@ mod csi_attach_wiring_tests {
             ControllerManagerConfig {
                 controllers: Vec::new(),
                 enable_garbage_collector: true,
+                node_lifecycle: Default::default(),
                 sync_interval: 3600,
                 endpointslice_mirroring: Default::default(),
                 pv_recycler: Default::default(),
@@ -282,6 +284,7 @@ mod controllers_flag_tests {
             ControllerManagerConfig {
                 controllers: controllers.iter().map(|s| s.to_string()).collect(),
                 enable_garbage_collector: enable_gc,
+                node_lifecycle: Default::default(),
                 sync_interval: 3600,
                 endpointslice_mirroring: Default::default(),
                 pv_recycler: Default::default(),

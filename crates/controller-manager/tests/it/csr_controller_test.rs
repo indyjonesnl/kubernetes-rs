@@ -581,6 +581,7 @@ mod sar_approval {
         let handles = spawn_controllers(
             |_| storage.clone(),
             kubernetes_rs_controller_manager::ControllerManagerConfig {
+                node_lifecycle: Default::default(),
                 sync_interval: 3600,
                 endpointslice_mirroring: Default::default(),
                 pv_recycler: Default::default(),
@@ -629,6 +630,7 @@ mod sar_approval {
     ) -> kubernetes_rs_controller_manager::ControllerManagerConfig {
         use kubernetes_rs_controller_manager::controllers;
         kubernetes_rs_controller_manager::ControllerManagerConfig {
+            node_lifecycle: Default::default(),
             sync_interval: 3600,
             endpointslice_mirroring: Default::default(),
             pv_recycler: Default::default(),

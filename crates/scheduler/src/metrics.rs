@@ -4,9 +4,6 @@
 //! `InitMetrics`, `Register`), `metric_recorder.go` (`PendingPodsRecorder`,
 //! `MetricAsyncRecorder`) and `profile_metrics.go` (`PodScheduled`,
 //! `PodUnschedulable`, `PodScheduleError`), release-1.35.
-//!
-//! Nothing records into these collectors yet; wiring the scheduler is a
-//! follow-up (see the backlog task `scheduler-P1-02b`).
 
 use std::collections::HashMap;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};

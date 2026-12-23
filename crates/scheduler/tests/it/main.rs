@@ -19,6 +19,7 @@ mod dra_taints;
 mod extender;
 mod extender_bind_preempt;
 mod extender_cycle;
+mod handler_latency;
 mod handlers_sync;
 mod healthz;
 mod informer_startup;

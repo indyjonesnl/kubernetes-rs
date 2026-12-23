@@ -35,6 +35,12 @@ fn authz(a: impl Authorizer + 'static) -> VapAuthorizer {
         user: user(),
         authorizer: Arc::new(a),
         subresource: String::new(),
+        resource: kubernetes_rs_common::admission::GroupVersionResource {
+            group: String::new(),
+            version: "v1".into(),
+            resource: "configmaps".into(),
+        },
+        dry_run: false,
     }
 }
 

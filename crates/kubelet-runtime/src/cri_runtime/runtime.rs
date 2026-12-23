@@ -84,6 +84,37 @@ struct TerminationOrdering {
     prereqs: std::collections::HashMap<String, Vec<tokio::sync::watch::Receiver<bool>>>,
 }
 
+/// `PodSandboxChanged` (pkg/kubelet/kuberuntime/util/util.go:30-69): whether a
+/// new sandbox must be created. `statuses` is ordered newest first.
+pub fn pod_sandbox_changed(pod: &Pod, statuses: &[v1::PodSandboxStatus]) -> bool {
+    let Some(latest) = statuses.first() else {
+        return true;
+    };
+    let ready = v1::PodSandboxState::SandboxReady as i32;
+    if statuses.iter().filter(|s| s.state == ready).count() > 1 || latest.state != ready {
+        return true;
+    }
+    let host_network = pod
+        .spec
+        .as_ref()
+        .is_some_and(|s| s.host_network == Some(true));
+    let wanted = if host_network {
+        v1::NamespaceMode::Node
+    } else {
+        v1::NamespaceMode::Pod
+    };
+    let network = latest
+        .linux
+        .as_ref()
+        .and_then(|l| l.namespaces.as_ref())
+        .and_then(|n| n.options.as_ref())
+        .map_or(v1::NamespaceMode::Pod as i32, |o| o.network);
+    if network != wanted as i32 {
+        return true;
+    }
+    !host_network && latest.network.as_ref().is_some_and(|n| n.ip.is_empty())
+}
+
 impl TerminationOrdering {
     /// `newTerminationOrdering`: a container that is not running has its
     /// channel pre-closed so nothing waits on it.
@@ -2726,6 +2757,21 @@ impl CriContainerRuntime {
             .ok()
             .and_then(|s| s.into_iter().next())
             .map(|s| s.id)
+    }
+
+    /// Whether the pod needs a new sandbox, from the runtime's sandboxes for
+    /// it, newest first (`GetPodStatus`, kuberuntime_manager.go).
+    pub async fn sandbox_changed(&self, pod: &Pod) -> Result<bool> {
+        let filter = sandbox_filter_by_uid(&self.pod_uid(pod), None);
+        let mut cri = self.cri.clone();
+        let mut sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
+        sandboxes.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+        let mut statuses = Vec::with_capacity(sandboxes.len());
+        for sandbox in &sandboxes {
+            let response = cri.pod_sandbox_status(&sandbox.id, false).await?;
+            statuses.extend(response.status);
+        }
+        Ok(pod_sandbox_changed(pod, &statuses))
     }
 
     /// True when at least one of the pod's containers is in the RUNNING state.

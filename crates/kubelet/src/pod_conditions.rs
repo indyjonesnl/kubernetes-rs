@@ -265,15 +265,34 @@ pub fn generate_pod_initialized_condition(
     condition(pod, "Initialized", "True", None, None)
 }
 
-/// The four pod conditions the kubelet writes with a status, in the order
-/// the status writer lists them. Upstream builds them in
-/// `GeneratePodReadyToStartContainersCondition` (status/generate.go:270-288)
-/// is generated first (kubelet_pods.go:1957-2016) from the runtime's sandbox
-/// state (`PodSandboxChanged`), which no caller supplies yet (#5327). Until it
-/// does, every status-generation path carries forward a condition the pod
-/// already has (set by an upstream kubelet) rather than dropping a
-/// kubelet-owned condition nothing regenerates. Appends it to `out`, so call
-/// it before the other kubelet-owned conditions.
+/// `GeneratePodReadyToStartContainersCondition` (status/generate.go:270-288):
+/// True when no new sandbox is needed. It leads the kubelet-owned conditions
+/// (kubelet_pods.go:1999-2012), replacing any carried one. The transition time
+/// follows `updateLastTransitionTime` (status_manager.go:812).
+pub fn set_pod_ready_to_start_containers(
+    pod: &Pod,
+    sandbox_changed: bool,
+    conditions: &mut Vec<PodCondition>,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    const TYPE: &str = "PodReadyToStartContainers";
+    let status = if sandbox_changed { "False" } else { "True" };
+    let mut generated = condition(pod, TYPE, status, None, None);
+    generated.last_transition_time = pod
+        .status
+        .as_ref()
+        .and_then(|s| s.conditions.as_ref())
+        .and_then(|cs| cs.iter().find(|c| c.condition_type == TYPE))
+        .filter(|c| c.status == status)
+        .and_then(|c| c.last_transition_time)
+        .or(Some(now));
+    conditions.retain(|c| c.condition_type != TYPE);
+    conditions.insert(0, generated);
+}
+
+/// A status path with no sandbox observation carries forward the
+/// `PodReadyToStartContainers` the pod already has rather than dropping a
+/// kubelet-owned condition. Appends it to `out`.
 pub fn carry_pod_ready_to_start_containers(existing: &[PodCondition], out: &mut Vec<PodCondition>) {
     if let Some(prev) = existing
         .iter()

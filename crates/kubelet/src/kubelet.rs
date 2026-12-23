@@ -623,6 +623,9 @@ pub struct Kubelet {
     pub metrics_port: u16,
     /// Static pod manifest dir (upstream staticPodPath). None = disabled.
     pub pod_manifest_path: Option<PathBuf>,
+    /// Last `PodSandboxChanged` per pod UID, for
+    /// `PodReadyToStartContainers`.
+    sandbox_changed: Mutex<HashMap<String, bool>>,
     /// `KubeletConfiguration.nodeStatusUpdateFrequency`: how often the
     /// heartbeat loop computes and posts NodeStatus. Upstream
     /// `Kubelet.nodeStatusUpdateFrequency` (pkg/kubelet/kubelet.go:624),
@@ -1427,6 +1430,7 @@ impl Kubelet {
             .1,
             metrics_port,
             pod_manifest_path: None,
+            sandbox_changed: Default::default(),
             node_status_update_frequency: Duration::from_secs(10),
             file_check_frequency: Duration::from_secs(20),
             http_check_frequency: Duration::from_secs(20),
@@ -4181,6 +4185,9 @@ impl Kubelet {
         };
 
         debug!("Syncing pod: {}/{}", namespace, pod_name);
+        // Under the lock: a skipped sync must not overwrite a newer
+        // observation (upstream's one worker per pod reads the PLEG cache).
+        self.observe_sandbox(pod).await;
         self.resize.init_actuated_if_new(pod);
 
         // Pod worker state machine dispatch.
@@ -4414,6 +4421,7 @@ impl Kubelet {
             // Volumes are cleaned by stop_pod_for during TerminatingPod.
             // Remove pod worker state — K8s HandlePodCleanups removes finished workers
             self.pod_states.lock().unwrap().remove(pod_uid);
+            self.sandbox_changed.lock().unwrap().remove(pod_uid);
             return Ok(());
         }
 
@@ -5052,7 +5060,7 @@ impl Kubelet {
                 // Start the pod with a timeout generous enough for a cold image
                 // pull — see POD_START_TIMEOUT (#1050). Too short a cap cancels
                 // RunPodSandbox mid-pull and orphans the reserved sandbox name.
-                match tokio::time::timeout(POD_START_TIMEOUT, self.runtime.start_pod(pod)).await {
+                match tokio::time::timeout(POD_START_TIMEOUT, self.start_pod_observed(pod)).await {
                     Err(_timeout) => {
                         warn!(
                             "Timeout starting pod {}/{}, will retry",
@@ -5490,7 +5498,7 @@ impl Kubelet {
                         "Pod {}/{} has container creation error, retrying start",
                         namespace, pod_name
                     );
-                    match self.runtime.start_pod(pod).await {
+                    match self.start_pod_observed(pod).await {
                         Ok(_) => {
                             info!("Pod {}/{} retry succeeded", namespace, pod_name);
                             true // Now update to Running
@@ -5949,7 +5957,7 @@ impl Kubelet {
                                     let _ = self.storage.update_status(&key, &new_pod).await;
 
                                     // Start again
-                                    if let Err(e) = self.runtime.start_pod(&new_pod).await {
+                                    if let Err(e) = self.start_pod_observed(&new_pod).await {
                                         error!("Failed to restart pod: {}", e);
                                         self.update_pod_status(
                                             pod,
@@ -6105,7 +6113,7 @@ impl Kubelet {
                                         .unwrap_or(30);
                                     if let Err(e) = self.runtime.stop_pod_for(pod, grace).await {
                                         error!("Failed to stop pod for restart: {}", e);
-                                    } else if let Err(e) = self.runtime.start_pod(pod).await {
+                                    } else if let Err(e) = self.start_pod_observed(pod).await {
                                         error!("Failed to restart pod: {}", e);
                                         self.update_pod_status(
                                             pod,
@@ -7003,6 +7011,7 @@ impl Kubelet {
             chrono::Utc::now(),
         );
         input.init_container_statuses = init_statuses;
+        self.set_sandbox_condition(pod, &mut input);
         pod.status = Some(crate::pod_status::generate_api_pod_status(pod, input));
         self.apply_host_ips_to_pod(pod).await;
     }
@@ -7794,7 +7803,51 @@ impl Kubelet {
         input.resize_conditions = self
             .resize
             .resize_conditions_for_status(&pod.metadata.uid, pod_is_terminal);
+        self.set_sandbox_condition(pod, &mut input);
         crate::pod_status::generate_api_pod_status(pod, input)
+    }
+
+    /// Generate `PodReadyToStartContainers` from the last observed sandbox
+    /// state (kubelet_pods.go:1999-2000). With no observation yet, whatever
+    /// the caller carried forward stands.
+    fn set_sandbox_condition(&self, pod: &Pod, input: &mut crate::pod_status::ApiPodStatusInput) {
+        let Some(changed) = self
+            .sandbox_changed
+            .lock()
+            .unwrap()
+            .get(&pod.metadata.uid)
+            .copied()
+        else {
+            return;
+        };
+        crate::pod_conditions::set_pod_ready_to_start_containers(
+            pod,
+            changed,
+            &mut input.conditions,
+            chrono::Utc::now(),
+        );
+    }
+
+    /// The runtime half of the pod status the PLEG cache holds upstream:
+    /// observe `PodSandboxChanged` for this pod.
+    async fn observe_sandbox(&self, pod: &Pod) {
+        match self.runtime.sandbox_changed(pod).await {
+            Ok(changed) => {
+                self.sandbox_changed
+                    .lock()
+                    .unwrap()
+                    .insert(pod.metadata.uid.clone(), changed);
+            }
+            Err(err) => debug!(%err, "getting the sandbox status of {}", pod.metadata.name),
+        }
+    }
+
+    /// `runtime.start_pod`, then observe the sandbox it left behind (also on
+    /// failure: an image pull fails with the sandbox already up).
+    async fn start_pod_observed(&self, pod: &Pod) -> Result<()> {
+        let result = self.runtime.start_pod(pod).await;
+        self.observe_sandbox(pod).await;
+        result
     }
 
     /// `canAdmitPod` (allocation_manager.go:668) with the predicate admit

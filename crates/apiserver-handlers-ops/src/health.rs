@@ -22,6 +22,8 @@ type CheckFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 /// `healthz.HealthChecker`: a named check.
 pub struct HealthChecker {
     pub name: String,
+    /// `GroupedHealthChecker.GroupName`: `?exclude=<group>` excludes it too.
+    group: Option<&'static str>,
     check: Box<dyn Fn() -> CheckFuture + Send + Sync>,
 }
 
@@ -32,8 +34,15 @@ impl HealthChecker {
     ) -> Self {
         Self {
             name: name.into(),
+            group: None,
             check: Box::new(check),
         }
+    }
+
+    /// `healthz.NamedGroupedCheck`.
+    pub fn grouped(mut self, group: &'static str) -> Self {
+        self.group = Some(group);
+        self
     }
 
     /// A check that is already evaluated (`NamedCheck` over a ready value).
@@ -70,8 +79,9 @@ impl HealthEndpoint {
 }
 
 /// The checks installed on `endpoint`: `PingHealthz`, `LogHealthz`, the storage
-/// check (`etcd` on healthz/livez, `etcd-readiness` on readyz), then the
-/// boot-sequence checks and every `poststarthook/<name>` check.
+/// checks (`addEtcdHealthEndpoint`, server/options/etcd.go: `etcd` and any
+/// `etcd-override-{i}` everywhere, the `*-readiness` ones on readyz only), then
+/// the boot-sequence checks and every `poststarthook/<name>` check.
 pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> Vec<HealthChecker> {
     let mut checks = vec![
         // `PingHealthz`.
@@ -80,17 +90,21 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
         // through `tracing`, which has no such flush to block on.
         HealthChecker::ready("log", Ok(())),
     ];
-    let storage_state = state.clone();
-    // `etcd` is one check shared by healthz and livez (`AddHealthChecks`);
-    // `etcd-readiness` is the readyz one (etcd.go:359-369).
+    // `AddHealthChecks` puts a check on all three endpoints,
+    // `AddReadyzChecks` on readyz alone.
     let ready = endpoint == HealthEndpoint::Readyz;
-    checks.push(HealthChecker::new(
-        if ready { "etcd-readiness" } else { "etcd" },
-        move || {
-            let state = storage_state.clone();
-            Box::pin(async move { check_storage(&state, ready).await })
-        },
-    ));
+    checks.push(storage_check(state, "etcd", None, false));
+    if ready {
+        checks.push(storage_check(state, "etcd-readiness", None, true));
+    }
+    for i in 0..state.storage_override_checks.len() {
+        let name = format!("etcd-override-{i}");
+        checks.push(storage_check(state, name, Some(i), false));
+        if ready {
+            let name = format!("etcd-override-readiness-{i}");
+            checks.push(storage_check(state, name, Some(i), true));
+        }
+    }
     if matches!(endpoint, HealthEndpoint::Readyz) {
         // `addReadyzShutdownCheck` (genericapiserver.go:459-462):
         // `healthz.NewShutdownHealthz(ShutdownInitiated.Signaled())`.
@@ -120,6 +134,22 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
         checks.push(HealthChecker::ready(name, result));
     }
     checks
+}
+
+/// An `etcd` or `etcd-readiness` grouped check, of the default servers or of
+/// the `target`th override server list.
+fn storage_check(
+    state: &Arc<ApiServerState>,
+    name: impl Into<String>,
+    target: Option<usize>,
+    ready: bool,
+) -> HealthChecker {
+    let state = state.clone();
+    HealthChecker::new(name, move || {
+        let state = state.clone();
+        Box::pin(async move { check_storage(&state, target, ready).await })
+    })
+    .grouped(if ready { "etcd-readiness" } else { "etcd" })
 }
 
 fn text_response(status: StatusCode, body: String) -> Response {
@@ -168,6 +198,11 @@ pub async fn handle_root_health(
         if excluded.contains(&check.name) {
             unknown_excluded.remove(&check.name);
             individual.push_str(&format!("[+]{} excluded: ok\n", check.name));
+            continue;
+        }
+        if let Some(group) = check.group.filter(|g| excluded.contains(*g)) {
+            unknown_excluded.remove(group);
+            individual.push_str(&format!("[+]{} excluded with {group}: ok\n", check.name));
             continue;
         }
         match check.run().await {
@@ -295,16 +330,29 @@ pub async fn readyz_check(
 /// `newETCD3Check` closure of the matching endpoint (factory/etcd3.go:153-223),
 /// a bounded `Get` of `/registry/health` behind a rate limiter, not a list of
 /// every namespace.
-async fn check_storage(state: &Arc<ApiServerState>, ready: bool) -> Result<(), String> {
-    let check = if ready {
-        &state.storage_ready_check
-    } else {
-        &state.storage_health_check
+async fn check_storage(
+    state: &Arc<ApiServerState>,
+    target: Option<usize>,
+    ready: bool,
+) -> Result<(), String> {
+    let result = match target {
+        None => {
+            let check = if ready {
+                &state.storage_ready_check
+            } else {
+                &state.storage_health_check
+            };
+            check.check(&*state.storage).await
+        }
+        Some(i) => {
+            let checks = &state.storage_override_checks[i];
+            let check = if ready { &checks.ready } else { &checks.health };
+            check
+                .check(state.storage.etcd_override_health_targets()[i])
+                .await
+        }
     };
-    check
-        .check(&*state.storage)
-        .await
-        .map_err(|e| format!("Storage check failed: {}", e))
+    result.map_err(|e| format!("Storage check failed: {}", e))
 }
 
 /// Metrics endpoint - returns Prometheus metrics

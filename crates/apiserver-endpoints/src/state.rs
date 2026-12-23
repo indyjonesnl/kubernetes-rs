@@ -13,6 +13,32 @@ use kubernetes_rs_common::observability::MetricsRegistry;
 use kubernetes_rs_storage::StorageBackend;
 use std::sync::Arc;
 
+/// The checks of one `--etcd-servers-overrides` server list.
+pub struct OverrideChecks {
+    pub health: kubernetes_rs_storage::readiness::ReadinessCheck,
+    pub ready: kubernetes_rs_storage::readiness::ReadinessCheck,
+}
+
+/// `addEtcdHealthEndpoint` (server/options/etcd.go): each override gets the
+/// default storage config's check timeouts.
+fn override_checks(
+    storage: &StorageBackend,
+    healthcheck: std::time::Duration,
+    readycheck: std::time::Duration,
+) -> Arc<Vec<OverrideChecks>> {
+    use kubernetes_rs_storage::readiness::*;
+    Arc::new(
+        storage
+            .etcd_override_health_targets()
+            .iter()
+            .map(|_| OverrideChecks {
+                health: ReadinessCheck::new(healthcheck, DEFAULT_HEALTHCHECK_TIMEOUT),
+                ready: ReadinessCheck::new(readycheck, DEFAULT_READINESS_TIMEOUT),
+            })
+            .collect(),
+    )
+}
+
 /// Shared state for the API server
 pub struct ApiServerState {
     pub storage: Arc<StorageBackend>,
@@ -23,6 +49,9 @@ pub struct ApiServerState {
     /// as long as the server, not as long as a request.
     pub storage_health_check: Arc<kubernetes_rs_storage::readiness::ReadinessCheck>,
     pub storage_ready_check: Arc<kubernetes_rs_storage::readiness::ReadinessCheck>,
+    /// The `etcd-override-{i}` and `etcd-override-readiness-{i}` checks, one
+    /// pair per [`StorageBackend::etcd_override_health_targets`] entry.
+    pub storage_override_checks: Arc<Vec<OverrideChecks>>,
     pub token_manager: Arc<TokenManager>,
     /// The cache in front of the token authenticators, shared by the
     /// authentication filter and TokenReview.
@@ -156,6 +185,11 @@ impl ApiServerState {
         kubernetes_rs_apiserver_core::served_rest_mapper::spawn_periodic_reset(&served_rest_mapper);
 
         Self {
+            storage_override_checks: override_checks(
+                &storage,
+                Default::default(),
+                Default::default(),
+            ),
             storage,
             storage_health_check: Arc::new(kubernetes_rs_storage::readiness::ReadinessCheck::new(
                 Default::default(),
@@ -274,7 +308,6 @@ impl ApiServerState {
         self
     }
 
-    /// Set `--event-ttl`, in seconds; `0` keeps events forever.
     /// `--etcd-healthcheck-timeout` / `--etcd-readycheck-timeout`
     /// (server/options/etcd.go:202-206); zero keeps the 2s default
     /// (factory/etcd3.go:112-126).
@@ -290,9 +323,11 @@ impl ApiServerState {
         ));
         self.storage_ready_check =
             Arc::new(ReadinessCheck::new(readycheck, DEFAULT_READINESS_TIMEOUT));
+        self.storage_override_checks = override_checks(&self.storage, healthcheck, readycheck);
         self
     }
 
+    /// Set `--event-ttl`, in seconds; `0` keeps events forever.
     pub fn with_event_ttl(mut self, seconds: u64) -> Self {
         self.event_ttl = seconds;
         self

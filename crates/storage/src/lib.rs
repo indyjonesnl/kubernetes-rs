@@ -15,6 +15,7 @@ pub mod corrupt_obj;
 pub mod etcd;
 pub mod etcd_compactor;
 pub mod etcd_endpoint;
+pub mod etcd_overrides;
 pub mod event_bus;
 pub mod event_recorder;
 pub mod latency;
@@ -27,6 +28,7 @@ pub mod preconditions;
 pub mod ratelimiter;
 pub mod readiness;
 mod registry_delete;
+pub mod resource_info;
 #[cfg(any(feature = "sqlite", feature = "redis"))]
 pub mod rhino;
 pub mod size_estimator;
@@ -623,7 +625,12 @@ pub trait Storage: Send + Sync {
             // at the latest resource version".
             if d.compacted_at != Some(INCONSISTENT_CONTINUE_RV) {
                 if let Some(rv) = d.compacted_at {
-                    if rv > 0 && self.is_revision_compacted(rv).await.unwrap_or(false) {
+                    if rv > 0
+                        && self
+                            .is_revision_compacted_of(prefix, rv)
+                            .await
+                            .unwrap_or(false)
+                    {
                         // A strict (rv-pinned) token whose revision has been
                         // compacted. Rather than a dead-end 410, return a fresh
                         // inconsistent continue token (same start key, rv = -1)
@@ -676,7 +683,7 @@ pub trait Storage: Send + Sync {
                 }
                 Err(e) => return Err(e),
             },
-            None => match self.current_revision().await {
+            None => match self.current_revision_of(prefix).await {
                 Ok(rv) if rv > 0 => (self.list_at_revision(prefix, rv).await?, rv),
                 // Backend has no usable revision (or the probe failed): read
                 // live and leave the sequence unpinned. That is all such a
@@ -730,6 +737,18 @@ pub trait Storage: Send + Sync {
 
     /// Check if a revision has been compacted (no longer available)
     async fn is_revision_compacted(&self, revision: i64) -> Result<bool>;
+
+    /// The current revision of the store holding `prefix`. They differ only
+    /// under `--etcd-servers-overrides`, where each server has its own
+    /// revision space (upstream: one storage per resource).
+    async fn current_revision_of(&self, _prefix: &str) -> Result<i64> {
+        self.current_revision().await
+    }
+
+    /// [`Storage::is_revision_compacted`] on the store holding `prefix`.
+    async fn is_revision_compacted_of(&self, _prefix: &str, revision: i64) -> Result<bool> {
+        self.is_revision_compacted(revision).await
+    }
 
     /// `etcd3ProberMonitor.Probe` (storagebackend/factory/etcd3.go:257-270):
     /// one `Get` of `/<prefix>/health`, `/registry/health` here, wrapping a
@@ -1519,6 +1538,14 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         (**self).is_revision_compacted(revision).await
     }
 
+    async fn current_revision_of(&self, prefix: &str) -> Result<i64> {
+        (**self).current_revision_of(prefix).await
+    }
+
+    async fn is_revision_compacted_of(&self, prefix: &str, revision: i64) -> Result<bool> {
+        (**self).is_revision_compacted_of(prefix, revision).await
+    }
+
     async fn readiness_check(&self) -> Result<()> {
         (**self).readiness_check().await
     }
@@ -1687,6 +1714,48 @@ impl StorageBackend {
                 StorageBackend::Etcd(s.with_lease_reuse_duration_seconds(seconds))
             }
             other => other,
+        }
+    }
+
+    /// Apply `--etcd-servers-overrides` to the etcd backend, after
+    /// [`StorageBackend::with_etcd_key_prefix`]; other backends ignore it.
+    pub async fn with_etcd_server_overrides(
+        self,
+        overrides: Vec<etcd_overrides::ServerOverride>,
+        compaction_interval: std::time::Duration,
+        tls: Option<etcd::EtcdTlsConfig>,
+    ) -> Result<Self> {
+        Ok(match self {
+            StorageBackend::Etcd(s) if !overrides.is_empty() => StorageBackend::Etcd(
+                s.with_server_overrides(overrides, compaction_interval, tls)
+                    .await?,
+            ),
+            other => other,
+        })
+    }
+
+    /// [`etcd::EtcdStorage::wait_for_ready`], for the api-server to call once
+    /// its storage is configured; other backends have nothing to dial.
+    pub async fn wait_for_etcd(self) -> Result<Self> {
+        if let StorageBackend::Etcd(s) = &self {
+            s.wait_for_ready().await?;
+        }
+        Ok(self)
+    }
+
+    /// [`etcd::EtcdStorage::override_health_targets`]; empty for other backends.
+    pub fn etcd_override_health_targets(&self) -> Vec<&etcd::EtcdStorage> {
+        match self {
+            StorageBackend::Etcd(s) => s.override_health_targets(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// [`etcd::EtcdStorage::override_config_targets`]; empty for other backends.
+    pub fn etcd_override_config_targets(&self) -> Vec<&etcd::EtcdStorage> {
+        match self {
+            StorageBackend::Etcd(s) => s.override_config_targets(),
+            _ => Vec::new(),
         }
     }
 
@@ -2661,7 +2730,10 @@ impl Storage for StorageBackend {
     async fn current_revision(&self) -> Result<i64> {
         cancellable(async {
             match self {
-                StorageBackend::Etcd(s) => Storage::current_revision(s).await,
+                StorageBackend::Etcd(s) => match etcd_overrides::request_resource_prefix() {
+                    Some(prefix) => s.current_revision_of(&prefix).await,
+                    None => Storage::current_revision(s).await,
+                },
                 #[cfg(feature = "sqlite")]
                 StorageBackend::Sqlite(s) => Storage::current_revision(s).await,
                 #[cfg(feature = "redis")]
@@ -2674,10 +2746,29 @@ impl Storage for StorageBackend {
         .await
     }
 
+    async fn current_revision_of(&self, prefix: &str) -> Result<i64> {
+        match self {
+            StorageBackend::Etcd(s) => cancellable(s.current_revision_of(prefix)).await,
+            _ => self.current_revision().await,
+        }
+    }
+
+    async fn is_revision_compacted_of(&self, prefix: &str, revision: i64) -> Result<bool> {
+        match self {
+            StorageBackend::Etcd(s) => {
+                cancellable(s.is_revision_compacted_of(prefix, revision)).await
+            }
+            _ => self.is_revision_compacted(revision).await,
+        }
+    }
+
     async fn is_revision_compacted(&self, revision: i64) -> Result<bool> {
         cancellable(async {
             match self {
-                StorageBackend::Etcd(s) => Storage::is_revision_compacted(s, revision).await,
+                StorageBackend::Etcd(s) => match etcd_overrides::request_resource_prefix() {
+                    Some(prefix) => s.is_revision_compacted_of(&prefix, revision).await,
+                    None => Storage::is_revision_compacted(s, revision).await,
+                },
                 #[cfg(feature = "sqlite")]
                 StorageBackend::Sqlite(s) => Storage::is_revision_compacted(s, revision).await,
                 #[cfg(feature = "redis")]

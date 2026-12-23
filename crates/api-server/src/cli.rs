@@ -1038,11 +1038,21 @@ pub async fn run_cli() -> Result<()> {
             }
         }
     };
-    // `--etcd-servers-overrides` is validated like `EtcdOptions.Validate`
-    // (etcd.go:111); routing a resource to its own etcd is not implemented.
-    if !args.upstream.etcd_servers_overrides()?.is_empty() {
-        warn!("--etcd-servers-overrides is validated but not applied: all resources use --etcd-servers");
-    }
+    // `--etcd-servers-overrides`, validated like `EtcdOptions.Validate`
+    // (etcd.go:111) and applied as `SetEtcdLocation`
+    // (default_storage_factory_builder.go:150-160).
+    let etcd_overrides: Vec<_> = args
+        .upstream
+        .etcd_servers_overrides()?
+        .into_iter()
+        .map(
+            |(group, resource, servers)| kubernetes_rs_storage::etcd_overrides::ServerOverride {
+                group,
+                resource,
+                servers,
+            },
+        )
+        .collect();
     // `--encryption-provider-config` (LoadEncryptionConfig,
     // encryptionconfig/config.go:226): a bad file stops startup, as upstream.
     let mut reload_controller = None;
@@ -1065,7 +1075,15 @@ pub async fn run_cli() -> Result<()> {
         )
         .await?
         .with_etcd_key_prefix(&args.upstream.etcd_prefix)
-        .with_etcd_lease_reuse_duration_seconds(args.upstream.lease_reuse_duration_seconds),
+        .with_etcd_lease_reuse_duration_seconds(args.upstream.lease_reuse_duration_seconds)
+        .with_etcd_server_overrides(
+            etcd_overrides,
+            args.etcd_compaction_interval,
+            args.upstream.etcd_tls()?,
+        )
+        .await?
+        .wait_for_etcd()
+        .await?,
     );
 
     // Initialize TokenManager — prefer RSA keys for RS256 (K8s OIDC compatible),

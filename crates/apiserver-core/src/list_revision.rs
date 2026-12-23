@@ -101,8 +101,9 @@ pub fn validate_synthesized_list_options(
 /// forbids list functions from touching `current_revision()` themselves.
 pub async fn list_snapshot_revision<S: kubernetes_rs_storage::Storage + ?Sized>(
     storage: &S,
+    prefix: &str,
 ) -> Option<i64> {
-    match storage.current_revision().await {
+    match storage.current_revision_of(prefix).await {
         Ok(rev) if rev > 0 => Some(rev),
         _ => None,
     }

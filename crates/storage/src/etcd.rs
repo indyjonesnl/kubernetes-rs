@@ -106,10 +106,16 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 pub struct EtcdStorage {
+    /// `--etcd-servers-overrides`: the storage of each overridden
+    /// group/resource (see [`crate::etcd_overrides`]).
+    overrides: Arc<Vec<(crate::etcd_overrides::ServerOverride, EtcdStorage)>>,
     /// `storagebackend.Config.Prefix` (`--etcd-prefix`): replaces the
     /// `/registry` that callers address keys with.
     key_prefix: Arc<str>,
     client: Client,
+    /// The resolved endpoints and dial options of `client`, for
+    /// [`EtcdStorage::wait_for_ready`].
+    dial_target: Arc<(Vec<String>, etcd_client::ConnectOptions)>,
     /// Keeps the loopback bridges of any `unix:` endpoints alive (see
     /// `etcd_endpoint`); aborted when the last clone of the storage drops.
     _unix_bridges: Arc<Vec<crate::etcd_endpoint::UnixBridge>>,
@@ -282,6 +288,9 @@ pub const KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// `dialTimeout`: 20s, because shorter times make TLS connections fail on
 /// heavily loaded arm64 CPUs (upstream issue #64649) -- relevant to a Pi.
 pub const DIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// Pause between the attempts of [`EtcdStorage::wait_for_ready`] (gRPC backs
+/// off inside the channel; etcd-client leaves that to the caller).
+const DIAL_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Keys fetched per `RangeRequest` when listing a prefix, chosen to stay well
 /// under the default 4MB gRPC message limit.
@@ -408,6 +417,83 @@ impl EtcdStorage {
         self
     }
 
+    /// Give each overridden group/resource its own servers, with this
+    /// storage's prefix, TLS files and transformers; each storage destination
+    /// (see [`crate::etcd_overrides::storage_destinations`]) gets its own
+    /// compactor (`startCompactorOnce`). Opens no connection: see
+    /// [`EtcdStorage::wait_for_ready`].
+    pub async fn with_server_overrides(
+        mut self,
+        overrides: Vec<crate::etcd_overrides::ServerOverride>,
+        compaction_interval: std::time::Duration,
+        tls: Option<EtcdTlsConfig>,
+    ) -> Result<Self> {
+        let destinations = crate::etcd_overrides::storage_destinations(overrides.iter());
+        let mut targets = Vec::with_capacity(overrides.len());
+        for (i, o) in overrides.into_iter().enumerate() {
+            // The others are only health checked and reported in
+            // componentstatuses: nothing compacts them.
+            let mut target = Self::build(
+                o.servers.clone(),
+                destinations.contains(&i).then_some(compaction_interval),
+                tls.clone(),
+            )
+            .await?;
+            target.key_prefix = Arc::clone(&self.key_prefix);
+            target.transformers = self.transformers.clone();
+            // `LeaseManagerConfig` is part of every resource's storage config;
+            // apply `with_lease_reuse_duration_seconds` before this.
+            target.leases = Arc::new(LeaseManager::new(self.leases.max_reuse_seconds));
+            targets.push((o, target));
+        }
+        self.overrides = Arc::new(targets);
+        Ok(self)
+    }
+
+    /// The override storages to health check, one per distinct server list
+    /// (see [`crate::etcd_overrides::distinct_server_lists`]).
+    pub fn override_health_targets(&self) -> Vec<&EtcdStorage> {
+        crate::etcd_overrides::distinct_server_lists(self.overrides.iter().map(|(o, _)| o))
+            .into_iter()
+            .map(|i| &self.overrides[i].1)
+            .collect()
+    }
+
+    /// The override storage destinations (`StorageFactory.Configs` without the
+    /// default one).
+    pub fn override_config_targets(&self) -> Vec<&EtcdStorage> {
+        crate::etcd_overrides::configured_overrides(self.overrides.iter().map(|(o, _)| o))
+            .into_iter()
+            .map(|i| &self.overrides[i].1)
+            .collect()
+    }
+
+    /// Block until the default servers, and those of every override storage
+    /// destination, are connected: `newETCD3Client` (factory/etcd3.go) dials
+    /// with `grpc.WithBlock()` and `DialTimeout: dialTimeout`, and
+    /// `newETCD3Storage` returns that error, so the api-server does not start.
+    pub async fn wait_for_ready(&self) -> Result<()> {
+        self.wait_for_ready_within(DIAL_TIMEOUT).await
+    }
+
+    async fn wait_for_ready_within(&self, timeout: std::time::Duration) -> Result<()> {
+        wait_for_connection(&self.dial_target, timeout).await?;
+        for i in crate::etcd_overrides::storage_destinations(self.overrides.iter().map(|(o, _)| o))
+        {
+            wait_for_connection(&self.overrides[i].1.dial_target, timeout).await?;
+        }
+        Ok(())
+    }
+
+    /// The overriding storage of `key`, if its resource has one.
+    fn override_for(&self, key: &str) -> Option<&EtcdStorage> {
+        let targets = self
+            .overrides
+            .iter()
+            .map(|(o, _)| (o.group.as_str(), o.resource.as_str()));
+        crate::etcd_overrides::override_index(targets, key).map(|i| &self.overrides[i].1)
+    }
+
     fn etcd_key<'a>(&self, key: &'a str) -> std::borrow::Cow<'a, str> {
         to_etcd_key(&self.key_prefix, key)
     }
@@ -432,6 +518,16 @@ impl EtcdStorage {
     pub async fn new_with_compaction_interval(
         endpoints: Vec<String>,
         compaction_interval: std::time::Duration,
+        tls: Option<EtcdTlsConfig>,
+    ) -> Result<Self> {
+        Self::build(endpoints, Some(compaction_interval), tls).await
+    }
+
+    /// The client of one server list, with a compactor when
+    /// `compaction_interval` is set. No connection is opened.
+    async fn build(
+        endpoints: Vec<String>,
+        compaction_interval: Option<std::time::Duration>,
         tls: Option<EtcdTlsConfig>,
     ) -> Result<Self> {
         // tonic's rustls needs a process-default CryptoProvider. Both aws-lc-rs and
@@ -466,25 +562,34 @@ impl EtcdStorage {
         };
         let (endpoints, bridges) =
             crate::etcd_endpoint::resolve_endpoints(endpoints, tls_config.is_some()).await?;
-        let options = Some(dial_options(tls_config));
-        let client = Client::connect(endpoints.clone(), options)
+        let options = dial_options(tls_config);
+        let dial_target = Arc::new((endpoints.clone(), options.clone()));
+        let client = Client::connect(endpoints.clone(), Some(options))
             .await
             .map_err(|e| Error::Storage(format!("Failed to connect to etcd: {}", e)))?;
 
-        info!("Connected to etcd successfully");
-
         // The compactor owns the compaction floor the storage answers from.
-        let compactor = crate::etcd_compactor::start_compactor_per_endpoint(
-            Arc::new(crate::etcd_compactor::EtcdCompactBackend::new(
-                client.clone(),
-                endpoints.clone(),
-            )),
-            compaction_interval,
-        );
+        let backend = Arc::new(crate::etcd_compactor::EtcdCompactBackend::new(
+            client.clone(),
+            endpoints,
+        ));
+        let compactor = match compaction_interval {
+            Some(interval) => {
+                crate::etcd_compactor::start_compactor_per_endpoint(backend, interval)
+            }
+            None => crate::etcd_compactor::Compactor::new(
+                backend,
+                std::time::Duration::ZERO,
+                false,
+                None,
+            ),
+        };
 
         Ok(Self {
+            overrides: Default::default(),
             key_prefix: Arc::from(DEFAULT_KEY_PREFIX),
             client,
+            dial_target,
             _unix_bridges: Arc::new(bridges),
             page_size: DEFAULT_LIST_PAGE_SIZE,
             compact_revision: compactor.compact_revision_handle(),
@@ -575,6 +680,9 @@ impl EtcdStorage {
     /// update is otherwise a no-op, which re-encrypts it under the primary
     /// key after a rotation.
     pub async fn get_with_stale(&self, key: &str) -> Result<Option<(Vec<u8>, bool, i64)>> {
+        if let Some(other) = self.override_for(key) {
+            return Box::pin(other.get_with_stale(key)).await;
+        }
         let key = self.etcd_key(key);
         let mut client = kv_client(&self.client);
         let resp = crate::latency::tracked(client.get(key.as_ref(), None))
@@ -1032,6 +1140,9 @@ impl Storage for EtcdStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        if let Some(other) = self.override_for(key) {
+            return other.create_with_ttl(key, value, ttl).await;
+        }
         let key = self.etcd_key(key);
         let key = key.as_ref();
         crate::metrics::timed("create", key, async {
@@ -1090,6 +1201,9 @@ impl Storage for EtcdStorage {
     where
         T: DeserializeOwned + Send + Sync,
     {
+        if let Some(other) = self.override_for(key) {
+            return Storage::get(other, key).await;
+        }
         let key = self.etcd_key(key);
         let key = key.as_ref();
         crate::metrics::timed("get", key, async {
@@ -1129,6 +1243,9 @@ impl Storage for EtcdStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        if let Some(other) = self.override_for(key) {
+            return other.update_with_ttl(key, value, ttl).await;
+        }
         let key = self.etcd_key(key);
         let key = key.as_ref();
         crate::metrics::timed("update", key, async {
@@ -1214,6 +1331,9 @@ impl Storage for EtcdStorage {
     }
 
     async fn update_raw(&self, key: &str, value: &serde_json::Value) -> Result<()> {
+        if let Some(other) = self.override_for(key) {
+            return other.update_raw(key, value).await;
+        }
         let key = self.etcd_key(key);
         let key = key.as_ref();
         let json = serde_json::to_string(value).map_err(Error::Serialization)?;
@@ -1225,6 +1345,9 @@ impl Storage for EtcdStorage {
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
+        if let Some(other) = self.override_for(key) {
+            return other.delete(key).await;
+        }
         let key = self.etcd_key(key);
         let key = key.as_ref();
         crate::metrics::timed("delete", key, async {
@@ -1283,6 +1406,9 @@ impl Storage for EtcdStorage {
         key: &str,
         preconditions: &crate::Preconditions,
     ) -> Result<Option<i64>> {
+        if let Some(other) = self.override_for(key) {
+            return other.delete_returning_revision(key, preconditions).await;
+        }
         let key = self.etcd_key(key);
         let key = key.as_ref();
         crate::metrics::timed("delete", key, async {
@@ -1330,6 +1456,9 @@ impl Storage for EtcdStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        if let Some(other) = self.override_for(prefix) {
+            return Storage::list(other, prefix).await;
+        }
         let prefix = self.etcd_key(prefix);
         let prefix = prefix.as_ref();
         crate::metrics::timed("list", prefix, async {
@@ -1344,6 +1473,9 @@ impl Storage for EtcdStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        if let Some(other) = self.override_for(prefix) {
+            return other.list_at_revision(prefix, revision).await;
+        }
         let prefix = self.etcd_key(prefix);
         let prefix = prefix.as_ref();
         crate::metrics::timed("list", prefix, async {
@@ -1374,6 +1506,9 @@ impl Storage for EtcdStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        if let Some(other) = self.override_for(prefix) {
+            return other.list_paginated(prefix, limit, continue_token).await;
+        }
         if limit == 0 {
             return Ok((Storage::list(self, prefix).await?, None));
         }
@@ -1489,6 +1624,9 @@ impl Storage for EtcdStorage {
     /// read of the prefix for the count, the average size from the per-key
     /// cache. Walks the range in pages like `list_inner`.
     async fn stats(&self, prefix: &str) -> Result<crate::ResourceStats> {
+        if let Some(other) = self.override_for(prefix) {
+            return other.stats(prefix).await;
+        }
         let prefix = self.etcd_key(prefix);
         let prefix = prefix.as_ref();
         let mut client = kv_client(&self.client);
@@ -1527,6 +1665,9 @@ impl Storage for EtcdStorage {
     }
 
     async fn watch_from_revision(&self, prefix: &str, revision: i64) -> Result<WatchStream> {
+        if let Some(other) = self.override_for(prefix) {
+            return other.watch_from_revision(prefix, revision).await;
+        }
         let prefix = self.etcd_key(prefix);
         let prefix = prefix.as_ref();
         let mut client = watch_client(&self.client);
@@ -1643,6 +1784,9 @@ impl Storage for EtcdStorage {
     }
 
     async fn watch(&self, prefix: &str) -> Result<WatchStream> {
+        if let Some(other) = self.override_for(prefix) {
+            return other.watch(prefix).await;
+        }
         let prefix = self.etcd_key(prefix);
         let prefix = prefix.as_ref();
         let mut client = watch_client(&self.client);
@@ -1762,6 +1906,20 @@ impl Storage for EtcdStorage {
             .await
             .map_err(|e| Error::Storage(format!("Failed to get current revision: {}", e)))?;
         Ok(resp.header().map(|h| h.revision()).unwrap_or(0))
+    }
+
+    async fn current_revision_of(&self, prefix: &str) -> Result<i64> {
+        self.override_for(prefix)
+            .unwrap_or(self)
+            .current_revision()
+            .await
+    }
+
+    async fn is_revision_compacted_of(&self, prefix: &str, revision: i64) -> Result<bool> {
+        self.override_for(prefix)
+            .unwrap_or(self)
+            .is_revision_compacted(revision)
+            .await
     }
 
     async fn is_revision_compacted(&self, revision: i64) -> Result<bool> {
@@ -2037,6 +2195,44 @@ mod watch_compaction_tests {
     }
 }
 
+/// `grpc.WithBlock()` under a `DialTimeout`: return once any endpoint of the
+/// list answers, retrying until `timeout`. etcd-client has no blocking dial,
+/// so a `Status` call stands in for waiting on the channel state; any answer
+/// from a server, an error included, means the connection is up.
+async fn wait_for_connection(
+    target: &(Vec<String>, etcd_client::ConnectOptions),
+    timeout: std::time::Duration,
+) -> Result<()> {
+    let (endpoints, options) = target;
+    let probes = endpoints.iter().map(|endpoint| {
+        Box::pin(async move {
+            loop {
+                if let Ok(mut client) = Client::connect([endpoint], Some(options.clone())).await {
+                    match client.status().await {
+                        Ok(_) => break,
+                        // A status without a source came from the server; the
+                        // transport's own errors carry one.
+                        Err(etcd_client::Error::GRpcStatus(s))
+                            if std::error::Error::source(&s).is_none() =>
+                        {
+                            break
+                        }
+                        Err(_) => {}
+                    }
+                }
+                tokio::time::sleep(DIAL_RETRY_DELAY).await;
+            }
+            Ok::<(), Error>(())
+        })
+    });
+    match tokio::time::timeout(timeout, futures::future::select_ok(probes)).await {
+        Ok(result) => result.map(drop),
+        Err(_) => Err(Error::Storage(format!(
+            "Failed to connect to etcd {endpoints:?}: context deadline exceeded"
+        ))),
+    }
+}
+
 /// The `clientv3.Config` dial settings of `newETCD3Client`
 /// (factory/etcd3.go:342-352).
 fn dial_options(tls: Option<tonic::transport::ClientTlsConfig>) -> etcd_client::ConnectOptions {
@@ -2049,6 +2245,141 @@ fn dial_options(tls: Option<tonic::transport::ClientTlsConfig>) -> etcd_client::
     match tls {
         Some(tls) => options.with_tls(tls),
         None => options,
+    }
+}
+
+#[cfg(test)]
+mod wait_for_ready_tests {
+    use super::*;
+    use crate::etcd_overrides::ServerOverride;
+    use std::net::{SocketAddr, TcpListener};
+    use std::time::Duration;
+
+    const SHORT: Duration = Duration::from_millis(500);
+    const LONG: Duration = Duration::from_secs(10);
+
+    /// Bound then dropped: connections are refused.
+    fn free_addr() -> SocketAddr {
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+    }
+
+    /// A gRPC server that answers every call `Unimplemented`.
+    async fn serve(addr: SocketAddr) {
+        let _ = tonic::transport::Server::builder()
+            .add_routes(tonic::service::Routes::default())
+            .serve(addr)
+            .await;
+    }
+
+    fn server() -> String {
+        let addr = free_addr();
+        tokio::spawn(serve(addr));
+        format!("http://{addr}")
+    }
+
+    async fn storage(endpoints: Vec<String>) -> EtcdStorage {
+        EtcdStorage::new(endpoints).await.unwrap()
+    }
+
+    fn entry(resource: &str, server: &str) -> ServerOverride {
+        ServerOverride {
+            group: String::new(),
+            resource: resource.to_string(),
+            servers: vec![server.to_string()],
+        }
+    }
+
+    /// Refused, and accepted but never answered (`grpc.WithBlock` waits for
+    /// the server's side of the handshake).
+    #[tokio::test]
+    async fn unreachable_servers_time_out() {
+        // Accepts TCP connections (kernel backlog) and never speaks.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        for addr in [free_addr(), silent.local_addr().unwrap()] {
+            let storage = storage(vec![format!("http://{addr}")]).await;
+            let err = storage.wait_for_ready_within(SHORT).await.unwrap_err();
+            assert!(
+                err.to_string().contains("context deadline exceeded"),
+                "{err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_starts_late_is_waited_for() {
+        let addr = free_addr();
+        let storage = storage(vec![format!("http://{addr}")]).await;
+        tokio::spawn(async move {
+            tokio::time::sleep(SHORT).await;
+            serve(addr).await;
+        });
+        storage.wait_for_ready_within(LONG).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_reachable_endpoint_of_a_list_is_enough() {
+        let storage = storage(vec![format!("http://{}", free_addr()), server()]).await;
+        storage.wait_for_ready_within(LONG).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_override_destination_fails() {
+        let storage = storage(vec![server()])
+            .await
+            .with_server_overrides(
+                vec![entry("events", &format!("http://{}", free_addr()))],
+                Duration::ZERO,
+                None,
+            )
+            .await
+            .unwrap();
+        storage.wait_for_ready_within(SHORT).await.unwrap_err();
+    }
+
+    /// A shadowed entry, and one for a resource that is not stored, have no
+    /// storage to dial; each server list is still health checked
+    /// (`addEtcdHealthEndpoint` walks the flag entries). Their client is there
+    /// for that check only: `Client::connect` opens no connection.
+    #[tokio::test]
+    async fn entries_without_a_storage_are_not_dialled() {
+        let listen = || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            (listener, url)
+        };
+        let (shadowed_server, shadowed) = listen();
+        let (unknown_server, unknown) = listen();
+        let used = server();
+        let storage = storage(vec![server()])
+            .await
+            .with_lease_reuse_duration_seconds(7)
+            .with_server_overrides(
+                vec![
+                    entry("events", &shadowed),
+                    entry("events", &used),
+                    entry("nosuchresources", &unknown),
+                ],
+                Duration::from_secs(300),
+                None,
+            )
+            .await
+            .unwrap();
+        storage.wait_for_ready_within(LONG).await.unwrap();
+        assert_eq!(storage.override_health_targets().len(), 3);
+        assert_eq!(storage.override_config_targets().len(), 2);
+        for target in storage.override_config_targets() {
+            assert_eq!(target.leases.max_reuse_seconds, 7);
+        }
+        // Time for any background dial to arrive.
+        tokio::time::sleep(SHORT).await;
+        for listener in [shadowed_server, unknown_server] {
+            let err = listener.accept().expect_err("a connection was opened");
+            assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        }
     }
 }
 

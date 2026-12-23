@@ -24,6 +24,7 @@ mod etcd_encryption_test;
 mod etcd_list_paginated;
 mod etcd_prefix_clean;
 mod etcd_prefix_live;
+mod etcd_servers_overrides;
 mod etcd_unix_socket;
 mod etcd_watch_decode_error;
 mod event_bus_integration;

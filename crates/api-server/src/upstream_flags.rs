@@ -250,8 +250,8 @@ pub struct UpstreamCompatArgs {
 
     /// `--etcd-servers-overrides` (options/etcd.go:132): per-resource etcd
     /// servers, `group/resource#servers` with `;`-separated servers. Parsed and
-    /// validated by [`Self::etcd_servers_overrides`]; not yet applied to the
-    /// storage layer (single etcd cluster only).
+    /// validated by [`Self::etcd_servers_overrides`] and applied to the etcd
+    /// backend by `StorageBackend::with_etcd_server_overrides`.
     #[arg(long, value_delimiter = ',')]
     pub etcd_servers_overrides: Vec<String>,
 

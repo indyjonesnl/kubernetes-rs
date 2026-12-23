@@ -533,7 +533,7 @@ pub async fn watch_snapshot(
     state: &ApiServerState,
     prefix: &str,
 ) -> Result<(Vec<serde_json::Value>, Option<u64>)> {
-    if let Ok(rev) = state.storage.current_revision().await {
+    if let Ok(rev) = state.storage.current_revision_of(prefix).await {
         if rev > 0 {
             if let Ok(list) = state
                 .storage

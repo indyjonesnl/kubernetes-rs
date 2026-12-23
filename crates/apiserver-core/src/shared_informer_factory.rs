@@ -73,7 +73,7 @@ fn decode(raw: &str) -> Result<(Value, Option<String>)> {
 #[async_trait::async_trait]
 impl ListWatch<Value> for StorageListWatch {
     async fn list(&self) -> Result<(Vec<Value>, String)> {
-        let rv = self.storage.current_revision().await?;
+        let rv = self.storage.current_revision_of(&self.prefix).await?;
         let items = self.storage.list::<Value>(&self.prefix).await?;
         Ok((items, rv.to_string()))
     }

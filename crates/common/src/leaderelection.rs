@@ -24,6 +24,30 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tracing::{debug, error, info};
 
+/// The default lock identity, `os.Hostname() + "_" + uuid.NewUUID()`
+/// (cmd/kube-scheduler/app/options/options.go `makeLeaderElectionConfig`;
+/// cmd/kube-controller-manager/app/controllermanager.go `Run`): the uniquifier
+/// keeps two processes on one host from both becoming active.
+pub fn default_identity() -> std::io::Result<String> {
+    let hostname = os_hostname()
+        .map_err(|e| std::io::Error::new(e.kind(), format!("unable to get hostname: {e}")))?;
+    Ok(format!("{hostname}_{}", uuid::Uuid::new_v4()))
+}
+
+/// Go's `os.Hostname`: the kernel's node name, unmodified, from a system call
+/// (no procfs).
+fn os_hostname() -> std::io::Result<String> {
+    // Linux host names are at most `HOST_NAME_MAX` (64) bytes.
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is a valid writable buffer of the given length.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    Ok(String::from_utf8_lossy(&buf[..end]).into_owned())
+}
+
 /// `JitterFactor` (leaderelection.go:68).
 pub const JITTER_FACTOR: f64 = 1.2;
 

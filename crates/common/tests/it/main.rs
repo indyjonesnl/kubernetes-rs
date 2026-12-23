@@ -22,6 +22,7 @@ mod ipaddress_test;
 mod k8s_json_log;
 mod k8s_openapi_parity;
 mod klog_text_log;
+mod leaderelection_identity;
 mod list_empty_items_invariant_test;
 mod local_gates;
 mod managed_fields_roundtrip_test;

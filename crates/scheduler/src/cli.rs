@@ -22,7 +22,6 @@ use kubernetes_rs_storage::{StorageBackend, StorageConfig};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tracing::{info, warn};
-use uuid::Uuid;
 
 #[derive(Parser, Debug)]
 #[command(name = "kubernetes-rs-scheduler")]
@@ -743,7 +742,10 @@ where
 {
     check_resource_lock(&cfg.leader_election.resource_lock)?;
     let (le, namespace, name) = leader_election_from_config(cfg)?;
-    let identity = identity.unwrap_or_else(|| format!("scheduler-{}", Uuid::new_v4()));
+    let identity = match identity {
+        Some(identity) => identity,
+        None => kubernetes_rs_common::leaderelection::default_identity()?,
+    };
     info!(identity = %identity, "Leader election enabled - starting in follower mode");
 
     // cmd/kube-scheduler/app/server.go:310-322 OnStoppedLeading: exit 0 if

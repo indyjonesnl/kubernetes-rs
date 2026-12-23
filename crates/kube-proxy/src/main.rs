@@ -175,6 +175,17 @@ struct Args {
     #[arg(long, default_value_t = 10)]
     kube_api_burst: i32,
 
+    /// Content type of requests sent to apiserver (upstream
+    /// `--kube-api-content-type`, options.go:112; protobuf by
+    /// component-base `defaults.go:66-68`). Replaced by
+    /// `clientConnection.contentType` when `--config` is set.
+    #[arg(long, default_value = kubernetes_rs_client::content::PROTOBUF)]
+    kube_api_content_type: String,
+
+    /// `clientConnection.acceptContentTypes`; only `--config` sets it.
+    #[arg(skip)]
+    kube_api_accept_content_types: String,
+
     /// Path to a kubeconfig for API mode (CA + server). When set, kube-proxy
     /// reads Services/Endpoints/EndpointSlices from the api-server via
     /// ApiStorage instead of storage (in-cluster compose service). When unset,
@@ -375,6 +386,7 @@ fn config_from_flags(
     c.client_connection.kubeconfig = args.kubeconfig.clone().unwrap_or_default();
     c.client_connection.qps = args.kube_api_qps;
     c.client_connection.burst = args.kube_api_burst;
+    c.client_connection.content_type = args.kube_api_content_type.clone();
     if !args.bind_address.is_empty() {
         c.bind_address = args.bind_address.clone();
     }
@@ -535,13 +547,15 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     args.metrics_port = None;
     args.bind_address = cfg.bind_address.clone();
     // options.go Complete(): `o.config = c` also replaces the client-connection
-    // flags (--kube-api-qps/-burst); the file is defaulted, so
-    // an absent value is 5 / 10 (defaults.go:126-134).
+    // flags (--kube-api-qps/-burst/-content-type); the file is defaulted, so
+    // an absent value is 5 / 10 / protobuf (defaults.go:66-68,126-134).
     // `--kubeconfig` writes the same field (options.go:110) and `createClient`
     // reads `config.Kubeconfig` (server.go:404-426), so the file's value wins.
     args.kubeconfig = Some(cfg.client_connection.kubeconfig.clone()).filter(|k| !k.is_empty());
     args.kube_api_qps = cfg.client_connection.qps;
     args.kube_api_burst = cfg.client_connection.burst;
+    args.kube_api_content_type = cfg.client_connection.content_type.clone();
+    args.kube_api_accept_content_types = cfg.client_connection.accept_content_types.clone();
     args.healthz_bind_address = cfg.healthz_bind_address.clone();
     args.metrics_bind_address = cfg.metrics_bind_address.clone();
     args.nodeport_addresses = cfg.node_port_addresses.clone();
@@ -659,11 +673,13 @@ fn resolve_client_connection(
 }
 
 /// `clientset.NewForConfig` for the resolved connection with
-/// `kubeConfig.QPS/Burst = config.QPS/Burst` (server.go:423-426).
+/// the content types and `kubeConfig.QPS/Burst` of `clientConnection`
+/// (server.go:423-426).
 fn build_api_client(
     conn: &ClientConnection,
     qps: f64,
     burst: f64,
+    content: &kubernetes_rs_client::content::ContentConfig,
 ) -> Result<Arc<kubernetes_rs_client::http::ApiClient>> {
     let mut client = kubernetes_rs_client::http::ApiClient::from_config(&conn.config)?;
     if let Some(cfg) = &conn.kubeconfig {
@@ -677,7 +693,8 @@ fn build_api_client(
             )
             // `kubeConfig.QPS/Burst`: QPS 0 and burst 0 take client-go's defaults
             // (rest/config.go:370-381); a negative QPS disables throttling.
-            .with_client_go_rate_limit(qps, burst),
+            .with_client_go_rate_limit(qps, burst)
+            .with_content_config(&content.accept_content_types, &content.content_type),
     ))
 }
 
@@ -879,6 +896,10 @@ async fn main() -> Result<()> {
             &conn,
             f64::from(args.kube_api_qps),
             f64::from(args.kube_api_burst),
+            &kubernetes_rs_client::content::ContentConfig::new(
+                args.kube_api_accept_content_types.as_str(),
+                args.kube_api_content_type.as_str(),
+            ),
         )?;
         if read_only_sysfs {
             kubernetes_rs_kube_proxy::platform::record_read_only_sysfs(
@@ -1057,6 +1078,10 @@ mod client_connection_tests {
         let a = parse(&[]);
         assert_eq!(a.kube_api_qps, 5.0);
         assert_eq!(a.kube_api_burst, 10);
+        assert_eq!(
+            a.kube_api_content_type,
+            "application/vnd.kubernetes.protobuf"
+        );
     }
 
     /// options.go:111-114.
@@ -1065,8 +1090,10 @@ mod client_connection_tests {
         let a = parse(&[
             "--kube-api-qps=20",
             "--kube-api-burst=40",
+            "--kube-api-content-type=application/json",
             "--master=https://10.0.0.1:6443",
         ]);
+        assert_eq!(a.kube_api_content_type, "application/json");
         assert_eq!(a.kube_api_qps, 20.0);
         assert_eq!(a.kube_api_burst, 40);
         assert_eq!(a.api_server_url.as_deref(), Some("https://10.0.0.1:6443"));
@@ -1081,7 +1108,7 @@ mod client_connection_tests {
         let file = dir.join("cfg.yaml");
         std::fs::write(
             &file,
-            "apiVersion: kubeproxy.config.k8s.io/v1alpha1\nkind: KubeProxyConfiguration\nclientConnection:\n  qps: 3\n  burst: 4\n",
+            "apiVersion: kubeproxy.config.k8s.io/v1alpha1\nkind: KubeProxyConfiguration\nclientConnection:\n  qps: 3\n  burst: 4\n  contentType: application/json\n  acceptContentTypes: application/yaml\n",
         )
         .unwrap();
         let mut a = parse(&[
@@ -1089,9 +1116,12 @@ mod client_connection_tests {
             file.to_str().unwrap(),
             "--kube-api-qps=99",
             "--kube-api-burst=199",
+            "--kube-api-content-type=application/yaml",
         ]);
         apply_config_file(&mut a).unwrap();
         assert_eq!((a.kube_api_qps, a.kube_api_burst), (3.0, 4));
+        assert_eq!(a.kube_api_content_type, "application/json");
+        assert_eq!(a.kube_api_accept_content_types, "application/yaml");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1110,6 +1140,26 @@ mod client_connection_tests {
         apply_config_file(&mut a).unwrap();
         assert_eq!((a.kube_api_qps, a.kube_api_burst), (5.0, 10));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// server.go:423-426: the API client gets both content settings.
+    #[tokio::test]
+    async fn api_client_gets_the_content_types() {
+        let dir = write_kubeconfig("http://127.0.0.1:1");
+        let kc = dir.path().join("kc");
+        let conn = resolve_client_connection(kc.to_str(), None, true, false)
+            .unwrap()
+            .unwrap();
+        let content = kubernetes_rs_client::content::ContentConfig::new(
+            "application/json",
+            "application/vnd.kubernetes.protobuf",
+        );
+        let c = build_api_client(&conn, 5.0, 10.0, &content).unwrap();
+        assert_eq!(c.content_config().accept_content_types, "application/json");
+        assert_eq!(
+            c.content_config().content_type,
+            "application/vnd.kubernetes.protobuf"
+        );
     }
 
     fn write_kubeconfig(server: &str) -> tempfile::TempDir {
@@ -1218,7 +1268,7 @@ mod client_connection_tests {
         let conn = resolve_client_connection(kc.to_str(), None, true, false)
             .unwrap()
             .unwrap();
-        let client = build_api_client(&conn, 100.0, 100.0).unwrap();
+        let client = build_api_client(&conn, 100.0, 100.0, &Default::default()).unwrap();
         let _: serde_json::Value = client.get("/x").await.unwrap();
         let seen = seen.lock().unwrap();
         assert!(
@@ -1240,7 +1290,7 @@ mod client_connection_tests {
             let conn = resolve_client_connection(Some(kc), master, true, false)
                 .unwrap()
                 .unwrap();
-            let c = build_api_client(&conn, 100.0, 100.0).unwrap();
+            let c = build_api_client(&conn, 100.0, 100.0, &Default::default()).unwrap();
             let _: serde_json::Value = c.get("/x").await.unwrap();
         }
         let seen = seen.lock().unwrap();
@@ -1338,7 +1388,7 @@ mod client_connection_tests {
         // next token, 2s after the bucket was created. The upper bounds only
         // have to stay below that, so a loaded machine does not trip them.
         let created = Instant::now();
-        let c = build_api_client(&conn, 0.5, 2.0).unwrap();
+        let c = build_api_client(&conn, 0.5, 2.0, &Default::default()).unwrap();
         for _ in 0..2 {
             let _: serde_json::Value = c.get("/x").await.unwrap();
         }
@@ -1360,11 +1410,11 @@ mod client_connection_tests {
         );
 
         // qps 0 / burst 0 -> client-go defaults 5/10.
-        let d = build_api_client(&conn, 0.0, 0.0).unwrap();
+        let d = build_api_client(&conn, 0.0, 0.0, &Default::default()).unwrap();
         assert_eq!((d.qps(), d.burst()), (5.0, 10.0));
 
         // negative QPS: unthrottled.
-        let n = build_api_client(&conn, -1.0, 1.0).unwrap();
+        let n = build_api_client(&conn, -1.0, 1.0, &Default::default()).unwrap();
         let t = Instant::now();
         // Throttled at the 5/10 defaults, 30 requests would take 4s.
         for _ in 0..30 {

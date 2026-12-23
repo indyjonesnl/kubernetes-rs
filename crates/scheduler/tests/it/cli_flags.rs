@@ -149,31 +149,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    // options.go:151-153 ApplyDeprecated, and createKubeConfig (:388-389).
+    #[test]
+    fn kube_api_content_type_reaches_both_clients() {
+        let (a, m) = parse_with_matches(&["--kube-api-content-type=application/json"]);
+        let le = a.leader_election_settings().unwrap();
+        let mut cc = effective_component_config(&a, &m, &le)
+            .unwrap()
+            .client_connection;
+        assert_eq!(cc.content_type, "application/json");
+        cc.accept_content_types = "application/yaml".to_owned();
+        let (client, events) =
+            build_scheduler_clients("http://127.0.0.1:1", true, None, None, None, None, &cc)
+                .unwrap();
+        for c in [client, events] {
+            assert_eq!(c.content_config().content_type, "application/json");
+            assert_eq!(c.content_config().accept_content_types, "application/yaml");
+        }
+    }
+
     // client-go rest/config.go:370-381: QPS 0 and burst 0 mean the defaults,
     // a negative QPS disables throttling.
     #[test]
     fn zero_qps_and_burst_mean_the_client_go_defaults() {
-        let limits = |qps: f64, burst: f64| {
-            let (client, events) = build_scheduler_clients(
-                "http://127.0.0.1:1",
-                true,
-                None,
-                None,
-                None,
-                None,
+        let limits = |qps: f32, burst: i32| {
+            let cc = kubernetes_rs_scheduler::component_config::ClientConnectionConfiguration {
                 qps,
                 burst,
-            )
-            .unwrap();
+                ..Default::default()
+            };
+            let (client, events) =
+                build_scheduler_clients("http://127.0.0.1:1", true, None, None, None, None, &cc)
+                    .unwrap();
             assert_eq!(
                 (client.qps(), client.burst()),
                 (events.qps(), events.burst())
             );
             (client.qps(), client.burst())
         };
-        assert_eq!(limits(0.0, 0.0), (5.0, 10.0));
-        assert_eq!(limits(50.0, 100.0), (50.0, 100.0));
-        assert_eq!(limits(-1.0, 7.0), (-1.0, 7.0));
+        assert_eq!(limits(0.0, 0), (5.0, 10.0));
+        assert_eq!(limits(50.0, 100), (50.0, 100.0));
+        assert_eq!(limits(-1.0, 7), (-1.0, 7.0));
     }
 
     // options.go:205: `--master` overrides the kubeconfig's server address;

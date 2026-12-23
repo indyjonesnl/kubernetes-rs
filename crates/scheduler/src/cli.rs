@@ -90,6 +90,12 @@ pub struct Args {
     #[arg(long)]
     pub kube_api_burst: Option<i32>,
 
+    /// Content type of requests sent to apiserver (default protobuf). Ignored
+    /// if a config file is specified in `--config`. Upstream
+    /// `--kube-api-content-type` (deprecated.go:47).
+    #[arg(long)]
+    pub kube_api_content_type: Option<String>,
+
     /// If set, write the defaulted configuration values to this file and exit
     /// (cmd/kube-scheduler/app/options/options.go:204, configfile.go
     /// `LogOrWriteConfig`).
@@ -337,8 +343,7 @@ pub fn build_scheduler_clients(
     client_cert: Option<String>,
     client_key: Option<String>,
     kubeconfig: Option<&kubernetes_rs_client::kubeconfig::KubeConfig>,
-    qps: f64,
-    burst: f64,
+    client_connection: &crate::component_config::ClientConnectionConfiguration,
 ) -> Result<(
     Arc<kubernetes_rs_client::http::ApiClient>,
     Arc<kubernetes_rs_client::http::ApiClient>,
@@ -366,7 +371,15 @@ pub fn build_scheduler_clients(
             )
             // `kubeConfig.QPS/Burst = config.QPS/Burst` (options.go:390-391); QPS 0 and
             // burst 0 take client-go's defaults (rest/config.go:370-381).
-            .with_client_go_rate_limit(qps, burst)
+            .with_client_go_rate_limit(
+                f64::from(client_connection.qps),
+                f64::from(client_connection.burst),
+            )
+            // `kubeConfig.AcceptContentTypes/ContentType` (options.go:388-389).
+            .with_content_config(
+                &client_connection.accept_content_types,
+                &client_connection.content_type,
+            )
             .with_added_user_agent("scheduler");
         Ok(Arc::new(client))
     };
@@ -448,6 +461,9 @@ pub fn effective_component_config(
         }
         if let Some(burst) = args.kube_api_burst {
             cc.burst = burst;
+        }
+        if let Some(content_type) = &args.kube_api_content_type {
+            cc.content_type = content_type.clone();
         }
     }
     Ok(cfg)
@@ -1024,8 +1040,7 @@ pub async fn run_api_mode(
         client_cert.clone(),
         client_key.clone(),
         kubeconfig.as_ref(),
-        f64::from(cc.qps),
-        f64::from(cc.burst),
+        cc,
     )?;
 
     let extenders = match &args.config {
@@ -1051,8 +1066,7 @@ pub async fn run_api_mode(
             client_cert,
             client_key,
             kubeconfig.as_ref(),
-            f64::from(cc.qps),
-            f64::from(cc.burst),
+            cc,
         )?;
         let lock_client = Arc::into_inner(lock_client)
             .ok_or_else(|| anyhow::anyhow!("leader election client is shared"))?

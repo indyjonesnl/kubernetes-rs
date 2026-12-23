@@ -761,7 +761,8 @@ pub async fn run_cli() -> Result<()> {
     // `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
     args.upstream.apply_allow_privileged();
     // `--authentication-token-webhook-config-file` (config.go:195).
-    args.upstream.apply_oidc_authenticator()?;
+    args.upstream
+        .apply_oidc_authenticator(&args.service_account.service_account_issuer)?;
     args.upstream
         .apply_authentication_config(&args.service_account.service_account_issuer)?;
     // `ToAuthenticationConfig` (authentication.go:616-620): `--api-audiences`,

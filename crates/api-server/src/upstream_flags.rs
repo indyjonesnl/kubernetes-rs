@@ -499,7 +499,7 @@ impl UpstreamCompatArgs {
     /// `ToAuthenticationConfig` (:529-586): with an issuer and client ID,
     /// install the JWT authenticator in the chain. Does nothing when no
     /// `--oidc-*` flag is set.
-    pub fn apply_oidc_authenticator(&self) -> Result<()> {
+    pub fn apply_oidc_authenticator(&self, service_account_issuers: &[String]) -> Result<()> {
         if !self.oidc_flags_set() {
             return Ok(());
         }
@@ -507,6 +507,15 @@ impl UpstreamCompatArgs {
         let client = self.oidc_client_id.clone().unwrap_or_default();
         if issuer.is_empty() || client.is_empty() {
             bail!("oidc-issuer-url and oidc-client-id must be specified together when any oidc-* flags are set");
+        }
+        // `oidc.New` (oidc.go:275) validates the authenticator
+        // `ToAuthenticationConfig` built from the flags (authentication.go:546).
+        let opts_errs = self.validate_oidc_flags(&issuer, &client, service_account_issuers)?;
+        match opts_errs.as_slice() {
+            [] => {}
+            // `ErrorList.ToAggregate`.
+            [e] => bail!("{e}"),
+            errs => bail!("[{}]", errs.join(", ")),
         }
         let algs = if self.oidc_signing_algs.is_empty() {
             vec!["RS256".to_string()]
@@ -529,6 +538,49 @@ impl UpstreamCompatArgs {
             .map_err(|e| anyhow::anyhow!(e))?;
         kubernetes_rs_middleware::set_oidc_token_authenticator(std::sync::Arc::new(a));
         Ok(())
+    }
+
+    /// The `JWTAuthenticator` of `ToAuthenticationConfig`
+    /// (authentication.go:530-583), run through
+    /// `CompileAndValidateJWTAuthenticator`. The username prefix does not
+    /// affect validation beyond being set.
+    fn validate_oidc_flags(
+        &self,
+        issuer: &str,
+        client: &str,
+        service_account_issuers: &[String],
+    ) -> Result<Vec<String>> {
+        use crate::authentication_config as ac;
+        let mut jwt = ac::JwtAuthenticator::default();
+        jwt.issuer.url = issuer.to_string();
+        jwt.issuer.audiences = vec![client.to_string()];
+        if let Some(ca) = self.oidc_ca_file.as_deref().filter(|f| !f.is_empty()) {
+            jwt.issuer.certificate_authority = std::fs::read_to_string(ca)?;
+        }
+        jwt.claim_mappings.username.claim = self
+            .oidc_username_claim
+            .clone()
+            .unwrap_or_else(|| "sub".into());
+        jwt.claim_mappings.username.prefix = Some(String::new());
+        if let Some(c) = self.oidc_groups_claim.as_deref().filter(|c| !c.is_empty()) {
+            jwt.claim_mappings.groups.claim = c.to_string();
+            jwt.claim_mappings.groups.prefix = Some(String::new());
+        }
+        for kv in &self.oidc_required_claim {
+            // A malformed entry is reported by `OidcOptions::from_flags`.
+            if let Some((claim, value)) = kv.split_once('=') {
+                jwt.claim_validation_rules.retain(|r| r.claim != claim);
+                jwt.claim_validation_rules.push(ac::ClaimValidationRule {
+                    claim: claim.to_string(),
+                    required_value: value.to_string(),
+                    ..Default::default()
+                });
+            }
+        }
+        Ok(ac::compile_and_validate_jwt_authenticator(
+            &jwt,
+            service_account_issuers,
+        ))
     }
 
     /// `newWebhookTokenAuthenticator` (pkg/kubeapiserver/authenticator/config.go:195-201,
@@ -1342,16 +1394,48 @@ mod tests {
     #[test]
     fn oidc_flags_require_issuer_and_client_together() {
         let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
-        assert!(a.apply_oidc_authenticator().is_ok());
+        assert!(a.apply_oidc_authenticator(&[]).is_ok());
         let a = Args::try_parse_from(["api-server", "--oidc-issuer-url=https://i.example"])
             .unwrap()
             .upstream;
-        let e = a.apply_oidc_authenticator().unwrap_err();
+        let e = a.apply_oidc_authenticator(&[]).unwrap_err();
         assert!(e.to_string().contains("must be specified together"), "{e}");
         let a = Args::try_parse_from(["api-server", "--oidc-groups-claim=groups"])
             .unwrap()
             .upstream;
-        assert!(a.apply_oidc_authenticator().is_err());
+        assert!(a.apply_oidc_authenticator(&[]).is_err());
+    }
+
+    /// `oidc.New` runs `CompileAndValidateJWTAuthenticator` with the
+    /// `--service-account-issuer` values on the flag-built authenticator
+    /// (oidc.go:275, validation.go:158-184).
+    #[test]
+    fn oidc_flags_validate_the_issuer_url() {
+        let flags = |issuer: &str| {
+            Args::try_parse_from([
+                "api-server".to_string(),
+                format!("--oidc-issuer-url={issuer}"),
+                "--oidc-client-id=c".to_string(),
+            ])
+            .unwrap()
+            .upstream
+        };
+        let sa = vec!["https://sa.example".to_string()];
+        let e = flags("https://sa.example")
+            .apply_oidc_authenticator(&sa)
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "issuer.url: Invalid value: \"https://sa.example\": URL must not overlap with disallowed issuers: [https://sa.example]"
+        );
+        let e = flags("http://i.example?q=1")
+            .apply_oidc_authenticator(&sa)
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "[issuer.url: Invalid value: \"http://i.example?q=1\": URL scheme must be https, \
+             issuer.url: Invalid value: \"http://i.example?q=1\": URL must not contain a query]"
+        );
     }
 
     #[test]

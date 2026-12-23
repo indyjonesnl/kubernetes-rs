@@ -604,6 +604,12 @@ pub struct Args {
     #[arg(long, value_delimiter = ',')]
     pub controllers: Vec<String>,
 
+    /// Upstream `--enable-garbage-collector`
+    /// (cmd/kube-controller-manager/app/options/garbagecollectorcontroller.go:37).
+    /// Default true. MUST be synced with the api-server's flag.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub enable_garbage_collector: Option<bool>,
+
     /// Upstream `--enable-leader-migration`
     /// (`staging/src/k8s.io/controller-manager/pkg/leadermigration/options/options.go:52`).
     /// Accepted, ignored: leader migration only matters for the in-tree to
@@ -707,6 +713,12 @@ impl Args {
                 self.leader_election_retry_period,
             )?,
         })
+    }
+
+    /// `GarbageCollectorControllerConfiguration.EnableGarbageCollector`
+    /// (pkg/controller/garbagecollector/config/v1alpha1/defaults.go:34-35).
+    pub fn garbage_collector_enabled(&self) -> bool {
+        self.enable_garbage_collector.unwrap_or(true)
     }
 
     /// Names of accepted-but-unimplemented upstream flags that were given.
@@ -1127,6 +1139,19 @@ pub fn main_blocking() -> Result<()> {
         .block_on(run_cli())
 }
 
+/// `newSVMController`'s garbage collector requirement
+/// (cmd/kube-controller-manager/app/storageversionmigrator.go:47-49). A
+/// migrator disabled by `--controllers` is never built, so requires nothing.
+pub fn check_storage_version_migrator_requirements(
+    migrator_enabled: bool,
+    garbage_collector_enabled: bool,
+) -> Result<()> {
+    if migrator_enabled && !garbage_collector_enabled {
+        anyhow::bail!("storage version migrator requires garbage collector");
+    }
+    Ok(())
+}
+
 /// The controller-manager command line, run to completion (see [`main_blocking`]).
 pub async fn run_cli() -> Result<()> {
     // `options.Flags` / `ParsedFlags` -> `flagz.NamedFlagSetsReader`
@@ -1231,6 +1256,7 @@ pub async fn run_cli() -> Result<()> {
         kubernetes_rs_common::build_info::version_line()
     );
 
+    let garbage_collector_enabled = args.garbage_collector_enabled();
     // Resolve node-IPAM params before `args` is partially moved below.
     let ipam_params = node_ipam_params(&args)?;
 
@@ -1922,14 +1948,17 @@ pub async fn run_cli() -> Result<()> {
         }
     });
 
-    // Start Garbage Collector
-    let garbage_collector = Arc::new(GarbageCollector::new(storage.clone()));
-    spawn_controller!("Garbage Collector", leader_elector, {
-        let controller = garbage_collector.clone();
-        async move {
-            controller.run().await;
-        }
-    });
+    // Start Garbage Collector, unless `--enable-garbage-collector=false`
+    // (cmd/kube-controller-manager/app/core.go:756-758).
+    if garbage_collector_enabled {
+        let garbage_collector = Arc::new(GarbageCollector::new(storage.clone()));
+        spawn_controller!("Garbage Collector", leader_elector, {
+            let controller = garbage_collector.clone();
+            async move {
+                controller.run().await;
+            }
+        });
+    }
 
     // Start HPA controller
     let hpa_metrics_cfg = HttpMetricsConfig {
@@ -2105,6 +2134,10 @@ pub async fn run_cli() -> Result<()> {
     // gated on `StorageVersionMigrator`). `SVMController` and
     // `ResourceVersionController` run together (`concurrentRun`).
     if controllers::storage_version_migrator::feature_enabled() {
+        check_storage_version_migrator_requirements(
+            controller_selector.is_enabled("Storage version migrator"),
+            garbage_collector_enabled,
+        )?;
         let svm_storage = storage.clone();
         spawn_controller!("Storage version migrator", leader_elector, {
             let storage = svm_storage.clone();

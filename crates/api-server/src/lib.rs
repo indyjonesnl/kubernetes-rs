@@ -18,7 +18,8 @@ pub use kubernetes_rs_apiserver_core::{
     dynamic_certificates, egress_http, egress_selector, flow_control, flow_control_conc_alloc,
     flow_control_debug, flow_control_integrator, flow_control_metrics, flow_control_queueset,
     list_options, list_revision, node_graph_populator, node_restriction, patch, post_start_hooks,
-    request_scope, response, served_rest_mapper, shared_informer_factory, watch_cache,
+    pre_shutdown_hooks, request_scope, response, served_rest_mapper, shared_informer_factory,
+    watch_cache,
 };
 pub use kubernetes_rs_apiserver_endpoints::{endpoints, state};
 pub use kubernetes_rs_apiserver_plumbing::{

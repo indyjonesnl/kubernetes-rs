@@ -5,8 +5,8 @@
 //! The implementation lives in [`kubernetes_rs_protobuf::envelope`] so the
 //! client and the api-server share one generated-`Unmarshal` walker
 //! (`skipGenerated`, wire-type and field-number checks) instead of two wire
-//! parsers. Per-kind message decoding and sending
-//! `Accept: application/vnd.kubernetes.protobuf` are not part of this slice.
+//! parsers. Content negotiation, per-kind message decoding and the
+//! `Accept` header are in [`crate::content`].
 
 pub use kubernetes_rs_protobuf::envelope::{
     decode_unknown, encode_unknown, Unknown, CONTENT_TYPE_PROTOBUF, PROTO_ENCODING_PREFIX,

@@ -121,6 +121,10 @@ pub struct ApiClient {
     /// `Client.Timeout` includes reading the body). Components that never set
     /// `Config.Timeout` keep unbounded watches, as upstream's default zero.
     stream_timeout: Option<std::time::Duration>,
+    /// `rest.Config.AcceptContentTypes` / `ContentType` (see
+    /// [`crate::content`]); JSON unless [`Self::with_content_config`] says
+    /// otherwise.
+    content: crate::content::ContentConfig,
 }
 
 /// Server-trust half of the TLS settings (`insecure_skip_tls_verify`, CA),
@@ -625,11 +629,12 @@ struct ErrorMeta {
 }
 
 /// The negotiated decoders this client can run on a `Status` body
-/// (`Negotiator.Decoder`: JSON and YAML serializers).
+/// (`Negotiator.Decoder`: JSON, YAML and protobuf serializers).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum StatusDecoder {
     Json,
     Yaml,
+    Protobuf,
 }
 
 /// The `qualifiedResource` and `name` that `newUnstructuredResponseError`
@@ -694,8 +699,12 @@ impl From<i32> for ErrorMeta {
     }
 }
 
-/// `isTextResponse`: no `Content-Type`, or a `text/*` media type.
-fn error_meta(response: &reqwest::Response) -> ErrorMeta {
+/// `isTextResponse`: no `Content-Type`, or a `text/*` media type. The decoder of
+/// a `Status` body follows `configured` when the response names no type.
+fn error_meta(
+    response: &reqwest::Response,
+    configured: &crate::content::ContentConfig,
+) -> ErrorMeta {
     let text_response = match response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -710,22 +719,19 @@ fn error_meta(response: &reqwest::Response) -> ErrorMeta {
             .ok()
             .is_some_and(|m| m.starts_with("text/")),
     };
-    // `transformResponse`: an empty `Content-Type` falls back to the client's
-    // `application/json`; otherwise `ParseMediaType` failing is an internal
-    // error and the negotiator knows JSON and YAML (the decoders this client
-    // can run). Protobuf/CBOR bodies take the generic path.
-    let ct = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .map(|h| h.to_str().unwrap_or("\u{0}"));
-    let (status_decoder, content_type_error) = match ct {
-        None | Some("") => (Some(StatusDecoder::Json), None),
-        Some(ct) => match parse_media_type(ct) {
-            Err(e) => (None, Some(e)),
-            Ok(m) if m == "application/json" => (Some(StatusDecoder::Json), None),
-            Ok(m) if m == "application/yaml" => (Some(StatusDecoder::Yaml), None),
-            Ok(_) => (None, None),
-        },
+    // `transformResponse` (rest/request.go:1210-1219): an empty `Content-Type`
+    // falls back to the configured `ContentType`; `ParseMediaType` failing is
+    // an internal error, and the negotiator knows JSON, YAML and protobuf.
+    // CBOR bodies take the generic path.
+    let ct = crate::content::response_content_type(response)
+        .filter(|ct| !ct.is_empty())
+        .unwrap_or_else(|| configured.effective_content_type().to_string());
+    let (status_decoder, content_type_error) = match parse_media_type(&ct) {
+        Err(e) => (None, Some(e)),
+        Ok(m) if m == "application/json" => (Some(StatusDecoder::Json), None),
+        Ok(m) if m == "application/yaml" => (Some(StatusDecoder::Yaml), None),
+        Ok(m) if m == crate::content::PROTOBUF => (Some(StatusDecoder::Protobuf), None),
+        Ok(_) => (None, None),
     };
     ErrorMeta {
         retry_after: retry_after_seconds(response),
@@ -736,17 +742,24 @@ fn error_meta(response: &reqwest::Response) -> ErrorMeta {
     }
 }
 
+/// `mime.ErrInvalidMediaParameter`: the media type itself is well formed.
+pub(crate) const INVALID_MEDIA_PARAMETER: &str = "mime: invalid media parameter";
+
 /// `mime.ParseMediaType` (Go `mime/mediatype.go`), as `isTextResponse`
-/// (rest/request.go:1363-1374) uses it: the lower-cased media type, or `None`
-/// where Go returns an error (malformed type or parameter, duplicate
+/// (rest/request.go:1363-1374), `transformResponse` and `newStreamWatcher` use
+/// it: the lower-cased media type, or an error
+/// where Go returns one (malformed type or parameter, duplicate
 /// parameter). RFC 2231 continuation/charset decoding is not performed; it
 /// cannot change whether the media type parses, bar a duplicate name.
-fn parse_media_type(v: &str) -> Result<String, &'static str> {
+pub(crate) fn parse_media_type(v: &str) -> Result<String, &'static str> {
     fn is_space(c: char) -> bool {
         c.is_whitespace()
     }
+    fn is_tspecial(c: char) -> bool {
+        "()<>@,;:\\\"/[]?=".contains(c)
+    }
     fn is_token_char(c: char) -> bool {
-        c > ' ' && c < '\u{7f}' && !"()<>@,;:\\\"/[]?=".contains(c)
+        c > ' ' && c < '\u{7f}' && !is_tspecial(c)
     }
     fn consume_token(v: &str) -> (&str, &str) {
         let end = v.find(|c: char| !is_token_char(c)).unwrap_or(v.len());
@@ -761,17 +774,18 @@ fn parse_media_type(v: &str) -> Result<String, &'static str> {
             return (Some(t.to_string()), rest);
         }
         let mut buf = String::new();
-        let mut next_is_literal = false;
-        for (i, c) in v.char_indices().skip(1) {
-            if next_is_literal {
-                buf.push(c);
-                next_is_literal = false;
-            } else if c == '"' {
-                return (Some(buf), &v[i + 1..]);
-            } else if c == '\\' {
-                next_is_literal = true;
-            } else if c != '\r' && c != '\n' {
-                buf.push(c);
+        let mut chars = v.char_indices().skip(1).peekable();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => return (Some(buf), &v[i + 1..]),
+                // A backslash escapes only a tspecial; before anything else it
+                // is literal (the MSIE case in `consumeValue`).
+                '\\' => match chars.next_if(|&(_, n)| is_tspecial(n)) {
+                    Some((_, n)) => buf.push(n),
+                    None => buf.push(c),
+                },
+                '\r' | '\n' => return (None, v),
+                _ => buf.push(c),
             }
         }
         (None, v)
@@ -833,7 +847,7 @@ fn parse_media_type(v: &str) -> Result<String, &'static str> {
                 if after.trim_matches(is_space) == ";" {
                     break;
                 }
-                return Err("mime: invalid media parameter");
+                return Err(INVALID_MEDIA_PARAMETER);
             }
             Some((k, val)) => {
                 // "Duplicate parameter names are incorrect, but we allow them
@@ -847,6 +861,19 @@ fn parse_media_type(v: &str) -> Result<String, &'static str> {
         rest = after;
     }
     Ok(base.to_ascii_lowercase())
+}
+
+/// `errors.NewInternalError(err)` (errors.go:387-397) for a `Content-Type` that
+/// `mime.ParseMediaType` rejects (`transformResponse`, rest/request.go).
+pub(crate) fn content_type_internal_error(e: &str) -> anyhow::Error {
+    anyhow::Error::new(crate::api_status::ApiStatusError {
+        code: 500,
+        reason: "InternalError".to_string(),
+        message: format!("Error from server (InternalError): Internal error occurred: {e}"),
+        retry_after_seconds: Some(0),
+        causes: vec![String::new()],
+        cause_messages: vec![e.to_string()],
+    })
 }
 
 /// `StandardErrorMessage` for an `APIStatus` (kubectl cmd/util/helpers.go:
@@ -891,18 +918,14 @@ fn format_status_error(
     // `NewInternalError(err)` (errors.go:387-397) for an unparseable
     // `Content-Type` (rest/request.go `transformResponse`).
     if let Some(e) = content_type_error {
-        return anyhow::Error::new(ApiStatusError {
-            code: 500,
-            reason: "InternalError".to_string(),
-            message: format!("Error from server (InternalError): Internal error occurred: {e}"),
-            retry_after_seconds: Some(0),
-            causes: vec![String::new()],
-            cause_messages: vec![e.to_string()],
-        });
+        return content_type_internal_error(e);
     }
     let decoded = match status_decoder {
         Some(StatusDecoder::Json) => serde_json::from_slice::<serde_json::Value>(body).ok(),
         Some(StatusDecoder::Yaml) => serde_yaml::from_slice::<serde_json::Value>(body).ok(),
+        Some(StatusDecoder::Protobuf) => crate::content::decode_protobuf_object(body)
+            .ok()
+            .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok()),
         None => None,
     };
     if let Some(v) = decoded {
@@ -1296,6 +1319,7 @@ impl ApiClient {
             exec_identity: Arc::new(std::sync::Mutex::new(None)),
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
             stream_timeout: None,
+            content: crate::content::ContentConfig::default(),
         })
     }
 
@@ -1392,6 +1416,7 @@ impl ApiClient {
             exec_identity: self.exec_identity.clone(),
             request_timeout: self.request_timeout,
             stream_timeout: self.stream_timeout,
+            content: self.content.clone(),
         }
     }
 
@@ -1872,6 +1897,54 @@ impl ApiClient {
     }
 
     /// Stamp the `User-Agent` on a request, when this client has one.
+    /// `Request.setAcceptHeader` (rest/request.go:204-211): the configured
+    /// `AcceptContentTypes`, else `<ContentType>, */*`.
+    fn with_accept(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        request.header(reqwest::header::ACCEPT, self.content.accept_header())
+    }
+
+    /// Decode a unary response body by the RESPONSE `Content-Type`
+    /// (`transformResponse`, rest/request.go:1209-1226).
+    async fn decode_response<R: DeserializeOwned>(&self, response: reqwest::Response) -> Result<R> {
+        let content_type = crate::content::response_content_type(&response);
+        let bytes = response.bytes().await.context("Failed to read response")?;
+        let json = crate::content::decode_to_json(content_type.as_deref(), &self.content, &bytes)?;
+        serde_json::from_slice(&json).context("Failed to parse response")
+    }
+
+    /// `Request.Body(obj)`: encode with the configured content type and set
+    /// `Content-Type` (rest/request.go:525-537).
+    fn with_encoded_body<T: Serialize>(
+        &self,
+        request: reqwest::RequestBuilder,
+        body: &T,
+    ) -> Result<reqwest::RequestBuilder> {
+        let value = serde_json::to_value(body).context("Failed to serialize request body")?;
+        let (bytes, content_type) = self.content.encode_body(&value)?;
+        Ok(request
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(bytes))
+    }
+
+    /// Set the content negotiation of every request: client-go's
+    /// `rest.Config.AcceptContentTypes` and `ContentType`
+    /// (`cmd/kube-scheduler/app/options/options.go:381-394`,
+    /// `cmd/kube-proxy/app/server.go:423-426`). Either may be empty: no accept
+    /// list means `<content type>, */*`, no content type means JSON.
+    pub fn with_content_config(
+        mut self,
+        accept_content_types: impl Into<String>,
+        content_type: impl Into<String>,
+    ) -> Self {
+        self.content = crate::content::ContentConfig::new(accept_content_types, content_type);
+        self
+    }
+
+    /// The content negotiation this client was configured with.
+    pub fn content_config(&self) -> &crate::content::ContentConfig {
+        &self.content
+    }
+
     fn with_user_agent(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match &self.user_agent {
             Some(ua) => request.header(reqwest::header::USER_AGENT, ua),
@@ -2018,7 +2091,9 @@ impl ApiClient {
             .await
             .map_err(|e| GetError::Other(e.into()))?;
         let mut request = self.client.get(&url);
-        if !accept.is_empty() {
+        if accept.is_empty() {
+            request = self.with_accept(request);
+        } else {
             request = request.header("Accept", accept);
         }
         request = self.with_user_agent(request);
@@ -2033,7 +2108,7 @@ impl ApiClient {
         let status = response.status();
 
         if status == StatusCode::NOT_FOUND {
-            let retry_after = error_meta(&response);
+            let retry_after = error_meta(&response, &self.content);
             let body = error_body(response).await;
             let err = format_status_error(status, &reqwest::Method::GET, &body, retry_after);
             return Err(match err.downcast::<crate::api_status::ApiStatusError>() {
@@ -2043,7 +2118,7 @@ impl ApiClient {
         }
 
         if !status.is_success() {
-            let retry_after = error_meta(&response);
+            let retry_after = error_meta(&response, &self.content);
             let body = error_body(response).await;
             return Err(GetError::Other(format_status_error(
                 status,
@@ -2053,10 +2128,9 @@ impl ApiClient {
             )));
         }
 
-        response
-            .json()
+        self.decode_response(response)
             .await
-            .map_err(|e| GetError::Other(anyhow::anyhow!("Failed to parse response: {}", e)))
+            .map_err(GetError::Other)
     }
 
     /// Get a list of resources, automatically unwrapping the Kubernetes List wrapper
@@ -2070,7 +2144,7 @@ impl ApiClient {
         let url = format!("{}{}", self.base_url, path);
         // Use the stream client (no total-request timeout) — a watch is a
         // long-lived stream and must not be killed by the CRUD timeout (#1165).
-        let mut request = self.stream_client.get(&url);
+        let mut request = self.with_accept(self.stream_client.get(&url));
         request = self.with_user_agent(request);
 
         request = self.with_auth(request).await.map_err(GetError::Other)?;
@@ -2086,7 +2160,7 @@ impl ApiClient {
         // (rest/request.go:Watch, :1489-1511): a typed Status error, so
         // callers can match is_gone / is_forbidden / is_expired etc.
         if !status.is_success() {
-            let retry_after = error_meta(&response);
+            let retry_after = error_meta(&response, &self.content);
             let body = error_body(response).await;
             return Err(GetError::Other(format_status_error(
                 status,
@@ -2173,7 +2247,11 @@ impl ApiClient {
         if let Err(e) = self.limiter.wait().await {
             return (0, Err(e.into()));
         }
-        let mut request = self.client.post(&url).json(body);
+        let request = self.with_accept(self.client.post(&url));
+        let mut request = match self.with_encoded_body(request, body) {
+            Ok(r) => r,
+            Err(e) => return (0, Err(e)),
+        };
         request = self.with_user_agent(request);
 
         request = match self.with_auth(request).await {
@@ -2192,7 +2270,7 @@ impl ApiClient {
 
         let status = response.status();
         if !status.is_success() {
-            let retry_after = error_meta(&response);
+            let retry_after = error_meta(&response, &self.content);
             let body = error_body(response).await;
             return (
                 status.as_u16(),
@@ -2205,16 +2283,14 @@ impl ApiClient {
             );
         }
 
-        (
-            status.as_u16(),
-            response.json().await.context("Failed to parse response"),
-        )
+        (status.as_u16(), self.decode_response(response).await)
     }
 
     pub async fn put<T: Serialize, R: DeserializeOwned>(&self, path: &str, body: &T) -> Result<R> {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.wait().await?;
-        let mut request = self.client.put(&url).json(body);
+        let request = self.with_accept(self.client.put(&url));
+        let mut request = self.with_encoded_body(request, body)?;
         request = self.with_user_agent(request);
 
         request = self.with_auth(request).await?;
@@ -2226,7 +2302,7 @@ impl ApiClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let retry_after = error_meta(&response);
+            let retry_after = error_meta(&response, &self.content);
             let body = error_body(response).await;
             return Err(format_status_error(
                 status,
@@ -2236,7 +2312,7 @@ impl ApiClient {
             ));
         }
 
-        response.json().await.context("Failed to parse response")
+        self.decode_response(response).await
     }
 
     /// DELETE with query parameters and optional JSON body (for DeleteOptions).
@@ -2297,13 +2373,13 @@ impl ApiClient {
         }
 
         self.limiter.wait().await?;
-        let mut request = self.client.delete(&url);
+        let mut request = self.with_accept(self.client.delete(&url));
         request = self.with_user_agent(request);
 
         request = self.with_auth(request).await?;
 
         if let Some(b) = body {
-            request = request.header("Content-Type", "application/json").json(b);
+            request = self.with_encoded_body(request, b)?;
         }
 
         let response = self
@@ -2314,7 +2390,7 @@ impl ApiClient {
         let status = response.status();
 
         if !status.is_success() && (not_found_is_error || status != StatusCode::NOT_FOUND) {
-            let retry_after = error_meta(&response);
+            let retry_after = error_meta(&response, &self.content);
             let body = error_body(response).await;
             return Err(format_status_error(
                 status,
@@ -2327,15 +2403,21 @@ impl ApiClient {
         if !status.is_success() {
             return Ok((status, None));
         }
-        let text = response.text().await.unwrap_or_default();
-        Ok((status, serde_json::from_str(&text).ok()))
+        let content_type = crate::content::response_content_type(&response);
+        let bytes = response.bytes().await.unwrap_or_default();
+        // `Do(ctx).Error()` reports an unparseable `Content-Type`, but not a
+        // body that only `Into` would fail to decode.
+        crate::content::check_content_type(content_type.as_deref(), &self.content)?;
+        let json = crate::content::decode_to_json(content_type.as_deref(), &self.content, &bytes)
+            .unwrap_or_default();
+        Ok((status, serde_json::from_slice(&json).ok()))
     }
 
     /// Check if a resource exists (GET returns 200). Returns false on 404.
     pub async fn resource_exists(&self, path: &str) -> Result<bool> {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.wait().await?;
-        let mut request = self.client.get(&url);
+        let mut request = self.with_accept(self.client.get(&url));
         request = self.with_user_agent(request);
 
         request = self.with_auth(request).await?;
@@ -2371,8 +2453,7 @@ impl ApiClient {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.wait().await?;
         let mut request = self
-            .client
-            .patch(&url)
+            .with_accept(self.client.patch(&url))
             .header("Content-Type", content_type)
             .body(body);
         request = self.with_user_agent(request);
@@ -2386,7 +2467,7 @@ impl ApiClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let retry_after = error_meta(&response);
+            let retry_after = error_meta(&response, &self.content);
             let body = error_body(response).await;
             return Err(format_status_error(
                 status,
@@ -2396,14 +2477,14 @@ impl ApiClient {
             ));
         }
 
-        response.json().await.context("Failed to parse response")
+        self.decode_response(response).await
     }
 
     /// Get a resource as plain text (for logs, etc.)
     pub async fn get_text(&self, path: &str) -> Result<String> {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.wait().await?;
-        let mut request = self.client.get(&url);
+        let mut request = self.with_accept(self.client.get(&url));
         request = self.with_user_agent(request);
 
         request = self.with_auth(request).await?;
@@ -2450,6 +2531,14 @@ impl ApiClient {
         let url = format!("{}{}", self.base_url, path);
         self.limiter.wait().await?;
         let mut request = self.client.get(&url);
+        // `setAcceptHeader` applies to every request; a caller's own `Accept`
+        // replaces it, as `SetHeader` does.
+        if !headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("accept"))
+        {
+            request = self.with_accept(request);
+        }
         for (k, v) in headers {
             request = request.header(k.as_str(), v.as_str());
         }
@@ -2747,7 +2836,18 @@ mod tests {
         assert_eq!(ok("text/plain; a=1; a=2"), None);
         // Equal duplicates are allowed (mediatype.go:178-181).
         assert_eq!(ok("text/plain; a=1; a=1"), Some("text/plain".into()));
+        // `consumeValue` quotes with `"` only; `'` is an ordinary token char.
+        assert_eq!(ok("text/plain; a='bar'"), Some("text/plain".into()));
+        assert_eq!(ok("text/plain; a='b c'"), None);
         assert_eq!(ok(""), None);
+        // `consumeValue`: a backslash escapes a tspecial, is literal before
+        // anything else, and a CR or LF ends the quoted string unsuccessfully.
+        assert_eq!(
+            ok("text/plain; a=\"\\\"\"; a=\"\\\"\""),
+            Some("text/plain".into())
+        );
+        assert_eq!(ok("text/plain; a=\"\\n\"; a=\"n\""), None);
+        assert_eq!(ok("text/plain; a=\"x\ny\""), None);
     }
 
     #[test]

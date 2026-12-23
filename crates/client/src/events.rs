@@ -539,7 +539,14 @@ mod tests {
             State(log): State<Log>,
             method: Method,
             headers: HeaderMap,
-        ) -> (axum::http::StatusCode, String) {
+        ) -> (
+            axum::http::StatusCode,
+            [(&'static str, &'static str); 1],
+            String,
+        ) {
+            // The api-server always types its answers; an untyped string would
+            // be `text/plain`, which has no decoder (`Result.Into`).
+            const JSON: [(&str, &str); 1] = [("content-type", "application/json")];
             let ct = headers
                 .get("content-type")
                 .and_then(|v| v.to_str().ok())
@@ -553,6 +560,7 @@ mod tests {
                 log.lock().unwrap().push(("POST".into(), ct));
                 return (
                     axum::http::StatusCode::CREATED,
+                    JSON,
                     r#"{"metadata":{"name":"p.1","resourceVersion":"1"},"count":1}"#.into(),
                 );
             }
@@ -560,11 +568,13 @@ mod tests {
             if created {
                 (
                     axum::http::StatusCode::OK,
+                    JSON,
                     r#"{"metadata":{"name":"p.1","resourceVersion":"2"},"count":2}"#.into(),
                 )
             } else {
                 (
                     axum::http::StatusCode::NOT_FOUND,
+                    JSON,
                     r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404,"message":"nf"}"#.into(),
                 )
             }

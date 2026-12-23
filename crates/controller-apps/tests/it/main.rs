@@ -11,5 +11,6 @@ mod pod_control;
 mod replicaset;
 mod replicationcontroller;
 mod replicationcontroller_claim;
+mod service_account_alias;
 mod stateful_set_utils;
 mod statefulset;

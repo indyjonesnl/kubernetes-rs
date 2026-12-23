@@ -1596,6 +1596,10 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         template: &kubernetes_rs_common::resources::PodTemplateSpec,
     ) -> String {
         use std::hash::Hasher;
+        // Without the `serviceAccount` alias, which only repeats the name: the
+        // hash must not move when a stored template gains it.
+        let template =
+            kubernetes_rs_common::defaults::template_without_service_account_alias(template);
         let value = serde_json::to_value(template).unwrap_or_default();
         let serialized = serde_json::to_string(&value).unwrap_or_default();
         let mut hasher = fnv::FnvHasher::with_key(0x811c9dc5);

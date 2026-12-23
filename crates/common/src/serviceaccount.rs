@@ -18,16 +18,18 @@ pub const SA_TOKEN_VOLUME_NAME: &str = "kube-api-access";
 /// Canonical mount path of the SA token volume.
 pub const SA_TOKEN_MOUNT_PATH: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
 
-/// Ensure `spec.service_account_name` is set, defaulting to `"default"`.
+/// Ensure `spec.service_account_name` is set, defaulting to `"default"` when it
+/// is empty (`plugin/pkg/admission/serviceaccount/admission.go`, `Admit`) after
+/// the deprecated `serviceAccount` alias has had its say.
 /// Returns the effective service account name.
 pub fn ensure_service_account_name(spec: &mut PodSpec) -> String {
-    match &spec.service_account_name {
-        Some(name) => name.clone(),
-        None => {
-            spec.service_account_name = Some("default".to_string());
-            "default".to_string()
-        }
-    }
+    crate::defaults::sync_deprecated_service_account(spec);
+    let name = spec
+        .service_account_name
+        .get_or_insert_with(|| "default".to_string())
+        .clone();
+    crate::defaults::sync_deprecated_service_account(spec);
+    name
 }
 
 /// Build the projected `kube-api-access` SA-token volume (token + ca.crt +

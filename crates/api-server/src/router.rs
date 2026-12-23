@@ -10,7 +10,6 @@ use axum::{
 use kubernetes_rs_common::resources::CustomResourceDefinition;
 use kubernetes_rs_storage::{build_key, Storage};
 use std::sync::Arc;
-use tower_http::trace::TraceLayer;
 use tracing::{debug, warn};
 
 /// `/api` and `/apis` answer through `WriteObjectNegotiated`
@@ -1724,7 +1723,6 @@ pub fn build_router_with_lifecycle(
     let app = Router::new().merge(protected_routes);
 
     let app = app
-        .layer(TraceLayer::new_for_http())
         .with_state(state.clone())
         // `WithCORS` (server/config.go:1056-1059), inside the warning recorder and
         // outside authentication; absent when `--cors-allowed-origins` is empty.
@@ -1794,6 +1792,11 @@ pub fn build_router_with_lifecycle(
              next: axum::middleware::Next| async move {
                 kubernetes_rs_middleware::hsts::with_hsts(hsts, req, next).await
             },
+        ))
+        // `WithHTTPLogging` (server/config.go:1083) wraps HSTS (:1079) and the
+        // timeout, CORS and shutdown filters inside it.
+        .layer(axum::middleware::from_fn(
+            crate::apiserver_request_metrics::with_http_logging,
         ))
         // `request.WithRequestInfo`: the request's RequestInfo for the authorizers
         // (#3159).

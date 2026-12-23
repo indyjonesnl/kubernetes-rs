@@ -31,12 +31,9 @@
 //!   deferred `Log` runs whenever the handler terminates. On this path there
 //!   is no `Response`, so the record is only emitted as the log line, not
 //!   attached as an [`HttpLogRecord`] response extension.
-//! * `audit-ID` is read from the [`AuditID`] request extension (host apps
-//!   may insert it); the api-server carries the audit ID via a task-local
-//!   context that this crate cannot see, so nothing inserts it and the key is
-//!   emitted as an empty string — like upstream for an unaudited request.
-//!   The `srcIP` key is read from the [`SrcIP`] request extension for the same
-//!   reason and defaults to empty.
+//! * `audit-ID` is read from the [`AuditID`] request extension, the request's
+//!   `Audit-ID` header, or else the `Audit-ID` response header, so the panic
+//!   path logs a server-generated ID empty.
 //! * The `addedInfo` / `addedKeyValuePairs` enrichment and the
 //!   `LogOf`/`Unlogged`/`AddInfof`/`AddKeyValue`/`SetStacktracePredicate`
 //!   helpers are not ported (no filter in this chain consumes them).
@@ -55,23 +52,36 @@
 //! * `StatusIsNot` is ported as a predicate type but the middleware always
 //!   uses `DefaultStacktracePred`; `SetStacktracePredicate` is not ported.
 
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use axum::http::{header, Method};
 use axum::middleware::Next;
 use axum::response::Response;
 use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 /// The request context's audit ID (`audit.AuditIDFrom(ctx)`, 64 chars max).
-/// Nothing inserts it today; the api-server carries the audit ID in a
-/// task-local context that this crate cannot read.
+/// Without it the `Audit-ID` response header an inner audit filter set is
+/// logged.
 #[derive(Clone, Debug)]
 pub struct AuditID(pub String);
 
-/// The client address (`rl.req.RemoteAddr`) as a request extension. Nothing
-/// inserts it today.
+/// The client address (`rl.req.RemoteAddr`) as a request extension, for hosts
+/// without axum's `ConnectInfo`, which is read otherwise.
 #[derive(Clone, Debug)]
 pub struct SrcIP(pub String);
+
+/// `metrics.NormalizedVerb` for a chain that has a RequestInfo in context: the
+/// host computes it (`CanonicalVerb` turns a collection `GET` into `LIST`)
+/// and attaches it here. Without it the verb is [`normalized_verb`].
+#[derive(Clone, Debug)]
+pub struct LogVerb(pub String);
+
+/// `ShouldLogRequestPred` as `WithLogging` sets it up: `klog.V(3).Enabled()`
+/// (httplog.go:96-105).
+pub fn enabled() -> bool {
+    tracing::enabled!(tracing::Level::TRACE)
+}
 
 /// The marker upstream stores in the request context; a request carrying it
 /// must not be wrapped twice.
@@ -292,10 +302,12 @@ pub async fn http_logging_middleware(req: Request, next: Next) -> Response {
     }
     let start = Instant::now();
     let raw_method = req.method().clone();
-    let uri_string = req.uri().to_string();
-    // `Uri::to_string` omits the fragment, matching `RequestURI` for our
-    // router (no `#fragment`) and `uri.query()` is the exact upstream
-    // `req.URL.Query()` input.
+    // `req.RequestURI` is path and query; an HTTP/2 `Uri` also carries the
+    // scheme and authority.
+    let uri_string = req
+        .uri()
+        .path_and_query()
+        .map_or_else(|| req.uri().to_string(), ToString::to_string);
     let query = req.uri().query().map(str::to_string).unwrap_or_default();
     let user_agent = req
         .headers()
@@ -312,16 +324,29 @@ pub async fn http_logging_middleware(req: Request, next: Next) -> Response {
     let audit_id = req
         .extensions()
         .get::<AuditID>()
-        .map(|a| truncate_audit_id(&a.0))
+        .map(|a| a.0.as_str())
+        // `WithAuditInit` takes the client's ID as the request's
+        // (filters/audit_init.go:44-50).
+        .or_else(|| req.headers().get("audit-id").and_then(|v| v.to_str().ok()))
+        .map(truncate_audit_id)
         .unwrap_or_default();
     let src_ip = req
         .extensions()
         .get::<SrcIP>()
         .map(|s| s.0.clone())
+        .or_else(|| {
+            req.extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|c| c.0.to_string())
+        })
         .unwrap_or_default();
+    let verb = match req.extensions().get::<LogVerb>() {
+        Some(v) => v.0.clone(),
+        None => normalized_verb(&raw_method, &query, &content_type),
+    };
 
     let guard = PanicLogGuard(Some(RequestLog {
-        verb: normalized_verb(&raw_method, &query, &content_type),
+        verb,
         uri: uri_string,
         user_agent,
         audit_id,
@@ -333,7 +358,12 @@ pub async fn http_logging_middleware(req: Request, next: Next) -> Response {
     req.extensions_mut().insert(LoggingMarker);
     let resp = next.run(req).await;
 
-    let info = guard.disarm();
+    let mut info = guard.disarm();
+    if info.audit_id.is_empty() {
+        if let Some(id) = resp.headers().get("audit-id").and_then(|v| v.to_str().ok()) {
+            info.audit_id = truncate_audit_id(id);
+        }
+    }
     let status = resp.status().as_u16();
     let status_stack = status_stack(status, tracing::enabled!(tracing::Level::TRACE));
     let record = info.into_record(status, status_stack);

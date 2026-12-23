@@ -27,5 +27,6 @@ mod lifecycle;
 mod node_ip;
 mod restart_rules;
 mod runtime_state;
+mod sandbox_changed;
 mod server_metrics_endpoints;
 mod userns;

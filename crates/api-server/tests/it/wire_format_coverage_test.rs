@@ -350,7 +350,7 @@ fn registry_has(keys: &BTreeSet<String>, gv: &str, kind: &str) -> bool {
 ///   aggregated APIServices (metrics-server / adapters) built on the
 ///   `k8s.io/metrics` client types, and their OpenAPI is published by the
 ///   aggregated server, not by kube-apiserver's own spec.
-/// * `gateway.networking.k8s.io`, `snapshot.storage.k8s.io`: CRD-based add-ons.
+/// * `gateway.networking.k8s.io`: a CRD-based add-on.
 ///   `apiextensions-apiserver` `customresource_handler.go` ("CRDs explicitly do
 ///   not support protobuf") serves them without protobuf, and their OpenAPI is
 ///   derived from the installed CRD schema.
@@ -364,7 +364,6 @@ fn addon_group(group: &str) -> bool {
             | "custom.metrics.k8s.io"
             | "external.metrics.k8s.io"
             | "gateway.networking.k8s.io"
-            | "snapshot.storage.k8s.io"
     )
 }
 

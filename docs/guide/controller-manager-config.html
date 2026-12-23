@@ -104,7 +104,7 @@
       <p class="breadcrumb">Configuration &rsaquo; Controller Manager</p>
       <h1>Controller Manager Configuration</h1>
       <p class="lead">
-        The controller manager runs 31 reconciliation controllers as concurrent tokio tasks.
+        The controller manager runs 30 reconciliation controllers as concurrent tokio tasks.
         Each controller watches resources in storage and drives them toward their desired state.
       </p>
 
@@ -216,7 +216,7 @@ kubernetes-rs-controller-manager \
   <span class="flag">--leader-election-identity</span> <span class="value">cm-1</span></code>
       </pre>
 
-      <h2>All 31 Controllers</h2>
+      <h2>All 30 Controllers</h2>
       <p>
         Each controller runs as an independent tokio task. Some use watch-based reconciliation
         for immediate response to changes; others use periodic polling.
@@ -308,81 +308,76 @@ kubernetes-rs-controller-manager \
           </tr>
           <tr>
             <td>16</td>
-            <td><code>Volume Snapshot</code></td>
-            <td>Manages VolumeSnapshot lifecycle and binding</td>
-          </tr>
-          <tr>
-            <td>17</td>
             <td><code>Volume Expansion</code></td>
             <td>Handles PVC resize operations</td>
           </tr>
           <tr>
-            <td>18</td>
+            <td>17</td>
             <td><code>ResourceQuota</code></td>
             <td>Tracks resource usage against quota limits (cpu, memory, ephemeral-storage)</td>
           </tr>
           <tr>
-            <td>19</td>
+            <td>18</td>
             <td><code>ResourceClaim</code></td>
             <td>Manages dynamic resource allocation claims</td>
           </tr>
           <tr>
-            <td>20</td>
+            <td>19</td>
             <td><code>HPA</code></td>
             <td>Horizontal Pod Autoscaler &mdash; scales based on CPU/memory/custom metrics</td>
           </tr>
           <tr>
-            <td>21</td>
+            <td>20</td>
             <td><code>VPA</code></td>
             <td>Vertical Pod Autoscaler &mdash; recommends resource requests</td>
           </tr>
           <tr>
-            <td>22</td>
+            <td>21</td>
             <td><code>PodDisruptionBudget</code></td>
             <td>Tracks disruption budget status for voluntary disruptions</td>
           </tr>
           <tr>
-            <td>23</td>
+            <td>22</td>
             <td><code>LoadBalancer</code></td>
             <td>Publishes node-address ingress for LoadBalancer Services</td>
           </tr>
           <tr>
-            <td>24</td>
+            <td>23</td>
             <td><code>Ingress</code></td>
             <td>Manages Ingress resources and updates status</td>
           </tr>
           <tr>
-            <td>25</td>
+            <td>24</td>
             <td><code>NetworkPolicy</code></td>
             <td>Manages network policy lifecycle and status</td>
           </tr>
           <tr>
-            <td>26</td>
+            <td>25</td>
             <td><code>CRD</code></td>
             <td>Manages CustomResourceDefinition lifecycle, sets status conditions</td>
           </tr>
           <tr>
-            <td>27</td>
+            <td>26</td>
             <td><code>CertificateSigningRequest</code></td>
             <td>Auto-approves and signs CSRs</td>
           </tr>
           <tr>
-            <td>28</td>
+            <td>27</td>
             <td><code>Garbage Collector</code></td>
             <td>Deletes orphaned resources based on ownerReferences</td>
           </tr>
           <tr>
-            <td>29</td>
+            <td>28</td>
             <td><code>TTL</code></td>
             <td>Deletes finished Jobs/Pods after <code>ttlSecondsAfterFinished</code></td>
           </tr>
           <tr>
-            <td>30</td>
+            <td>29</td>
             <td><code>Taint Eviction</code></td>
             <td>Evicts pods from nodes with NoExecute taints (watch-based)</td>
           </tr>
           <tr>
-            <td>31</td>
+            <td>30</td>
             <td><code>Events</code></td>
             <td>Manages event lifecycle and garbage collection</td>
           </tr>
@@ -400,7 +395,7 @@ kubernetes-rs-controller-manager \
 
       <h2>Leader Election</h2>
       <p>
-        When leader election is enabled, all 31 controllers wait in follower mode until
+        When leader election is enabled, all 30 controllers wait in follower mode until
         the instance acquires the etcd lease. If leadership is lost, controllers stop
         and wait to re-acquire. This prevents split-brain scenarios in HA deployments.
       </p>

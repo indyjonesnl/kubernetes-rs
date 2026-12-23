@@ -840,46 +840,6 @@ fn fixtures() -> Vec<Fixture> {
                 "parameters": { "iops": "3000" }
             }),
         ),
-        // ---- snapshot.storage.k8s.io/v1 ---------------------------------
-        f(
-            "snapshot.storage.k8s.io",
-            "v1",
-            "volumesnapshotclasses",
-            json!({
-                "metadata": { "name": "sweep-vsclass" },
-                "driver": "sweep.csi.example.com",
-                "deletionPolicy": "Delete"
-            }),
-        ),
-        f(
-            "snapshot.storage.k8s.io",
-            "v1",
-            "volumesnapshots",
-            json!({
-                "metadata": { "name": "sweep-vs" },
-                "spec": {
-                    "volumeSnapshotClassName": "sweep-vsclass",
-                    "source": { "persistentVolumeClaimName": "sweep-pvc" }
-                }
-            }),
-        ),
-        f(
-            "snapshot.storage.k8s.io",
-            "v1",
-            "volumesnapshotcontents",
-            json!({
-                "metadata": { "name": "sweep-vscontent" },
-                "spec": {
-                    "deletionPolicy": "Delete",
-                    "driver": "sweep.csi.example.com",
-                    "volumeSnapshotClassName": "sweep-vsclass",
-                    "source": { "snapshotHandle": "snap-1" },
-                    "volumeSnapshotRef": {
-                        "kind": "VolumeSnapshot", "name": "sweep-vs", "namespace": NS
-                    }
-                }
-            }),
-        ),
         // ---- scheduling.k8s.io/v1 ---------------------------------------
         f(
             "scheduling.k8s.io",

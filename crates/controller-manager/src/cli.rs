@@ -47,7 +47,6 @@ use controllers::{
     vac_protection::VacProtectionController,
     volume_data_source_validator::VolumeDataSourceValidator,
     volume_expansion::VolumeExpansionController,
-    volume_snapshot::VolumeSnapshotController,
     vpa::VerticalPodAutoscalerController,
 };
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
@@ -194,6 +193,12 @@ pub struct Args {
     /// failed provisioning or deletion, doubling up to `--retry-interval-max`.
     #[arg(long, default_value = "1s", value_parser = parse_clean_up_period)]
     pub csi_retry_interval_start: std::time::Duration,
+
+    /// `--snapshot-orphan-sweep-interval` of external-provisioner
+    /// (csi-provisioner.go:88, default 5m): how often orphaned snapshot
+    /// source-protection finalizers are removed. 0 disables the sweep.
+    #[arg(long, default_value = "5m", value_parser = parse_clean_up_period)]
+    pub csi_snapshot_orphan_sweep_interval: std::time::Duration,
 
     /// `--retry-interval-max` of external-provisioner
     /// (csi-provisioner.go:84, default 5m): the retry backoff cap and how long
@@ -1599,6 +1604,7 @@ pub async fn run_cli() -> Result<()> {
                 .with_prevent_volume_mode_conversion(args.csi_prevent_volume_mode_conversion)
                 .with_retry_interval_start(args.csi_retry_interval_start)
                 .with_retry_interval_max(args.csi_retry_interval_max)
+                .with_snapshot_orphan_sweep_interval(args.csi_snapshot_orphan_sweep_interval)
                 .with_cross_namespace_volume_data_source(kubernetes_rs_common::feature_gates::enabled(
                     kubernetes_rs_common::feature_gates::Feature::CrossNamespaceVolumeDataSource,
                 ))
@@ -1825,17 +1831,6 @@ pub async fn run_cli() -> Result<()> {
             }
         });
     }
-
-    // Start Volume Snapshot controller
-    let volume_snapshot_controller = Arc::new(VolumeSnapshotController::new(storage.clone()));
-    spawn_controller!("Volume Snapshot controller", leader_elector, {
-        let controller = volume_snapshot_controller.clone();
-        async move {
-            if let Err(e) = controller.run().await {
-                tracing::error!("Volume Snapshot controller error: {}", e);
-            }
-        }
-    });
 
     // Start volume-data-source-validator (kubernetes-csi/volume-data-source-validator)
     let volume_data_source_validator = Arc::new(VolumeDataSourceValidator::new(storage.clone()));

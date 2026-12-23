@@ -485,26 +485,4 @@ mod worker_pool_tests {
         .await;
         assert!(peak > 1, "node-lifecycle pod pool peaked at {peak}");
     }
-
-    #[tokio::test]
-    async fn volume_snapshot_runs_a_worker_pool() {
-        let peak = peak_concurrency(
-            "volumesnapshots",
-            12,
-            |i| {
-                json!({
-                    "apiVersion": "snapshot.storage.k8s.io/v1", "kind": "VolumeSnapshot",
-                    "metadata": meta(i),
-                    "spec": {"source": {"persistentVolumeClaimName": "pvc"}, "volumeSnapshotClassName": "c"}
-                })
-            },
-            |s| async move {
-                let _ = Arc::new(kubernetes_rs_controller_manager::controllers::volume_snapshot::VolumeSnapshotController::new(s))
-                    .run()
-                    .await;
-            },
-        )
-        .await;
-        assert!(peak > 1, "volume_snapshot run() peaked at {peak}");
-    }
 }

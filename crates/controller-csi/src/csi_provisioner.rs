@@ -39,6 +39,7 @@
 //! `markAsMigrated` gRPC additional-info (:2092) and `TranslateCSIPVToInTree`
 //! (:1024).
 
+use crate::csi_snapshot_finalizer;
 use crate::csi_topology::{
     generate_volume_node_affinity, volume_is_accessible, TopologyError, TopologyInputs,
     TopologyStore,
@@ -80,6 +81,25 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
+
+/// `metadata.finalizers` of a stored object held as JSON.
+pub(crate) fn finalizers_of(object: &serde_json::Value) -> Vec<String> {
+    object["metadata"]["finalizers"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| f.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Where the objects of external-snapshotter's CRDs are stored: the
+/// custom-resource registry of `<group>_<plural>`
+/// (apiextensions-apiserver `customresource_handler.go`). The provisioner reads
+/// them as external-provisioner reads the CRs through its snapshot client.
+pub const VOLUME_SNAPSHOTS: &str = "snapshot_storage_k8s_io_volumesnapshots";
+pub const VOLUME_SNAPSHOT_CONTENTS: &str = "snapshot_storage_k8s_io_volumesnapshotcontents";
 
 /// `annStorageProvisioner` (lib controller.go:70).
 const ANN_STORAGE_PROVISIONER: &str = "volume.kubernetes.io/storage-provisioner";
@@ -132,13 +152,13 @@ const PVC_NAME_KEY: &str = "csi.storage.k8s.io/pvc/name";
 const PVC_NAMESPACE_KEY: &str = "csi.storage.k8s.io/pvc/namespace";
 const PV_NAME_KEY: &str = "csi.storage.k8s.io/pv/name";
 /// `snapshotKind` / `snapshotAPIGroup` / `pvcKind` (controller.go:130-132).
-const SNAPSHOT_KIND: &str = "VolumeSnapshot";
-const SNAPSHOT_API_GROUP: &str = "snapshot.storage.k8s.io";
+pub(crate) const SNAPSHOT_KIND: &str = "VolumeSnapshot";
+pub(crate) const SNAPSHOT_API_GROUP: &str = "snapshot.storage.k8s.io";
 const PVC_KIND: &str = "PersistentVolumeClaim";
 /// `pvcCloneFinalizer` (controller.go:164).
 const PVC_CLONE_FINALIZER: &str = "provisioner.storage.kubernetes.io/cloning-protection";
 /// `snapshotSourceProtectionFinalizer` (controller.go:168).
-const SNAPSHOT_SOURCE_PROTECTION_FINALIZER: &str =
+pub(crate) const SNAPSHOT_SOURCE_PROTECTION_FINALIZER: &str =
     "provisioner.storage.kubernetes.io/volumesnapshot-as-source-protection";
 /// `annAllowVolumeModeChange` (controller.go:170).
 const ANN_ALLOW_VOLUME_MODE_CHANGE: &str =
@@ -151,6 +171,8 @@ const VOLUME_NAME_PREFIX: &str = "pvc";
 /// (csi-provisioner.go:83-84).
 const RETRY_INTERVAL_START: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL_MAX: Duration = Duration::from_secs(300);
+/// `--snapshot-orphan-sweep-interval` default (csi-provisioner.go:88).
+const SNAPSHOT_ORPHAN_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 /// `DefaultTypedControllerRateLimiter`'s per-item exponential limiter
 /// (`5ms` base, `1000s` cap), used by the background PV store.
 const PV_SAVE_BASE: Duration = Duration::from_millis(5);
@@ -800,6 +822,8 @@ pub struct CsiProvisioner<S: Storage> {
     /// `RetryIntervalMax` (`--retry-interval-max`): the queue's backoff cap
     /// and the `slowSet`'s retention (lib controller.go:682).
     retry_interval_max: Duration,
+    /// `--snapshot-orphan-sweep-interval`; zero disables the sweep.
+    snapshot_orphan_sweep_interval: Duration,
     /// `slowSet`, keyed by claim UID.
     slow_set: Mutex<HashMap<String, SlowEntry>>,
     /// `--strict-topology` (csi-provisioner.go:91, default false).
@@ -872,6 +896,7 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
             unsaved: Mutex::new(HashMap::new()),
             retry_interval_start: RETRY_INTERVAL_START,
             retry_interval_max: RETRY_INTERVAL_MAX,
+            snapshot_orphan_sweep_interval: SNAPSHOT_ORPHAN_SWEEP_INTERVAL,
             slow_set: Mutex::new(HashMap::new()),
             strict_topology: false,
             cross_namespace_data_source: false,
@@ -1001,6 +1026,13 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
     /// `--retry-interval-start` (csi-provisioner.go:83).
     pub fn with_retry_interval_start(mut self, start: Duration) -> Self {
         self.retry_interval_start = start;
+        self
+    }
+
+    /// `--snapshot-orphan-sweep-interval`: how often to look for orphaned
+    /// snapshot source-protection finalizers; zero disables the sweep.
+    pub fn with_snapshot_orphan_sweep_interval(mut self, interval: Duration) -> Self {
+        self.snapshot_orphan_sweep_interval = interval;
         self
     }
 
@@ -2567,7 +2599,7 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
     ) -> Result<VolumeContentSource> {
         let snapshot: VolumeSnapshot = self
             .storage
-            .get(&build_key("volumesnapshots", Some(&ds.namespace), &ds.name))
+            .get(&build_key(VOLUME_SNAPSHOTS, Some(&ds.namespace), &ds.name))
             .await
             .map_err(|e| anyhow!("error getting snapshot {} from api server: {e}", ds.name))?;
 
@@ -2590,7 +2622,7 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
         };
         let content: VolumeSnapshotContent = self
             .storage
-            .get(&build_key("volumesnapshotcontents", None, &content_name))
+            .get(&build_key(VOLUME_SNAPSHOT_CONTENTS, None, &content_name))
             .await
             .map_err(|e| {
                 warn!(
@@ -2731,16 +2763,19 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
     /// Forbidden update for RBAC back-compat; this process writes storage
     /// directly, so there is no such case.
     async fn set_snapshot_finalizer(&self, ds: &DataSource) -> Result<()> {
-        let key = build_key("volumesnapshots", Some(&ds.namespace), &ds.name);
-        let mut snapshot: VolumeSnapshot = self.storage.get(&key).await?;
-        if has_finalizer(&snapshot.metadata, SNAPSHOT_SOURCE_PROTECTION_FINALIZER) {
+        let key = build_key(VOLUME_SNAPSHOTS, Some(&ds.namespace), &ds.name);
+        // A custom resource is rewritten whole, as JSON: the typed
+        // `VolumeSnapshot` would drop the fields it does not declare.
+        let mut snapshot: serde_json::Value = self.storage.get(&key).await?;
+        let mut finalizers = finalizers_of(&snapshot);
+        if finalizers
+            .iter()
+            .any(|f| f == SNAPSHOT_SOURCE_PROTECTION_FINALIZER)
+        {
             return Ok(());
         }
-        snapshot
-            .metadata
-            .finalizers
-            .get_or_insert_with(Vec::new)
-            .push(SNAPSHOT_SOURCE_PROTECTION_FINALIZER.to_string());
+        finalizers.push(SNAPSHOT_SOURCE_PROTECTION_FINALIZER.to_string());
+        snapshot["metadata"]["finalizers"] = serde_json::json!(finalizers);
         self.storage.update(&key, &snapshot).await?;
         Ok(())
     }
@@ -2748,18 +2783,21 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
     /// `removeSnapshotFinalizer` (controller.go:1097-1140): a missing
     /// snapshot, or one without the finalizer, is nothing to do.
     async fn remove_snapshot_finalizer(&self, namespace: &str, name: &str) -> Result<()> {
-        let key = build_key("volumesnapshots", Some(namespace), name);
-        let mut snapshot: VolumeSnapshot = match self.storage.get(&key).await {
+        let key = build_key(VOLUME_SNAPSHOTS, Some(namespace), name);
+        let mut snapshot: serde_json::Value = match self.storage.get(&key).await {
             Ok(s) => s,
             Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
             Err(e) => return Err(e.into()),
         };
-        if !has_finalizer(&snapshot.metadata, SNAPSHOT_SOURCE_PROTECTION_FINALIZER) {
+        let mut finalizers = finalizers_of(&snapshot);
+        if !finalizers
+            .iter()
+            .any(|f| f == SNAPSHOT_SOURCE_PROTECTION_FINALIZER)
+        {
             return Ok(());
         }
-        if let Some(f) = snapshot.metadata.finalizers.as_mut() {
-            f.retain(|f| f != SNAPSHOT_SOURCE_PROTECTION_FINALIZER);
-        }
+        finalizers.retain(|f| f != SNAPSHOT_SOURCE_PROTECTION_FINALIZER);
+        snapshot["metadata"]["finalizers"] = serde_json::json!(finalizers);
         match self.storage.update(&key, &snapshot).await {
             Ok(_) | Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(()),
             Err(e) => Err(e.into()),
@@ -3290,6 +3328,38 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
         }
     }
 
+    /// `SnapshotFinalizerController` as csi-provisioner.go:638-647 creates it:
+    /// with a sweep interval, the VolumeSnapshot v1 API available at start and
+    /// a driver that can create snapshots. `Run` sweeps at once, then on every
+    /// interval.
+    async fn start_snapshot_finalizer_sweep(self: &Arc<Self>) -> Result<()> {
+        let interval = self.snapshot_orphan_sweep_interval;
+        if interval.is_zero()
+            || !csi_snapshot_finalizer::volume_snapshot_v1_available(&*self.storage).await
+            || !self
+                .driver_capabilities()
+                .await?
+                .controller
+                .contains(&ControllerRpc::CreateDeleteSnapshot)
+        {
+            return Ok(());
+        }
+        let this = Arc::clone(self);
+        let mut ctx = self.shutdown.subscribe();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(interval);
+            loop {
+                tokio::select! {
+                    _ = cancelled(&mut ctx) => return,
+                    _ = tick.tick() => {
+                        csi_snapshot_finalizer::sweep_orphaned_finalizers(&*this.storage).await
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
     pub async fn run(self: Arc<Self>) -> Result<()> {
         use futures::StreamExt;
 
@@ -3307,6 +3377,7 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
             tokio::spawn(Arc::clone(&self).worker(queue.clone()));
         }
         tokio::spawn(Arc::clone(&self).run_volumes());
+        self.start_snapshot_finalizer_sweep().await?;
         let saver = Arc::clone(&self);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));

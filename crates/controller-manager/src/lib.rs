@@ -51,7 +51,6 @@ use controllers::{
     ttl_after_finished::TTLAfterFinishedController,
     vac_protection::VacProtectionController,
     volume_expansion::VolumeExpansionController,
-    volume_snapshot::VolumeSnapshotController,
     vpa::VerticalPodAutoscalerController,
 };
 use kubernetes_rs_client::http::ApiClient;
@@ -544,14 +543,6 @@ where
             }
         }));
     }
-
-    let s = storage_for("VolumeSnapshot");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(VolumeSnapshotController::new(s));
-        if let Err(e) = c.run().await {
-            error!("Volume Snapshot controller error: {}", e);
-        }
-    }));
 
     let s = storage_for("VolumeExpansion");
     handles.push(tokio::spawn(async move {

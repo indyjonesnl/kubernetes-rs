@@ -70,15 +70,11 @@ pub fn discovery_storage_version_hash(
     //   for storage until https://issue.k8s.io/82292 is resolved"
     //   (pkg/controlplane/apiserver/apiextensions.go:56).
     // * apiregistration.k8s.io: `v1` (pkg/controlplane/apiserver/aggregator.go:94).
-    // * snapshot.storage.k8s.io: external-snapshotter CRDs, whose discovery hash
-    //   is `discovery.StorageVersionHash(group, storageVersion, kind)`
-    //   (apiextensions `pkg/apiserver/customresource_discovery_controller.go`)
-    //   with storage version v1.
     match resource.group.as_str() {
         "apiextensions.k8s.io" => {
             return Some(storage_version_hash(&resource.group, "v1beta1", kind));
         }
-        "apiregistration.k8s.io" | "snapshot.storage.k8s.io" => {
+        "apiregistration.k8s.io" => {
             return Some(storage_version_hash(&resource.group, "v1", kind));
         }
         _ => {}

@@ -16218,20 +16218,12 @@ mod tests {
         "ValidatingWebhookConfiguration",
         "VolumeAttachment",
         "VolumeAttributesClass",
-        "VolumeSnapshot",
-        "VolumeSnapshotClass",
-        "VolumeSnapshotContent",
     ];
 
     /// Discovery-advertised Kinds that are NOT served over protobuf and so need
-    /// no schema: the snapshot and
-    /// apiextensions groups are CRD-backed — all speak JSON only.
-    const PROTO_EXEMPT_KINDS: &[&str] = &[
-        "VolumeSnapshot",
-        "VolumeSnapshotClass",
-        "VolumeSnapshotContent",
-        "CustomResourceDefinition",
-    ];
+    /// no schema: the
+    /// apiextensions group is CRD-backed and speaks JSON only.
+    const PROTO_EXEMPT_KINDS: &[&str] = &["CustomResourceDefinition"];
 
     #[test]
     fn test_every_served_builtin_kind_has_protobuf_schema() {

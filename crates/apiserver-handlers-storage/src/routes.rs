@@ -22,65 +22,6 @@ pub fn routes() -> Router<Arc<ApiServerState>> {
                 .patch(crate::storageclass::patch_storageclass)
                 .delete(crate::storageclass::delete_storageclass),
         )
-        // Snapshot storage API - VolumeSnapshotClasses (cluster-scoped)
-        .route(
-            "/apis/snapshot.storage.k8s.io/v1/volumesnapshotclasses",
-            get(crate::volumesnapshotclass::list_volumesnapshotclasses)
-                .post(crate::volumesnapshotclass::create_volumesnapshotclass)
-                .delete(crate::volumesnapshotclass::deletecollection_volumesnapshotclasses),
-        )
-        .route(
-            "/apis/snapshot.storage.k8s.io/v1/volumesnapshotclasses/:name",
-            get(crate::volumesnapshotclass::get_volumesnapshotclass)
-                .put(crate::volumesnapshotclass::update_volumesnapshotclass)
-                .patch(crate::volumesnapshotclass::patch_volumesnapshotclass)
-                .delete(crate::volumesnapshotclass::delete_volumesnapshotclass),
-        )
-        // VolumeSnapshots (namespace-scoped)
-        .route(
-            "/apis/snapshot.storage.k8s.io/v1/namespaces/:namespace/volumesnapshots",
-            get(crate::volumesnapshot::list_volumesnapshots)
-                .post(crate::volumesnapshot::create_volumesnapshot)
-                .delete(crate::volumesnapshot::deletecollection_volumesnapshots),
-        )
-        .route(
-            "/apis/snapshot.storage.k8s.io/v1/namespaces/:namespace/volumesnapshots/:name",
-            get(crate::volumesnapshot::get_volumesnapshot)
-                .put(crate::volumesnapshot::update_volumesnapshot)
-                .patch(crate::volumesnapshot::patch_volumesnapshot)
-                .delete(crate::volumesnapshot::delete_volumesnapshot),
-        )
-        .route(
-            "/apis/snapshot.storage.k8s.io/v1/namespaces/:namespace/volumesnapshots/:name/status",
-            get(crate::volumesnapshot::get_status)
-                .put(crate::volumesnapshot::update_status)
-                .patch(crate::volumesnapshot::patch_status),
-        )
-        // VolumeSnapshots (all namespaces): LIST and WATCH only
-        .route(
-            "/apis/snapshot.storage.k8s.io/v1/volumesnapshots",
-            get(crate::volumesnapshot::list_all_volumesnapshots),
-        )
-        // VolumeSnapshotContents (cluster-scoped)
-        .route(
-            "/apis/snapshot.storage.k8s.io/v1/volumesnapshotcontents",
-            get(crate::volumesnapshotcontent::list_volumesnapshotcontents)
-                .post(crate::volumesnapshotcontent::create_volumesnapshotcontent)
-                .delete(crate::volumesnapshotcontent::deletecollection_volumesnapshotcontents),
-        )
-        .route(
-            "/apis/snapshot.storage.k8s.io/v1/volumesnapshotcontents/:name",
-            get(crate::volumesnapshotcontent::get_volumesnapshotcontent)
-                .put(crate::volumesnapshotcontent::update_volumesnapshotcontent)
-                .patch(crate::volumesnapshotcontent::patch_volumesnapshotcontent)
-                .delete(crate::volumesnapshotcontent::delete_volumesnapshotcontent),
-        )
-        .route(
-            "/apis/snapshot.storage.k8s.io/v1/volumesnapshotcontents/:name/status",
-            get(crate::volumesnapshotcontent::get_status)
-                .put(crate::volumesnapshotcontent::update_status)
-                .patch(crate::volumesnapshotcontent::patch_status),
-        )
         // Internal v1alpha1 API - StorageVersions (cluster-scoped; 404 unless
         // the StorageVersionAPI gate is on)
         .route(

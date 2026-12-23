@@ -280,36 +280,6 @@ impl HasMetadata for kubernetes_rs_common::resources::Node {
     }
 }
 
-impl HasMetadata for kubernetes_rs_common::resources::VolumeSnapshot {
-    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
-        &self.metadata
-    }
-
-    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
-        &mut self.metadata
-    }
-}
-
-impl HasMetadata for kubernetes_rs_common::resources::VolumeSnapshotClass {
-    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
-        &self.metadata
-    }
-
-    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
-        &mut self.metadata
-    }
-}
-
-impl HasMetadata for kubernetes_rs_common::resources::VolumeSnapshotContent {
-    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
-        &self.metadata
-    }
-
-    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
-        &mut self.metadata
-    }
-}
-
 impl HasMetadata for kubernetes_rs_common::resources::CSIDriver {
     fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
         &self.metadata

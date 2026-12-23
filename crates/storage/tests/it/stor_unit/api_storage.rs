@@ -438,6 +438,56 @@ mod tests {
         haystack.windows(needle.len()).position(|w| w == needle)
     }
 
+    /// Serve every request an empty watch stream and report its request line.
+    async fn spawn_request_line_server() -> (String, tokio::sync::mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let req = read_request(&mut stream).await;
+                let line = req.lines().next().unwrap_or("").to_string();
+                let _ = tx.send(line).await;
+                respond(&mut stream, "200 OK", "").await;
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    // kube-proxy's node informer selects the one Node with a
+    // `metadata.name` field selector (pkg/proxy/node.go:75-78), so a watch on
+    // one object must not stream the whole collection.
+    #[tokio::test]
+    async fn single_object_watch_selects_by_name() {
+        let (base, mut lines) = spawn_request_line_server().await;
+        let storage = ApiStorage::new(Arc::new(ApiClient::new(&base, true, None).unwrap()));
+        let cases = [
+            (
+                "/registry/nodes/n1",
+                "GET /api/v1/nodes?fieldSelector=metadata.name%3Dn1&",
+            ),
+            (
+                "/registry/configmaps/ns1/cm",
+                "GET /api/v1/namespaces/ns1/configmaps?fieldSelector=metadata.name%3Dcm&",
+            ),
+            (
+                "/registry/nodes/",
+                "GET /api/v1/nodes?allowWatchBookmarks=true&",
+            ),
+        ];
+        for (key, want) in cases {
+            let _shared = storage.watch(key).await.unwrap();
+            let line = lines.recv().await.unwrap();
+            assert!(line.starts_with(want), "watch({key}): {line}");
+            assert!(line.contains("allowWatchBookmarks=true"), "{line}");
+
+            let _dedicated = storage.watch_from_revision(key, 7).await.unwrap();
+            let line = lines.recv().await.unwrap();
+            assert!(line.starts_with(want), "watch_from_revision({key}): {line}");
+            assert!(line.contains("resourceVersion=7"), "{line}");
+        }
+    }
+
     #[tokio::test]
     async fn update_status_retries_on_conflict() {
         // Three 409s then success: within the retry budget → must succeed.

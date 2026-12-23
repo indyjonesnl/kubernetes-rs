@@ -343,3 +343,20 @@ async fn cleanup_keeps_everything_without_a_revision_history_limit() {
     let storage = sync(&deployment(2, 0, true, json!({})), &sets).await;
     assert_eq!(names(&storage).await.len(), sets.len());
 }
+
+/// `MaxUnavailable` (deployment_util.go): `ResolveFenceposts` rounds it down,
+/// so a quarter of 10 lets 2 pods be unavailable, not 3.
+#[tokio::test]
+async fn a_rolling_update_rounds_max_unavailable_down() {
+    let quarters = json!({"spec": {"strategy": {"rollingUpdate":
+        {"maxSurge": "25%", "maxUnavailable": "25%"}}}});
+    let sets = [
+        replica_set("new", "new", 3, Some((10, 13)), NEW),
+        replica_set("old-0", "img", 10, Some((10, 13)), OLD),
+    ];
+    let mut new = sets[0].clone();
+    new.status = None;
+    let storage = sync(&deployment(10, 0, false, quarters), &[new, sets[1].clone()]).await;
+    // 13 pods, 8 must stay, the 3 new ones are not available yet.
+    assert_eq!(get(&storage, "old-0").await.spec.replicas, 8);
+}

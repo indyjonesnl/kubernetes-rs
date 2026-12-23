@@ -20,64 +20,6 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_controller_apps::deployment::*;
 
-    #[test]
-    fn test_parse_int_or_percent_percentage() {
-        assert_eq!(parse_int_or_percent("25%", 10), 3); // ceil(2.5) = 3
-        assert_eq!(parse_int_or_percent("50%", 10), 5);
-        assert_eq!(parse_int_or_percent("100%", 10), 10);
-        assert_eq!(parse_int_or_percent("25%", 4), 1); // ceil(1.0) = 1
-        assert_eq!(parse_int_or_percent("25%", 1), 1); // ceil(0.25) = 1
-    }
-
-    #[test]
-    fn test_parse_int_or_percent_absolute() {
-        assert_eq!(parse_int_or_percent("1", 10), 1);
-        assert_eq!(parse_int_or_percent("3", 10), 3);
-        assert_eq!(parse_int_or_percent("0", 10), 0);
-    }
-
-    #[test]
-    fn test_parse_int_or_percent_invalid() {
-        // Invalid strings default to 1
-        assert_eq!(parse_int_or_percent("abc", 10), 1);
-        assert_eq!(parse_int_or_percent("", 10), 1);
-    }
-
-    #[test]
-    fn test_parse_int_or_percent_invalid_percentage() {
-        // Invalid percentage defaults to 25%
-        assert_eq!(parse_int_or_percent("abc%", 10), 3); // ceil(25% of 10) = 3
-    }
-
-    #[test]
-    fn test_compute_rolling_update_counts_defaults() {
-        let (surge, unavailable) = compute_rolling_update_counts(10, "25%", "25%");
-        assert_eq!(surge, 3); // ceil(2.5) = 3
-        assert_eq!(unavailable, 3);
-    }
-
-    #[test]
-    fn test_compute_rolling_update_counts_absolute() {
-        let (surge, unavailable) = compute_rolling_update_counts(10, "2", "1");
-        assert_eq!(surge, 2);
-        assert_eq!(unavailable, 1);
-    }
-
-    #[test]
-    fn test_compute_rolling_update_counts_mixed() {
-        let (surge, unavailable) = compute_rolling_update_counts(10, "30%", "1");
-        assert_eq!(surge, 3); // ceil(3.0) = 3
-        assert_eq!(unavailable, 1);
-    }
-
-    #[test]
-    fn test_compute_rolling_update_counts_small_deployment() {
-        // For a deployment with 1 replica, 25% rounds up to 1
-        let (surge, unavailable) = compute_rolling_update_counts(1, "25%", "25%");
-        assert_eq!(surge, 1);
-        assert_eq!(unavailable, 1);
-    }
-
     /// Helper to create a minimal Container for tests
     fn test_container(name: &str, image: &str) -> kubernetes_rs_common::resources::Container {
         kubernetes_rs_common::resources::Container {

@@ -271,18 +271,8 @@ async fn test_controller_revision_has_expected_labels() {
         "Should have controller-revision-hash label"
     );
 
-    // Must have the controller.kubernetes.io/hash label
-    assert!(
-        labels.contains_key("controller.kubernetes.io/hash"),
-        "Should have controller.kubernetes.io/hash label"
-    );
-
-    // Both hash labels should have the same value
-    assert_eq!(
-        labels.get("controller-revision-hash"),
-        labels.get("controller.kubernetes.io/hash"),
-        "Both hash labels should match"
-    );
+    // `snapshot` (update.go:523-534) adds no other hash label.
+    assert!(!labels.contains_key("controller.kubernetes.io/hash"));
 
     // DaemonSet's matchLabels should be copied to the ControllerRevision
     assert_eq!(

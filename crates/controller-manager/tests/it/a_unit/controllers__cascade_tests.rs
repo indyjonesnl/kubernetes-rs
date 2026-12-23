@@ -109,15 +109,19 @@ mod tests {
     }
 
     fn make_daemonset(name: &str, namespace: &str, uid: &str) -> DaemonSet {
+        // Upstream refuses an empty selector (daemon_controller.go:1230-1234).
+        let labels = std::collections::HashMap::from([("app".to_string(), name.to_string())]);
+        let mut template = minimal_pod_template();
+        template.metadata.as_mut().unwrap().labels = Some(labels.clone());
         let mut ds = DaemonSet::new(
             name,
             namespace,
             DaemonSetSpec {
                 selector: Some(LabelSelector {
-                    match_labels: None,
+                    match_labels: Some(labels),
                     match_expressions: None,
                 }),
-                template: minimal_pod_template(),
+                template,
                 update_strategy: None,
                 min_ready_seconds: None,
                 revision_history_limit: None,

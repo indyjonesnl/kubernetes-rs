@@ -843,6 +843,28 @@ impl AggregatorHandlerManager {
         st.proxy_handlers.values().map(|(_, a)| a.clone()).collect()
     }
 
+    /// The paths `AddAPIService` has registered with `NonGoRestfulMux.Handle`
+    /// and `RemoveAPIService` has not `Unregister`ed (apiserver.go:564-595,
+    /// :609-640), i.e. this server's share of `ListedPaths`: every
+    /// `proxyPath` (`/apis/<group>/<version>`, `/api` for `v1.`) and the
+    /// `/apis/<group>` of every handled group. The prefix and trailing-slash
+    /// registrations are `Unlisted*`.
+    pub fn listed_paths(&self) -> BTreeSet<String> {
+        let st = self.state.lock().unwrap();
+        let proxy_paths = st.proxy_handlers.iter().map(|(name, (_, a))| {
+            if name == LEGACY_API_SERVICE_NAME {
+                "/api".to_string()
+            } else {
+                format!("/apis/{}/{}", a.spec.group, a.spec.version)
+            }
+        });
+        let group_paths = st
+            .handled_group_versions
+            .keys()
+            .map(|group| format!("/apis/{group}"));
+        proxy_paths.chain(group_paths).collect()
+    }
+
     pub fn handled_group_versions(&self) -> BTreeMap<String, BTreeSet<String>> {
         self.state
             .lock()

@@ -298,6 +298,7 @@ mod resourcequota_status_preserve_test;
 mod resourcequota_status_validation_test;
 mod resourcequota_update_lost_update_test;
 mod resourceslice_device_validation_test;
+mod root_index_test;
 mod root_unit;
 mod router_smoke_test;
 mod runtime_config_default_test;

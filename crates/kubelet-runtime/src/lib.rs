@@ -17,6 +17,7 @@ pub mod credentialprovider_plugin;
 pub mod cri_runtime;
 pub mod eviction;
 pub mod flowcontrol;
+pub mod hugepages;
 pub mod image_gc;
 pub mod image_manager;
 pub mod labels;

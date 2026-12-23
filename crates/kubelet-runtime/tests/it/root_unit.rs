@@ -11,6 +11,7 @@ mod credentialprovider_plugin_sa_cachekey;
 mod credentialprovider_plugin_sa_token;
 mod eviction;
 mod flowcontrol;
+mod hugepages;
 mod image_gc;
 mod image_manager;
 mod image_pull_manager_cache;

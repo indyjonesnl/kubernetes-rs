@@ -2584,26 +2584,8 @@ mod tests {
         assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
     }
 
-    /// #3687: the liveness-restart fallback (no prior status) also gets the
-    /// host-IP block.
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn liveness_restart_status_applies_host_ips_to_host_network_pod() {
-        use kubernetes_rs_storage::StorageBackend;
-        let dir = tempfile::tempdir().unwrap();
-        let storage = std::sync::Arc::new(StorageBackend::new_memory());
-        let k = node_ip_kubelet(&dir, storage, "node-hn", &["10.1.1.1"], false).await;
-        let mut pod = host_network_pod_for_3687("hn-liveness");
-        k.apply_liveness_restart_status(&mut pod).await;
-        let st = pod.status.unwrap();
-        assert_eq!(st.reason.as_deref(), Some("Restarting"));
-        assert_eq!(st.host_ip.as_deref(), Some("10.1.1.1"));
-        assert_eq!(st.pod_ip.as_deref(), Some("10.1.1.1"));
-        assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
-    }
-
     /// #3901: `update_pod_status` (the failure-path status write used by
-    /// start-error / liveness-restart fallback / resync) goes through the
+    /// start-error / resync) goes through the
     /// host-IP block of `generateAPIPodStatus` (kubelet_pods.go:2005-2040):
     /// a hostNetwork pod inherits the node IPs as PodIPs and gets HostIP/HostIPs.
     #[tokio::test]
@@ -5181,6 +5163,101 @@ mod sync_pod_fake_cri_tests {
             let root = t._dir.path().join("vols");
             assert!(root.join("pods/uid-r/etc-hosts").is_file());
             assert!(!root.join("pod-logs/ns_p_uid-r/etc-hosts").exists());
+        });
+    }
+
+    // ---- A probe failure restarts the container, not the pod (#6066) ----
+
+    /// A liveness probe that fails on the first try: nothing listens on port 1.
+    fn failing_liveness() -> serde_json::Value {
+        serde_json::json!({
+            "tcpSocket": {"host": "127.0.0.1", "port": 1},
+            "failureThreshold": 1,
+            "terminationGracePeriodSeconds": 7
+        })
+    }
+
+    fn probed_pod(restart_policy: &str) -> Pod {
+        restart_pod(
+            serde_json::json!({
+                "nodeName": "node-test",
+                "restartPolicy": restart_policy,
+                "containers": [
+                    {"name": "app", "image": "busybox", "imagePullPolicy": "Never",
+                     "livenessProbe": failing_liveness()},
+                    {"name": "other", "image": "busybox", "imagePullPolicy": "Never"}
+                ]
+            }),
+            "Running",
+        )
+    }
+
+    /// `computePodActions` (kuberuntime_manager.go:1175-1232) puts only the
+    /// failed container in `ContainersToKill`, and in `ContainersToStart`
+    /// whenever the restart policy is not Never, whatever it exits with.
+    #[test]
+    #[serial_test::serial]
+    fn a_liveness_failure_restarts_only_the_failed_container() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            // OnFailure: the fake's killed container exits 0.
+            let p = probed_pod("OnFailure");
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["app", "other"]).await;
+
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            assert_eq!(count(&t.fake, "StopPodSandbox"), 0);
+            assert_eq!(count(&t.fake, "RemovePodSandbox"), 0);
+            assert_eq!(count(&t.fake, "RunPodSandbox"), 1);
+            assert_eq!(t.fake.stop_timeouts(), vec![7]);
+            assert_eq!(
+                state_of(&t, &ids[0]),
+                Some(v1::ContainerState::ContainerExited)
+            );
+            assert_eq!(
+                state_of(&t, &ids[1]),
+                Some(v1::ContainerState::ContainerRunning)
+            );
+            assert_eq!(t.fake.containers().len(), 3);
+            let stored: Pod = t.storage.get(KEY).await.unwrap();
+            let statuses = stored.status.unwrap().container_statuses.unwrap();
+            assert_eq!(statuses[0].restart_count, 1, "{statuses:?}");
+            let last = statuses[0].last_state.as_ref();
+            assert!(last.is_some_and(|s| s.terminated.is_some()), "{statuses:?}");
+        });
+    }
+
+    /// Under `restartPolicy: Never` the container is killed and left dead; the
+    /// sandbox and its siblings stay, and the phase follows the exit codes.
+    #[test]
+    #[serial_test::serial]
+    fn a_liveness_failure_under_never_only_kills_the_container() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            let p = probed_pod("Never");
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["app", "other"]).await;
+
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            assert_eq!(
+                state_of(&t, &ids[0]),
+                Some(v1::ContainerState::ContainerExited)
+            );
+            assert_eq!(
+                state_of(&t, &ids[1]),
+                Some(v1::ContainerState::ContainerRunning)
+            );
+            assert_eq!(t.fake.containers().len(), 2);
+            assert_eq!(count(&t.fake, "StopPodSandbox"), 0);
+            let stored: Pod = t.storage.get(KEY).await.unwrap();
+            assert_eq!(
+                stored.status.unwrap().phase,
+                Some(kubernetes_rs_common::types::Phase::Running)
+            );
         });
     }
 

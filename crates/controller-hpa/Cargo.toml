@@ -12,6 +12,7 @@ anyhow.workspace = true
 async-trait = { workspace = true }
 chrono.workspace = true
 futures.workspace = true
+kubernetes-rs-client = { path = "../client" }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
 reqwest = { workspace = true }
@@ -22,3 +23,4 @@ tracing.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+tempfile = "3"

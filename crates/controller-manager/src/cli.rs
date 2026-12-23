@@ -969,23 +969,20 @@ pub async fn run_api_mode(
     )
     .await?;
 
-    let (ca_pem, kube_insecure, token, client_cert, client_key) =
+    let mut kubeconfig = None;
+    let (ca_pem, kube_insecure, client_cert, client_key) =
         if let Some(path) = args.kubeconfig.as_deref() {
             let cfg = KubeConfig::load_from_file_resolved(path)?;
             let ca = cfg.get_ca_cert_pem()?;
             let insecure = cfg.should_skip_tls_verify().unwrap_or(false);
-            // Bearer token for the HPA metrics client (the data plane runs
-            // against an api-server with --skip-auth today, so the token is
-            // usually absent; pass it through so metrics keep working once
-            // authn (#1129) lands).
-            let token = cfg.get_token().ok().flatten();
             // Client cert/key for mTLS auth (#1578): required when the
             // api-server authenticates clients by certificate.
             let cert = cfg.get_client_cert_pem()?;
             let key = cfg.get_client_key_pem()?;
-            (ca, insecure, token, cert, key)
+            kubeconfig = Some(cfg);
+            (ca, insecure, cert, key)
         } else {
-            (None, false, None, None, None)
+            (None, false, None, None)
         };
     let insecure = args.insecure_skip_tls_verify || kube_insecure;
     info!(
@@ -1000,23 +997,39 @@ pub async fn run_api_mode(
     // This is the SKELETON: `run_with_api` clones it once per controller and
     // each clone gets its own limiter at this QPS/burst (upstream's
     // `SimpleControllerClientBuilder`, clientbuilder/client_builder.go:40-47).
+    let mut client = ApiClient::with_tls(
+        &args.api_server_url,
+        insecure,
+        ca_pem.clone(),
+        client_cert.map(|p| p.into_bytes()),
+        client_key.map(|p| p.into_bytes()),
+        None,
+    )?;
+    // The kubeconfig user's `token`, `tokenFile` or `exec`.
+    if let Some(cfg) = &kubeconfig {
+        client = client.with_kubeconfig_credentials(cfg)?;
+    }
     let client = Arc::new(
-        ApiClient::with_tls(
-            &args.api_server_url,
-            insecure,
-            ca_pem.clone(),
-            client_cert.map(|p| p.into_bytes()),
-            client_key.map(|p| p.into_bytes()),
-            None,
-        )?
-        .with_rate_limit(args.kube_api_qps, args.kube_api_burst)
-        // `rest.SetKubernetesDefaults`; each controller's clone appends its
-        // name (`AddUserAgent`).
-        .with_default_user_agent(
-            kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-        ),
+        client
+            .with_rate_limit(args.kube_api_qps, args.kube_api_burst)
+            // `rest.SetKubernetesDefaults`; each controller's clone appends its
+            // name (`AddUserAgent`).
+            .with_default_user_agent(
+                kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
+            ),
     );
-    let config = api_mode_config(&args, ca_pem, token, insecure)?;
+    let mut config = api_mode_config(&args, ca_pem, None, insecure)?;
+    // `horizontal-pod-autoscaler`'s client: the same credentials, its own
+    // limiter and user agent (autoscaling.go `NewClientConfigOrDie`).
+    if let Some(metrics) = &mut config.metrics_config {
+        metrics.api_client = Some(crate::controllers::hpa_metrics_client::MetricsApiClient(
+            Arc::new(
+                client
+                    .with_independent_rate_limit(args.kube_api_qps, args.kube_api_burst)
+                    .with_added_user_agent("horizontal-pod-autoscaler"),
+            ),
+        ));
+    }
     crate::run_with_api(client, config).await
 }
 
@@ -1059,6 +1072,7 @@ pub fn api_mode_config(
             client_key_path: None,
             token,
             insecure_skip_tls_verify: insecure,
+            api_client: None,
         }),
         // The namespace controller can't read the CA from the api-server's
         // cert paths in its own container — hand it the kubeconfig-resolved CA
@@ -1969,6 +1983,7 @@ pub async fn run_cli() -> Result<()> {
         client_key_path: Some(format!("{}/api-server.key", args.pki_dir)),
         token: None,
         insecure_skip_tls_verify: args.metrics_insecure_skip_tls_verify,
+        api_client: None,
     };
     let hpa_controller = Arc::new(
         HorizontalPodAutoscalerController::with_config(storage.clone(), hpa_metrics_cfg)

@@ -722,6 +722,7 @@ async fn async_main() -> Result<()> {
                 client_key_path: Some(key.clone()),
                 token: None,
                 insecure_skip_tls_verify: true,
+                api_client: None,
             }
         });
     // `--csi-attacher DRIVER=SOCKET`, same spec as the standalone binary (#3128).

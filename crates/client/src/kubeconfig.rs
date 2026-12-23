@@ -61,6 +61,22 @@ pub struct Cluster {
     /// `tls-server-name` (clientcmd/api/v1 `Cluster.TLSServerName`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_server_name: Option<String>,
+    /// `proxy-url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
+    /// `disable-compression`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_compression: bool,
+    /// `extensions` (clientcmd/api/v1 `NamedExtension`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<NamedExtension>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct NamedExtension {
+    pub name: String,
+    #[serde(default)]
+    pub extension: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

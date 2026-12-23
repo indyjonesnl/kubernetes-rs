@@ -765,6 +765,7 @@ fn exec_cluster(
         certificate_authority_data: ca.unwrap_or_default(),
         proxy_url: c.proxy_url.clone(),
         disable_compression: c.disable_compression,
+        config: None,
     })
 }
 

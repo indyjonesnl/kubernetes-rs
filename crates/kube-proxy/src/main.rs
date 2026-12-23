@@ -402,6 +402,9 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
 /// The connection `createClient` resolves (server.go:404-426).
 struct ClientConnection {
     config: kubernetes_rs_client::config::ClientConfig,
+    /// The loaded kubeconfig, for the user's `exec` plugin, which
+    /// `ClientConfig` does not carry.
+    kubeconfig: Option<kubernetes_rs_client::kubeconfig::KubeConfig>,
 }
 
 /// `createClient`'s config resolution (server.go:404-426):
@@ -421,6 +424,7 @@ fn resolve_client_connection(
 
     let master = master.filter(|m| !m.is_empty());
     let kubeconfig = kubeconfig.filter(|k| !k.is_empty());
+    let mut loaded = None;
     let config = match (kubeconfig, master) {
         (None, None) if in_cluster_env => ClientConfig::in_cluster()?,
         (None, None) => return Ok(None),
@@ -439,7 +443,7 @@ fn resolve_client_connection(
                 .as_deref()
                 .filter(|f| !f.is_empty())
                 .map(std::path::PathBuf::from);
-            ClientConfig {
+            let config = ClientConfig {
                 base_url,
                 token: cfg.get_token()?.filter(|t| !t.is_empty()),
                 bearer_token_file: token_file,
@@ -452,7 +456,9 @@ fn resolve_client_connection(
                 client_key_pem: cfg.get_client_key_pem().ok().flatten(),
                 insecure_skip_tls_verify: insecure_flag
                     || cfg.should_skip_tls_verify().unwrap_or(false),
-            }
+            };
+            loaded = Some(cfg);
+            config
         }
         (None, Some(m)) => ClientConfig {
             base_url: m.to_string(),
@@ -464,7 +470,10 @@ fn resolve_client_connection(
             insecure_skip_tls_verify: insecure_flag,
         },
     };
-    Ok(Some(ClientConnection { config }))
+    Ok(Some(ClientConnection {
+        config,
+        kubeconfig: loaded,
+    }))
 }
 
 /// `clientset.NewForConfig` for the resolved connection with
@@ -474,8 +483,12 @@ fn build_api_client(
     qps: f64,
     burst: f64,
 ) -> Result<Arc<kubernetes_rs_client::http::ApiClient>> {
+    let mut client = kubernetes_rs_client::http::ApiClient::from_config(&conn.config)?;
+    if let Some(cfg) = &conn.kubeconfig {
+        client = client.with_kubeconfig_credentials(cfg)?;
+    }
     Ok(Arc::new(
-        kubernetes_rs_client::http::ApiClient::from_config(&conn.config)?
+        client
             // `rest.SetKubernetesDefaults`: the component's default User-Agent.
             .with_default_user_agent(
                 kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),

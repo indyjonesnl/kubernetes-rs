@@ -1752,6 +1752,23 @@ pub async fn normalize_content_type_middleware(
     // error). See `staging/src/k8s.io/client-go/rest/request.go::transformResponse`.
     let wants_status_protobuf = accept_header.contains("application/vnd.kubernetes.protobuf");
 
+    // Every object a resource or discovery endpoint writes goes through the
+    // negotiated serializer; `/version` and the like are `WriteRawJSON`
+    // (server/routes/version.go). An `as=` conversion encodes its own YAML
+    // below.
+    let path = request.uri().path();
+    let wants_yaml = (path == "/api"
+        || path.starts_with("/api/")
+        || path == "/apis"
+        || path.starts_with("/apis/"))
+        && match crate::accept::negotiate(&accept_header) {
+            Some(n) => n.wire == crate::accept::Wire::Yaml && n.convert.is_none(),
+            // Every clause was refused, as `;stream=watch` is for YAML.
+            None => crate::accept::parse_accept(&accept_header)
+                .iter()
+                .any(|c| c.typ == "application" && c.sub == "yaml"),
+        };
+
     let mut response = next.run(request).await;
 
     // `NegotiateOutputMediaType` -> `NewNotAcceptableError`
@@ -1824,6 +1841,20 @@ pub async fn normalize_content_type_middleware(
                 }
             }
         }
+    }
+
+    if wants_yaml && is_serialized_object(&response) {
+        // YAML has no `StreamSerializer`, so a watch is refused
+        // (`NegotiateOutputMediaTypeStream`, negotiate.go:66-71).
+        if is_watch_request {
+            return Ok(kubernetes_rs_common::error::Error::NotAcceptable(
+                "only the following media types are accepted: application/json;stream=watch, \
+                 application/vnd.kubernetes.protobuf;stream=watch"
+                    .to_string(),
+            )
+            .into_response());
+        }
+        response = encode_yaml_response(response).await;
     }
 
     // Re-encode `kind: "Status"` JSON bodies as native protobuf when the
@@ -2194,6 +2225,49 @@ pub async fn normalize_content_type_middleware(
     }
 
     Ok(response)
+}
+
+/// A successful JSON body one of our serializers wrote: errors are already
+/// negotiated ([`negotiated_error`]) and a proxied body is the backend's.
+fn is_serialized_object(response: &Response) -> bool {
+    response.status().is_success()
+        && response
+            .extensions()
+            .get::<pretty::ProxiedResponse>()
+            .is_none()
+        && response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|ct| ct.split(';').next())
+            .is_some_and(|ct| ct.trim() == "application/json")
+}
+
+/// The YAML serializer: `yaml.JSONToYAML` over the JSON encoding
+/// (apimachinery/pkg/runtime/serializer/json/json.go:225-237), for the
+/// response `NegotiateOutputMediaType` (negotiate.go:51-63) picked it for.
+async fn encode_yaml_response(response: Response) -> Response {
+    let (mut parts, body) = response.into_parts();
+    let yaml = match axum::body::to_bytes(body, usize::MAX).await {
+        Ok(json) => serde_json::from_slice::<serde_json::Value>(&json)
+            .map_err(|e| e.to_string())
+            .and_then(|v| serde_yaml::to_string(&v).map_err(|e| e.to_string())),
+        Err(e) => Err(e.to_string()),
+    };
+    match yaml {
+        Ok(yaml) => {
+            parts.headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/yaml"),
+            );
+            parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+            Response::from_parts(parts, Body::from(yaml))
+        }
+        Err(e) => {
+            kubernetes_rs_common::error::Error::Internal(format!("failed to encode YAML: {e}"))
+                .into_response()
+        }
+    }
 }
 
 /// Subset of `meta.k8s.io/v1` response shapes that can be requested via

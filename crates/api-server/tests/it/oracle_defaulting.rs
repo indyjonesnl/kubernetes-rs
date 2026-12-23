@@ -4,15 +4,17 @@
 //! the Rust per-kind `convert_to_internal` (the decode-time defaulting entry
 //! points under `registry/`). See `conformance/oracle/defaulting/ORACLE.md`.
 //!
-//! Comparison is on canonical JSON (see `canon`): nulls, `false`, `""`, `{}`,
-//! `[]` are dropped on both sides, so an explicit-empty versus
-//! omitted difference is NOT detected here.
+//! Comparison is on canonical JSON (see `canon`): nulls, `false`, `""` and
+//! `[]` are dropped on both sides. `{}` is kept, so a non-nil pointer to an
+//! empty struct differs from nil, except at the paths the oracle reports as
+//! non-pointer structs (`valueStructs`), which Go always writes.
 //!
 //! `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
 
 use kubernetes_rs_api_server::registry as r;
 use kubernetes_rs_common::resources as res;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 fn dir() -> PathBuf {
@@ -23,29 +25,45 @@ fn read(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(dir().join(name)).unwrap()).unwrap()
 }
 
-/// Drop nulls, `false`, `""`, empty objects and empty arrays (post-order).
-/// Go `omitempty` drops the zero scalar, Rust may emit it. Inside `status`
-/// (a non-pointer struct upstream) a numeric `0` is dropped too: Go emits the
-/// fields that carry no `omitempty` (`replicas: 0`, `kubeletEndpoint.Port: 0`),
-/// which is serialization, not defaulting. Status is otherwise compared, so
+/// Drop nulls, `false`, `""` and empty arrays, and `{}` at the `values` paths
+/// (post-order). Go `omitempty` drops the zero scalar, Rust may emit it. Inside
+/// `status` a numeric `0` is dropped too: Go emits the fields that carry no
+/// `omitempty` (`replicas: 0`, `kubeletEndpoint.Port: 0`), which is
+/// serialization, not defaulting. Status is otherwise compared, so
 /// `status.phase: Pending` and the ResourceList rounding are checked.
-fn canon(v: &Value) -> Value {
-    canon_in(v, false)
+fn canon(v: &Value, values: &HashSet<&str>) -> Value {
+    canon_in(v, &mut Vec::new(), values)
 }
 
-fn canon_in(v: &Value, in_status: bool) -> Value {
+fn canon_in(v: &Value, path: &mut Vec<String>, values: &HashSet<&str>) -> Value {
+    let in_status = path.iter().any(|p| p == "status");
     match v {
         Value::Object(m) => {
             let mut out = Map::new();
             for (k, x) in m {
-                let c = canon_in(x, in_status || k == "status");
-                if !is_empty(&c) && !(in_status && c == json!(0)) {
+                path.push(k.clone());
+                let c = canon_in(x, path, values);
+                let value_struct = c.as_object().is_some_and(Map::is_empty)
+                    && values.contains(path.join(".").as_str());
+                let zero_number = (in_status || k == "status") && c == json!(0);
+                path.pop();
+                if !is_empty(&c) && !value_struct && !zero_number {
                     out.insert(k.clone(), c);
                 }
             }
             Value::Object(out)
         }
-        Value::Array(a) => Value::Array(a.iter().map(|x| canon_in(x, in_status)).collect()),
+        Value::Array(a) => Value::Array(
+            a.iter()
+                .enumerate()
+                .map(|(i, x)| {
+                    path.push(i.to_string());
+                    let c = canon_in(x, path, values);
+                    path.pop();
+                    c
+                })
+                .collect(),
+        ),
         o => o.clone(),
     }
 }
@@ -54,7 +72,6 @@ fn is_empty(v: &Value) -> bool {
     match v {
         Value::Null | Value::Bool(false) => true,
         Value::String(s) => s.is_empty(),
-        Value::Object(m) => m.is_empty(),
         Value::Array(a) => a.is_empty(),
         _ => false,
     }
@@ -179,9 +196,15 @@ fn defaulting_matches_upstream() {
             c["apiVersion"].as_str().unwrap(),
             c["kind"].as_str().unwrap(),
         );
-        let up = canon(&e["object"]);
+        let values: HashSet<&str> = e["valueStructs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| p.as_str().unwrap())
+            .collect();
+        let up = canon(&e["object"], &values);
         let rs = match rust_default(kind, api, &c["object"]) {
-            Ok(v) => canon(&v),
+            Ok(v) => canon(&v, &values),
             Err(err) => json!({"error": err}),
         };
         if up == rs {

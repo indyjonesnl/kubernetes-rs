@@ -479,14 +479,14 @@ impl PersistentVolumeClaimSpec {
 pub struct ResourceRequirements {
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
+        skip_serializing_if = "kubernetes_rs_types::types::is_empty_map",
         serialize_with = "kubernetes_rs_types::quantity::wire::serialize_opt_map",
         deserialize_with = "kubernetes_rs_types::types::deserialize_quantity_map"
     )]
     pub limits: Option<HashMap<String, String>>,
     #[serde(
         default,
-        skip_serializing_if = "Option::is_none",
+        skip_serializing_if = "kubernetes_rs_types::types::is_empty_map",
         serialize_with = "kubernetes_rs_types::quantity::wire::serialize_opt_map",
         deserialize_with = "kubernetes_rs_types::types::deserialize_quantity_map"
     )]

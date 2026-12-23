@@ -479,3 +479,53 @@ fn load_from_file_resolved_reads_files_next_to_the_kubeconfig() {
     let cfg = KubeConfig::load_from_file_resolved(path.to_str().unwrap()).unwrap();
     assert_eq!(cfg.get_ca_cert_pem().unwrap(), Some(b"PEM".to_vec()));
 }
+
+/// Go decodes an explicit `null` into the field's zero value: nil slices are
+/// written as `args: null` / `env: null` (`clientcmd/api/v1.ExecConfig` has no
+/// `omitempty`), and an emptied config has `clusters: null`.
+#[test]
+fn kubeconfig_loading_explicit_nulls_are_zero_values() {
+    let config = KubeConfig::parse(
+        "apiVersion: v1\nkind: Config\nclusters: null\ncontexts:\n- name: c\n  context:\n    cluster: null\n    user: u\n    namespace: null\ncurrent-context: null\npreferences: null\nusers:\n- name: u\n  user:\n    token: 12345\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: plugin\n      args: null\n      env: null\n      installHint: null\n      provideClusterInfo: null\n      interactiveMode: Never\n- name: p\n  user:\n    auth-provider:\n      name: x\n      config: null\n- name: empty\n  user: null\n",
+    )
+    .unwrap();
+    assert!(config.clusters.is_empty());
+    assert_eq!(config.current_context, "");
+    assert_eq!(config.contexts[0].context.cluster, "");
+    let user = &config.users[0].user;
+    // An unquoted scalar still reads as the string it spells.
+    assert_eq!(user.token.as_deref(), Some("12345"));
+    let exec = user.exec.as_ref().unwrap();
+    assert_eq!(exec.command, "plugin");
+    assert!(exec.args.is_empty() && exec.env.is_empty());
+    assert!(config.users[1]
+        .user
+        .auth_provider
+        .as_ref()
+        .unwrap()
+        .config
+        .is_empty());
+    assert!(config.users[2].user.token.is_none());
+
+    assert!(KubeConfig::parse("null\n").unwrap().users.is_empty());
+}
+
+/// A `null` element of a list or typed map stays, as its zero value.
+#[test]
+fn kubeconfig_loading_null_elements_are_zero_values() {
+    let config = KubeConfig::parse(
+        "clusters:\n- null\ncontexts:\n- null\nusers:\n- name: u\n  user:\n    as-groups: [null]\n    as-user-extra:\n      a: null\n      b: [null]\n    auth-provider:\n      name: x\n      config:\n        setting: null\n    exec:\n      command: c\n      args: [null]\n      env: [null]\n- null\n",
+    )
+    .unwrap();
+    assert_eq!(config.clusters[0].name, "");
+    assert_eq!(config.contexts[0].context.namespace, "default");
+    assert_eq!(config.users[1].name, "");
+    let user = &config.users[0].user;
+    assert_eq!(user.impersonate_groups, [""]);
+    assert!(user.impersonate_user_extra["a"].is_empty());
+    assert_eq!(user.impersonate_user_extra["b"], [""]);
+    assert_eq!(user.auth_provider.as_ref().unwrap().config["setting"], "");
+    let exec = user.exec.as_ref().unwrap();
+    assert_eq!(exec.args, [""]);
+    assert_eq!(exec.env[0].name, "");
+}

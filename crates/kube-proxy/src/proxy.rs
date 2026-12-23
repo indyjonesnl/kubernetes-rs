@@ -17,26 +17,29 @@ use crate::service_health::ServiceHealthServer;
 const IP_FAMILY_LABEL: &str = "IPv4";
 
 /// The deferred latency observations of `syncProxyRules`
-/// (iptables/proxier.go:752-758), always as a full sync.
-fn observe_sync_latency(start: std::time::Instant) {
-    let m = crate::serve_metrics::kube_proxy_metrics();
-    let secs = start.elapsed().as_secs_f64();
-    m.sync_proxy_rules_latency
-        .with_label_values(&[IP_FAMILY_LABEL])
-        .observe(secs);
-    m.sync_full_proxy_rules_latency
-        .with_label_values(&[IP_FAMILY_LABEL])
-        .observe(secs);
+/// (iptables/proxier.go:752-758), always as a full sync: made on drop, so
+/// every exit of a sync is covered.
+struct SyncLatency(std::time::Instant);
+
+impl Drop for SyncLatency {
+    fn drop(&mut self) {
+        let m = crate::serve_metrics::kube_proxy_metrics();
+        let secs = self.0.elapsed().as_secs_f64();
+        m.sync_proxy_rules_latency
+            .with_label_values(&[IP_FAMILY_LABEL])
+            .observe(secs);
+        m.sync_full_proxy_rules_latency
+            .with_label_values(&[IP_FAMILY_LABEL])
+            .observe(secs);
+    }
 }
 
-/// `IPTablesRestoreFailuresTotal` (proxier.go:1505) and the deferred latency
-/// observation of the failed sync.
-fn record_restore_failure(start: std::time::Instant) {
+/// `IPTablesRestoreFailuresTotal` (proxier.go:1505).
+fn record_restore_failure() {
     crate::serve_metrics::kube_proxy_metrics()
         .iptables_restore_failures_total
         .with_label_values(&[IP_FAMILY_LABEL])
         .inc();
-    observe_sync_latency(start);
 }
 
 /// `IPTablesRulesTotal` / `IPTablesRulesLastSync` (proxier.go:1470-1473).
@@ -264,7 +267,7 @@ impl<S: Storage> KubeProxy<S> {
     pub async fn sync(&mut self) -> Result<()> {
         info!("Starting kube-proxy sync");
         // `start := time.Now()` (iptables/proxier.go:735).
-        let sync_start = std::time::Instant::now();
+        let _latency = SyncLatency(std::time::Instant::now());
 
         // Get all services
         let services: Vec<Service> = self
@@ -429,9 +432,6 @@ impl<S: Storage> KubeProxy<S> {
             // The previous sync succeeded; upstream re-reports health state
             // on every sync (iptables/proxier.go:1527-1535).
             self.sync_service_health(&services, &all_endpointslices);
-            // The latency observation is deferred in upstream (:752-758), so
-            // it covers every exit of syncProxyRules, this one included.
-            observe_sync_latency(sync_start);
             return Ok(());
         }
 
@@ -474,7 +474,7 @@ impl<S: Storage> KubeProxy<S> {
             );
             // Upstream returns on RestoreAll failure before Healthz.Updated
             // (iptables/proxier.go:1497-1506,1521-1522).
-            record_restore_failure(sync_start);
+            record_restore_failure();
             return Err(e);
         }
 
@@ -494,10 +494,6 @@ impl<S: Storage> KubeProxy<S> {
         self.reconcile_conntrack(&services, &all_endpointslices)
             .await;
 
-        // The deferred `SyncProxyRulesLatency` observation (:753-758); every
-        // sync here is a full one.
-        observe_sync_latency(sync_start);
-
         debug!("Kube-proxy sync completed");
         Ok(())
     }
@@ -511,6 +507,37 @@ impl<S: Storage> Drop for KubeProxy<S> {
 
 #[cfg(test)]
 mod tests {
+    /// The observation is deferred upstream (iptables/proxier.go:752-758), so
+    /// a sync that fails on a storage read is observed too.
+    #[tokio::test]
+    async fn a_sync_failing_on_a_storage_read_is_observed() {
+        use kubernetes_rs_storage::Storage;
+        let storage = std::sync::Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
+        storage
+            .create(
+                "/registry/services/default/bad",
+                &serde_json::json!({"spec": 5}),
+            )
+            .await
+            .unwrap();
+        let mut proxy = super::KubeProxy {
+            storage,
+            iptables: crate::iptables::IptablesManager::for_testing(false),
+            node_name: "n".into(),
+            last_sync_hash: 0,
+            force_sync: Default::default(),
+            service_health_server: None,
+            conntrack: None,
+            last_udp_endpoints: None,
+        };
+        let latency = crate::serve_metrics::kube_proxy_metrics()
+            .sync_proxy_rules_latency
+            .with_label_values(&[IP_FAMILY_LABEL]);
+        let before = latency.get_sample_count();
+        assert!(proxy.sync().await.is_err());
+        assert!(latency.get_sample_count() > before);
+    }
+
     use super::{record_restore_failure, record_rule_counts, record_sync_success, IP_FAMILY_LABEL};
     use kubernetes_rs_common::resources::endpointslice::EndpointPort as ESEndpointPort;
     use kubernetes_rs_common::resources::{Endpoint, EndpointConditions, EndpointSlice};
@@ -693,18 +720,12 @@ mod tests {
             .iptables_restore_failures_total
             .with_label_values(&[IP_FAMILY_LABEL])
             .get();
-        record_restore_failure(std::time::Instant::now());
+        record_restore_failure();
         assert_eq!(
             m.iptables_restore_failures_total
                 .with_label_values(&[IP_FAMILY_LABEL])
                 .get(),
             before + 1
-        );
-        assert!(
-            m.sync_full_proxy_rules_latency
-                .with_label_values(&[IP_FAMILY_LABEL])
-                .get_sample_count()
-                >= 1
         );
     }
 }

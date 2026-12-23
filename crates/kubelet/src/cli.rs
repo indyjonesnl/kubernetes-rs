@@ -227,6 +227,21 @@ pub struct Args {
     #[arg(long, allow_negative_numbers = true)]
     pub event_burst: Option<i32>,
 
+    /// `--registry-qps` (options.go:422): limit registry pulls to this QPS, 0
+    /// is unlimited; overrides `registryPullQPS`.
+    #[arg(long, allow_negative_numbers = true)]
+    pub registry_qps: Option<i32>,
+
+    /// `--registry-burst` (options.go:423): size of a bursty pull, used when
+    /// `--registry-qps` > 0; overrides `registryBurst`.
+    #[arg(long, allow_negative_numbers = true)]
+    pub registry_burst: Option<i32>,
+
+    /// `--serialize-image-pulls` (options.go:486): pull images one at a time;
+    /// overrides `serializeImagePulls`.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub serialize_image_pulls: Option<bool>,
+
     /// `--tls-cert-file`: serving certificate for the kubelet API port, with
     /// `--tls-private-key-file`. When both are unset a self-signed pair is
     /// generated (cmd/kubelet/app/server.go).
@@ -458,6 +473,37 @@ pub fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration>
     if let Some(v) = args.runonce {
         config.run_once = v;
     }
+    apply_image_pull_flags(args, &mut config);
+    config.validate()?;
+    Ok(config)
+}
+
+/// The image-pull half of `kubeletConfigFlagPrecedence` (server.go:408-431):
+/// an explicitly set flag overwrites the config file's field.
+fn apply_image_pull_flags(args: &Args, config: &mut KubeletConfiguration) {
+    if let Some(v) = args.registry_qps {
+        config.registry_pull_qps = Some(v);
+    }
+    if let Some(v) = args.registry_burst {
+        config.registry_burst = Some(v);
+    }
+    if let Some(v) = args.serialize_image_pulls {
+        config.serialize_image_pulls = Some(v);
+    }
+}
+
+/// The configuration the image manager is built from. A config file has the
+/// flags applied already ([`load_config_file`]); without one they go on the
+/// defaults, validated like the file's fields.
+pub fn image_pull_config(
+    args: &Args,
+    config_file: Option<&KubeletConfiguration>,
+) -> Result<KubeletConfiguration> {
+    if let Some(config) = config_file {
+        return Ok(config.clone());
+    }
+    let mut config = KubeletConfiguration::default();
+    apply_image_pull_flags(args, &mut config);
     config.validate()?;
     Ok(config)
 }
@@ -591,13 +637,9 @@ pub async fn run_cli() -> Result<()> {
 
     // serializeImagePulls / maxParallelImagePulls (puller selection of
     // NewImageManager, image_manager.go:90-95).
-    let (serialize_image_pulls, max_parallel_image_pulls) =
-        config_file.as_ref().map_or((true, None), |c| {
-            (
-                c.effective_serialize_image_pulls(),
-                c.max_parallel_image_pulls,
-            )
-        });
+    let image_pull_config = image_pull_config(&args, config_file.as_ref())?;
+    let serialize_image_pulls = image_pull_config.effective_serialize_image_pulls();
+    let max_parallel_image_pulls = image_pull_config.max_parallel_image_pulls;
 
     // ImageGCPolicy (kubelet.go:509-515); unset fields take the v1beta1 defaults.
     let image_gc_policy = {
@@ -966,7 +1008,7 @@ pub async fn run_cli() -> Result<()> {
             crate::kubelet::service_account_token_manager(&Default::default())?,
         )
         .await?
-        .with_image_pull_manager(&config_file.clone().unwrap_or_default())
+        .with_image_pull_manager(&image_pull_config)
         .await?
         .with_hostname(&hostname)
         .with_resolv_conf(&args.resolv_conf)

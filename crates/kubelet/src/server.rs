@@ -1147,26 +1147,26 @@ pub fn build_server_router(
                 "/configz",
                 get(|| async move { Json(kubelet_config.as_ref().clone()) }),
             )
-            .route(
-                "/exec/:namespace/:pod/:container",
-                get(crate::streaming_server::handle_exec)
-                    .post(crate::streaming_server::handle_exec),
-            )
-            .route(
-                "/attach/:namespace/:pod/:container",
-                get(crate::streaming_server::handle_attach)
-                    .post(crate::streaming_server::handle_attach),
-            )
-            .route(
-                "/portForward/:namespace/:pod",
-                get(crate::streaming_server::handle_portforward)
-                    .post(crate::streaming_server::handle_portforward),
-            )
             .merge(
                 axum::Router::new()
-                    // The uid routes translate the request's UID through the
-                    // kubelet's static-pod table (`TranslatePodUID`), so they
-                    // need the kubelet handle in `RunState`.
+                    // These look the pod up (`GetPodByName`) and translate
+                    // UIDs through the kubelet's static-pod table
+                    // (`TranslatePodUID`), so they need `RunState`.
+                    .route(
+                        "/exec/:namespace/:pod/:container",
+                        get(crate::streaming_server::handle_exec)
+                            .post(crate::streaming_server::handle_exec),
+                    )
+                    .route(
+                        "/attach/:namespace/:pod/:container",
+                        get(crate::streaming_server::handle_attach)
+                            .post(crate::streaming_server::handle_attach),
+                    )
+                    .route(
+                        "/portForward/:namespace/:pod",
+                        get(crate::streaming_server::handle_portforward)
+                            .post(crate::streaming_server::handle_portforward),
+                    )
                     .route(
                         "/exec/:namespace/:pod/:uid/:container",
                         get(crate::streaming_server::handle_exec_uid)

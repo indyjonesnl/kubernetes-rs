@@ -216,3 +216,87 @@ async fn pvc_create_and_update_are_limit_ranged() {
     .unwrap_err();
     assert!(e.contains(MIN), "{e}");
 }
+
+/// A LimitRange with `default` and `defaultRequest`, then the chain's Admit on
+/// a pod that sets no resources.
+async fn admit_unset_pod(subresource: Option<&str>, op: Operation) -> Pod {
+    let state = state().await;
+    state
+        .storage
+        .create(
+            "/registry/limitranges/default/defaults",
+            &json!({"apiVersion": "v1", "kind": "LimitRange",
+            "metadata": {"name": "defaults", "namespace": "default"},
+            "spec": {"limits": [{"type": "Container",
+                "default": {"cpu": "500m"}, "defaultRequest": {"cpu": "100m"}}]}}),
+        )
+        .await
+        .unwrap();
+    let kind = GroupVersionKind {
+        group: String::new(),
+        version: "v1".into(),
+        kind: "Pod".into(),
+    };
+    let resource = GroupVersionResource {
+        group: String::new(),
+        version: "v1".into(),
+        resource: "pods".into(),
+    };
+    let user = user();
+    let admission = Admission {
+        state: &state,
+        kind: &kind,
+        resource: &resource,
+        subresource,
+        namespace: Some("default"),
+        name: "p",
+        user: &user,
+        dry_run: false,
+        forbid_create: false,
+        options: Default::default(),
+    };
+    let unset: Pod = serde_json::from_value(json!({
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": {"name": "p", "namespace": "default"},
+        "spec": {"containers": [{"name": "c", "image": "i"}]}
+    }))
+    .unwrap();
+    let old = (op == Operation::Update).then(|| unset.clone());
+    admission.admit(op, unset, old.as_ref()).await.unwrap()
+}
+
+/// `PodMutateLimitFunc` (limitranger/admission.go:476-481) runs for the
+/// `resize` subresource as for a create (`SupportsAttributes`, :418-440): the
+/// defaults are applied and `kubernetes.io/limit-ranger` records them.
+#[tokio::test]
+async fn pod_resize_update_is_defaulted_and_annotated() {
+    for (sub, op) in [
+        (None, Operation::Create),
+        (Some("resize"), Operation::Update),
+    ] {
+        let pod = serde_json::to_value(admit_unset_pod(sub, op).await).unwrap();
+        let resources = &pod["spec"]["containers"][0]["resources"];
+        assert_eq!(resources["limits"], json!({"cpu": "500m"}), "{sub:?}");
+        assert_eq!(resources["requests"], json!({"cpu": "100m"}), "{sub:?}");
+        assert_eq!(
+            pod["metadata"]["annotations"]["kubernetes.io/limit-ranger"],
+            "LimitRanger plugin set: cpu request for container c; cpu limit for container c",
+            "{sub:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pod_status_and_plain_updates_are_not_defaulted() {
+    for sub in [Some("status"), None] {
+        let pod = serde_json::to_value(admit_unset_pod(sub, Operation::Update).await).unwrap();
+        assert!(
+            pod["spec"]["containers"][0]["resources"]["limits"].is_null(),
+            "{sub:?}: {pod}"
+        );
+        assert!(
+            pod["metadata"]["annotations"]["kubernetes.io/limit-ranger"].is_null(),
+            "{sub:?}: {pod}"
+        );
+    }
+}

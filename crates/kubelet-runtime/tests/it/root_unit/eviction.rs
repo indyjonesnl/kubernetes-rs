@@ -1121,4 +1121,112 @@ mod local_storage_candidate_tests {
             );
         }
     }
+
+    const GI: u64 = 1 << 30;
+    const MI: u64 = 1 << 20;
+
+    fn memory_stats(available_bytes: u64) -> NodeStats {
+        NodeStats {
+            memory_available_bytes: available_bytes,
+            memory_total_bytes: 16 * GI,
+            nodefs_available_bytes: 100,
+            nodefs_total_bytes: 100,
+            nodefs_inodes_free: 100,
+            nodefs_inodes_total: 100,
+            pid_available: 100,
+            pid_total: 100,
+            imagefs: None,
+        }
+    }
+
+    /// `TestMinReclaim` (eviction_manager_test.go:1542): 1Gi threshold, 500Mi
+    /// minimum reclaim, 5m transition period.
+    #[test]
+    fn min_reclaim_keeps_the_threshold_met() {
+        let threshold = EvictionThreshold {
+            signal: EvictionSignal::MemoryAvailable,
+            hard: Some(EvictionValue::Absolute(GI)),
+            soft: None,
+            grace_period: None,
+        };
+        let reclaim = HashMap::from([(
+            EvictionSignal::MemoryAvailable,
+            EvictionValue::Absolute(500 * MI),
+        )]);
+        let mut mgr = EvictionManager::with_config(vec![threshold], Duration::from_secs(300))
+            .with_minimum_reclaim(reclaim);
+        let t0 = Instant::now();
+        let sync = |mgr: &mut EvictionManager, seconds, available| {
+            let active = mgr.check_eviction_needed_at(
+                &memory_stats(available),
+                t0 + Duration::from_secs(seconds),
+            );
+            (!active.is_empty(), !mgr.eviction_signals().is_empty())
+        };
+
+        assert_eq!(sync(&mut mgr, 0, 2 * GI), (false, false));
+        sync(&mut mgr, 60, 500 * MI);
+        assert_eq!(sync(&mut mgr, 120, 500 * MI), (true, true));
+        // Above the threshold, but within the minimum reclaim.
+        assert_eq!(sync(&mut mgr, 180, GI + 200 * MI), (true, true));
+        assert!(!mgr.no_thresholds_met(&memory_stats(GI + 200 * MI)));
+        // Reclaimed enough: the condition stays for the transition period,
+        // but nothing more is evicted.
+        assert_eq!(sync(&mut mgr, 240, 2 * GI), (true, false));
+        // The reclaim margin alone does not meet the threshold again.
+        assert_eq!(sync(&mut mgr, 300, GI + 200 * MI), (true, false));
+        assert_eq!(sync(&mut mgr, 600, 2 * GI), (false, false));
+    }
+
+    /// The not-yet-resolved set only holds thresholds whose grace period was
+    /// met (`m.thresholdsMet`).
+    #[test]
+    fn min_reclaim_applies_to_a_soft_threshold_after_its_grace_period() {
+        let threshold = EvictionThreshold {
+            signal: EvictionSignal::MemoryAvailable,
+            hard: None,
+            soft: Some(EvictionValue::Percentage(10.0)),
+            grace_period: Some(Duration::from_secs(30)),
+        };
+        let reclaim = HashMap::from([(
+            EvictionSignal::MemoryAvailable,
+            EvictionValue::Percentage(10.0),
+        )]);
+        let mut mgr = EvictionManager::with_config(vec![threshold], Duration::from_secs(300))
+            .with_minimum_reclaim(reclaim);
+        let t0 = Instant::now();
+        let at = |seconds| t0 + Duration::from_secs(seconds);
+        // 10% of 16Gi is 1.6Gi; with the reclaim 3.2Gi.
+        mgr.check_eviction_needed_at(&memory_stats(GI), at(0));
+        mgr.check_eviction_needed_at(&memory_stats(2 * GI), at(10));
+        mgr.check_eviction_needed_at(&memory_stats(GI), at(20));
+        assert!(mgr.eviction_signals().is_empty(), "grace period restarted");
+        mgr.check_eviction_needed_at(&memory_stats(GI), at(50));
+        assert_eq!(mgr.eviction_signals(), [EvictionSignal::MemoryAvailable]);
+        mgr.check_eviction_needed_at(&memory_stats(3 * GI), at(60));
+        assert_eq!(mgr.eviction_signals(), [EvictionSignal::MemoryAvailable]);
+        mgr.check_eviction_needed_at(&memory_stats(4 * GI), at(70));
+        assert!(mgr.eviction_signals().is_empty());
+    }
+
+    #[test]
+    fn minimum_reclaim_parses_like_upstream() {
+        let parse = |signal: &str, value: &str| {
+            parse_minimum_reclaim(&HashMap::from([(signal.to_string(), value.to_string())]))
+        };
+        let memory = EvictionSignal::MemoryAvailable;
+        assert_eq!(
+            parse("memory.available", "0").unwrap()[&memory],
+            EvictionValue::Absolute(0)
+        );
+        // float32, as `parsePercentage`.
+        assert_eq!(
+            parse("memory.available", "0.1%").unwrap()[&memory],
+            EvictionValue::Percentage(f64::from(0.1f32))
+        );
+        for bad in ["0%", "-1%", "-1Mi", "1e39%", "x"] {
+            assert!(parse("memory.available", bad).is_err(), "{bad}");
+        }
+        assert!(parse("memory.free", "1Mi").is_err());
+    }
 }

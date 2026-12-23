@@ -40,9 +40,8 @@ use tracing::{info, warn};
 ///   `--eviction-soft-grace-period` entry before triggering. Default empty.
 /// - `--eviction-soft-grace-period` — comma-separated `<signal>=<duration>`,
 ///   e.g. `memory.available=1m30s`.
-/// - `--eviction-minimum-reclaim` — comma-separated `<signal>=<value>`. Used
-///   when actually choosing how many bytes/inodes to reclaim per eviction
-///   pass. Default empty.
+/// - `--eviction-minimum-reclaim` — comma-separated `<signal>=<value>`. A met
+///   threshold stays met until the signal is this far above it. Default empty.
 /// - `--eviction-pressure-transition-period` — duration the kubelet stays in
 ///   a pressure state after the underlying signal recovers. Default `5m`.
 ///   This dampens flapping and prevents watch-event storms.
@@ -397,18 +396,18 @@ pub fn build_eviction_manager(
         (flag, _) => parse_soft_grace_periods(flag.as_deref())
             .context("parsing --eviction-soft-grace-period")?,
     };
-    // `ParseThresholdConfig` checks whichever minimum reclaim wins.
-    match &args.eviction_minimum_reclaim {
+    // `ParseThresholdConfig` parses whichever minimum reclaim wins.
+    let minimum_reclaim = match &args.eviction_minimum_reclaim {
         Some(flag) => eviction::parse_map_string_string(flag)
-            .and_then(|m| eviction::validate_minimum_reclaim(&m))
+            .and_then(|m| eviction::parse_minimum_reclaim(&m))
             .context("parsing --eviction-minimum-reclaim")?,
-        None => {
-            if let Some(file) = config_file.and_then(|c| c.eviction_minimum_reclaim.as_ref()) {
-                eviction::validate_minimum_reclaim(file)
-                    .context("parsing evictionMinimumReclaim")?;
-            }
-        }
-    }
+        None => config_file
+            .and_then(|c| c.eviction_minimum_reclaim.as_ref())
+            .map(eviction::parse_minimum_reclaim)
+            .transpose()
+            .context("parsing evictionMinimumReclaim")?
+            .unwrap_or_default(),
+    };
 
     // Neither a config file nor a threshold flag: upstream defaults.
     if hard.is_none() && soft.is_none() {
@@ -419,7 +418,8 @@ pub fn build_eviction_manager(
         let defaults = EvictionManager::new();
         return Ok(
             EvictionManager::with_config(defaults.thresholds, transition_period)
-                .with_max_pod_grace_period(max_pod_grace),
+                .with_max_pod_grace_period(max_pod_grace)
+                .with_minimum_reclaim(minimum_reclaim),
         );
     }
     let hard = hard.unwrap_or_default();
@@ -446,7 +446,8 @@ pub fn build_eviction_manager(
         transition_period
     );
     Ok(EvictionManager::with_config(thresholds, transition_period)
-        .with_max_pod_grace_period(max_pod_grace))
+        .with_max_pod_grace_period(max_pod_grace)
+        .with_minimum_reclaim(minimum_reclaim))
 }
 
 /// The pod DNS and sysctl settings.

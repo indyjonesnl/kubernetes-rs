@@ -3230,18 +3230,16 @@ impl Kubelet {
         // is dropped before any subsequent .await points. When the eviction
         // subsystem is disabled (empty thresholds), this is a no-op beyond
         // clearing any stale pressure conditions.
-        let active_signals = {
+        {
             let mut eviction_manager = self.eviction_manager.lock().unwrap();
             if eviction_manager.is_disabled() {
                 // Disabled: ensure conditions are False/cleared without churning logs.
                 eviction_manager.update_node_conditions(&mut node, &[])?;
-                Vec::new()
             } else {
                 let active_signals = eviction_manager.check_eviction_needed(&node_stats);
                 eviction_manager.update_node_conditions(&mut node, &active_signals)?;
-                active_signals
             }
-        };
+        }
 
         // Ensure default node labels are always set (K8s kubelet updateDefaultLabels)
         update_default_labels(
@@ -3427,8 +3425,16 @@ impl Kubelet {
             });
 
         // If eviction is needed, trigger pod eviction
-        if !evicted && !active_signals.is_empty() {
-            if let Err(e) = self.handle_eviction(&active_signals).await {
+        // Only thresholds met now evict; a condition held by the transition
+        // period does not.
+        let signals = self
+            .eviction_manager
+            .lock()
+            .unwrap()
+            .eviction_signals()
+            .to_vec();
+        if !evicted && !signals.is_empty() {
+            if let Err(e) = self.handle_eviction(&signals).await {
                 error!("Error handling eviction: {}", e);
             }
         }

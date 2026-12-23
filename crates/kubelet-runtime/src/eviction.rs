@@ -226,6 +226,14 @@ pub struct EvictionManager {
     /// Signals currently active because of a hard threshold (upstream
     /// `isHardEvictionThreshold`: grace period 0).
     pub hard_pressure_signals: HashSet<EvictionSignal>,
+    /// `MinReclaim` per signal (`--eviction-minimum-reclaim`).
+    pub minimum_reclaim: HashMap<EvictionSignal, EvictionValue>,
+    /// Upstream `m.thresholdsMet` as `(signal, is_hard)`: the thresholds met
+    /// with their grace period on the last pass. They stay met until
+    /// `MinReclaim` is satisfied too.
+    thresholds_met: HashSet<(EvictionSignal, bool)>,
+    /// Signals of `thresholds_met` that may drive eviction this pass.
+    eviction_signals: Vec<EvictionSignal>,
     /// The previously reported set of active hard-pressure signals.
     pub last_pressure_signals: HashSet<EvictionSignal>,
     /// When `last_pressure_signals` last transitioned.
@@ -296,6 +304,9 @@ impl EvictionManager {
             transition_period,
             max_pod_grace_period_seconds: 0,
             hard_pressure_signals: HashSet::new(),
+            minimum_reclaim: HashMap::new(),
+            thresholds_met: HashSet::new(),
+            eviction_signals: Vec::new(),
             last_pressure_signals: HashSet::new(),
             last_pressure_change: None,
             last_pressure_log: None,
@@ -306,6 +317,46 @@ impl EvictionManager {
     pub fn with_max_pod_grace_period(mut self, seconds: i32) -> Self {
         self.max_pod_grace_period_seconds = i64::from(seconds);
         self
+    }
+
+    /// Set the `MinReclaim` values (`ParseThresholdConfig`, helpers.go).
+    pub fn with_minimum_reclaim(
+        mut self,
+        minimum_reclaim: HashMap<EvictionSignal, EvictionValue>,
+    ) -> Self {
+        self.minimum_reclaim = minimum_reclaim;
+        self
+    }
+
+    /// The signals whose thresholds are met right now, which is what eviction
+    /// acts on. The reported node conditions can outlive these by the
+    /// transition period (`synchronize`, eviction_manager.go:320-392).
+    pub fn eviction_signals(&self) -> &[EvictionSignal] {
+        &self.eviction_signals
+    }
+
+    /// `thresholdsMet` for one threshold (helpers.go:943-978). With
+    /// `enforce_min_reclaim` the signal's `MinReclaim` is added to it.
+    fn threshold_met(
+        &self,
+        signal: EvictionSignal,
+        value: &EvictionValue,
+        stats: &NodeStats,
+        enforce_min_reclaim: bool,
+    ) -> bool {
+        let reclaim = enforce_min_reclaim
+            .then(|| self.minimum_reclaim.get(&signal))
+            .flatten();
+        let Some(reclaim) = reclaim else {
+            return Self::compare_threshold(signal, value, stats);
+        };
+        let (available, capacity) = Self::observation(signal, stats);
+        // `GetThresholdQuantity` (api/types.go).
+        let quantity = |v: &EvictionValue| match v {
+            EvictionValue::Percentage(pct) => (capacity as f64 * (*pct / 100.0)) as u64,
+            EvictionValue::Absolute(bytes) => *bytes,
+        };
+        available < quantity(value).saturating_add(quantity(reclaim))
     }
 
     /// Grace period override for killing `pod` while reclaiming `signal`.
@@ -370,6 +421,8 @@ impl EvictionManager {
                 self.last_pressure_signals.clear();
                 self.last_pressure_change = Some(now);
             }
+            self.thresholds_met.clear();
+            self.eviction_signals.clear();
             return Vec::new();
         }
 
@@ -379,16 +432,25 @@ impl EvictionManager {
         let mut hard_currently_exceeded: HashSet<EvictionSignal> = HashSet::new();
         let mut soft_breached: Vec<EvictionSignal> = Vec::new();
         for threshold in &thresholds {
+            let signal = threshold.signal;
+            // `thresholdsNotYetResolved` (eviction_manager.go:317-321): a
+            // threshold met last pass also counts while the observation is
+            // within `MinReclaim` of it.
+            let met = |value: &EvictionValue, is_hard: bool| {
+                self.threshold_met(signal, value, stats, false)
+                    || (self.thresholds_met.contains(&(signal, is_hard))
+                        && self.threshold_met(signal, value, stats, true))
+            };
             if let Some(ref hard) = threshold.hard {
-                if Self::compare_threshold(threshold.signal, hard, stats) {
-                    hard_currently_exceeded.insert(threshold.signal);
+                if met(hard, true) {
+                    hard_currently_exceeded.insert(signal);
                 }
             }
             if let Some(ref soft) = threshold.soft {
-                if Self::compare_threshold(threshold.signal, soft, stats) {
-                    soft_breached.push(threshold.signal);
+                if met(soft, false) {
+                    soft_breached.push(signal);
                 } else {
-                    self.soft_threshold_exceeded.remove(&threshold.signal);
+                    self.soft_threshold_exceeded.remove(&signal);
                 }
             }
         }
@@ -441,6 +503,9 @@ impl EvictionManager {
         }
 
         // (c) Add soft thresholds that have outlasted their grace period.
+        // Hard thresholds have none, so they are met as soon as exceeded.
+        let mut thresholds_met: HashSet<(EvictionSignal, bool)> =
+            hard_currently_exceeded.iter().map(|s| (*s, true)).collect();
         for signal in &soft_breached {
             let exceeded_at = *self.soft_threshold_exceeded.entry(*signal).or_insert(now);
             // Find the threshold's grace period.
@@ -450,10 +515,13 @@ impl EvictionManager {
                 .and_then(|t| t.grace_period)
             {
                 if now.saturating_duration_since(exceeded_at) >= grace {
+                    thresholds_met.insert((*signal, false));
                     active.insert(*signal);
                 }
             }
         }
+
+        self.thresholds_met = thresholds_met;
 
         // Upstream classifies the kill grace period by the currently met
         // threshold (`isHardEvictionThreshold(thresholdToReclaim)`,
@@ -530,6 +598,14 @@ impl EvictionManager {
             EvictionSignal::ImageFsInodesFree => 4,
             EvictionSignal::PidAvailable => 5,
         });
+        self.eviction_signals = out
+            .iter()
+            .copied()
+            .filter(|s| {
+                self.thresholds_met.contains(&(*s, true))
+                    || self.thresholds_met.contains(&(*s, false))
+            })
+            .collect();
         out
     }
 
@@ -601,13 +677,8 @@ impl EvictionManager {
         }
     }
 
-    /// Compare current value against threshold. Returns true iff the signal is exceeded
-    /// (i.e. available is strictly less than the threshold).
-    fn compare_threshold(
-        signal: EvictionSignal,
-        threshold: &EvictionValue,
-        stats: &NodeStats,
-    ) -> bool {
+    /// The signal's `(available, capacity)` observation.
+    fn observation(signal: EvictionSignal, stats: &NodeStats) -> (u64, u64) {
         let current = match signal {
             EvictionSignal::MemoryAvailable => stats.memory_available_bytes,
             EvictionSignal::NodeFsAvailable => stats.nodefs_available_bytes,
@@ -632,6 +703,18 @@ impl EvictionManager {
                 .map_or(stats.nodefs_inodes_total, |f| f.inodes_total),
             EvictionSignal::PidAvailable => stats.pid_total,
         };
+
+        (current, total)
+    }
+
+    /// Compare current value against threshold. Returns true iff the signal is exceeded
+    /// (i.e. available is strictly less than the threshold).
+    fn compare_threshold(
+        signal: EvictionSignal,
+        threshold: &EvictionValue,
+        stats: &NodeStats,
+    ) -> bool {
+        let (current, total) = Self::observation(signal, stats);
 
         match threshold {
             EvictionValue::Percentage(pct) => {
@@ -889,14 +972,14 @@ pub trait NodeReclaimer: Send + Sync {
 
 impl EvictionManager {
     /// True when no configured threshold is met by `stats`
-    /// (`len(thresholdsMet(thresholds, observations, true)) == 0`; the
-    /// `--eviction-minimum-reclaim` margin is not modelled in this manager).
+    /// (`len(thresholdsMet(thresholds, observations, true)) == 0`,
+    /// eviction_manager.go `reclaimNodeLevelResources`).
     pub fn no_thresholds_met(&self, stats: &NodeStats) -> bool {
         !self.thresholds.iter().any(|t| {
             [t.hard.as_ref(), t.soft.as_ref()]
                 .into_iter()
                 .flatten()
-                .any(|v| Self::compare_threshold(t.signal, v, stats))
+                .any(|v| self.threshold_met(t.signal, v, stats, true))
         })
     }
 }
@@ -1122,22 +1205,35 @@ pub fn parse_map_string_string(value: &str) -> Result<HashMap<String, String>> {
     Ok(out)
 }
 
-/// Check `evictionMinimumReclaim` as upstream `parseMinimumReclaims`
-/// (helpers.go:459-495) does: known signals, positive values.
-pub fn validate_minimum_reclaim(statements: &HashMap<String, String>) -> Result<()> {
+/// Parse `evictionMinimumReclaim`: upstream `parseMinimumReclaims`
+/// (pkg/kubelet/eviction/helpers.go:459-495).
+pub fn parse_minimum_reclaim(
+    statements: &HashMap<String, String>,
+) -> Result<HashMap<EvictionSignal, EvictionValue>> {
+    let mut out = HashMap::new();
     for (name, value) in statements {
-        signal_from_config_key(name)?;
-        let positive = match value.strip_suffix('%') {
-            Some(pct) => pct.parse::<f64>().is_ok_and(|p| p > 0.0),
-            None => Quantity::parse(value).is_ok_and(|q| !q.is_negative()),
+        let signal = signal_from_config_key(name)?;
+        let invalid = || anyhow!("eviction minimum reclaim {name} must be positive: {value}");
+        let parsed = if value.ends_with('%') {
+            // `parsePercentage` (helpers.go:427-433) parses a float32, where
+            // ParseFloat fails on a value that overflows.
+            let number = value.trim_end_matches('%');
+            let pct: f32 = number.parse().map_err(|_| invalid())?;
+            let overflow = pct.is_infinite() && number.bytes().any(|b| b.is_ascii_digit());
+            if pct <= 0.0 || overflow {
+                return Err(invalid());
+            }
+            EvictionValue::Percentage(f64::from(pct))
+        } else {
+            let quantity = Quantity::parse(value).map_err(|_| invalid())?;
+            if quantity.is_negative() {
+                return Err(invalid());
+            }
+            EvictionValue::Absolute(u64::try_from(quantity.value()).unwrap_or(u64::MAX))
         };
-        if !positive {
-            return Err(anyhow!(
-                "eviction minimum reclaim {name} must be positive: {value}"
-            ));
-        }
+        out.insert(signal, parsed);
     }
-    Ok(())
+    Ok(out)
 }
 
 /// Build the threshold list from `--eviction-hard` and `--eviction-soft` maps.

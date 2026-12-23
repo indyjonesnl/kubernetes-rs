@@ -286,6 +286,9 @@ users:
             ConfigCommands::View {
                 minify: false,
                 flatten: false,
+                raw: false,
+                merge: None,
+                output: None,
             },
             Some(path.to_str().unwrap()),
         )

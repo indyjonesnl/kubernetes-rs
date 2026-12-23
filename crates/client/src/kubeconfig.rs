@@ -7,7 +7,14 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct KubeConfig {
+    /// `apiVersion` in the v1 schema (camelCase, unlike its siblings).
+    #[serde(
+        default,
+        rename = "apiVersion",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub api_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(default)]
     pub current_context: String,
@@ -136,8 +143,10 @@ pub struct User {
 pub struct AuthProvider {
     #[serde(default)]
     pub name: String,
+    /// `None` is Go's nil map, written `null`; an empty one is `{}`
+    /// (`api/v1.AuthProviderConfig` has no `omitempty`).
     #[serde(default)]
-    pub config: HashMap<String, String>,
+    pub config: Option<HashMap<String, String>>,
 }
 
 /// `api.ExecConfig`: the full exec credential plugin config, as parsed by

@@ -126,10 +126,10 @@ fn exec_credential_env_vars() {
         r#"printf '{"kind":"ExecCredential","apiVersion":"client.authentication.k8s.io/v1","status":{"token":"%s"}}' "$MY_VAR""#,
     );
     let mut c = cfg(V1, &p);
-    c.env = vec![ExecEnvVar {
+    c.env = Some(vec![ExecEnvVar {
         name: "MY_VAR".into(),
         value: "from-config".into(),
-    }];
+    }]);
     assert_eq!(
         auth(&c, None, false).refresh_creds().unwrap().token,
         "from-config"

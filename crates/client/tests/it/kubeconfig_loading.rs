@@ -497,14 +497,14 @@ fn kubeconfig_loading_explicit_nulls_are_zero_values() {
     assert_eq!(user.token.as_deref(), Some("12345"));
     let exec = user.exec.as_ref().unwrap();
     assert_eq!(exec.command, "plugin");
-    assert!(exec.args.is_empty() && exec.env.is_empty());
+    assert!(exec.args.is_none() && exec.env.is_none());
     assert!(config.users[1]
         .user
         .auth_provider
         .as_ref()
         .unwrap()
         .config
-        .is_empty());
+        .is_none());
     assert!(config.users[2].user.token.is_none());
 
     assert!(KubeConfig::parse("null\n").unwrap().users.is_empty());
@@ -524,8 +524,16 @@ fn kubeconfig_loading_null_elements_are_zero_values() {
     assert_eq!(user.impersonate_groups, [""]);
     assert!(user.impersonate_user_extra["a"].is_empty());
     assert_eq!(user.impersonate_user_extra["b"], [""]);
-    assert_eq!(user.auth_provider.as_ref().unwrap().config["setting"], "");
+    assert_eq!(
+        user.auth_provider
+            .as_ref()
+            .unwrap()
+            .config
+            .as_ref()
+            .unwrap()["setting"],
+        ""
+    );
     let exec = user.exec.as_ref().unwrap();
-    assert_eq!(exec.args, [""]);
-    assert_eq!(exec.env[0].name, "");
+    assert_eq!(exec.args.as_deref(), Some(&[String::new()][..]));
+    assert_eq!(exec.env.as_ref().unwrap()[0].name, "");
 }

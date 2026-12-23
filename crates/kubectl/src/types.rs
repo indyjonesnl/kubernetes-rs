@@ -909,6 +909,16 @@ pub enum ConfigCommands {
         /// Flatten output
         #[arg(long)]
         flatten: bool,
+        /// Display raw byte data and sensitive data
+        #[arg(long)]
+        raw: bool,
+        /// Merge the full hierarchy of kubeconfig files (default: true, false
+        /// with --kubeconfig)
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        merge: Option<bool>,
+        /// Output format: yaml, json, jsonpath
+        #[arg(short = 'o', long)]
+        output: Option<String>,
     },
     /// Set a context
     UseContext {

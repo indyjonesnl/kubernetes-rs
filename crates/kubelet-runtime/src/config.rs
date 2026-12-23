@@ -257,6 +257,28 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eviction_max_pod_grace_period: Option<i32>,
 
+    /// `evictionHard` (v1beta1/types.go:559): signal to quantity or percentage.
+    /// Unset means the defaults, an empty map disables hard eviction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eviction_hard: Option<HashMap<String, String>>,
+
+    /// `evictionSoft` (v1beta1/types.go:564).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eviction_soft: Option<HashMap<String, String>>,
+
+    /// `evictionSoftGracePeriod` (v1beta1/types.go:569): signal to Go duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eviction_soft_grace_period: Option<HashMap<String, String>>,
+
+    /// `evictionMinimumReclaim` (v1beta1/types.go:588). Validated; the eviction
+    /// manager does not consume it yet (#5527).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eviction_minimum_reclaim: Option<HashMap<String, String>>,
+
+    /// `mergeDefaultEvictionSettings` (v1beta1/types.go:598), default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_default_eviction_settings: Option<bool>,
+
     /// `containerLogMonitorInterval` (`metav1.Duration`, Go duration string).
     #[serde(
         default,
@@ -1043,6 +1065,15 @@ pub struct CrashLoopBackOffConfig {
     pub max_container_restart_period: Option<std::time::Duration>,
 }
 
+/// `DefaultEvictionHard` (pkg/kubelet/eviction/defaults_linux.go).
+const DEFAULT_EVICTION_HARD: [(&str, &str); 5] = [
+    ("memory.available", "100Mi"),
+    ("nodefs.available", "10%"),
+    ("nodefs.inodesFree", "5%"),
+    ("imagefs.available", "15%"),
+    ("imagefs.inodesFree", "5%"),
+];
+
 /// `MaxContainerBackOff` (v1beta1/defaults.go:46).
 pub const MAX_CONTAINER_BACKOFF: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -1080,6 +1111,11 @@ impl Default for KubeletConfiguration {
             runtime_request_timeout: None,
             eviction_pressure_transition_period: None,
             eviction_max_pod_grace_period: None,
+            eviction_hard: None,
+            eviction_soft: None,
+            eviction_soft_grace_period: None,
+            eviction_minimum_reclaim: None,
+            merge_default_eviction_settings: None,
             container_log_monitor_interval: None,
             container_log_max_size: None,
             container_log_max_files: None,
@@ -1291,6 +1327,27 @@ impl KubeletConfiguration {
     /// `runtimeRequestTimeout` with the upstream default applied (120s).
     pub fn effective_runtime_request_timeout(&self) -> std::time::Duration {
         nonzero_or(self.runtime_request_timeout, 120)
+    }
+
+    /// `evictionHard` as `loadConfigFile` leaves it (cmd/kubelet/app/server.go
+    /// :449-461): the defaults when unset; with `mergeDefaultEvictionSettings`
+    /// the defaults fill the signals the file does not name.
+    pub fn effective_eviction_hard(&self) -> HashMap<String, String> {
+        let defaults = || {
+            DEFAULT_EVICTION_HARD
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+        };
+        let Some(hard) = &self.eviction_hard else {
+            return defaults().collect();
+        };
+        let mut hard = hard.clone();
+        if self.merge_default_eviction_settings == Some(true) {
+            for (signal, value) in defaults() {
+                hard.entry(signal).or_insert(value);
+            }
+        }
+        hard
     }
 
     /// `evictionPressureTransitionPeriod` with the upstream default applied (300s).

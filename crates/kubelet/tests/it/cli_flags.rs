@@ -164,3 +164,138 @@ mod feature_gates_flag_tests {
         reset_to_defaults();
     }
 }
+
+/// Config-file eviction settings (cmd/kubelet/app/server.go:449-461 and :405-431,
+/// pkg/kubelet/eviction/helpers.go `ParseThresholdConfig`).
+mod eviction_config_file_tests {
+    use super::*;
+    use kubernetes_rs_kubelet::eviction::{EvictionThreshold, EvictionValue};
+
+    fn file(yaml: &str) -> KubeletConfiguration {
+        serde_yaml::from_str(&format!(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n{yaml}"
+        ))
+        .unwrap()
+    }
+
+    fn build(flags: &[&str], yaml: &str) -> Result<Vec<EvictionThreshold>> {
+        let mut argv = vec!["kubelet"];
+        argv.extend_from_slice(flags);
+        let args = Args::try_parse_from(argv).unwrap();
+        let mut t = build_eviction_manager(&args, Some(&file(yaml)))?.thresholds;
+        t.sort_by_key(|t| format!("{:?}", t.signal));
+        Ok(t)
+    }
+
+    fn signals(t: &[EvictionThreshold]) -> Vec<EvictionSignal> {
+        t.iter().map(|t| t.signal).collect()
+    }
+
+    #[test]
+    fn unset_eviction_hard_keeps_the_defaults() {
+        assert_eq!(build(&[], "").unwrap().len(), 5);
+    }
+
+    /// Without `mergeDefaultEvictionSettings` the unnamed signals are off.
+    #[test]
+    fn eviction_hard_replaces_the_defaults() {
+        let t = build(&[], "evictionHard:\n  memory.available: 500Mi\n").unwrap();
+        assert_eq!(signals(&t), vec![EvictionSignal::MemoryAvailable]);
+        assert_eq!(t[0].hard, Some(EvictionValue::Absolute(500 << 20)));
+    }
+
+    #[test]
+    fn empty_eviction_hard_disables_eviction() {
+        assert!(build(&[], "evictionHard: {}\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn merge_default_eviction_settings_fills_the_unnamed_signals() {
+        let t = build(
+            &[],
+            "mergeDefaultEvictionSettings: true\nevictionHard:\n  memory.available: 500Mi\n",
+        )
+        .unwrap();
+        assert_eq!(t.len(), 5);
+        let memory = t
+            .iter()
+            .find(|t| t.signal == EvictionSignal::MemoryAvailable);
+        assert_eq!(
+            memory.unwrap().hard,
+            Some(EvictionValue::Absolute(500 << 20))
+        );
+    }
+
+    #[test]
+    fn eviction_soft_and_grace_period_come_from_the_file() {
+        let t = build(
+            &[],
+            "evictionHard: {}\nevictionSoft:\n  nodefs.available: 20%\n\
+             evictionSoftGracePeriod:\n  nodefs.available: 1m30s\n",
+        )
+        .unwrap();
+        assert_eq!(t[0].soft, Some(EvictionValue::Percentage(20.0)));
+        assert_eq!(t[0].hard, None);
+        assert_eq!(t[0].grace_period, Some(Duration::from_secs(90)));
+    }
+
+    #[test]
+    fn a_soft_threshold_without_grace_period_is_an_error() {
+        let err = build(&[], "evictionSoft:\n  memory.available: 1Gi\n").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("grace period must be specified"),
+            "{err:#}"
+        );
+    }
+
+    /// `kubeletConfigFlagPrecedence` re-parses the flags over the file, one
+    /// whole map at a time.
+    #[test]
+    fn flags_replace_the_file_map_per_field() {
+        let t = build(
+            &["--eviction-hard", "nodefs.available<1%"],
+            "evictionHard:\n  memory.available: 500Mi\nevictionSoft:\n  memory.available: 1Gi\n\
+             evictionSoftGracePeriod:\n  memory.available: 30s\n",
+        )
+        .unwrap();
+        assert_eq!(
+            signals(&t),
+            vec![
+                EvictionSignal::MemoryAvailable,
+                EvictionSignal::NodeFsAvailable
+            ]
+        );
+        assert_eq!(t[0].hard, None);
+        assert_eq!(t[0].grace_period, Some(Duration::from_secs(30)));
+        assert_eq!(t[1].hard, Some(EvictionValue::Percentage(1.0)));
+    }
+
+    #[test]
+    fn the_minimum_reclaim_flag_is_validated() {
+        let flag = |v: &str| build(&["--eviction-minimum-reclaim", v], "");
+        assert!(flag("memory.available=0,nodefs.available=10%").is_ok());
+        for bad in [
+            "memory.available=not-a-quantity",
+            "nodefs.available=-5%",
+            "memory.free=1Gi",
+            "memory.available",
+        ] {
+            assert!(flag(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_minimum_reclaim_flag_overrides_the_file() {
+        let file = "evictionMinimumReclaim:\n  memory.free: 1Gi\n";
+        assert!(build(
+            &["--eviction-minimum-reclaim", "memory.available=1Gi"],
+            file
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn unknown_signal_in_minimum_reclaim_is_an_error() {
+        assert!(build(&[], "evictionMinimumReclaim:\n  memory.free: 1Gi\n").is_err());
+    }
+}

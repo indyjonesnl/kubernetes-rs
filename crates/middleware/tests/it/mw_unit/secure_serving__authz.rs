@@ -266,6 +266,7 @@ mod tests {
             if status != 200 {
                 return Err(ReviewError {
                     status_code: status,
+                    api_code: None,
                     reason: match status {
                         500 => "InternalError",
                         429 => "TooManyRequests",

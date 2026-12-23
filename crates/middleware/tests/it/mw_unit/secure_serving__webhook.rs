@@ -15,6 +15,7 @@ mod tests {
 
     fn err(code: u16, reason: &str) -> ReviewError {
         ReviewError {
+            api_code: None,
             status_code: code,
             reason: reason.into(),
             message: format!("{code} {reason}"),

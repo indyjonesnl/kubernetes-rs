@@ -1062,6 +1062,7 @@ mod tests {
     async fn webhook_retries_transient_errors_only() {
         let e500 = ReviewError {
             status_code: 500,
+            api_code: None,
             reason: "InternalError".into(),
             message: "oops".into(),
             connection_reset: false,

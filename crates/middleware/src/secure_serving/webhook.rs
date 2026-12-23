@@ -72,6 +72,9 @@ pub struct ReviewError {
     /// HTTP status of the response, 0 when there was none (`statusCode != 0`
     /// is how upstream tells a response from a transport failure).
     pub status_code: u16,
+    /// `Status.code` of an answered `Status`, when it is what the predicates
+    /// read instead of `status_code`.
+    pub api_code: Option<u16>,
     /// `StatusReason` of the response (`apierrors.ReasonForError`).
     pub reason: String,
     pub message: String,
@@ -96,17 +99,18 @@ pub fn default_should_retry(err: &ReviewError) -> bool {
     // IsConnectionReset || IsHTTP2ConnectionLost || IsInternalError ||
     // IsTimeout || IsTooManyRequests, then SuggestsClientDelay.
     let unknown = !kubernetes_rs_client::api_status::KNOWN_REASONS.contains(&err.reason.as_str());
+    let code = err.api_code.unwrap_or(err.status_code);
     err.connection_reset
         || err.http2_connection_lost
         // IsInternalError (errors.go:711-720)
         || err.reason == "InternalError"
-        || (unknown && err.status_code == 500)
+        || (unknown && code == 500)
         // IsTimeout (errors.go:689-698)
         || err.reason == "Timeout"
-        || (unknown && err.status_code == 504)
+        || (unknown && code == 504)
         // IsTooManyRequests (errors.go:725-738): the code check ignores the reason
         || err.reason == "TooManyRequests"
-        || err.status_code == 429
+        || code == 429
         || err.suggests_client_delay
 }
 
@@ -190,6 +194,7 @@ pub fn review_error_from(e: &anyhow::Error) -> ReviewError {
     });
     ReviewError {
         status_code: code,
+        api_code: None,
         reason,
         message: format!("{e:#}"),
         connection_reset,

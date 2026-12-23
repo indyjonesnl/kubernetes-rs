@@ -106,18 +106,21 @@ async fn rejects_unsupported_version() {
 async fn a_status_suggesting_a_delay_is_retried() {
     for (status, want_calls) in [
         (
-            json!({"kind": "Status", "reason": "ServerTimeout", "details": {}}),
+            json!({"kind": "Status", "status": "Failure", "reason": "ServerTimeout", "details": {}}),
             2,
         ),
         (
-            json!({"kind": "Status", "reason": "Busy", "details": {"retryAfterSeconds": 1}}),
+            json!({"kind": "Status", "status": "Failure", "reason": "Busy", "details": {"retryAfterSeconds": 1}}),
             2,
         ),
         (
-            json!({"kind": "Status", "reason": "Busy", "details": {}}),
+            json!({"kind": "Status", "status": "Failure", "reason": "Busy", "details": {}}),
             1,
         ),
-        (json!({"kind": "Status", "reason": "ServerTimeout"}), 1),
+        (
+            json!({"kind": "Status", "status": "Failure", "reason": "ServerTimeout"}),
+            1,
+        ),
     ] {
         let calls = Arc::new(Mutex::new(0));
         let (counter, body) = (calls.clone(), status.clone());

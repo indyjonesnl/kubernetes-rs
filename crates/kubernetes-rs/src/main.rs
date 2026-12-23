@@ -934,7 +934,11 @@ async fn async_main() -> Result<()> {
         // `rest.SetKubernetesDefaults`: the component's default User-Agent.
         .with_default_user_agent(
             kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-        ),
+        )
+        // Upstream's scheduler is its own process and cancels its context on
+        // the stop signal (cmd/kube-scheduler/app/server.go:151-156): its
+        // requests and watches end, and do not hold up the api-server.
+        .with_context(shutdown_ctx.clone()),
     );
     info!("Scheduler reading cluster state from embedded api-server at {loopback_url}");
     tokio::spawn(async move {
@@ -1031,7 +1035,11 @@ async fn async_main() -> Result<()> {
         // its name (`AddUserAgent`).
         .with_default_user_agent(
             kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-        ),
+        )
+        // As the scheduler's. kube-controller-manager installs no signal
+        // handler (cmd/kube-controller-manager/app/controllermanager.go:136),
+        // so the signal ends its process and with it its connections.
+        .with_context(shutdown_ctx.clone()),
     );
     info!("Controller manager reading cluster state from embedded api-server at {loopback_url}");
     spawn_controller_manager_metrics(args.controller_manager_metrics_port);

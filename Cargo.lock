@@ -3334,6 +3334,7 @@ dependencies = [
  "chrono",
  "der",
  "futures",
+ "http",
  "kubernetes-rs-common",
  "kubernetes-rs-protobuf",
  "kubernetes-rs-test-support",

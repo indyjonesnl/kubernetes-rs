@@ -211,3 +211,50 @@ async fn a_webhook_token_is_reviewed_with_the_requested_audiences() {
     assert_eq!(status["authenticated"], json!(false), "{status}");
     assert_eq!(status["error"], json!("webhook unavailable"), "{status}");
 }
+
+struct CountingWebhook(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl TokenAuthenticator for CountingWebhook {
+    async fn authenticate_token(&self, token: &str) -> AuthResult {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok((token == "cached-token").then(|| Response {
+            user: kubernetes_rs_common::auth::UserInfo {
+                username: "carol".to_string(),
+                uid: String::new(),
+                groups: vec![],
+                extra: Default::default(),
+            },
+            audiences: vec![],
+        }))
+    }
+}
+
+/// `tokencache.New(tokenAuth, true, 10s, 0)` around the union (config.go:204):
+/// a success is served from the cache, a failure is not.
+#[tokio::test]
+async fn the_union_caches_successes_but_not_failures() {
+    let webhook = Arc::new(CountingWebhook(Default::default()));
+    kubernetes_rs_middleware::set_webhook_token_authenticator(webhook.clone());
+    let api = TestApiServer::builder().secret(SERVER_SECRET).build();
+    let calls = || webhook.0.load(std::sync::atomic::Ordering::SeqCst);
+    for (token, want_calls) in [
+        ("cached-token", 1),
+        ("cached-token", 1),
+        ("unknown-token", 2),
+        ("unknown-token", 3),
+    ] {
+        let (status, body) = api
+            .post(
+                "/apis/authentication.k8s.io/v1/tokenreviews",
+                &json!({
+                    "apiVersion": "authentication.k8s.io/v1",
+                    "kind": "TokenReview",
+                    "spec": { "token": token },
+                }),
+            )
+            .await;
+        assert_eq!(status.as_u16(), 201, "{body}");
+        assert_eq!(calls(), want_calls, "{token}: {body}");
+    }
+}

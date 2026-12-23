@@ -1593,6 +1593,7 @@ pub fn build_router_with_lifecycle(
             crate::apiserver_request_metrics::with_latency_trackers_filter,
         ))
         .layer(Extension(state.token_manager.clone()))
+        .layer(Extension(state.token_cache.clone()))
         .layer(Extension(state.storage.clone()))
         .layer(Extension(state.unfiltered_authorizer.clone()))
         // `--anonymous-auth`, read by auth_middleware so an unauthenticated

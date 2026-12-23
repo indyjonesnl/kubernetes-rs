@@ -957,26 +957,59 @@ const SHARED_LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// (`newStripedCache(32, ...)`).
 const MAX_CACHE_ENTRIES: usize = 32 * 4096;
 
-/// `cacheRecord`.
-struct CacheRecord {
-    result: AuthResult,
+/// The `cacheRecord` of a [`TokenCache`]: what one authentication returned.
+pub(crate) trait CacheRecord: Send + Sync + 'static {
+    /// `record.ok`.
+    fn authenticated(&self) -> bool;
+    /// `record.err != nil`.
+    fn errored(&self) -> bool;
+    /// The record of a lookup that crashed or ran out of time.
+    fn failed(error: String) -> Self;
 }
 
-type Lookup = Shared<BoxFuture<'static, Arc<CacheRecord>>>;
+impl CacheRecord for AuthResult {
+    fn authenticated(&self) -> bool {
+        matches!(self, Ok(Some(_)))
+    }
+    fn errored(&self) -> bool {
+        self.is_err()
+    }
+    fn failed(error: String) -> Self {
+        Err(error)
+    }
+}
 
-struct CacheInner {
-    authenticator: Arc<dyn TokenAuthenticator>,
+type Lookup<R> = Shared<BoxFuture<'static, Arc<R>>>;
+
+/// The cache of `cachedTokenAuthenticator`, over any record.
+pub(crate) struct TokenCache<R> {
     cache_errs: bool,
     success_ttl: Duration,
     failure_ttl: Duration,
     /// HMAC-SHA256 key: "to prevent precomputation and length extension attacks".
     key: [u8; 32],
-    cache: Mutex<HashMap<String, (Instant, Arc<CacheRecord>)>>,
+    cache: Mutex<HashMap<String, (Instant, Arc<R>)>>,
     /// `singleflight.Group`.
-    inflight: Mutex<HashMap<String, Lookup>>,
+    inflight: Mutex<HashMap<String, Lookup<R>>>,
 }
 
-impl CacheInner {
+impl<R: CacheRecord> TokenCache<R> {
+    /// `cache.New(_, cacheErrs, successTTL, failureTTL)`: a TTL of 0 bypasses
+    /// the cache.
+    pub(crate) fn new(cache_errs: bool, success_ttl: Duration, failure_ttl: Duration) -> Self {
+        let mut key = [0u8; 32];
+        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        Self {
+            cache_errs,
+            success_ttl,
+            failure_ttl,
+            key,
+            cache: Mutex::new(HashMap::new()),
+            inflight: Mutex::new(HashMap::new()),
+        }
+    }
+
     /// `keyFunc` (cached_token_authenticator.go:232-253): the audiences are part
     /// of the key, so a token accepted for one audience is never served from the
     /// cache for another.
@@ -996,7 +1029,7 @@ impl CacheInner {
             .collect()
     }
 
-    fn get(&self, key: &str) -> Option<Arc<CacheRecord>> {
+    fn get(&self, key: &str) -> Option<Arc<R>> {
         let mut c = self.cache.lock().unwrap();
         match c.get(key) {
             Some((exp, r)) if *exp > Instant::now() => Some(r.clone()),
@@ -1008,7 +1041,7 @@ impl CacheInner {
         }
     }
 
-    fn set(&self, key: String, r: Arc<CacheRecord>, ttl: Duration) {
+    fn set(&self, key: String, r: Arc<R>, ttl: Duration) {
         let mut c = self.cache.lock().unwrap();
         if c.len() >= MAX_CACHE_ENTRIES {
             let now = Instant::now();
@@ -1021,45 +1054,24 @@ impl CacheInner {
         }
         c.insert(key, (Instant::now() + ttl, r));
     }
-}
 
-/// `cachedTokenAuthenticator` (`cache.New`).
-pub struct CachedTokenAuthenticator {
-    inner: Arc<CacheInner>,
-}
-
-impl CachedTokenAuthenticator {
-    /// `cache.New(authenticator, cacheErrs, successTTL, failureTTL)`: a TTL of
-    /// 0 bypasses the cache.
-    pub fn new(
-        inner: Arc<dyn TokenAuthenticator>,
-        cache_errs: bool,
-        success_ttl: Duration,
-        failure_ttl: Duration,
-    ) -> Self {
-        let mut key = [0u8; 32];
-        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        Self {
-            inner: Arc::new(CacheInner {
-                authenticator: inner,
-                cache_errs,
-                success_ttl,
-                failure_ttl,
-                key,
-                cache: Mutex::new(HashMap::new()),
-                inflight: Mutex::new(HashMap::new()),
-            }),
-        }
-    }
-
-    /// `doAuthenticateToken` (cached_token_authenticator.go:~ 130-215).
-    async fn do_authenticate_token(&self, token: &str, auds: &[String]) -> Arc<CacheRecord> {
+    /// `doAuthenticateToken` (cached_token_authenticator.go:~ 130-215): the
+    /// cached record of (`auds`, `token`), else that of `fetch`, which is
+    /// shared by the concurrent callers and only polled on a miss.
+    pub(crate) async fn authenticate<F>(
+        self: &Arc<Self>,
+        auds: &[String],
+        token: &str,
+        fetch: F,
+    ) -> Arc<R>
+    where
+        F: std::future::Future<Output = R> + Send + 'static,
+    {
         // `stats.authenticating` (:131); the `authentication_token_cache_*`
         // metrics are in `crate::authentication_metrics`.
         let done_authenticating = crate::authentication_metrics::token_cache_authenticating();
-        let key = self.inner.key_func(auds, token);
-        if let Some(r) = self.inner.get(&key) {
+        let key = self.key_func(auds, token);
+        if let Some(r) = self.get(&key) {
             // Record cache hit.
             done_authenticating(true);
             return r;
@@ -1072,17 +1084,15 @@ impl CachedTokenAuthenticator {
             _blocking: crate::authentication_metrics::token_cache_blocking(),
         };
         let lookup = {
-            let mut g = self.inner.inflight.lock().unwrap();
+            let mut g = self.inflight.lock().unwrap();
             match g.get(&key) {
                 Some(f) => f.clone(),
                 None => {
-                    let inner = self.inner.clone();
+                    let cache = self.clone();
                     let k = key.clone();
-                    let token = token.to_string();
-                    let auds = auds.to_vec();
-                    let f: Lookup = async move {
-                        let rec = lookup(&inner, &k, &token, &auds).await;
-                        inner.inflight.lock().unwrap().remove(&k);
+                    let f: Lookup<R> = async move {
+                        let rec = cache.fetch(&k, fetch).await;
+                        cache.inflight.lock().unwrap().remove(&k);
                         rec
                     }
                     .boxed()
@@ -1093,6 +1103,71 @@ impl CachedTokenAuthenticator {
             }
         };
         lookup.await
+    }
+
+    /// The `DoChan` body: re-check the cache, call the wrapped authenticator
+    /// (crashes become `errAuthnCrash`), and store the record.
+    async fn fetch<F>(&self, key: &str, fetch: F) -> Arc<R>
+    where
+        F: std::future::Future<Output = R> + Send,
+    {
+        // `stats.fetching` (:166).
+        let mut fetch_recorder = FetchRecorder {
+            done_fetching: Some(Box::new(
+                crate::authentication_metrics::token_cache_fetching(),
+            )),
+            ok: false,
+        };
+        // Check again for a cached record. We may have raced with a fetch.
+        if let Some(r) = self.get(key) {
+            fetch_recorder.ok = true;
+            return r;
+        }
+        let call = std::panic::AssertUnwindSafe(tokio::time::timeout(SHARED_LOOKUP_TIMEOUT, fetch))
+            .catch_unwind();
+        let record = Arc::new(match call.await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => R::failed("context deadline exceeded".to_string()),
+            Err(panic) => {
+                tracing::error!("{:?}", panic_message(&panic));
+                R::failed(ERR_AUTHN_CRASH.to_string())
+            }
+        });
+        fetch_recorder.ok = !record.errored();
+        if !self.cache_errs && record.errored() {
+            return record;
+        }
+        let ttl = if record.authenticated() {
+            self.success_ttl
+        } else {
+            self.failure_ttl
+        };
+        if ttl > Duration::ZERO {
+            self.set(key.to_string(), record.clone(), ttl);
+        }
+        record
+    }
+}
+
+/// `cachedTokenAuthenticator` (`cache.New`).
+pub struct CachedTokenAuthenticator {
+    authenticator: Arc<dyn TokenAuthenticator>,
+    cache: Arc<TokenCache<AuthResult>>,
+}
+
+impl CachedTokenAuthenticator {
+    /// `cache.New(authenticator, cacheErrs, successTTL, failureTTL)`: a TTL of
+    /// 0 bypasses the cache.
+    pub fn new(
+        inner: Arc<dyn TokenAuthenticator>,
+        cache_errs: bool,
+        success_ttl: Duration,
+        failure_ttl: Duration,
+    ) -> Self {
+        Self {
+            authenticator: inner,
+            cache: Arc::new(TokenCache::new(cache_errs, success_ttl, failure_ttl)),
+        }
     }
 }
 
@@ -1126,55 +1201,6 @@ impl Drop for FetchRecorder {
     }
 }
 
-/// The `DoChan` body: re-check the cache, call the wrapped authenticator
-/// (crashes become `errAuthnCrash`), and store the record.
-async fn lookup(
-    inner: &Arc<CacheInner>,
-    key: &str,
-    token: &str,
-    auds: &[String],
-) -> Arc<CacheRecord> {
-    // `stats.fetching` (:166).
-    let mut fetch = FetchRecorder {
-        done_fetching: Some(Box::new(
-            crate::authentication_metrics::token_cache_fetching(),
-        )),
-        ok: false,
-    };
-    // Check again for a cached record. We may have raced with a fetch.
-    if let Some(r) = inner.get(key) {
-        fetch.ok = true;
-        return r;
-    }
-    let call = std::panic::AssertUnwindSafe(tokio::time::timeout(
-        SHARED_LOOKUP_TIMEOUT,
-        inner
-            .authenticator
-            .authenticate_token_with_audiences(token, auds),
-    ))
-    .catch_unwind();
-    let result = match call.await {
-        Ok(Ok(r)) => r,
-        Ok(Err(_)) => Err("context deadline exceeded".to_string()),
-        Err(panic) => {
-            tracing::error!("{:?}", panic_message(&panic));
-            Err(ERR_AUTHN_CRASH.to_string())
-        }
-    };
-    let record = Arc::new(CacheRecord { result });
-    fetch.ok = record.result.is_ok();
-    if !inner.cache_errs && record.result.is_err() {
-        return record;
-    }
-    let ok = matches!(record.result, Ok(Some(_)));
-    if ok && inner.success_ttl > Duration::ZERO {
-        inner.set(key.to_string(), record.clone(), inner.success_ttl);
-    } else if !ok && inner.failure_ttl > Duration::ZERO {
-        inner.set(key.to_string(), record.clone(), inner.failure_ttl);
-    }
-    record
-}
-
 fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
     if let Some(s) = p.downcast_ref::<&str>() {
         s.to_string()
@@ -1196,8 +1222,17 @@ impl TokenAuthenticator for CachedTokenAuthenticator {
         token: &str,
         audiences: &[String],
     ) -> AuthResult {
-        let record = self.do_authenticate_token(token, audiences).await;
-        match &record.result {
+        let authenticator = self.authenticator.clone();
+        let (owned_token, owned_auds) = (token.to_string(), audiences.to_vec());
+        let record = self
+            .cache
+            .authenticate(audiences, token, async move {
+                authenticator
+                    .authenticate_token_with_audiences(&owned_token, &owned_auds)
+                    .await
+            })
+            .await;
+        match &*record {
             Ok(Some(r)) => Ok(Some(r.clone())),
             Ok(None) => Ok(None),
             Err(e) => Err(e.clone()),

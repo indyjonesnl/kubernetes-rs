@@ -24,6 +24,9 @@ pub struct ApiServerState {
     pub storage_health_check: Arc<kubernetes_rs_storage::readiness::ReadinessCheck>,
     pub storage_ready_check: Arc<kubernetes_rs_storage::readiness::ReadinessCheck>,
     pub token_manager: Arc<TokenManager>,
+    /// The cache in front of the token authenticators, shared by the
+    /// authentication filter and TokenReview.
+    pub token_cache: Arc<kubernetes_rs_middleware::token_union::TokenUnionCache>,
     pub bootstrap_token_manager: Arc<BootstrapTokenManager>,
     pub authorizer: Arc<dyn Authorizer>,
     /// The authorizer for the callers that reach it outside the
@@ -160,6 +163,7 @@ impl ApiServerState {
                 kubernetes_rs_storage::readiness::DEFAULT_READINESS_TIMEOUT,
             )),
             token_manager,
+            token_cache: Arc::default(),
             bootstrap_token_manager: Arc::new(BootstrapTokenManager::new()),
             // The `WithAuthorization` filter records the metrics, once per
             // request (authorization_filter.rs); the per-handler checks that

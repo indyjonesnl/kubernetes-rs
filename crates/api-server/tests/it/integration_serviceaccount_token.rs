@@ -660,25 +660,31 @@ async fn test_service_account_token_authentication() {
         "rw must not be able to list pods cross-namespace: {body}"
     );
 
-    // (6) Revoke ro's token by deleting the SA. The auth middleware
-    //     re-checks SA existence on every authenticate (upstream parity with
-    //     `pkg/serviceaccount/legacy.go`), so subsequent ro requests must 401.
-    //     Direct storage delete because the authn-enabled harness has no
-    //     privileged HTTP identity (mirrors upstream loopback admin).
+    // (6) Revoke ro's token by deleting the SA. The authenticator re-checks
+    //     that the SA exists, so ro requests end up 401, but only once the
+    //     token cache's success TTL (10s) has passed: upstream polls for up to
+    //     30s (service_account_test.go:183-197). Direct storage delete because
+    //     the authn-enabled harness has no privileged HTTP identity.
     let ro_key = build_key("serviceaccounts", Some(auth_ns), "ro");
     state.storage.delete(&ro_key).await.unwrap();
 
-    let (status, body) = get_json_bearer(
-        &state,
-        &format!("/api/v1/namespaces/{auth_ns}/pods"),
-        &tokens["ro"],
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::UNAUTHORIZED,
-        "ro token must be invalidated after SA delete (unauthorized error): {body}"
-    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let (status, body) = get_json_bearer(
+            &state,
+            &format!("/api/v1/namespaces/{auth_ns}/pods"),
+            &tokens["ro"],
+        )
+        .await;
+        if status == StatusCode::UNAUTHORIZED {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ro token must be invalidated after SA delete (unauthorized error): {body}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
 }
 
 // Belt-and-braces: keep the helpers in the file even if a future refactor

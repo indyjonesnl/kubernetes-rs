@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// `klog.Fatalf` exits with status 255 (k8s.io/klog/v2 `fatalf` -> `exit(255)`).
 pub const FATAL_EXIT_CODE: i32 = 255;
@@ -24,6 +25,10 @@ pub const FATAL_EXIT_CODE: i32 = 255;
 pub struct PostStartHooks {
     hooks: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     boot_checks: Mutex<BTreeMap<String, BootCheck>>,
+    /// `--livez-grace-period` (`GenericAPIServer.livezGracePeriod`).
+    livez_grace_period: Mutex<Duration>,
+    /// `delayedLivezCheck.startCheck` (healthz.go) by check name.
+    livez_checks_start: Mutex<BTreeMap<String, Instant>>,
 }
 
 /// A `healthz.NamedCheck` added by `AddBootSequenceHealthChecks`.
@@ -42,8 +47,31 @@ impl PostStartHooks {
         Self::default()
     }
 
+    /// The `--livez-grace-period` for checks registered from now on.
+    pub fn set_livez_grace_period(&self, period: Duration) {
+        *self.livez_grace_period.lock().unwrap() = period;
+    }
+
+    /// `delayedHealthCheck`: the period runs from the check's registration.
+    fn delay_on_livez(&self, check: String) {
+        let period = *self.livez_grace_period.lock().unwrap();
+        let now = Instant::now();
+        let start = now.checked_add(period).unwrap_or(now);
+        self.livez_checks_start.lock().unwrap().insert(check, start);
+    }
+
+    /// Whether `delayedLivezCheck.Check` still reports `check` healthy.
+    pub fn in_livez_grace_period(&self, check: &str) -> bool {
+        self.livez_checks_start
+            .lock()
+            .unwrap()
+            .get(check)
+            .is_some_and(|start| Instant::now() < *start)
+    }
+
     /// `AddPostStartHook`: register the hook (unfinished); returns its `done` flag.
     pub fn register(&self, name: &str) -> Arc<AtomicBool> {
+        self.delay_on_livez(format!("poststarthook/{name}"));
         let done = Arc::new(AtomicBool::new(false));
         self.hooks
             .lock()
@@ -58,6 +86,7 @@ impl PostStartHooks {
         name: &str,
         check: impl Fn() -> Result<(), String> + Send + Sync + 'static,
     ) {
+        self.delay_on_livez(name.to_string());
         self.boot_checks
             .lock()
             .unwrap()

@@ -753,6 +753,7 @@ pub async fn run_cli() -> Result<()> {
     // An invalid `--watch-cache-sizes` stops startup before storage is set up.
     args.upstream.watch_cache_options()?;
     args.upstream.apply_min_request_timeout()?;
+    args.upstream.apply_livez_grace_period()?;
     // `TracingOptions.ApplyTo` (options/tracing.go:67): an unreadable or invalid
     // `--tracing-config-file` stops startup.
     if let Some(f) = args

@@ -931,3 +931,211 @@ mod tests {
         );
     }
 }
+
+/// `ComputeHash` + `getNewReplicaSet` (pkg/controller/controller_utils.go:1395,
+/// pkg/controller/deployment/sync.go:197-268).
+mod template_hash {
+    use super::__parent::*;
+    use kubernetes_rs_common::resources::ReplicaSet;
+    use kubernetes_rs_controller_apps::deployment::*;
+    use kubernetes_rs_storage::memory::MemoryStorage;
+
+    const DEPLOYMENT_KEY: &str = "/registry/deployments/default/web";
+
+    fn deployment() -> Deployment {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "web", "namespace": "default", "uid": "dep-uid"},
+            "spec": {
+                "replicas": 1,
+                "selector": {"matchLabels": {"app": "web"}},
+                "template": {
+                    "metadata": {"labels": {"app": "web"}},
+                    "spec": {"containers": [{"name": "c", "image": "nginx"}]}
+                }
+            }
+        }))
+        .unwrap()
+    }
+
+    async fn sync(storage: &Arc<MemoryStorage>) -> kubernetes_rs_common::Result<()> {
+        let live: Deployment = storage.get(DEPLOYMENT_KEY).await.unwrap();
+        DeploymentController::new(storage.clone(), 10)
+            .reconcile_deployment(&live)
+            .await
+    }
+
+    async fn replica_sets(storage: &MemoryStorage) -> Vec<ReplicaSet> {
+        storage
+            .list("/registry/replicasets/default/")
+            .await
+            .unwrap()
+    }
+
+    async fn seeded() -> Arc<MemoryStorage> {
+        let storage = Arc::new(MemoryStorage::new());
+        storage.create(DEPLOYMENT_KEY, &deployment()).await.unwrap();
+        storage
+    }
+
+    #[tokio::test]
+    async fn pod_template_hash_is_safe_encoded() {
+        let storage = seeded().await;
+        sync(&storage).await.unwrap();
+        let rs = replica_sets(&storage).await.remove(0);
+        let hash = rs.metadata.labels.unwrap()["pod-template-hash"].clone();
+        assert!(
+            hash.chars()
+                .all(|c| "bcdfghjklmnpqrstvwxz2456789".contains(c)),
+            "{hash} is not rand.SafeEncodeString output"
+        );
+        assert_eq!(rs.metadata.name, format!("web-{hash}"));
+    }
+
+    /// Storage in which someone else's ReplicaSet already holds the name the
+    /// Deployment would pick, and that name.
+    async fn name_taken() -> (Arc<MemoryStorage>, String) {
+        let probe = seeded().await;
+        sync(&probe).await.unwrap();
+        let taken = replica_sets(&probe).await.remove(0).metadata.name;
+
+        // Someone else's ReplicaSet already holds the name.
+        let storage = seeded().await;
+        let other: ReplicaSet = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "ReplicaSet",
+            "metadata": {"name": taken, "namespace": "default", "uid": "other-uid"},
+            "spec": {
+                "replicas": 0,
+                "selector": {"matchLabels": {"app": "other"}},
+                "template": {
+                    "metadata": {"labels": {"app": "other"}},
+                    "spec": {"containers": [{"name": "c", "image": "busybox"}]}
+                }
+            }
+        }))
+        .unwrap();
+        storage
+            .create(&format!("/registry/replicasets/default/{taken}"), &other)
+            .await
+            .unwrap();
+        (storage, taken)
+    }
+
+    /// A sync working from an older object conflicts instead of writing, as
+    /// upstream's `UpdateStatus` on that object does.
+    #[tokio::test]
+    async fn a_stale_sync_does_not_write_the_collision_count() {
+        let (storage, _) = name_taken().await;
+        let stale: Deployment = storage.get(DEPLOYMENT_KEY).await.unwrap();
+        let mut newer = stale.clone();
+        newer.spec.min_ready_seconds = Some(5);
+        storage.update(DEPLOYMENT_KEY, &newer).await.unwrap();
+
+        let result = DeploymentController::new(storage.clone(), 10)
+            .reconcile_deployment(&stale)
+            .await;
+
+        assert!(result.is_err());
+        let live: Deployment = storage.get(DEPLOYMENT_KEY).await.unwrap();
+        assert_eq!(live.status.and_then(|s| s.collision_count), None);
+    }
+
+    #[tokio::test]
+    async fn hash_collision_bumps_collision_count_and_renames() {
+        let (storage, taken) = name_taken().await;
+
+        assert!(sync(&storage).await.is_err(), "the sync is retried");
+        let live: Deployment = storage.get(DEPLOYMENT_KEY).await.unwrap();
+        assert_eq!(live.status.and_then(|s| s.collision_count), Some(1));
+
+        sync(&storage).await.unwrap();
+        let sets = replica_sets(&storage).await;
+        assert_eq!(sets.len(), 2);
+        assert!(sets
+            .iter()
+            .any(|rs| rs.metadata.name != taken && rs.metadata.owner_references.is_some()));
+        let live: Deployment = storage.get(DEPLOYMENT_KEY).await.unwrap();
+        assert_eq!(
+            live.status.and_then(|s| s.collision_count),
+            Some(1),
+            "later status writes keep the count"
+        );
+    }
+
+    /// `FindNewReplicaSet` (deployment_util.go:629-642): of several matching
+    /// ReplicaSets the oldest is the new one; the rest are old.
+    #[tokio::test]
+    async fn the_oldest_matching_replica_set_is_the_new_one() {
+        let storage = seeded().await;
+        for (name, created, revision) in [
+            ("web-a", "2026-01-02T00:00:00Z", "2"),
+            ("web-b", "2026-01-01T00:00:00Z", "1"),
+        ] {
+            let rs: ReplicaSet = serde_json::from_value(serde_json::json!({
+                "apiVersion": "apps/v1", "kind": "ReplicaSet",
+                "metadata": {
+                    "name": name, "namespace": "default", "uid": name,
+                    "creationTimestamp": created,
+                    "annotations": {"deployment.kubernetes.io/revision": revision},
+                    "ownerReferences": [{
+                        "apiVersion": "apps/v1", "kind": "Deployment",
+                        "name": "web", "uid": "dep-uid", "controller": true
+                    }]
+                },
+                "spec": {
+                    "replicas": 0,
+                    "selector": {"matchLabels": {"app": "web"}},
+                    "template": deployment().spec.template
+                }
+            }))
+            .unwrap();
+            storage
+                .create(&format!("/registry/replicasets/default/{name}"), &rs)
+                .await
+                .unwrap();
+        }
+
+        sync(&storage).await.unwrap();
+
+        let revision = |sets: &[ReplicaSet], name: &str| {
+            let rs = sets.iter().find(|rs| rs.metadata.name == name).unwrap();
+            rs.metadata.annotations.as_ref().unwrap()["deployment.kubernetes.io/revision"].clone()
+        };
+        let sets = replica_sets(&storage).await;
+        assert_eq!(revision(&sets, "web-b"), "3", "newer than every old one");
+        assert_eq!(revision(&sets, "web-a"), "2", "left alone");
+    }
+
+    /// `EqualIgnoreHash` ignores only the hash label: an explicit pull policy
+    /// that differs makes another template.
+    #[tokio::test]
+    async fn a_different_pull_policy_is_a_different_template() {
+        let storage = seeded().await;
+        let mut template = serde_json::to_value(deployment().spec.template).unwrap();
+        template["spec"]["containers"][0]["imagePullPolicy"] = "Never".into();
+        let rs: ReplicaSet = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "ReplicaSet",
+            "metadata": {
+                "name": "web-old", "namespace": "default", "uid": "web-old",
+                "ownerReferences": [{
+                    "apiVersion": "apps/v1", "kind": "Deployment",
+                    "name": "web", "uid": "dep-uid", "controller": true
+                }]
+            },
+            "spec": {
+                "replicas": 0,
+                "selector": {"matchLabels": {"app": "web"}},
+                "template": template
+            }
+        }))
+        .unwrap();
+        storage
+            .create("/registry/replicasets/default/web-old", &rs)
+            .await
+            .unwrap();
+
+        sync(&storage).await.unwrap();
+
+        assert_eq!(replica_sets(&storage).await.len(), 2);
+    }
+}

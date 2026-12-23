@@ -219,6 +219,14 @@ impl std::error::Error for CreateContainerFailed {
     }
 }
 
+/// A regular container that failed its startup or liveness probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeFailure {
+    pub container: String,
+    /// The probe's `terminationGracePeriodSeconds`, else the pod's, else 30.
+    pub grace_period_seconds: i64,
+}
+
 /// Per-probe threshold-tracking state for the liveness/startup probe state
 /// machine. Mirrors the bollard runtime's `ProbeState`.
 #[derive(Default)]
@@ -3713,22 +3721,27 @@ impl CriContainerRuntime {
         states.retain(|key, _| !key.starts_with(&prefix));
     }
 
-    /// Evaluate liveness across a pod, returning `Some(grace_seconds)` if a
-    /// regular container's startup/liveness probe has failed enough consecutive
-    /// times to warrant restarting the whole pod. Restartable init containers
-    /// (sidecars) are restarted individually instead. Liveness is disabled while
-    /// the pod is terminating.
-    pub async fn check_liveness(&self, pod: &Pod) -> Result<Option<i64>> {
+    /// Evaluate liveness across a pod, returning the regular containers whose
+    /// startup/liveness probe has failed enough consecutive times to be killed.
+    /// The caller kills those containers only ([`Self::kill_probe_failed_container`]),
+    /// as `computePodActions` does (kuberuntime_manager.go:1197-1232).
+    /// Restartable init containers (sidecars) are stopped here. Liveness is
+    /// disabled while the pod is terminating.
+    pub async fn check_liveness(&self, pod: &Pod) -> Result<Vec<ProbeFailure>> {
         if pod.metadata.deletion_timestamp.is_some() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let Some(spec) = pod.spec.as_ref() else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
 
+        let mut failures = Vec::new();
         for container in &spec.containers {
             if let Some(grace) = self.evaluate_container_liveness(pod, container).await {
-                return Ok(Some(grace));
+                failures.push(ProbeFailure {
+                    container: container.name.clone(),
+                    grace_period_seconds: grace,
+                });
             }
         }
 
@@ -3758,7 +3771,36 @@ impl CriContainerRuntime {
                 }
             }
         }
-        Ok(None)
+        Ok(failures)
+    }
+
+    /// `killContainer` for a container that failed a probe: preStop hook and
+    /// all, within the probe's grace period. `false` when it is not running
+    /// (nothing was killed) or the kill failed.
+    pub async fn kill_probe_failed_container(&self, pod: &Pod, failure: &ProbeFailure) -> bool {
+        let name = &failure.container;
+        let newest = self.newest_container(&self.pod_uid(pod), name).await;
+        let Ok(Some(c)) = newest else {
+            return false;
+        };
+        if c.state != v1::ContainerState::ContainerRunning as i32 {
+            return false;
+        }
+        if let Err(e) = self
+            .kill_container(pod, &c, failure.grace_period_seconds, None)
+            .await
+        {
+            warn!("{e}");
+            return false;
+        }
+        // The next incarnation is probed from scratch (`doProbe`: a new
+        // container id resets the worker).
+        let prefix = format!("{}/{name}/", pod.metadata.name);
+        self.probe_states
+            .lock()
+            .unwrap()
+            .retain(|key, _| !key.starts_with(&prefix));
+        true
     }
 
     /// Evaluate one container's startup+liveness probes with threshold tracking.

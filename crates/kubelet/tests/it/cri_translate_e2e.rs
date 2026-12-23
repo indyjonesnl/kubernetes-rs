@@ -520,25 +520,25 @@ async fn liveness_probe_drives_check_liveness() {
     }
 
     // Failing liveness probe -> restart requested with the probe's grace (7).
-    let grace = runtime.check_liveness(&pod).await.expect("check_liveness");
+    let failures = runtime.check_liveness(&pod).await.expect("check_liveness");
     assert_eq!(
-        grace,
-        Some(7),
+        failures
+            .iter()
+            .map(|f| f.grace_period_seconds)
+            .collect::<Vec<_>>(),
+        vec![7],
         "failing liveness should request restart w/ grace 7"
     );
 
     // Swap to a passing probe -> no restart. Clear prior threshold state first.
     runtime.clear_probe_states_for_pod(&pod_name);
     pod.spec.as_mut().unwrap().containers[0].liveness_probe = Some(liveness("/bin/true"));
-    let grace_ok = runtime
+    let ok = runtime
         .check_liveness(&pod)
         .await
         .expect("check_liveness ok");
-    assert_eq!(
-        grace_ok, None,
-        "passing liveness should not request restart"
-    );
-    eprintln!("check_liveness OK (fail->Some(7), pass->None)");
+    assert!(ok.is_empty(), "passing liveness should not request restart");
+    eprintln!("check_liveness OK (fail->[7], pass->[])");
 
     runtime
         .stop_and_remove_pod(&pod_ns, &pod_name)

@@ -68,5 +68,14 @@ token manager verifies ES512 itself. 0 divergences. Mutation: an
 accept-all `verify_es512` fails 15 cases. Signing with a P-521 private key is
 still unsupported (`signing_key_from_pem` skips it).
 
+The other direction (#5973, 10 cases, 245 in all): tokens signed by
+`sa_keys::Signer::Es512` are committed in `cases.json` (`rustSigned`: the four
+`r`/`s` top-byte combinations, and one without `kid`) and authenticated by
+upstream, with the signing key trusted and with another P-521 key. ECDSA is
+randomised, so the Rust test `es512_tokens_we_sign_are_the_ones_upstream_verified`
+pins the current signer's `header.payload` to the committed bytes and verifies a
+fresh signature. Re-sign with `ORACLE_SIGN_ES512=1` on that test, then regen.
+Mutation: swapping `r` and `s` in the signer fails it.
+
 Not covered (issues #4834, #4835): OIDC / webhook / JWT-config token authenticators,
 audit annotations of the other authenticators, EdDSA, the external JWT signer.

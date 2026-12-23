@@ -3209,5 +3209,185 @@
   },
   "uid": "sa-uid",
   "user": "system:serviceaccount:default:app"
+ },
+ {
+  "audiences": [
+   "https://kubernetes.default.svc"
+  ],
+  "authenticated": true,
+  "groups": [
+   "system:serviceaccounts",
+   "system:serviceaccounts:default"
+  ],
+  "id": "rust-es512-no-kid",
+  "token": "eyJhbGciOiJFUzUxMiJ9.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AH4nDNlZ_VsOXamUBLjBgYNcbL1hXZq3MGeZqIfPYiB4AcIh07CmIqTnL7fzEMPEH3Ot2lu_uV7FIdxdRhggdI9bABMt6F4bBJi1XxBKaXgMw9GB_eU55OPglHvdxs-JgTzVPuG7kCY3AdRY6H_z_qIByMfQK0jjNfkqE4CeTp-n760s",
+  "tokenReview": {
+   "audiences": [
+    "https://kubernetes.default.svc"
+   ],
+   "authenticated": true,
+   "groups": [
+    "system:serviceaccounts",
+    "system:serviceaccounts:default"
+   ],
+   "uid": "sa-uid",
+   "user": "system:serviceaccount:default:app"
+  },
+  "uid": "sa-uid",
+  "user": "system:serviceaccount:default:app"
+ },
+ {
+  "authenticated": false,
+  "error": "go-jose/go-jose: error in cryptographic primitive",
+  "id": "rust-es512-no-kid-wrong-key",
+  "token": "eyJhbGciOiJFUzUxMiJ9.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AH4nDNlZ_VsOXamUBLjBgYNcbL1hXZq3MGeZqIfPYiB4AcIh07CmIqTnL7fzEMPEH3Ot2lu_uV7FIdxdRhggdI9bABMt6F4bBJi1XxBKaXgMw9GB_eU55OPglHvdxs-JgTzVPuG7kCY3AdRY6H_z_qIByMfQK0jjNfkqE4CeTp-n760s",
+  "tokenReview": {
+   "authenticated": false,
+   "error": "go-jose/go-jose: error in cryptographic primitive"
+  }
+ },
+ {
+  "audiences": [
+   "https://kubernetes.default.svc"
+  ],
+  "authenticated": true,
+  "groups": [
+   "system:serviceaccounts",
+   "system:serviceaccounts:default"
+  ],
+  "id": "rust-es512-r0-s0",
+  "token": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AAG7UymIiQ1-UbUL12909YsHIltdrURqqda61C5g53v7LeWUKm1ZbXMEEXDrvuyLeE8nRE1C6jxp_NM_nHJaC0jVAPQSglQw_IYHJRTDJhjlFLgjUwp2jKVhVN-up8BQxgYfiNxc3moaz_KaWO-Cvr8FWYnUkaTNoOlR4Kep1B59jOpE",
+  "tokenReview": {
+   "audiences": [
+    "https://kubernetes.default.svc"
+   ],
+   "authenticated": true,
+   "groups": [
+    "system:serviceaccounts",
+    "system:serviceaccounts:default"
+   ],
+   "uid": "sa-uid",
+   "user": "system:serviceaccount:default:app"
+  },
+  "uid": "sa-uid",
+  "user": "system:serviceaccount:default:app"
+ },
+ {
+  "authenticated": false,
+  "error": "invalid signature, no keys found",
+  "id": "rust-es512-r0-s0-wrong-key",
+  "token": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AAG7UymIiQ1-UbUL12909YsHIltdrURqqda61C5g53v7LeWUKm1ZbXMEEXDrvuyLeE8nRE1C6jxp_NM_nHJaC0jVAPQSglQw_IYHJRTDJhjlFLgjUwp2jKVhVN-up8BQxgYfiNxc3moaz_KaWO-Cvr8FWYnUkaTNoOlR4Kep1B59jOpE",
+  "tokenReview": {
+   "authenticated": false,
+   "error": "invalid signature, no keys found"
+  }
+ },
+ {
+  "audiences": [
+   "https://kubernetes.default.svc"
+  ],
+  "authenticated": true,
+  "groups": [
+   "system:serviceaccounts",
+   "system:serviceaccounts:default"
+  ],
+  "id": "rust-es512-r0-s1",
+  "token": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AH0_lwuO5Ooy2BGrXsqyjb1wAziAPzCua96q5LQoecT1QC3rf8Va8lO1Ffjbn33yirFeo7yWl4MexD-3VHhgJuYPAUsbP03j-NF07F1YCC4GLQoAUVZe1SJRxXCnmtmEtHMyqY_n9UzlmuE2w5UH9Kxb8HsvpaaVH3Cz903WPcjzefG1",
+  "tokenReview": {
+   "audiences": [
+    "https://kubernetes.default.svc"
+   ],
+   "authenticated": true,
+   "groups": [
+    "system:serviceaccounts",
+    "system:serviceaccounts:default"
+   ],
+   "uid": "sa-uid",
+   "user": "system:serviceaccount:default:app"
+  },
+  "uid": "sa-uid",
+  "user": "system:serviceaccount:default:app"
+ },
+ {
+  "authenticated": false,
+  "error": "invalid signature, no keys found",
+  "id": "rust-es512-r0-s1-wrong-key",
+  "token": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AH0_lwuO5Ooy2BGrXsqyjb1wAziAPzCua96q5LQoecT1QC3rf8Va8lO1Ffjbn33yirFeo7yWl4MexD-3VHhgJuYPAUsbP03j-NF07F1YCC4GLQoAUVZe1SJRxXCnmtmEtHMyqY_n9UzlmuE2w5UH9Kxb8HsvpaaVH3Cz903WPcjzefG1",
+  "tokenReview": {
+   "authenticated": false,
+   "error": "invalid signature, no keys found"
+  }
+ },
+ {
+  "audiences": [
+   "https://kubernetes.default.svc"
+  ],
+  "authenticated": true,
+  "groups": [
+   "system:serviceaccounts",
+   "system:serviceaccounts:default"
+  ],
+  "id": "rust-es512-r1-s0",
+  "token": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AWClbdq3FbdD5XiGTe-OyH_tUfQGQjKWAcnEU_H68LDoELsgIewoRYwU5OWhGqM2rO7arSTGReG4kkhcEjC_BNSiAMjAFxhD0oUfYLhDtkvrYjTreFpboomiXisv4rzPV2SHTcZlRCIcQe-E9otjNAR5eYuYWnh_CMIkK-Fd028inygK",
+  "tokenReview": {
+   "audiences": [
+    "https://kubernetes.default.svc"
+   ],
+   "authenticated": true,
+   "groups": [
+    "system:serviceaccounts",
+    "system:serviceaccounts:default"
+   ],
+   "uid": "sa-uid",
+   "user": "system:serviceaccount:default:app"
+  },
+  "uid": "sa-uid",
+  "user": "system:serviceaccount:default:app"
+ },
+ {
+  "authenticated": false,
+  "error": "invalid signature, no keys found",
+  "id": "rust-es512-r1-s0-wrong-key",
+  "token": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AWClbdq3FbdD5XiGTe-OyH_tUfQGQjKWAcnEU_H68LDoELsgIewoRYwU5OWhGqM2rO7arSTGReG4kkhcEjC_BNSiAMjAFxhD0oUfYLhDtkvrYjTreFpboomiXisv4rzPV2SHTcZlRCIcQe-E9otjNAR5eYuYWnh_CMIkK-Fd028inygK",
+  "tokenReview": {
+   "authenticated": false,
+   "error": "invalid signature, no keys found"
+  }
+ },
+ {
+  "audiences": [
+   "https://kubernetes.default.svc"
+  ],
+  "authenticated": true,
+  "groups": [
+   "system:serviceaccounts",
+   "system:serviceaccounts:default"
+  ],
+  "id": "rust-es512-r1-s1",
+  "token": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AYkGE2MYhPH8GW9hNLKOxuIoR_vr62TwzuEQHkT8Oo3kFJFdtmQfJEz-flV8kgEjq96l7I2_ZJGnypEVd4Qbk9wlAUBXRMSs2do5O67tVJjTcMadv76Cuzj2e5Dg7rfEz6u4dcYKCBcRS7r6VojLTEx4Wvha_88CY8stL6injk6aAkp9",
+  "tokenReview": {
+   "audiences": [
+    "https://kubernetes.default.svc"
+   ],
+   "authenticated": true,
+   "groups": [
+    "system:serviceaccounts",
+    "system:serviceaccounts:default"
+   ],
+   "uid": "sa-uid",
+   "user": "system:serviceaccount:default:app"
+  },
+  "uid": "sa-uid",
+  "user": "system:serviceaccount:default:app"
+ },
+ {
+  "authenticated": false,
+  "error": "invalid signature, no keys found",
+  "id": "rust-es512-r1-s1-wrong-key",
+  "token": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AYkGE2MYhPH8GW9hNLKOxuIoR_vr62TwzuEQHkT8Oo3kFJFdtmQfJEz-flV8kgEjq96l7I2_ZJGnypEVd4Qbk9wlAUBXRMSs2do5O67tVJjTcMadv76Cuzj2e5Dg7rfEz6u4dcYKCBcRS7r6VojLTEx4Wvha_88CY8stL6injk6aAkp9",
+  "tokenReview": {
+   "authenticated": false,
+   "error": "invalid signature, no keys found"
+  }
  }
 ]

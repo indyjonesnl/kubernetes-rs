@@ -196,6 +196,15 @@ add("rotate-duplicate-key", tok(signKey="main"), verify=("main", "main"))
 add("rotate-nokid-three-wrong", tok(signKey="other", noKid=True), verify=("main", "main2", "ec256"))
 add("rotate-three-mixed-nokid", tok(signKey="ec384", noKid=True), verify=("main", "ec256", "ec384"))
 
-json.dump(dict(keys=keys, publicKeys=pubs, cases=cases), open(path, "w"), indent=1, sort_keys=True)
+# ES512 tokens signed by OUR signer (`sa_keys::Signer::Es512`), so upstream's
+# verifier decides whether they are good (#5973). ECDSA is randomised, so they
+# are kept from the existing file; `crates/api-server/tests/it/oracle_authn.rs`
+# writes them with ORACLE_SIGN_ES512=1.
+rust_signed = old.get("rustSigned", {})
+for name, raw in sorted(rust_signed.items()):
+    add(f"rust-es512-{name}", dict(raw=raw), verify=("ec521",))
+    add(f"rust-es512-{name}-wrong-key", dict(raw=raw), verify=("ec521b",))
+
+json.dump(dict(keys=keys, publicKeys=pubs, rustSigned=rust_signed, cases=cases), open(path, "w"), indent=1, sort_keys=True)
 open(path, "a").write("\n")
 print(len(cases), "cases")

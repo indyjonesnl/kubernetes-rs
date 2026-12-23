@@ -15,6 +15,7 @@ use kubernetes_rs_common::{
 use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::{build_prefix, Storage, WatchEvent};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{interval, timeout};
@@ -84,6 +85,25 @@ pub struct WatchParams {
         default
     )]
     pub send_initial_events: Option<bool>,
+}
+
+/// `--min-request-timeout` in seconds; `NewConfig`'s default
+/// (`staging/src/k8s.io/apiserver/pkg/server/config.go:446`).
+static MIN_REQUEST_TIMEOUT_SECS: AtomicU64 = AtomicU64::new(1800);
+
+/// Install `--min-request-timeout` (`server_run_options.go:378`).
+pub fn set_min_request_timeout(min: Duration) {
+    MIN_REQUEST_TIMEOUT_SECS.store(min.as_secs(), Ordering::Relaxed);
+}
+
+/// How long a watch is served: `ListResource`
+/// (`staging/src/k8s.io/apiserver/pkg/endpoints/handlers/get.go:255-261`).
+pub fn watch_timeout(timeout_seconds: Option<u64>) -> Duration {
+    if let Some(secs) = timeout_seconds.filter(|s| *s != 0) {
+        return Duration::from_secs(secs);
+    }
+    let min = Duration::from_secs(MIN_REQUEST_TIMEOUT_SECS.load(Ordering::Relaxed));
+    min.mul_f64(rand::random::<f64>() + 1.0)
 }
 
 /// Normalize a resourceVersion value: treat empty string as None (= "start from current")
@@ -641,14 +661,7 @@ where
     // depend on `allowWatchBookmarks`.
     let send_initial_events = params.send_initial_events;
     let watchlist = send_initial_events == Some(true);
-    // Watch timeout: honor client-requested timeout, capped at 10 minutes.
-    // K8s default --min-request-timeout is 1800s (30 min). Conformance tests
-    // request 350-572s timeouts. Capping below the client's request causes
-    // "context canceled" errors when the server closes the watch early.
-    // K8s ref: staging/src/k8s.io/apiserver/pkg/endpoints/handlers/watch.go
-    let timeout_duration = Some(Duration::from_secs(
-        params.timeout_seconds.unwrap_or(600).min(600),
-    ));
+    let timeout_duration = Some(watch_timeout(params.timeout_seconds));
     let resolved_fs = WatchFieldSelector::resolve_for(
         params.field_selector.as_deref(),
         api_group,
@@ -1281,9 +1294,7 @@ where
     // request 350-572s timeouts. Capping below the client's request causes
     // "context canceled" errors when the server closes the watch early.
     // K8s ref: staging/src/k8s.io/apiserver/pkg/endpoints/handlers/watch.go
-    let timeout_duration = Some(Duration::from_secs(
-        params.timeout_seconds.unwrap_or(600).min(600),
-    ));
+    let timeout_duration = Some(watch_timeout(params.timeout_seconds));
     let resolved_fs = WatchFieldSelector::resolve_for(
         params.field_selector.as_deref(),
         api_group,
@@ -2527,9 +2538,7 @@ pub async fn watch_cluster_scoped_json(
     // depend on `allowWatchBookmarks`.
     let send_initial_events = params.send_initial_events;
     let watchlist = send_initial_events == Some(true);
-    let timeout_duration = Some(Duration::from_secs(
-        params.timeout_seconds.unwrap_or(300).min(300),
-    ));
+    let timeout_duration = Some(watch_timeout(params.timeout_seconds));
     let (bookmark_kind, bookmark_api_version) =
         resource_type_to_kind_and_version(resource_type, api_group);
 
@@ -2791,9 +2800,7 @@ pub async fn watch_namespaced_json(
     // depend on `allowWatchBookmarks`.
     let send_initial_events = params.send_initial_events;
     let watchlist = send_initial_events == Some(true);
-    let timeout_duration = Some(Duration::from_secs(
-        params.timeout_seconds.unwrap_or(300).min(300),
-    ));
+    let timeout_duration = Some(watch_timeout(params.timeout_seconds));
     let (bookmark_kind, bookmark_api_version) =
         resource_type_to_kind_and_version(resource_type, api_group);
 

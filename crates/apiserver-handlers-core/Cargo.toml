@@ -27,6 +27,7 @@ tracing.workspace = true
 axum = { workspace = true, features = ["ws"] }
 futures.workspace = true
 tokio-stream = "0.1"
+rand = "0.9"
 
 [dev-dependencies]
 chrono.workspace = true

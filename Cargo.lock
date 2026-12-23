@@ -2901,6 +2901,7 @@ dependencies = [
  "kubernetes-rs-controller-manager",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
+ "rand 0.9.4",
  "serde",
  "serde_json",
  "tokio",

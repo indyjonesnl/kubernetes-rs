@@ -615,6 +615,13 @@ impl IptablesManager {
         rules
     }
 
+    /// Run `command` instead of the detected `iptables` binary.
+    #[cfg(test)]
+    pub(crate) fn with_iptables_command(mut self, command: &str) -> Self {
+        self.iptables_cmd = command.to_string();
+        self
+    }
+
     pub fn for_testing(recent_available: bool) -> Self {
         Self {
             services_chain: "KUBERNETES_RS-SERVICES".to_string(),
@@ -790,9 +797,11 @@ impl IptablesManager {
         ensure_sysctl("/proc/sys/net/ipv4/conf/all/route_localnet", 1)
     }
 
-    /// Initialize iptables chains and jump rules
-    pub fn initialize(&self) -> Result<()> {
-        info!("Initializing iptables chains for kube-proxy");
+    /// One-time start-up work: remove a previous instance's rules, set the
+    /// sysctls and route the service CIDR. Chains and jump rules are the
+    /// sync's job ([`Self::ensure_top_level_rules`]).
+    pub fn initialize(&self) {
+        info!("Initializing kube-proxy iptables state");
 
         // Best-effort flush of any KUBERNETES_RS-* chains left over from a
         // previous instance that was force-killed (SIGKILL / OOM) and never
@@ -804,6 +813,46 @@ impl IptablesManager {
 
         self.init_sysctls();
 
+        // Ensure the service CIDR is routable.
+        // Without a route, packets to ClusterIPs may be dropped before reaching
+        // iptables PREROUTING/DNAT. We add a route pointing to the container bridge
+        // so the kernel accepts the packets and lets iptables DNAT them.
+        // Note: PREROUTING DNAT happens before routing, so the route is mainly
+        // needed for locally originated traffic (OUTPUT chain) and as a safety net.
+        let route_check = Command::new("ip")
+            .args(["route", "show", &self.cluster_cidr])
+            .output();
+        if route_check.map_or(true, |o| o.stdout.is_empty()) {
+            // Use the dynamically detected bridge interface
+            if let Some(ref iface) = self.bridge_iface {
+                let output = Command::new("ip")
+                    .args(["route", "add", &self.cluster_cidr, "dev", iface])
+                    .output();
+                match output {
+                    Ok(o) if o.status.success() => {
+                        info!(
+                            "Added route for service CIDR {} via {}",
+                            self.cluster_cidr, iface
+                        );
+                    }
+                    Ok(o) => {
+                        let stderr = String::from_utf8_lossy(&o.stderr);
+                        if !stderr.contains("File exists") {
+                            warn!("Failed to add service CIDR route: {}", stderr);
+                        }
+                    }
+                    Err(e) => warn!("Failed to add service CIDR route: {}", e),
+                }
+            } else {
+                warn!("No bridge interface detected, cannot add service CIDR route");
+            }
+        }
+    }
+
+    /// Ensure the top-level chains and the jumps into them, the part of a full
+    /// `syncProxyRules` that precedes the restore (iptables/proxier.go:785-810).
+    /// Every step is check-then-add, so it is safe to repeat.
+    pub fn ensure_top_level_rules(&self) -> Result<()> {
         // Create our custom chains if they don't exist
         self.ensure_chain("nat", &self.services_chain)?;
         self.ensure_chain("nat", &self.nodeports_chain)?;
@@ -875,22 +924,6 @@ impl IptablesManager {
             &self.services_chain,
             "kubernetes service portals",
         )?;
-
-        // Tail-call into the NodePorts chain for traffic addressed to a node
-        // address (proxier.go:1389-1427): `--dst-type LOCAL` when
-        // --nodeport-addresses matches all, else one `-d <ip>` rule per node IP.
-        for from in ["PREROUTING", "OUTPUT"] {
-            self.remove_all_jump_rules("nat", from, &self.nodeports_chain)?;
-            for dst in self.nodeport_jump_destinations() {
-                self.ensure_jump_rule_with_match(
-                    "nat",
-                    from,
-                    &self.nodeports_chain,
-                    "kubernetes service node ports",
-                    &dst,
-                )?;
-            }
-        }
 
         // Mark-for-masquerade machinery. Service rules mark the packets that
         // need SNAT; this chain pair turns that mark into an actual SNAT in
@@ -1324,41 +1357,6 @@ impl IptablesManager {
             info!("Ensured KUBE-FORWARD filter rules for service traffic");
         }
 
-        // Ensure the service CIDR is routable.
-        // Without a route, packets to ClusterIPs may be dropped before reaching
-        // iptables PREROUTING/DNAT. We add a route pointing to the container bridge
-        // so the kernel accepts the packets and lets iptables DNAT them.
-        // Note: PREROUTING DNAT happens before routing, so the route is mainly
-        // needed for locally originated traffic (OUTPUT chain) and as a safety net.
-        let route_check = Command::new("ip")
-            .args(["route", "show", &self.cluster_cidr])
-            .output();
-        if route_check.map_or(true, |o| o.stdout.is_empty()) {
-            // Use the dynamically detected bridge interface
-            if let Some(ref iface) = self.bridge_iface {
-                let output = Command::new("ip")
-                    .args(["route", "add", &self.cluster_cidr, "dev", iface])
-                    .output();
-                match output {
-                    Ok(o) if o.status.success() => {
-                        info!(
-                            "Added route for service CIDR {} via {}",
-                            self.cluster_cidr, iface
-                        );
-                    }
-                    Ok(o) => {
-                        let stderr = String::from_utf8_lossy(&o.stderr);
-                        if !stderr.contains("File exists") {
-                            warn!("Failed to add service CIDR route: {}", stderr);
-                        }
-                    }
-                    Err(e) => warn!("Failed to add service CIDR route: {}", e),
-                }
-            } else {
-                warn!("No bridge interface detected, cannot add service CIDR route");
-            }
-        }
-
         // Create KUBE-FORWARD chain in the filter table and add rules.
         // K8s kube-proxy creates filter table rules that allow forwarded service traffic.
         // Without these, Docker's default FORWARD policy (DROP) blocks all DNATed traffic,
@@ -1381,6 +1379,10 @@ impl IptablesManager {
                 "filter",
                 "-C",
                 "KUBE-FORWARD",
+                "-m",
+                "comment",
+                "--comment",
+                "kubernetes forwarding conntrack rule",
                 "-m",
                 "conntrack",
                 "--ctstate",
@@ -1458,7 +1460,32 @@ impl IptablesManager {
             "kubernetes forwarding rules",
         )?;
 
-        info!("Iptables chains initialized successfully");
+        Ok(())
+    }
+
+    /// Tail-call into the NodePorts chain for traffic addressed to a node
+    /// address (proxier.go:1389-1427): `--dst-type LOCAL` when
+    /// --nodeport-addresses matches all, else one `-d <ip>` rule per node IP.
+    /// Upstream rewrites these in every restore, so every sync calls this:
+    /// missing rules are added, then rules for addresses that no longer match
+    /// are removed, leaving no gap for the ones that stay.
+    pub fn sync_nodeport_jumps(&self) -> Result<()> {
+        let destinations = self.nodeport_jump_destinations();
+        let wanted: Vec<_> = destinations.iter().map(|d| destination_key(d)).collect();
+        for from in ["PREROUTING", "OUTPUT"] {
+            for dst in &destinations {
+                self.ensure_jump_rule_with_match(
+                    "nat",
+                    from,
+                    &self.nodeports_chain,
+                    "kubernetes service node ports",
+                    dst,
+                )?;
+            }
+            self.remove_jump_rules_unless("nat", from, &self.nodeports_chain, |rule| {
+                wanted.contains(&destination_key(rule))
+            })?;
+        }
         Ok(())
     }
 
@@ -2203,7 +2230,7 @@ impl IptablesManager {
             }
         }
 
-        // The POSTROUTING MASQUERADE rules that initialize() added directly
+        // The POSTROUTING MASQUERADE rules that ensure_top_level_rules() adds
         // (they are not in our own chains, so the chain flush below does not
         // touch them). Looped to remove duplicates left by an older version
         // that stacked them on each restart.
@@ -2438,6 +2465,17 @@ impl IptablesManager {
     /// Delete every `-j to_chain` rule in `from_chain`, whatever its match
     /// arguments (`iptables -S` then `-D` by the printed spec).
     fn remove_all_jump_rules(&self, table: &str, from_chain: &str, to_chain: &str) -> Result<()> {
+        self.remove_jump_rules_unless(table, from_chain, to_chain, |_| false)
+    }
+
+    /// [`Self::remove_all_jump_rules`], sparing the rules `keep` accepts.
+    fn remove_jump_rules_unless(
+        &self,
+        table: &str,
+        from_chain: &str,
+        to_chain: &str,
+        keep: impl Fn(&[String]) -> bool,
+    ) -> Result<()> {
         let out = iptables_command(&self.iptables_cmd)
             .args(["-t", table, "-S", from_chain])
             .output()
@@ -2450,7 +2488,10 @@ impl IptablesManager {
             anyhow::bail!("listing {from_chain} in {table}: {}", stderr.trim());
         }
         for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if !line.starts_with("-A ") || !jumps_to(line, to_chain) {
+            if !line.starts_with("-A ")
+                || !jumps_to(line, to_chain)
+                || keep(&crate::node_net::split_rule(line))
+            {
                 continue;
             }
             let spec = crate::node_net::split_rule(&line.replacen("-A ", "-D ", 1));
@@ -2656,7 +2697,7 @@ impl IptablesManager {
         rules.push_str(&format!(":{} - [0:0]\n", POSTROUTING_CHAIN));
 
         // KUBE-MARK-MASQ sets the mark; KUBE-POSTROUTING (hooked into
-        // POSTROUTING by initialize()) turns it into a MASQUERADE and clears it
+        // POSTROUTING by ensure_top_level_rules()) turns it into a MASQUERADE and clears it
         // so a packet re-traversing the stack isn't masqueraded twice.
         // K8s ref: pkg/proxy/iptables/proxier.go — the kubePostroutingChain /
         // kubeMarkMasqChain rule block.
@@ -3059,6 +3100,25 @@ fn jumps_to(rule_line: &str, chain: &str) -> bool {
         .is_some_and(|t| t == chain)
 }
 
+/// The destination match of a node port jump, as given to iptables or as
+/// printed back by `iptables -S` (which adds the full-length mask):
+/// `(negated, -d address, --dst-type)`.
+fn destination_key(rule: &[String]) -> (bool, Option<String>, Option<String>) {
+    let after = |flag: &str| {
+        let i = rule.iter().position(|t| t == flag)?;
+        Some((i, rule.get(i + 1)?.clone()))
+    };
+    let d = after("-d");
+    let negated = d
+        .as_ref()
+        .is_some_and(|(i, _)| *i > 0 && rule[i - 1] == "!");
+    let address = d.map(|(_, a)| {
+        let full = if a.contains(':') { "/128" } else { "/32" };
+        a.strip_suffix(full).map_or(a.clone(), str::to_string)
+    });
+    (negated, address, after("--dst-type").map(|(_, t)| t))
+}
+
 /// `iptables-nft-restore` -> `iptables-nft-save`: swap `from` for `to` in the
 /// file name only, keeping the directory.
 fn sibling_binary_name(path: &str, from: &str, to: &str) -> String {
@@ -3287,6 +3347,47 @@ mod tests {
         ] {
             assert!(!is_not_found_error(e), "{e}");
         }
+    }
+
+    /// proxier.go:1389-1427 rewrites the node port jumps on every sync, so a
+    /// jump for an address that no longer matches must go, and the others stay.
+    #[test]
+    fn stale_node_port_jumps_are_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("kubernetes-rs-nodeports-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ipt");
+        let log = dir.join("log");
+        let body = format!(
+            "#!/bin/sh\ncase \"$3\" in\n-S) echo \"-A $4 -d 10.0.0.9/32 -j KUBERNETES_RS-NODEPORTS\"\n\
+             echo \"-A $4 -m addrtype --dst-type LOCAL -j KUBERNETES_RS-NODEPORTS\" ;;\n\
+             -D) echo \"$*\" >>{} ;;\nesac\n",
+            log.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut m = IptablesManager::for_testing(false);
+        m.iptables_cmd = script.display().to_string();
+        m.sync_nodeport_jumps().unwrap();
+        let deleted = std::fs::read_to_string(&log).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            deleted,
+            "-t nat -D PREROUTING -d 10.0.0.9/32 -j KUBERNETES_RS-NODEPORTS\n\
+             -t nat -D OUTPUT -d 10.0.0.9/32 -j KUBERNETES_RS-NODEPORTS\n"
+        );
+    }
+
+    #[test]
+    fn destination_keys_match_iptables_output() {
+        let key = |r: &str| destination_key(&crate::node_net::split_rule(r));
+        assert_eq!(key("-d 10.1.2.3"), key("-A X -d 10.1.2.3/32 -j Y"));
+        assert_eq!(key("-d fd00::1"), key("-A X -d fd00::1/128 -j Y"));
+        assert_ne!(
+            key("-m addrtype --dst-type LOCAL"),
+            key("-m addrtype --dst-type LOCAL ! -d 127.0.0.0/8")
+        );
     }
 
     #[test]

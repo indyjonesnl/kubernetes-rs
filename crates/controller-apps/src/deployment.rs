@@ -1,6 +1,11 @@
 use crate::controller_history::safe_encode_string;
+use crate::controller_ref_manager::{
+    get_controller_of, recheck_deletion_timestamp, ControllerKind, ControllerRefManager,
+    StoragePatchControl,
+};
 use chrono::Utc;
 use futures::StreamExt;
+use kubernetes_rs_common::types::label_selector_as_selector;
 use kubernetes_rs_common::{
     resources::{
         Deployment, DeploymentCondition, DeploymentStatus, Pod, PodTemplateSpec, ReplicaSet,
@@ -338,6 +343,84 @@ impl<S: Storage + 'static> DeploymentController<S> {
         Ok(())
     }
 
+    /// `getReplicaSetsForDeployment` (deployment_controller.go:531-556): all
+    /// ReplicaSets of the namespace go through `ClaimReplicaSets`, which
+    /// adopts the matching orphans and releases the owned ones the selector no
+    /// longer matches, with `RecheckDeletionTimestamp` as the `canAdopt`
+    /// check.
+    async fn get_replicasets_for_deployment(
+        &self,
+        deployment: &Deployment,
+        namespace: &str,
+    ) -> kubernetes_rs_common::Result<Vec<ReplicaSet>> {
+        let prefix = build_prefix("replicasets", Some(namespace));
+        let all: Vec<ReplicaSet> = self.storage.list(&prefix).await?;
+        let selector =
+            label_selector_as_selector(deployment.spec.selector.as_ref()).map_err(|e| {
+                kubernetes_rs_common::Error::Internal(format!(
+                    "deployment {namespace}/{} has invalid label selector: {e}",
+                    deployment.metadata.name
+                ))
+            })?;
+        // "If any adoptions are attempted, we should first recheck for
+        // deletion with an uncached quorum read sometime after listing
+        // ReplicaSets (see #42639)."
+        let storage = self.storage.clone();
+        let key = build_key("deployments", Some(namespace), &deployment.metadata.name);
+        let (uid, id) = (
+            deployment.metadata.uid.clone(),
+            format!("{namespace}/{}", deployment.metadata.name),
+        );
+        let can_adopt = recheck_deletion_timestamp(move || {
+            let (storage, key, uid, id) = (storage.clone(), key.clone(), uid.clone(), id.clone());
+            async move {
+                let fresh: Deployment = storage.get(&key).await?;
+                if fresh.metadata.uid != uid {
+                    return Err(kubernetes_rs_common::Error::Internal(format!(
+                        "original Deployment {id} is gone: got uid {}, wanted {uid}",
+                        fresh.metadata.uid
+                    )));
+                }
+                Ok(fresh.metadata)
+            }
+        });
+        let manager = ControllerRefManager::new(
+            Arc::new(StoragePatchControl::<S, ReplicaSet>::new(
+                self.storage.clone(),
+                "replicasets",
+            )),
+            deployment.metadata.clone(),
+            selector,
+            ControllerKind {
+                api_version: "apps/v1".to_string(),
+                kind: "Deployment".to_string(),
+            },
+            Some(can_adopt),
+            Vec::new(),
+        )
+        .with_controllee_kind("ReplicaSet");
+        let (claimed, err) = manager.claim_objects(&all, |rs| &rs.metadata, &[]).await;
+        if let Some(e) = err {
+            return Err(e);
+        }
+        if claimed
+            .iter()
+            .all(|rs| get_controller_of(&rs.metadata).is_some())
+        {
+            return Ok(claimed.into_iter().cloned().collect());
+        }
+        // Something was adopted: read the patched objects back, so that later
+        // writes in this sync carry their current resourceVersion.
+        // By UID: a same-named replacement was not claimed.
+        let uids: std::collections::HashSet<&str> =
+            claimed.iter().map(|rs| rs.metadata.uid.as_str()).collect();
+        let fresh: Vec<ReplicaSet> = self.storage.list(&prefix).await?;
+        Ok(fresh
+            .into_iter()
+            .filter(|rs| uids.contains(rs.metadata.uid.as_str()))
+            .collect())
+    }
+
     pub async fn reconcile_deployment(
         &self,
         deployment: &Deployment,
@@ -370,72 +453,9 @@ impl<S: Storage + 'static> DeploymentController<S> {
             &deployment.metadata.name,
         ));
 
-        // Get all ReplicaSets and claim/adopt matching ones (K8s ClaimReplicaSets pattern)
-        let rs_prefix = build_prefix("replicasets", Some(namespace));
-        let all_replicasets: Vec<ReplicaSet> = self.storage.list(&rs_prefix).await?;
-
-        // Adopt orphan ReplicaSets whose labels match the deployment's selector
-        let selector = &deployment.spec.selector;
-        for rs in &all_replicasets {
-            // Skip if already owned by this deployment
-            if self.is_owned_by_deployment(rs, deployment) {
-                continue;
-            }
-            // Skip if owned by another controller
-            let has_controller_owner = rs
-                .metadata
-                .owner_references
-                .as_ref()
-                .map(|refs| refs.iter().any(|r| r.controller == Some(true)))
-                .unwrap_or(false);
-            if has_controller_owner {
-                continue;
-            }
-            // Check if RS labels match deployment selector
-            let labels_match = if let Some(match_labels) =
-                selector.as_ref().and_then(|s| s.match_labels.as_ref())
-            {
-                if let Some(rs_labels) = &rs.metadata.labels {
-                    match_labels
-                        .iter()
-                        .all(|(k, v)| rs_labels.get(k) == Some(v))
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if labels_match {
-                // Adopt: add ownerReference
-                let mut adopted = rs.clone();
-                let owner_ref = kubernetes_rs_common::types::OwnerReference {
-                    api_version: "apps/v1".to_string(),
-                    kind: "Deployment".to_string(),
-                    name: deployment.metadata.name.clone(),
-                    uid: deployment.metadata.uid.clone(),
-                    controller: Some(true),
-                    block_owner_deletion: Some(true),
-                };
-                adopted
-                    .metadata
-                    .owner_references
-                    .get_or_insert_with(Vec::new)
-                    .push(owner_ref);
-                let rs_key = build_key("replicasets", Some(namespace), &rs.metadata.name);
-                let _ = self.storage.update(&rs_key, &adopted).await;
-                info!(
-                    "Adopted orphan ReplicaSet {} into Deployment {}/{}",
-                    rs.metadata.name, namespace, deployment.metadata.name
-                );
-            }
-        }
-
-        // Re-fetch after adoption
-        let all_replicasets: Vec<ReplicaSet> = self.storage.list(&rs_prefix).await?;
-        let mut owned_replicasets: Vec<ReplicaSet> = all_replicasets
-            .into_iter()
-            .filter(|rs| self.is_owned_by_deployment(rs, deployment))
-            .collect();
+        let mut owned_replicasets = self
+            .get_replicasets_for_deployment(deployment, namespace)
+            .await?;
         sort_by_creation_timestamp(&mut owned_replicasets);
 
         // K8s deployment revision handling (sync.go:146-190):

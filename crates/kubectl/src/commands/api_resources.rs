@@ -1,6 +1,8 @@
-use anyhow::Result;
+use crate::discovery::{discovery_client, global_cache, DiskDiscoveryCache, RestMapper};
+use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use tabled::Tabled;
 
 #[derive(Deserialize)]
@@ -12,6 +14,10 @@ struct ApiGroupList {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ApiGroup {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    versions: Vec<GroupVersionForDiscovery>,
     preferred_version: GroupVersionForDiscovery,
 }
 
@@ -19,6 +25,7 @@ struct ApiGroup {
 #[serde(rename_all = "camelCase")]
 struct GroupVersionForDiscovery {
     pub group_version: String,
+    pub version: String,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -74,8 +81,7 @@ pub struct ApiResourceOptions {
     pub api_group: String,
     pub namespaced: bool,
     pub verbs: Vec<String>,
-    /// Upstream reads the on-disk discovery cache when set; this client has
-    /// none, so it only decides whether the cache is invalidated (a no-op).
+    /// Use the on-disk discovery cache instead of asking the server again.
     pub cached: bool,
     pub categories: Vec<String>,
     /// `cmd.Flags().Changed("api-group")`.
@@ -250,60 +256,226 @@ impl ApiResourceOptions {
     }
 }
 
-/// `ServerPreferredResources` (`discovery_client.go`): the core group's
-/// resources and each group's preferred version, subresources skipped.
-async fn server_preferred_resources(client: &ApiClient) -> Result<Vec<ApiResourceList>> {
-    let mut lists = Vec::new();
-    let core: ApiResourceList = client.get("/api/v1").await.map_err(|e| match e {
-        kubernetes_rs_client::http::GetError::NotFound(_) => anyhow::anyhow!("Core API not found"),
-        kubernetes_rs_client::http::GetError::Other(e) => e,
-    })?;
-    lists.push(core);
-    let groups: ApiGroupList = client.get("/apis").await.map_err(|e| match e {
-        kubernetes_rs_client::http::GetError::NotFound(_) => {
-            anyhow::anyhow!("API groups not found")
+/// What discovery yielded: the lists, and the group versions that could not
+/// be discovered, with why.
+#[derive(Debug, Default)]
+pub struct PreferredResources {
+    pub lists: Vec<ApiResourceList>,
+    pub failed: Vec<(String, String)>,
+}
+
+/// The per-group half of `ServerPreferredResources`: every resource once, at
+/// the preferred version, or at another when that one does not serve it.
+/// `versions` is `(version, groupVersion, resources)` in the server's order.
+fn select_preferred(
+    out: &mut PreferredResources,
+    preferred: &str,
+    versions: Vec<(String, String, Vec<ApiResource>)>,
+) {
+    // Resource name -> (index into `out.lists`, resource).
+    let mut selected = std::collections::BTreeMap::new();
+    for (version, group_version, resources) in versions {
+        let index = out.lists.len();
+        out.lists.push(ApiResourceList {
+            group_version,
+            resources: Vec::new(),
+        });
+        for r in resources {
+            // Subresources are ignored.
+            if r.name.contains('/') || (version != preferred && selected.contains_key(&r.name)) {
+                continue;
+            }
+            selected.insert(r.name.clone(), (index, r));
         }
-        kubernetes_rs_client::http::GetError::Other(e) => e,
-    })?;
+    }
+    for (index, resource) in selected.into_values() {
+        out.lists[index].resources.push(resource);
+    }
+}
+
+impl PreferredResources {
+    /// `ErrGroupDiscoveryFailed.Error` (discovery_client.go).
+    fn failure(&self) -> Option<String> {
+        if self.failed.is_empty() {
+            return None;
+        }
+        let mut groups: Vec<String> = self
+            .failed
+            .iter()
+            .map(|(gv, error)| format!("{gv}: {error}"))
+            .collect();
+        groups.sort();
+        Some(format!(
+            "unable to retrieve the complete list of server APIs: {}",
+            groups.join(", ")
+        ))
+    }
+}
+
+/// `ServerPreferredResources` (client-go discovery/discovery_client.go) over
+/// `APIGroupDiscoveryList` documents (converted as
+/// discovery/aggregated_discovery.go does). A group's first listed version is
+/// its preferred one.
+pub fn preferred_resources(docs: &[&serde_json::Value]) -> PreferredResources {
+    let mut out = PreferredResources::default();
+    let items = |v: &serde_json::Value, key: &str| -> Vec<serde_json::Value> {
+        v.get(key)
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let text = |v: &serde_json::Value, pointer: &str| {
+        v.pointer(pointer)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    for group in docs.iter().flat_map(|d| items(d, "items")) {
+        let name = text(&group, "/metadata/name");
+        let mut versions = Vec::new();
+        let mut preferred = String::new();
+        for version in items(&group, "versions") {
+            let v = text(&version, "/version");
+            let group_version = if name.is_empty() {
+                v.clone()
+            } else {
+                format!("{name}/{v}")
+            };
+            // `StaleGroupVersionError`.
+            if text(&version, "/freshness") == "Stale" {
+                let error = format!("stale GroupVersion discovery: {group_version}");
+                out.failed.push((group_version, error));
+                continue;
+            }
+            if preferred.is_empty() {
+                preferred.clone_from(&v);
+            }
+            let mut resources = Vec::new();
+            for r in items(&version, "resources") {
+                let kind = text(&r, "/responseKind/kind");
+                // `convertAPIResource` drops a resource without a GVK.
+                if kind.is_empty() {
+                    continue;
+                }
+                let strings = |key: &str| {
+                    items(&r, key)
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                };
+                resources.push(ApiResource {
+                    name: text(&r, "/resource"),
+                    singular_name: text(&r, "/singularResource"),
+                    namespaced: text(&r, "/scope") == "Namespaced",
+                    kind,
+                    verbs: strings("verbs"),
+                    short_names: strings("shortNames"),
+                    categories: strings("categories"),
+                    ..Default::default()
+                });
+            }
+            versions.push((v, group_version, resources));
+        }
+        select_preferred(&mut out, &preferred, versions);
+    }
+    out
+}
+
+/// The server's preferred resources. `cached` keeps the discovery cache;
+/// without it the cache is invalidated first (`RunAPIResources`).
+pub async fn discover(
+    client: &ApiClient,
+    cache: Option<Arc<DiskDiscoveryCache>>,
+    cached: bool,
+) -> Result<PreferredResources> {
+    if let Some(c) = cache.as_ref().filter(|_| !cached) {
+        c.invalidate();
+    }
+    let (core, apis) = RestMapper::discovery_documents(client, &cache).await?;
+    let aggregated =
+        |d: &serde_json::Value| d.get("kind").is_some_and(|k| k == "APIGroupDiscoveryList");
+    // A server without aggregated discovery answers with `APIVersions` /
+    // `APIGroupList`.
+    if !aggregated(&core) || !aggregated(&apis) {
+        return legacy_preferred_resources(&discovery_client(client), cache.as_deref(), apis).await;
+    }
+    Ok(preferred_resources(&[&core, &apis]))
+}
+
+/// `ServerResourcesForGroupVersion` through the disk cache
+/// (cached/disk/cached_discovery.go): the cached list when there is one.
+async fn group_version_resources(
+    client: &ApiClient,
+    cache: Option<&DiskDiscoveryCache>,
+    group_version: &str,
+) -> Result<ApiResourceList> {
+    let name = format!("serverresources_{}.json", group_version.replace('/', "_"));
+    let path = if group_version == "v1" {
+        "/api/v1".to_string()
+    } else {
+        format!("/apis/{group_version}")
+    };
+    if let Some(v) = cache.and_then(|c| c.get_cached_file(&name)) {
+        return Ok(serde_json::from_value(v)?);
+    }
+    let fetched: Result<serde_json::Value> = match cache {
+        Some(c) => c.fetch(client, &path, "application/json").await,
+        None => client.get_raw_with_accept(&path, "application/json").await,
+    };
+    let v = match fetched {
+        // Only core/v1 tolerates a 404 (`ServerResourcesForGroupVersion`).
+        Err(e) if group_version == "v1" && kubernetes_rs_client::api_status::is_not_found(&e) => {
+            // Cached like any answer (cached_discovery.go).
+            serde_json::json!({"groupVersion": "v1", "resources": []})
+        }
+        fetched => fetched?,
+    };
+    let list = serde_json::from_value(v.clone())?;
+    if let Some(c) = cache {
+        c.write_cached_file(&name, &v);
+    }
+    Ok(list)
+}
+
+/// Unaggregated discovery: the resources of the core group and of every
+/// version of every group in `apis` (`fetchGroupVersionResources`), then
+/// `ServerPreferredResources`' selection.
+async fn legacy_preferred_resources(
+    client: &ApiClient,
+    cache: Option<&DiskDiscoveryCache>,
+    apis: serde_json::Value,
+) -> Result<PreferredResources> {
+    let core = group_version_resources(client, cache, "v1").await?;
+    let groups: ApiGroupList = serde_json::from_value(apis).context("parsing the API groups")?;
+    let mut out = PreferredResources::default();
+    select_preferred(
+        &mut out,
+        "v1",
+        vec![("v1".to_string(), "v1".to_string(), core.resources)],
+    );
     for group in groups.groups {
-        let path = format!("/apis/{}", group.preferred_version.group_version);
-        if let Ok(list) = client.get::<ApiResourceList>(&path).await {
-            lists.push(list);
+        let mut versions = Vec::new();
+        for v in group.versions {
+            let group_version = format!("{}/{}", group.name, v.version);
+            match group_version_resources(client, cache, &group_version).await {
+                Ok(list) => versions.push((v.version, v.group_version, list.resources)),
+                Err(e) => out.failed.push((v.group_version, e.to_string())),
+            }
         }
+        select_preferred(&mut out, &group.preferred_version.version, versions);
     }
-    for list in &mut lists {
-        // ignore subresources
-        list.resources.retain(|r| !r.name.contains('/'));
-    }
-    Ok(lists)
+    Ok(out)
 }
 
 /// Run `kubectl api-resources` with full options.
 pub async fn execute_with_options(client: &ApiClient, opts: &ApiResourceOptions) -> Result<()> {
     opts.validate()?;
     opts.validate_output()?;
-    let lists = server_preferred_resources(client).await?;
-    print!("{}", opts.run_api_resources(&lists)?);
-    Ok(())
-}
-
-/// Display available API resources (the flags `main.rs` wires today; the
-/// remaining flags are `execute_with_options`).
-pub async fn execute(
-    client: &ApiClient,
-    namespaced: Option<bool>,
-    api_group: Option<&str>,
-    no_headers: bool,
-    output: Option<&str>,
-) -> Result<()> {
-    let opts = ApiResourceOptions {
-        namespaced: namespaced.unwrap_or(true),
-        ns_changed: namespaced.is_some(),
-        api_group: api_group.unwrap_or_default().to_string(),
-        group_changed: api_group.is_some(),
-        no_headers,
-        output: output.unwrap_or_default().to_string(),
-        ..Default::default()
-    };
-    execute_with_options(client, &opts).await
+    let found = discover(client, global_cache(), opts.cached).await?;
+    print!("{}", opts.run_api_resources(&found.lists)?);
+    // Upstream prints what it got, then returns the discovery error.
+    match found.failure() {
+        Some(message) => anyhow::bail!(message),
+        None => Ok(()),
+    }
 }

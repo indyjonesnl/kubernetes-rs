@@ -73,10 +73,16 @@ struct Outcome {
 /// Both implementations mint random values (a `generateName` suffix, a Job's
 /// controller-uid, a UUID name some Rust registries give an empty `name`).
 /// Mask them so the object part compares structure, not entropy.
-fn mask_generated_name(m: &mut serde_json::Map<String, Value>) {
-    if m.get("generateName")
-        .and_then(Value::as_str)
-        .is_some_and(|g| !g.is_empty())
+/// A name is generated only for an input without one (`BeforeCreate`,
+/// apiserver `registry/rest/create.go`); an input's own name is compared.
+fn mask_generated_name(m: &mut serde_json::Map<String, Value>, input: &Value) {
+    let named = input["metadata"]["name"]
+        .as_str()
+        .is_some_and(|n| !n.is_empty());
+    if !named
+        && m.get("generateName")
+            .and_then(Value::as_str)
+            .is_some_and(|g| !g.is_empty())
     {
         m.remove("name");
     }
@@ -181,7 +187,7 @@ where
             if let Some(m) = o.get_mut("metadata").and_then(Value::as_object_mut) {
                 m.remove("uid");
                 m.remove("creationTimestamp");
-                mask_generated_name(m);
+                mask_generated_name(m, &c["object"]);
             }
             mask_uuids(&mut o);
             Outcome {
@@ -341,7 +347,7 @@ async fn rust_outcome(c: &Value) -> Outcome {
     }
 }
 
-fn upstream_outcome(x: &Value) -> Outcome {
+fn upstream_outcome(c: &Value, x: &Value) -> Outcome {
     if x["ok"].as_bool().unwrap() {
         return Outcome {
             kind: "ok",
@@ -350,7 +356,7 @@ fn upstream_outcome(x: &Value) -> Outcome {
             object: {
                 let mut o = x["object"].clone();
                 if let Some(m) = o.get_mut("metadata").and_then(Value::as_object_mut) {
-                    mask_generated_name(m);
+                    mask_generated_name(m, &c["object"]);
                 }
                 mask_uuids(&mut o);
                 canon(&o, true)
@@ -397,7 +403,7 @@ async fn validation_matches_upstream() {
     for (c, x) in cases.iter().zip(expected) {
         let id = c["id"].as_str().unwrap();
         assert_eq!(x["id"], c["id"]);
-        let mut up = upstream_outcome(x);
+        let mut up = upstream_outcome(c, x);
         let mut rs = rust_outcome(c).await;
         mask_uuids(&mut up.status);
         mask_uuids(&mut rs.status);

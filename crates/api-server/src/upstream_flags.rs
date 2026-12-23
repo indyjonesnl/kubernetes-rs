@@ -81,6 +81,14 @@ pub struct UpstreamCompatArgs {
     )]
     pub disable_http2_serving: Option<bool>,
 
+    /// `--http2-max-streams-per-connection` (options/serving.go:208).
+    #[arg(
+        long = "http2-max-streams-per-connection",
+        allow_negative_numbers = true,
+        help = "The limit that the server gives to clients for the maximum number of streams in an HTTP/2 connection. Zero means to use golang's default."
+    )]
+    pub http2_max_streams_per_connection: Option<i32>,
+
     /// `--token-auth-file` (authentication.go): CSV of `token,user,uid[,groups]`
     /// static bearer tokens (`tokenfile.NewCSV`).
     #[arg(long)]

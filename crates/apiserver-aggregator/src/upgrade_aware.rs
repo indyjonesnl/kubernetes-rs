@@ -37,7 +37,7 @@
 //! - `X-Forwarded-For` is only added when the request carries the peer address
 //!   as axum `ConnectInfo<SocketAddr>`, as Go does when `RemoteAddr` parses.
 //!   Every api-server listener provides it through
-//!   `kubernetes_rs_api_server::serve_service`.
+//!   `kubernetes_rs_api_server::serve_listener`.
 
 use crate::aggregator::AggregatorTarget;
 use axum::body::Body;

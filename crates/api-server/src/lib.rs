@@ -67,10 +67,10 @@ pub mod server_debug;
 pub mod startup;
 pub mod zpages;
 
-use axum_server::tls_rustls::RustlsConfig;
 use kubernetes_rs_common::auth::TokenManager;
 use kubernetes_rs_common::observability::MetricsRegistry;
 use kubernetes_rs_common::tls::TlsConfig;
+use kubernetes_rs_middleware::secure_serving::serve::RustlsConfig;
 use kubernetes_rs_storage::StorageBackend;
 use state::ApiServerState;
 use std::sync::Arc;
@@ -419,17 +419,35 @@ pub fn log_openid_metadata_status(token_manager: &TokenManager) {
     }
 }
 
-/// The make-service every api-server listener serves the router with: it
-/// makes the peer address available to handlers as
-/// `ConnectInfo<SocketAddr>`, the analogue of `http.Request.RemoteAddr`
-/// (`net/http` fills it per connection). Consumers: the aggregator proxy's
-/// `X-Forwarded-For` (`upgradeaware.go` `ServeHTTP`/`tryUpgrade` append the
-/// client IP when `req.RemoteAddr` parses).
-pub fn serve_service(
+/// Serve `app` on `listener` until `stop_http_server` fires, then stop
+/// listening and drain for `shutdown_timeout` (`stopHTTPServerCtx` ->
+/// `server.Shutdown(ctx)`, server/secure_serving.go:233-243). Every api-server
+/// listener is served here: TLS with an `acceptor`, plain HTTP without, the
+/// peer address as `ConnectInfo` (`http.Request.RemoteAddr`), and a GOAWAY for
+/// a response marked `CloseConnection`.
+pub async fn serve_listener(
+    listener: tokio::net::TcpListener,
     app: axum::Router,
-) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, std::net::SocketAddr>
-{
-    app.into_make_service_with_connect_info::<std::net::SocketAddr>()
+    acceptor: Option<peer_cert_acceptor::PeerCertAcceptor>,
+    stop_http_server: lifecycle::LifecycleSignal,
+    shutdown_timeout: std::time::Duration,
+    http2_max_streams_per_connection: i32,
+) -> std::io::Result<()> {
+    use kubernetes_rs_middleware::secure_serving::serve::{accept_loop, ServeHandle};
+    let mut builder =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    cli::tune_http2(&mut builder, http2_max_streams_per_connection);
+    let handle = ServeHandle::new();
+    let stopper = tokio::spawn({
+        let handle = handle.clone();
+        async move {
+            stop_http_server.signaled().await;
+            handle.graceful_shutdown(Some(shutdown_timeout));
+        }
+    });
+    let result = accept_loop(listener, app, acceptor, builder, handle).await;
+    stopper.abort();
+    result
 }
 
 /// A fresh loopback bearer token (`NewLoopbackClientConfig`'s `uuid.NewString()`,
@@ -666,17 +684,7 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     // The `MuxAndDiscoveryComplete` goroutine of `RunWithContext`
     // (genericapiserver.go:541-556).
     lifecycle::watch_mux_and_discovery_complete(config.stop.clone());
-    // `stopHTTPServerCtx`: stop listening and drain the connections for
-    // `shutdownTimeout`.
-    let server_handle = axum_server::Handle::new();
-    {
-        let handle = server_handle.clone();
-        let timeout = config.shutdown.http_server_shutdown_timeout();
-        tokio::spawn(async move {
-            stop_http_server.signaled().await;
-            handle.graceful_shutdown(Some(timeout));
-        });
-    }
+    let shutdown_timeout = config.shutdown.http_server_shutdown_timeout();
 
     let serve = async {
         if config.tls {
@@ -712,52 +720,35 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
                     Some(RustlsConfig::from_config(tls_config.into_server_config()?)),
                 )
             };
+            // The CA reload tasks live as long as the server.
+            let (acceptor, _ca_reload) = match mtls {
+                Some((acceptor, ca_reload)) => (acceptor, Some(ca_reload)),
+                None => (
+                    peer_cert_acceptor::PeerCertAcceptor::new(
+                        plain_config.expect("set when no client CA"),
+                    )
+                    .with_handshake_error_metric(),
+                    None,
+                ),
+            };
             info!("HTTPS server listening on {}", config.bind_address);
-            let addr = config.bind_address.parse()?;
-            if let Some((acceptor, _ca_reload)) = mtls {
-                // mTLS: serve via PeerCertAcceptor so the verified client cert reaches
-                // handlers for x509 authn (CN→user / O→groups, #1129).
-                let mut server = axum_server::bind(addr).acceptor(acceptor);
-                server
-                    .http_builder()
-                    .http2()
-                    .initial_stream_window_size(256 * 1024)
-                    .initial_connection_window_size(256 * 1024 * 100)
-                    .max_concurrent_streams(250);
-                server
-                    .handle(server_handle.clone())
-                    .serve(serve_service(app))
-                    .await?;
-            } else {
-                let mut server =
-                    axum_server::bind_rustls(addr, plain_config.expect("set when no client CA"));
-                server
-                    .http_builder()
-                    .http2()
-                    .initial_stream_window_size(256 * 1024)
-                    .initial_connection_window_size(256 * 1024 * 100)
-                    .max_concurrent_streams(250);
-                server
-                    .handle(server_handle.clone())
-                    .serve(serve_service(app))
-                    .await?;
-            }
+            let listener = tokio::net::TcpListener::bind(&config.bind_address).await?;
+            serve_listener(
+                listener,
+                app,
+                Some(acceptor),
+                stop_http_server,
+                shutdown_timeout,
+                0,
+            )
+            .await?;
         } else {
             info!(
                 "API Server listening on {} (HTTP, no TLS)",
                 config.bind_address
             );
-            // `axum_server` wants an address; resolve a `host:port` name first.
-            let addr = tokio::net::lookup_host(&config.bind_address)
-                .await?
-                .next()
-                .ok_or_else(|| {
-                    anyhow::anyhow!("bind address {} resolved to nothing", config.bind_address)
-                })?;
-            axum_server::bind(addr)
-                .handle(server_handle.clone())
-                .serve(serve_service(app))
-                .await?;
+            let listener = tokio::net::TcpListener::bind(&config.bind_address).await?;
+            serve_listener(listener, app, None, stop_http_server, shutdown_timeout, 0).await?;
         }
         anyhow::Ok(())
     };

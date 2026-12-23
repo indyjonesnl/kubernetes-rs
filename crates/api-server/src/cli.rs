@@ -13,10 +13,10 @@ use crate::{
 };
 
 use anyhow::{Context, Result};
-use axum_server::tls_rustls::RustlsConfig;
 use clap::Parser;
 use kubernetes_rs_common::auth::TokenManager;
 use kubernetes_rs_common::observability::MetricsRegistry;
+use kubernetes_rs_middleware::secure_serving::serve::RustlsConfig;
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
 use state::ApiServerState;
 use std::sync::Arc;
@@ -1264,7 +1264,7 @@ pub async fn run_cli() -> Result<()> {
     //   `c.SecureServing != nil && !c.SecureServing.DisableHTTP2 && c.GoawayChance > 0`
     // mounts WithProbabilisticGoaway. The filter marks the response; the
     // connection is closed by `accept_loop`'s per-connection GOAWAY
-    // (`CloseOnResponse`), so the TLS listener below is served by it then.
+    // (`CloseOnResponse`).
     let goaway_chance = args
         .upstream
         .goaway_chance
@@ -1321,16 +1321,7 @@ pub async fn run_cli() -> Result<()> {
     // (genericapiserver.go:541-556).
     crate::lifecycle::watch_mux_and_discovery_complete(stop.clone());
     let http_server_shutdown_timeout = shutdown_cfg.http_server_shutdown_timeout();
-    // `stopHTTPServerCtx`: the HTTP server stops listening (and drains
-    // connections for `shutdownTimeout`) when this signal fires.
-    let server_handle = axum_server::Handle::new();
-    {
-        let (handle, stop_http) = (server_handle.clone(), stop_http_server.clone());
-        tokio::spawn(async move {
-            stop_http.signaled().await;
-            handle.graceful_shutdown(Some(http_server_shutdown_timeout));
-        });
-    }
+    let http2_max_streams = args.upstream.http2_max_streams_per_connection.unwrap_or(0);
 
     // Start server (with or without TLS)
     let serve = async {
@@ -1373,99 +1364,41 @@ pub async fn run_cli() -> Result<()> {
                 )
             };
 
-            info!("HTTPS server listening on {}", args.bind_address);
-            let addr = args.bind_address.parse()?;
-
-            // Configure HTTP/2 settings to match K8s API server (see [`tune_http2`]).
-            // `apply_http2_tuning!` keeps the two acceptor branches (mTLS vs
-            // serving-only) in sync.
-            macro_rules! apply_http2_tuning {
-                ($server:expr) => {{
-                    tune_http2($server.http_builder());
-                }};
-            }
-
-            if goaway_chance.is_some() {
-                // Per-connection GOAWAY needs the hyper connection, which
-                // `axum_server` does not expose: serve with the shared accept loop
-                // (`CloseOnResponse` -> `Connection::graceful_shutdown`).
-                let acceptor = match mtls {
-                    Some((acceptor, ca_reload)) => {
-                        // The CA/cert reload tasks must outlive the server.
-                        std::mem::forget(ca_reload);
-                        acceptor
-                    }
-                    None => crate::peer_cert_acceptor::PeerCertAcceptor::new(
+            // The CA reload tasks live as long as the server.
+            let (acceptor, _ca_reload) = match mtls {
+                Some((acceptor, ca_reload)) => (acceptor, Some(ca_reload)),
+                None => (
+                    crate::peer_cert_acceptor::PeerCertAcceptor::new(
                         plain_config.expect("set when no client CA"),
                     )
                     .with_handshake_error_metric(),
-                };
-                let mut builder = hyper_util::server::conn::auto::Builder::new(
-                    hyper_util::rt::TokioExecutor::new(),
-                );
-                tune_http2(&mut builder);
-                let listener = tokio::net::TcpListener::bind(addr).await?;
-                // `stopHTTPServerCtx` -> `server.Shutdown(ctx)` with
-                // `shutdownTimeout` (secure_serving.go:233-243): stop accepting,
-                // GOAWAY and drain connections, drop what is left after the timeout.
-                let serve_handle =
-                    kubernetes_rs_middleware::secure_serving::serve::ServeHandle::new();
-                {
-                    let (handle, stop_http) = (serve_handle.clone(), stop_http_server.clone());
-                    tokio::spawn(async move {
-                        stop_http.signaled().await;
-                        handle.graceful_shutdown(Some(http_server_shutdown_timeout));
-                    });
-                }
-                // Falls through to the shared epilogue below.
-                kubernetes_rs_middleware::secure_serving::serve::accept_loop(
-                    listener,
-                    app,
-                    acceptor,
-                    builder,
-                    serve_handle,
-                )
-                .await?;
-            } else if let Some((acceptor, _ca_reload)) = mtls {
-                let mut server = axum_server::bind(addr).acceptor(acceptor);
-                apply_http2_tuning!(server);
-                server
-                    .handle(server_handle.clone())
-                    .serve(crate::serve_service(app))
-                    .await?;
-            } else {
-                let acceptor = crate::peer_cert_acceptor::PeerCertAcceptor::new(
-                    plain_config.expect("set when no client CA"),
-                )
-                .with_handshake_error_metric();
-                let mut server = axum_server::bind(addr).acceptor(acceptor);
-                apply_http2_tuning!(server);
-                server
-                    .handle(server_handle.clone())
-                    .serve(crate::serve_service(app))
-                    .await?;
-            }
+                    None,
+                ),
+            };
+            info!("HTTPS server listening on {}", args.bind_address);
+            let listener = tokio::net::TcpListener::bind(&args.bind_address).await?;
+            crate::serve_listener(
+                listener,
+                app,
+                Some(acceptor),
+                stop_http_server,
+                http_server_shutdown_timeout,
+                http2_max_streams,
+            )
+            .await?;
         } else {
             info!("TLS disabled - starting HTTP server (not recommended for production)");
             info!("API Server listening on {}", args.bind_address);
-            // Served by `axum_server` so the shared handle enforces the
-            // `shutdownTimeout` (secure_serving.go:233-243): `axum::serve`'s
-            // graceful shutdown waits for every connection without a bound.
-            // `TcpListener::bind` accepted a `host:port` name (`localhost:6443`):
-            // keep that by resolving it first, as `axum_server::bind` wants an address.
-            let addr = tokio::net::lookup_host(&args.bind_address)
-                .await?
-                .next()
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "--bind-address {} resolved to no address",
-                        args.bind_address
-                    )
-                })?;
-            axum_server::bind(addr)
-                .handle(server_handle.clone())
-                .serve(crate::serve_service(app))
-                .await?;
+            let listener = tokio::net::TcpListener::bind(&args.bind_address).await?;
+            crate::serve_listener(
+                listener,
+                app,
+                None,
+                stop_http_server,
+                http_server_shutdown_timeout,
+                http2_max_streams,
+            )
+            .await?;
         }
 
         anyhow::Ok(())
@@ -1477,22 +1410,24 @@ pub async fn run_cli() -> Result<()> {
         .await
 }
 
-/// HTTP/2 settings matching K8s secure_serving.go:175-199: MaxConcurrentStreams
-/// 100 / MaxUploadBufferPerStream 256KB / IdleTimeout 90s upstream.
-///
-/// Hyper defaults (64KB window, 200 streams) cause watch stream stalls with many
-/// concurrent watches: the flow control windows fill up and events can't be
-/// delivered, causing client-go's "Watch failed: context canceled" errors.
+/// The HTTP/2 server `SecureServingInfo.Serve` configures
+/// (secure_serving.go:175-205): 100 concurrent streams unless
+/// `--http2-max-streams-per-connection` says otherwise, 256KB per-stream window
+/// and max frame size, and a connection window for that many streams.
 pub fn tune_http2(
     builder: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
+    max_streams_per_connection: i32,
 ) {
+    let (streams, stream_window, connection_window) =
+        kubernetes_rs_middleware::secure_serving::serve::http2_settings(max_streams_per_connection);
     // Set timer first: required for HTTP/2 keepalive to function.
     builder
         .http2()
         .timer(hyper_util::rt::TokioTimer::new())
-        .initial_stream_window_size(256 * 1024) // 256KB per stream (K8s: 256KB)
-        .initial_connection_window_size(256 * 1024 * 100) // 25MB total (K8s: 256KB * 100)
-        .max_concurrent_streams(1000) // watch timeout (2min) handles stream recycling
+        .max_concurrent_streams(streams)
+        .initial_stream_window_size(stream_window)
+        .max_frame_size(stream_window)
+        .initial_connection_window_size(connection_window)
         // HTTP/2 PING keepalive: network intermediaries (Podman Machine
         // virtio-net, Docker Desktop proxy) may close idle TCP connections,
         // killing watch streams with "context canceled". K8s Go server uses

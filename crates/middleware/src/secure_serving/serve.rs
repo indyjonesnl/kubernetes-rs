@@ -33,7 +33,8 @@ use crate::request_header::{FrontProxyConnection, RequestHeaderConfig};
 use axum::Extension;
 use axum::Router;
 use axum_server::accept::Accept;
-use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
+use axum_server::tls_rustls::RustlsAcceptor;
+pub use axum_server::tls_rustls::RustlsConfig;
 use rustls::crypto::aws_lc_rs::cipher_suite as cs;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -811,13 +812,14 @@ pub struct ServerHandle {
     pub task: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
-/// One connection: TLS handshake, then hyper serves it until the peer closes,
-/// the server shuts down, or a response carries [`CloseConnection`] (GOAWAY).
+/// One connection: the TLS handshake (none without an acceptor), then hyper
+/// serves it until the peer closes, the server shuts down, or a response
+/// carries [`CloseConnection`] (GOAWAY).
 async fn serve_connection(
     tcp: tokio::net::TcpStream,
     accepted_at: tokio::time::Instant,
     handler: Router,
-    acceptor: PeerCertAcceptor,
+    acceptor: Option<PeerCertAcceptor>,
     builder: Arc<hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>>,
     handle: ServeHandle,
     _guard: ConnectionGuard,
@@ -833,6 +835,9 @@ async fn serve_connection(
         return; // the peer is already gone
     };
     let service = Extension(axum::extract::ConnectInfo(peer)).layer(service);
+    let Some(acceptor) = acceptor else {
+        return drive_connection(tcp, service, &builder, &handle, &close).await;
+    };
     // `GetConfigForClient` inspects `clientHello.Conn.LocalAddr()`; scope the
     // destination IP for the certificate resolver during the handshake.
     let handshake = acceptor.accept(tcp, service);
@@ -863,6 +868,30 @@ async fn serve_connection(
     let Ok((stream, service)) = accepted else {
         return;
     };
+    drive_connection(stream, service, &builder, &handle, &close).await
+}
+
+/// Serve HTTP on an accepted stream until it ends or is shut down.
+async fn drive_connection<I, S, B>(
+    stream: I,
+    service: S,
+    builder: &hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
+    handle: &ServeHandle,
+    close: &Notify,
+) where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    S: tower::Service<
+            axum::http::Request<hyper::body::Incoming>,
+            Response = axum::http::Response<B>,
+        > + Clone
+        + Send
+        + 'static,
+    S::Future: Send + 'static,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    B: http_body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let io = hyper_util::rt::TokioIo::new(stream);
     let conn = builder
         .serve_connection_with_upgrades(io, hyper_util::service::TowerToHyperService::new(service));
@@ -912,6 +941,8 @@ fn is_temporary_accept_error(e: &io::Error) -> bool {
     ) || matches!(e.raw_os_error(), Some(EMFILE) | Some(ENFILE))
 }
 
+/// Without an acceptor the connections are plain HTTP.
+///
 /// The accept loop (`http.Server.Serve`, net/http/server.go:3420-3451): one
 /// task per connection, owned by a `JoinSet` so the server only finishes once
 /// every connection task has. A temporary accept error backs off
@@ -927,11 +958,12 @@ fn is_temporary_accept_error(e: &io::Error) -> bool {
 pub async fn accept_loop(
     listener: tokio::net::TcpListener,
     handler: Router,
-    acceptor: PeerCertAcceptor,
+    acceptor: impl Into<Option<PeerCertAcceptor>>,
     builder: hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
     handle: ServeHandle,
 ) -> io::Result<()> {
     const MAX_ACCEPT_DELAY: Duration = Duration::from_secs(1);
+    let acceptor = acceptor.into();
     let builder = Arc::new(builder);
     handle.notify_listening(listener.local_addr().ok());
     let mut connections = tokio::task::JoinSet::new();

@@ -403,6 +403,20 @@ impl RestMapper {
         client: &ApiClient,
         cache: Option<Arc<DiskDiscoveryCache>>,
     ) -> anyhow::Result<Self> {
+        let (core, apis) = Self::discovery_documents(client, &cache).await?;
+        let mut mappings = parse_aggregated_discovery(&core)?;
+        mappings.extend(parse_aggregated_discovery(&apis)?);
+        let mut mapper = Self::new(mappings);
+        mapper.cache = cache;
+        Ok(mapper)
+    }
+
+    /// The aggregated discovery documents of `/api` and `/apis`, from the disk
+    /// cache when it holds them.
+    pub async fn discovery_documents(
+        client: &ApiClient,
+        cache: &Option<Arc<DiskDiscoveryCache>>,
+    ) -> anyhow::Result<(Value, Value)> {
         let discovery = discovery_client(client);
         let client = &discovery;
         let doc = |name: &'static str, path: &'static str, what: &'static str| {
@@ -422,12 +436,20 @@ impl RestMapper {
                 anyhow::Ok(v)
             }
         };
-        let core = doc(CACHE_CORE, "/api", "unable to fetch core API discovery").await?;
+        // `downloadLegacy` (client-go discovery_client.go): "Tolerate 404,
+        // since aggregated api servers can return it."
+        let core = match doc(CACHE_CORE, "/api", "unable to fetch core API discovery").await {
+            Err(e) if kubernetes_rs_client::api_status::is_not_found(&e) => {
+                let empty = serde_json::json!({"kind": "APIGroupDiscoveryList", "items": []});
+                // The tolerated answer is cached like any other.
+                if let Some(c) = &cache {
+                    c.write_cached_file(CACHE_CORE, &empty);
+                }
+                empty
+            }
+            core => core?,
+        };
         let apis = doc(CACHE_APIS, "/apis", "unable to fetch API group discovery").await?;
-        let mut mappings = parse_aggregated_discovery(&core)?;
-        mappings.extend(parse_aggregated_discovery(&apis)?);
-        let mut mapper = Self::new(mappings);
-        mapper.cache = cache;
-        Ok(mapper)
+        Ok((core, apis))
     }
 }

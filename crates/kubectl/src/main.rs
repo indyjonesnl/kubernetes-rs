@@ -1024,13 +1024,29 @@ enum Commands {
         #[arg(long)]
         api_group: Option<String>,
 
-        /// Show only resource names
+        /// Don't print headers
         #[arg(long)]
         no_headers: bool,
 
-        /// Output format
+        /// Output format: wide, name, json or yaml
         #[arg(short = 'o', long)]
         output: Option<String>,
+
+        /// Limit to resources that support the specified verbs
+        #[arg(long, value_delimiter = ',')]
+        verbs: Vec<String>,
+
+        /// Sort by 'name' or 'kind'
+        #[arg(long)]
+        sort_by: Option<String>,
+
+        /// Use the cached list of resources if available
+        #[arg(long)]
+        cached: bool,
+
+        /// Limit to resources that belong to the specified categories
+        #[arg(long, value_delimiter = ',')]
+        categories: Vec<String>,
     },
 
     /// Print supported API versions
@@ -2285,15 +2301,24 @@ async fn main() -> Result<()> {
             api_group,
             no_headers,
             output,
+            verbs,
+            sort_by,
+            cached,
+            categories,
         } => {
-            commands::api_resources::execute(
-                &client,
-                namespaced,
-                api_group.as_deref(),
+            let options = commands::api_resources::ApiResourceOptions {
+                namespaced: namespaced.unwrap_or(true),
+                ns_changed: namespaced.is_some(),
+                group_changed: api_group.is_some(),
+                api_group: api_group.unwrap_or_default(),
                 no_headers,
-                output.as_deref(),
-            )
-            .await?;
+                output: output.unwrap_or_default(),
+                verbs,
+                sort_by: sort_by.unwrap_or_default(),
+                cached,
+                categories,
+            };
+            commands::api_resources::execute_with_options(&client, &options).await?;
         }
         Commands::ApiVersions {} => {
             commands::api_versions::execute(&client).await?;

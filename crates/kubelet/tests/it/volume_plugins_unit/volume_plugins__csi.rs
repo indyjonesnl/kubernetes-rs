@@ -1740,6 +1740,10 @@ mod tests {
     /// injectable (`FakeMounter.MountPoints` stand-in).
     #[tokio::test]
     async fn staged_device_with_an_outside_reference_is_not_unstaged() {
+        use kubernetes_rs_kubelet::volume_plugins::util::exponential_backoff::{
+            INITIAL_DURATION_BEFORE_RETRY, MAX_DURATION_BEFORE_RETRY,
+        };
+
         let f = fx(
             "outsideref",
             &[Cap::StageUnstageVolume],
@@ -1801,14 +1805,29 @@ mod tests {
 
         write_info(false);
         // The failed `UnmountDevice` is in exponential backoff
-        // (`nestedpendingoperations`, 500ms after the first error), so an
-        // immediate retry is refused even though the reference is gone.
+        // (`nestedpendingoperations`, 500ms after the first error), so a retry
+        // is refused even though the reference is gone. The window is held open
+        // and then closed by hand: a loaded runner can take longer than 500ms
+        // to get here.
+        let set_backoff = |duration| {
+            let mut ops = vm.pending_operations.inner.lock().unwrap();
+            let [op] = ops.operations.as_mut_slice() else {
+                panic!("expected the failed UnmountDevice only");
+            };
+            let before = op.exp_backoff.duration_before_retry();
+            op.exp_backoff.set_duration_before_retry(duration);
+            before
+        };
+        assert_eq!(
+            set_backoff(MAX_DURATION_BEFORE_RETRY),
+            INITIAL_DURATION_BEFORE_RETRY
+        );
         w.reconcile(1).await;
         assert!(
             f.fake.calls.lock().unwrap().unstage.is_empty(),
             "a retry inside the backoff window must not run UnmountDevice"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+        set_backoff(std::time::Duration::ZERO);
         w.reconcile(1).await;
         assert_eq!(f.fake.calls.lock().unwrap().unstage.len(), 1);
         assert!(!target.exists());

@@ -61,6 +61,12 @@ impl ExponentialBackoff {
     pub fn duration_before_retry(&self) -> Duration {
         self.duration_before_retry
     }
+
+    /// Test seam: hold the window open or close it without sleeping.
+    #[doc(hidden)]
+    pub fn set_duration_before_retry(&mut self, duration: Duration) {
+        self.duration_before_retry = duration;
+    }
 }
 
 /// `exponentialBackoffError`.

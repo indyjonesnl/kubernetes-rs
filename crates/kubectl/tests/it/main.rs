@@ -11,6 +11,7 @@ mod annotate_wiring;
 mod api_resources_flags;
 mod apply_tests;
 mod auth_tests;
+mod cluster_info_dump;
 mod command_tests;
 mod config_flags_tests;
 mod cp_file_spec;

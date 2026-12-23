@@ -369,7 +369,11 @@ pub enum RuleCompilation {
     Failed(String),
     /// Compiled; `ruleEnv.EstimateCost(ast, estimator).Max` (`:246-251`,
     /// `:279-285`).
-    Compiled { max_cost: u64 },
+    Compiled {
+        max_cost: u64,
+        /// `CompilationResult.UsesOldSelf`.
+        uses_old_self: bool,
+    },
 }
 
 /// `compileRule`'s compile + `EstimateCost`: the checker's verdict and, when
@@ -421,7 +425,16 @@ pub fn compile_rule(
     };
     let sizes = crate::cel_crd_cost::SchemaSizeEstimator::new(scoped);
     let est = checker::library_cost::kubernetes_cost(&c.ast, &c.expr, Some(&sizes));
-    RuleCompilation::Compiled { max_cost: est.max }
+    // `UsesOldSelf` (compilation.go:227-232): the checker's reference map.
+    let uses_old_self = c
+        .ast
+        .ref_map
+        .values()
+        .any(|r| r.name.as_deref() == Some("oldSelf"));
+    RuleCompilation::Compiled {
+        max_cost: est.max,
+        uses_old_self,
+    }
 }
 
 /// The hook of the cost check of a CRD rule: in `shadow` mode compares the

@@ -33,7 +33,11 @@
 //! per route at install time (`installer.go:781-797`); the endpoint-level
 //! `Warning:` header is not emitted.
 
+use kubernetes_rs_middleware::pretty::ProxiedResponse;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use kubernetes_rs_common::latency_trackers::{with_latency_trackers, LatencyTrackers};
@@ -669,6 +673,190 @@ pub fn record_request_abort(req: &RequestMeta) {
             scope,
         ])
         .inc();
+}
+
+/// `WatchEvents` (metrics.go:171-179).
+static WATCH_EVENTS: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    counter_vec(
+        "watch_events_total",
+        "Number of events sent in watch clients",
+        &["group", "version", "resource"],
+    )
+});
+
+/// `WatchEventsSizes` (metrics.go:180-189).
+static WATCH_EVENTS_SIZES: LazyLock<HistogramVec> = LazyLock::new(|| {
+    histogram_vec(
+        "watch_events_sizes",
+        "Watch event size distribution in bytes",
+        // `ExponentialBuckets(1024, 2.0, 8)`: 1K, 2K, 4K, ..., 128K.
+        prometheus::exponential_buckets(1024.0, 2.0, 8).expect("valid buckets"),
+        &["group", "version", "resource"],
+    )
+});
+
+/// `RequestBodySizes` (handlers/metrics/metrics.go:39-49).
+static REQUEST_BODY_SIZES: LazyLock<HistogramVec> = LazyLock::new(|| {
+    histogram_vec(
+        "request_body_size_bytes",
+        "Apiserver request body size in bytes broken out by resource and verb.",
+        // `LinearBuckets(50000, 100000, 31)`, up to the apiserver limit.
+        prometheus::linear_buckets(50_000.0, 100_000.0, 31).expect("valid buckets"),
+        &["group", "resource", "verb"],
+    )
+});
+
+/// Marks a response body that is a watch stream one of our handlers encodes,
+/// one `\n`-terminated event per data frame (`WatchServer.HandleHTTP`,
+/// handlers/watch.go).
+#[derive(Clone, Copy, Debug)]
+pub struct WatchStream;
+
+/// The `RequestBodyVerb` of the handler that reads this request's body
+/// (handlers/metrics/metrics.go:29-35): create.go:94, update.go:78,
+/// patch.go:110, delete.go:88 and :265. Connect requests read no body.
+fn request_body_verb(meta: &RequestMeta) -> Option<&'static str> {
+    if !meta.is_resource_request
+        || matches!(
+            meta.subresource.as_str(),
+            "exec" | "attach" | "portforward" | "proxy"
+        )
+    {
+        return None;
+    }
+    match meta.verb.as_str() {
+        "create" => Some("create"),
+        "update" => Some("update"),
+        "patch" => Some("patch"),
+        "delete" => Some("delete"),
+        "deletecollection" => Some("delete_collection"),
+        _ => None,
+    }
+}
+
+/// The bytes read off a request body, and whether all of it was read.
+#[derive(Default)]
+struct BodyRead {
+    bytes: AtomicUsize,
+    complete: AtomicBool,
+}
+
+struct CountedRequestBody {
+    inner: axum::body::Body,
+    read: Arc<BodyRead>,
+}
+
+impl http_body::Body for CountedRequestBody {
+    type Data = bytes::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let frame = Pin::new(&mut self.inner).poll_frame(cx);
+        match &frame {
+            Poll::Ready(Some(Ok(f))) => {
+                if let Some(data) = f.data_ref() {
+                    self.read.bytes.fetch_add(data.len(), Ordering::Relaxed);
+                }
+                if http_body::Body::is_end_stream(&self.inner) {
+                    self.read.complete.store(true, Ordering::Relaxed);
+                }
+            }
+            Poll::Ready(None) => self.read.complete.store(true, Ordering::Relaxed),
+            _ => {}
+        }
+        frame
+    }
+
+    fn is_end_stream(&self) -> bool {
+        http_body::Body::is_end_stream(&self.inner)
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::Body::size_hint(&self.inner)
+    }
+}
+
+/// `watchEventMetricsRecorder` (handlers/watch.go:208-228).
+struct RecordedWatchBody {
+    inner: axum::body::Body,
+    events: prometheus::IntCounter,
+    sizes: prometheus::Histogram,
+}
+
+impl http_body::Body for RecordedWatchBody {
+    type Data = bytes::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let frame = Pin::new(&mut self.inner).poll_frame(cx);
+        if let Poll::Ready(Some(Ok(f))) = &frame {
+            if let Some(data) = f.data_ref() {
+                self.events.inc();
+                self.sizes.observe(data.len() as f64);
+            }
+        }
+        frame
+    }
+}
+
+/// The request body size and watch event metrics of the endpoint handlers.
+/// Installed outside content negotiation, so it sees the request body the
+/// client sent and the event bytes it is sent.
+pub async fn endpoint_metrics_filter(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let meta = request_meta(&req);
+    let verb = request_body_verb(&meta);
+    let read = Arc::new(BodyRead::default());
+    let req = match verb {
+        Some(_) => req.map(|inner| {
+            axum::body::Body::new(CountedRequestBody {
+                inner,
+                read: read.clone(),
+            })
+        }),
+        None => req,
+    };
+    let resp = next.run(req).await;
+    // `limitedReadBodyWithRecordMetric` (handlers/rest.go:391-398): "only
+    // record if we've read successfully".
+    if let Some(verb) = verb {
+        let bytes = read.bytes.load(Ordering::Relaxed);
+        // `limitedReadBody` refuses a body over the limit, even one that
+        // arrived in a single frame and so was read to its end.
+        if read.complete.load(Ordering::Relaxed)
+            && bytes <= kubernetes_rs_middleware::MAX_REQUEST_BODY_BYTES as usize
+            && resp.extensions().get::<ProxiedResponse>().is_none()
+        {
+            REQUEST_BODY_SIZES
+                .with_label_values(&[&meta.api_group, &meta.resource, verb])
+                .observe(bytes as f64);
+        }
+    }
+    if resp.extensions().get::<WatchStream>().is_none() {
+        return resp;
+    }
+    let labels = [
+        meta.api_group.as_str(),
+        meta.api_version.as_str(),
+        meta.resource.as_str(),
+    ];
+    let events = WATCH_EVENTS.with_label_values(&labels);
+    let sizes = WATCH_EVENTS_SIZES.with_label_values(&labels);
+    resp.map(|inner| {
+        axum::body::Body::new(RecordedWatchBody {
+            inner,
+            events,
+            sizes,
+        })
+    })
 }
 
 /// `NewRequestInfo`-derived [`RequestMeta`]; a request without resource info

@@ -672,3 +672,51 @@ mod tests {
         }
     }
 }
+
+/// `limitedReadBodyWithRecordMetric` (handlers/rest.go:391-398) records only a
+/// read that succeeded: a body over the limit is not observed, even when it
+/// arrives in one frame and so reaches its end while being refused.
+#[tokio::test]
+async fn an_oversized_request_body_is_not_recorded() {
+    use axum::{body::Body, http::Request, http::StatusCode, routing::post, Router};
+    use kubernetes_rs_apiserver_core::apiserver_request_metrics::endpoint_metrics_filter;
+    use tower::ServiceExt;
+
+    const LIMIT: usize = 3 * 1024 * 1024;
+    let app = Router::new()
+        .route(
+            "/api/v1/namespaces/default/secrets",
+            post(|body: Body| async move {
+                match axum::body::to_bytes(body, LIMIT).await {
+                    Ok(_) => StatusCode::CREATED,
+                    Err(_) => StatusCode::PAYLOAD_TOO_LARGE,
+                }
+            }),
+        )
+        .layer(axum::middleware::from_fn(endpoint_metrics_filter));
+    let send = |len: usize| {
+        let request = Request::post("/api/v1/namespaces/default/secrets")
+            .body(Body::from(vec![b'a'; len]))
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+    let count = || {
+        prometheus::default_registry()
+            .gather()
+            .iter()
+            .find(|f| f.name() == "apiserver_request_body_size_bytes")
+            .map_or(0, |f| {
+                f.get_metric()
+                    .iter()
+                    .filter(|m| m.get_label().iter().any(|l| l.value() == "secrets"))
+                    .map(|m| m.get_histogram().get_sample_count())
+                    .sum()
+            })
+    };
+
+    let resp = send(LIMIT + 1).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(count(), 0);
+    assert_eq!(send(LIMIT).await.unwrap().status(), StatusCode::CREATED);
+    assert_eq!(count(), 1);
+}

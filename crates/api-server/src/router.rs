@@ -1566,6 +1566,11 @@ pub fn build_router_with_lifecycle(
             .layer(axum_middleware::from_fn(
                 crate::request_scope::request_scope_gvk_middleware,
             ))
+            // The request body size and watch event metrics of the endpoint
+            // handlers, outside content negotiation.
+            .layer(axum_middleware::from_fn(
+                crate::apiserver_request_metrics::endpoint_metrics_filter,
+            ))
             // `NegotiateOutputMediaType`'s PrettySerializer
             // (negotiate.go:59-61), on the negotiated (e.g. Table) body.
             .layer(axum_middleware::from_fn(
@@ -1683,6 +1688,11 @@ pub fn build_router_with_lifecycle(
             ))
             .layer(axum_middleware::from_fn(
                 crate::request_scope::request_scope_gvk_middleware,
+            ))
+            // The request body size and watch event metrics of the endpoint
+            // handlers, outside content negotiation.
+            .layer(axum_middleware::from_fn(
+                crate::apiserver_request_metrics::endpoint_metrics_filter,
             ))
             // `NegotiateOutputMediaType`'s PrettySerializer
             // (negotiate.go:59-61), on the negotiated (e.g. Table) body.

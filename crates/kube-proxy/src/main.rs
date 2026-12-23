@@ -64,6 +64,17 @@ struct Args {
     #[arg(long, default_value = "1")]
     sync_interval: u64,
 
+    /// How often iptables rules are re-synchronized (options.go:145
+    /// `--iptables-sync-period`; default 30s). Ignored when `--config` is set.
+    #[arg(long, value_parser = parse_duration_flag, allow_hyphen_values = true)]
+    iptables_sync_period: Option<kubernetes_rs_kube_proxy::config::Duration>,
+
+    /// Minimum period between iptables rule resyncs; 0 resyncs on every change
+    /// (options.go:146 `--iptables-min-sync-period`; default 1s). Ignored when
+    /// `--config` is set.
+    #[arg(long, value_parser = parse_duration_flag, allow_hyphen_values = true)]
+    iptables_min_sync_period: Option<kubernetes_rs_kube_proxy::config::Duration>,
+
     /// `iptables.minSyncPeriod` from `--config`, in nanoseconds
     /// (`time.Duration` precision, so sub-millisecond values survive).
     #[arg(skip)]
@@ -287,6 +298,39 @@ fn linux_platform_config(
     (args.oom_score_adj.or(d.oom_score_adj), ct)
 }
 
+/// Defaults of `iptables.syncPeriod` / `minSyncPeriod` (v1alpha1
+/// defaults.go), in nanoseconds.
+const DEFAULT_SYNC_PERIOD_NS: i64 = 30_000_000_000;
+const DEFAULT_MIN_SYNC_PERIOD_NS: i64 = 1_000_000_000;
+
+/// The sync-period half of `processV1Alpha1Flags` (options.go:333-339), used
+/// without `--config`, with the checks `Options.Validate` applies to the result
+/// (validation.go:62-70).
+fn apply_iptables_period_flags(args: &mut Args) -> Result<()> {
+    // options.go:334,337: in IPVS mode the iptables flags do not apply.
+    if args.proxy_mode == "ipvs" {
+        return Ok(());
+    }
+    let sync = args.iptables_sync_period.map(|d| d.0);
+    let min = args.iptables_min_sync_period.map(|d| d.0);
+    let effective_sync = sync.unwrap_or(DEFAULT_SYNC_PERIOD_NS);
+    let effective_min = min.unwrap_or(DEFAULT_MIN_SYNC_PERIOD_NS);
+    if effective_sync <= 0 {
+        anyhow::bail!("invalid --iptables-sync-period: must be greater than 0");
+    }
+    if effective_min < 0 {
+        anyhow::bail!("invalid --iptables-min-sync-period: must be greater than or equal to 0");
+    }
+    if effective_min > effective_sync {
+        anyhow::bail!(
+            "invalid --iptables-sync-period: must be greater than or equal to --iptables-min-sync-period"
+        );
+    }
+    args.sync_period_ns = sync.map(|v| v as u64);
+    args.min_sync_period_ns = min.map(|v| v as u64);
+    Ok(())
+}
+
 /// `Options.Complete` (options.go:205-241) for `--config`: load the file,
 /// apply `--hostname-override`, validate the fully resolved config
 /// (`Options.Validate`) and let it replace the flag values it covers.
@@ -457,7 +501,11 @@ async fn main() -> Result<()> {
     let mut args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())
         .unwrap();
-    apply_config_file(&mut args)?;
+    if args.config.is_some() {
+        apply_config_file(&mut args)?;
+    } else {
+        apply_iptables_period_flags(&mut args)?;
+    }
     // validation.go validateKubeProxyIPTablesConfiguration: masqueradeBit in [0, 31].
     if !(0..=31).contains(&args.iptables_masquerade_bit) {
         anyhow::bail!(
@@ -1080,5 +1128,58 @@ mod client_connection_tests {
             "{:?}",
             t.elapsed()
         );
+    }
+}
+
+#[cfg(test)]
+mod iptables_period_flag_tests {
+    use super::*;
+    use clap::Parser;
+
+    fn parse(extra: &[&str]) -> Args {
+        let mut v = vec!["kube-proxy", "--node-name", "n"];
+        v.extend_from_slice(extra);
+        Args::try_parse_from(v).unwrap()
+    }
+
+    /// `processV1Alpha1Flags` (options.go:333-339).
+    #[test]
+    fn period_flags_set_the_sync_periods() {
+        let mut args = parse(&[
+            "--iptables-sync-period=1m",
+            "--iptables-min-sync-period=500ms",
+        ]);
+        apply_iptables_period_flags(&mut args).unwrap();
+        assert_eq!(args.sync_period_ns, Some(60_000_000_000));
+        assert_eq!(args.min_sync_period_ns, Some(500_000_000));
+
+        let mut args = parse(&["--iptables-min-sync-period=0s"]);
+        apply_iptables_period_flags(&mut args).unwrap();
+        assert_eq!(args.min_sync_period_ns, Some(0));
+        assert_eq!(args.sync_period_ns, None);
+    }
+
+    /// options.go:334,337: both flags are ignored in IPVS mode.
+    #[test]
+    fn period_flags_are_ignored_in_ipvs_mode() {
+        let mut args = parse(&["--proxy-mode=ipvs", "--iptables-sync-period=0s"]);
+        apply_iptables_period_flags(&mut args).unwrap();
+        assert_eq!(args.sync_period_ns, None);
+    }
+
+    /// validation.go:62-70.
+    #[test]
+    fn period_flags_are_validated() {
+        for bad in [
+            &["--iptables-sync-period=0s"][..],
+            &["--iptables-min-sync-period=-1s"],
+            &["--iptables-min-sync-period=1m"],
+            &["--iptables-sync-period=500ms"],
+        ] {
+            assert!(
+                apply_iptables_period_flags(&mut parse(bad)).is_err(),
+                "{bad:?}"
+            );
+        }
     }
 }

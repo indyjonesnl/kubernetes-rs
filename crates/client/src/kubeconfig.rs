@@ -23,7 +23,9 @@ pub struct KubeConfig {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ContextEntry {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub context: Context,
 }
 
@@ -41,13 +43,25 @@ fn default_namespace() -> String {
     "default".to_string()
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct ClusterEntry {
-    pub name: String,
-    pub cluster: Cluster,
+impl Default for Context {
+    fn default() -> Self {
+        Self {
+            cluster: String::new(),
+            user: String::new(),
+            namespace: default_namespace(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ClusterEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub cluster: Cluster,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Cluster {
     #[serde(default)]
@@ -74,6 +88,7 @@ pub struct Cluster {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct NamedExtension {
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub extension: serde_json::Value,
@@ -81,11 +96,13 @@ pub struct NamedExtension {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct UserEntry {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub user: User,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct User {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,13 +146,90 @@ pub struct User {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AuthProvider {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub config: HashMap<String, String>,
 }
 
 /// `api.ExecConfig`: the full exec credential plugin config, as parsed by
 /// `exec_auth` (interactiveMode, provideClusterInfo, installHint, pluginPolicy).
 pub use crate::exec_auth::{ExecConfig, ExecEnvVar as EnvVar};
+
+/// Decode a kubeconfig document, `None` for an empty one. Go leaves a field
+/// that is explicitly `null` at its zero value (`clientcmd/api/v1` writes nil
+/// slices such as `args: null`); serde's `default` covers only absent keys, so
+/// the nulls are rewritten first.
+fn decode(contents: &str) -> Result<Option<KubeConfig>, serde_yaml::Error> {
+    let mut value: serde_yaml::Value = serde_yaml::from_str(contents)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    if zero_nulls(&mut value, "") {
+        // Through text again, so an unquoted scalar still reads as a string.
+        serde_yaml::from_str(&serde_yaml::to_string(&value)?).map(Some)
+    } else {
+        // Keeps the line and column of the file in errors.
+        serde_yaml::from_str(contents).map(Some)
+    }
+}
+
+/// Give every `null` what Go's JSON decoder would leave there: a struct field
+/// is left out, an element of a list or of a typed map becomes its zero value.
+/// An `extension`'s opaque object is kept as written. `key` is the field
+/// `value` sits under. Returns whether anything changed.
+fn zero_nulls(value: &mut serde_yaml::Value, key: &str) -> bool {
+    use serde_yaml::Value;
+    // The `[]string` fields; every other list holds structs.
+    let zero_element = || match key {
+        "args" | "as-groups" | "as-user-extra" => Value::String(String::new()),
+        _ => Value::Mapping(Default::default()),
+    };
+    match value {
+        Value::Mapping(map) => {
+            let mut changed = false;
+            match key {
+                // `map[string]string` and `map[string][]string`.
+                "config" | "as-user-extra" => {
+                    for v in map.values_mut().filter(|v| v.is_null()) {
+                        *v = if key == "config" {
+                            Value::String(String::new())
+                        } else {
+                            Value::Sequence(Vec::new())
+                        };
+                        changed = true;
+                    }
+                }
+                _ => {
+                    let before = map.len();
+                    map.retain(|_, v| !v.is_null());
+                    changed = map.len() != before;
+                }
+            }
+            for (k, v) in map.iter_mut() {
+                let k = k.as_str().unwrap_or_default();
+                if k != "extension" {
+                    // The lists inside `as-user-extra` hold strings.
+                    let k = if key == "as-user-extra" { key } else { k };
+                    changed |= zero_nulls(v, k);
+                }
+            }
+            changed
+        }
+        Value::Sequence(items) => {
+            let mut changed = false;
+            for item in items {
+                if item.is_null() {
+                    *item = zero_element();
+                    changed = true;
+                }
+                changed |= zero_nulls(item, key);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
 
 impl KubeConfig {
     /// Load kubeconfig the way kubectl does: `KUBECONFIG` as a path list (or
@@ -180,7 +274,9 @@ impl KubeConfig {
         if contents.trim().is_empty() {
             return Ok(Self::empty());
         }
-        let config: KubeConfig = serde_yaml::from_str(contents).map_err(|e| e.to_string())?;
+        let Some(config) = decode(contents).map_err(|e| e.to_string())? else {
+            return Ok(Self::empty());
+        };
         fn dup<'a>(
             names: impl Iterator<Item = &'a String>,
             list: &str,

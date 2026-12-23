@@ -35,7 +35,9 @@ const V1BETA1: &str = "client.authentication.k8s.io/v1beta1";
 /// `api.ExecEnvVar`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExecEnvVar {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub value: String,
 }
 

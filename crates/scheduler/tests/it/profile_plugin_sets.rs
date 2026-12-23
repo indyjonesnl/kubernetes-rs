@@ -410,3 +410,113 @@ profiles:
         .unwrap_err();
     assert!(err.contains("cannot be registered out of tree"), "{err}");
 }
+
+/// The PVC and PV listers VolumeZone reads.
+struct ZoneListers;
+
+#[async_trait]
+impl kubernetes_rs_scheduler::fwk::Handle for ZoneListers {
+    async fn volume_binding_snapshot(
+        &self,
+        _ns: &str,
+    ) -> Result<kubernetes_rs_scheduler::volume_binding::VolumeSnapshot, String> {
+        Ok(kubernetes_rs_scheduler::volume_binding::VolumeSnapshot {
+            pvcs: vec![serde_json::from_value(json!({
+                "apiVersion": "v1", "kind": "PersistentVolumeClaim",
+                "metadata": {"name": "claim", "namespace": "default"},
+                "spec": {"volumeName": "pv"}
+            }))
+            .unwrap()],
+            pvs: vec![serde_json::from_value(json!({
+                "apiVersion": "v1", "kind": "PersistentVolume",
+                "metadata": {"name": "pv", "labels": {"topology.kubernetes.io/zone": "a"}},
+                "spec": {}
+            }))
+            .unwrap()],
+            ..Default::default()
+        })
+    }
+}
+
+/// `VolumeZone.Filter` (volume_zone.go:209-216): with VolumeZone disabled at
+/// PreFilter no state is written, and Filter resolves the PV topologies itself
+/// (`getPVbyPod`).
+#[tokio::test]
+async fn volume_zone_filter_without_pre_filter_reads_the_listers() {
+    let map = profiles(
+        r#"
+profiles:
+- schedulerName: s
+  plugins:
+    multiPoint:
+      disabled:
+      - name: '*'
+    queueSort:
+      enabled:
+      - name: PrioritySort
+    filter:
+      enabled:
+      - name: VolumeZone
+    bind:
+      enabled:
+      - name: DefaultBinder
+"#,
+    )
+    .unwrap();
+    let fw = &map.get("s").unwrap().framework;
+    let node = |zone: &str| -> Node {
+        serde_json::from_value(json!({
+            "apiVersion": "v1", "kind": "Node",
+            "metadata": {"name": "n", "labels": {"topology.kubernetes.io/zone": zone}},
+            "status": {"allocatable": {"cpu": "1", "pods": "10"}}
+        }))
+        .unwrap()
+    };
+    let pod = |claim: &str| -> Pod {
+        serde_json::from_value(json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default"},
+            "spec": {
+                "containers": [{"name": "c", "image": "i"}],
+                "volumes": [{"name": "v", "persistentVolumeClaim": {"claimName": claim}}]
+            }
+        }))
+        .unwrap()
+    };
+    for (claim, zone, want) in [
+        ("claim", "a", None),
+        ("claim", "b", Some("node(s) had no available volume zone")),
+        (
+            "gone",
+            "a",
+            Some("persistentvolumeclaim \"gone\" not found"),
+        ),
+    ] {
+        let pod = pod(claim);
+        let node = node(zone);
+        let mut state = CycleState::new();
+        fw.run_pre_filter_plugins(
+            &mut state,
+            &pod,
+            std::slice::from_ref(&node),
+            &[],
+            &ZoneListers,
+        )
+        .await;
+        let pods = Vec::new();
+        let status = fw
+            .run_filter_plugins(&state, &pod, &NodeInfo::new(&node, &pods))
+            .await;
+        match want {
+            None => assert!(status.is_success(), "{claim} {zone}: {status:?}"),
+            Some(reason) => {
+                assert_eq!(
+                    status.code(),
+                    Code::UnschedulableAndUnresolvable,
+                    "{claim} {zone}: {status:?}"
+                );
+                assert_eq!(status.reasons(), [reason], "{claim} {zone}");
+            }
+        }
+    }
+}

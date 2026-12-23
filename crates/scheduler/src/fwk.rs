@@ -424,6 +424,12 @@ pub trait QueueSortPlugin: Plugin {
 #[async_trait]
 pub trait FilterPlugin: Plugin {
     async fn filter(&self, state: &CycleState, pod: &Pod, node_info: &NodeInfo<'_>) -> Status;
+
+    /// Called after PreFilter when the profile enables this plugin's Filter
+    /// but not its PreFilter. Upstream's Filter then reads its own listers
+    /// (VolumeZone, volume_zone.go:209-216); here only this side of the run
+    /// has the [`Handle`], so the plugin reads them into `state` for Filter.
+    async fn pre_filter_not_run(&self, _state: &mut CycleState, _pod: &Pod, _handle: &dyn Handle) {}
 }
 
 /// `fwk.PreFilterPlugin`: runs once per scheduling cycle before the per-node

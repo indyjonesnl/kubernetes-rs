@@ -2,9 +2,10 @@
 //! `TestUntilMultipleConditions`, `TestUntilMultipleConditionsFail`,
 //! `TestUntilTimeout`, `TestUntilErrorCondition`, `TestUntilWatchClosed`).
 use kubernetes_rs_client::api_status::ApiStatusError;
+use kubernetes_rs_client::reflector::{ListWatch, WatchItem as ReflectorItem};
 use kubernetes_rs_client::watch::WatchEvent;
 use kubernetes_rs_client::watch_until::{
-    until_without_retry, ConditionFunc, Context, UntilError, WatchItem, Watcher,
+    until_with_sync, until_without_retry, ConditionFunc, Context, UntilError, WatchItem, Watcher,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -265,4 +266,52 @@ async fn until_cancel_without_timeout_returns_last_event() {
     assert!(matches!(last, Some(Ok(WatchEvent::Added(1)))));
     assert_eq!(stops.load(Ordering::SeqCst), 1);
     drop(tx);
+}
+
+/// Lists nothing, then watches `EVENTS` additions that are all ready at once,
+/// so the reflector runs far ahead of the consumer.
+struct Burst;
+
+const EVENTS: u32 = 1000;
+
+#[async_trait::async_trait]
+impl ListWatch<u32> for Burst {
+    async fn list(&self) -> anyhow::Result<(Vec<u32>, String)> {
+        Ok((Vec::new(), "1".into()))
+    }
+
+    async fn watch<'a>(
+        &'a self,
+        _rv: Option<String>,
+    ) -> anyhow::Result<futures::stream::BoxStream<'a, ReflectorItem<u32>>> {
+        use futures::StreamExt;
+        let items = (0..EVENTS).map(|i| Ok((WatchEvent::Added(i), Some((i + 2).to_string()))));
+        Ok(futures::stream::iter(items)
+            .chain(futures::stream::pending())
+            .boxed())
+    }
+}
+
+/// `eventProcessor` (informerwatcher.go) buffers every event, however many
+/// arrive before the consumer takes them.
+#[tokio::test]
+async fn until_with_sync_loses_no_event_of_a_burst() {
+    let mut seen = 0;
+    let all: ConditionFunc<u32> = Box::new(move |e| {
+        assert!(
+            matches!(e, Ok(WatchEvent::Added(i)) if *i == seen),
+            "{seen}"
+        );
+        seen += 1;
+        Ok(seen == EVENTS)
+    });
+    let (_, result) = until_with_sync(
+        Context::background().with_timeout(Duration::from_secs(30)),
+        Arc::new(Burst),
+        |i: &u32| i.to_string(),
+        None,
+        vec![all],
+    )
+    .await;
+    result.unwrap();
 }

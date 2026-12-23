@@ -275,6 +275,8 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     /// Tracked registrations made before the first list completed; they get
     /// the initial list regardless of `announce_initial_list`.
     initial_sinks: Mutex<Vec<InitialListSink<T>>>,
+    /// [`Reflector::subscribe_buffered`] registrations.
+    buffered_sinks: Mutex<Vec<mpsc::UnboundedSender<StoreEvent<T>>>>,
 }
 
 /// `processDeltasInBatch` (controller.go:615-700): one transaction per delta
@@ -422,6 +424,7 @@ where
                 crate::backoff::ExponentialBackoffManager::for_reflector(),
             ),
             announce_initial_list: AtomicBool::new(false),
+            buffered_sinks: Mutex::new(Vec::new()),
             initial_sinks: Mutex::new(Vec::new()),
         }
     }
@@ -554,6 +557,16 @@ where
     /// sync.
     pub fn subscribe(&self) -> broadcast::Receiver<StoreEvent<T>> {
         self.tx.subscribe()
+    }
+
+    /// A registration that loses no event however far the consumer falls
+    /// behind, the initial list included: `processorListener`'s unbounded
+    /// `pendingNotifications` (shared_informer.go). Register before
+    /// [`Reflector::run`].
+    pub fn subscribe_buffered(&self) -> mpsc::UnboundedReceiver<StoreEvent<T>> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.buffered_sinks.lock().unwrap().push(tx);
+        rx
     }
 
     /// Late-join subscription: the current store contents plus a receiver for
@@ -791,6 +804,10 @@ where
 
     /// The handler notification of one applied delta.
     fn emit(&self, event: StoreEvent<T>, initial: bool) {
+        self.buffered_sinks
+            .lock()
+            .unwrap()
+            .retain(|sink| sink.send(event.clone()).is_ok());
         if initial {
             // `isInInitialList` adds go to tracked registrations
             // (`processorListener.add` starts the tracker).

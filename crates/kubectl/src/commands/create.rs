@@ -8,7 +8,7 @@ use crate::types::{CreateCommands, CreateFlags, SecretCommands, ServiceCommands}
 use anyhow::{Context, Result};
 use base64::Engine;
 use kubernetes_rs_client::http::ApiClient;
-use kubernetes_rs_validation_base::metav1::is_valid_port_name;
+use kubernetes_rs_validation_base::metav1::{is_dns1123_subdomain, is_valid_port_name};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -1036,11 +1036,16 @@ async fn execute_service_subcommand(
             flags,
             name,
             tcp,
+            cluster_ip,
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            require_tcp(tcp)?;
-            let body = build_service(name, ns, "ClusterIP", tcp, None)?;
+            let cluster_ip = cluster_ip.as_deref().filter(|ip| !ip.is_empty());
+            // A headless service needs no ports (`ServiceOptions.Validate`).
+            if cluster_ip != Some("None") {
+                require_tcp(tcp)?;
+            }
+            let body = build_service(name, ns, "ClusterIP", tcp, cluster_ip)?;
             finish(client, flags, ns, &body).await?;
         }
         ServiceCommands::NodePort {
@@ -1078,6 +1083,9 @@ async fn execute_service_subcommand(
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
+            if !is_dns1123_subdomain(external_name).is_empty() {
+                anyhow::bail!("invalid service external name {external_name}");
+            }
             let body = build_service_external_name(name, ns, external_name);
             finish(client, flags, ns, &body).await?;
         }
@@ -1142,7 +1150,7 @@ pub fn build_service(
     namespace: &str,
     service_type: &str,
     tcp: &[String],
-    _selector: Option<&str>,
+    cluster_ip: Option<&str>,
 ) -> Result<Value> {
     let mut ports: Vec<Value> = Vec::new();
     for tcp_spec in tcp {
@@ -1161,6 +1169,9 @@ pub fn build_service(
     });
     if !ports.is_empty() {
         spec["ports"] = json!(ports);
+    }
+    if let Some(ip) = cluster_ip {
+        spec["clusterIP"] = json!(ip);
     }
 
     Ok(json!({

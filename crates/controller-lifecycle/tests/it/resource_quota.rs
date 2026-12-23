@@ -316,6 +316,40 @@ mod tests {
         assert_eq!(usage.get("pods").unwrap(), "2");
     }
 
+    /// `claimEvaluator.UsageStats` (resource_claims.go:262-264): zero for each
+    /// tracked key, plus every claim's usage; claims match no scope.
+    #[tokio::test]
+    async fn test_calculate_usage_of_resource_claims() {
+        const COUNT: &str = "count/resourceclaims.resource.k8s.io";
+        const GPU: &str = "gpu.deviceclass.resource.k8s.io/devices";
+        const TPU: &str = "tpu.deviceclass.resource.k8s.io/devices";
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = ResourceQuotaController::new(storage.clone());
+        for name in ["a", "b"] {
+            let claim = serde_json::json!({
+                "apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaim",
+                "metadata": {"name": name, "namespace": "test-ns"},
+                "spec": {"devices": {"requests": [{"name": "r", "exactly": {
+                    "deviceClassName": "gpu", "allocationMode": "ExactCount", "count": 2}}]}},
+            });
+            storage
+                .create(&format!("/registry/resourceclaims/test-ns/{name}"), &claim)
+                .await
+                .unwrap();
+        }
+        let keys = [COUNT, GPU, TPU].map(String::from);
+        let usage = controller
+            .calculate_usage("test-ns", &[], None, &keys)
+            .await
+            .unwrap();
+        assert_eq!([&usage[COUNT], &usage[GPU], &usage[TPU]], ["2", "4", "0"]);
+        let usage = controller
+            .calculate_usage("test-ns", &["BestEffort".to_string()], None, &keys)
+            .await
+            .unwrap();
+        assert_eq!([&usage[COUNT], &usage[GPU], &usage[TPU]], ["0", "0", "0"]);
+    }
+
     #[tokio::test]
     async fn test_reconcile_quota_sets_status_used() {
         let storage = Arc::new(MemoryStorage::new());

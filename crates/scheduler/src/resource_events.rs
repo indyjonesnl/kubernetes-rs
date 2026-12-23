@@ -18,6 +18,7 @@
 //! caches (`resourceClaimCache`, `resourceSliceTracker`, the extended-resource
 //! cache for DeviceClass); here they are plain list/watches.
 
+use crate::data_plane::spawn_until_stopped;
 use crate::data_plane::DataPlane;
 use crate::queue::dra_hints::ResourceClaimCache;
 use crate::queue::{
@@ -28,6 +29,7 @@ use kubernetes_rs_common::resources::{
     CSIDriver, CSINode, CSIStorageCapacity, DeviceClass, PersistentVolume, PersistentVolumeClaim,
     ResourceClaim, ResourceSlice, StorageClass, VolumeAttachment,
 };
+use kubernetes_rs_common::signal::ShutdownContext;
 use kubernetes_rs_common::types::ObjectMeta;
 use kubernetes_rs_storage::{Storage, WatchEvent};
 use serde::{de::DeserializeOwned, Serialize};
@@ -232,6 +234,7 @@ async fn run_storage_feed<T: Watched, S: Storage + Send + Sync + 'static>(
 /// API mode: a reflector over `path`, subscribed before it runs. A lagged or
 /// closed subscription falls back to a relist from the reflector store.
 fn spawn_api_feed<T: Watched>(
+    stop: &ShutdownContext,
     api: &crate::data_plane::ApiBackend,
     path: &'static str,
     mut handler: ResourceEventHandler<T>,
@@ -243,8 +246,8 @@ fn spawn_api_feed<T: Watched>(
     let reflector = Arc::new(Reflector::new(lw, key_fn));
     let mut sub = reflector.subscribe();
     let runner = Arc::clone(&reflector);
-    tokio::spawn(async move { runner.run().await });
-    tokio::spawn(async move {
+    spawn_until_stopped(stop, async move { runner.run().await });
+    spawn_until_stopped(stop, async move {
         // `HasSynced`: the reflector's initial list is in the store (the
         // informer delivers it to the handler as adds; see the note above).
         reflector.wait_for_cache_sync().await;
@@ -282,6 +285,7 @@ fn start_feed<T: Watched, S: Storage + Send + Sync + 'static>(
     retry: Duration,
     syncs: &RefCell<Vec<Arc<AtomicBool>>>,
     store: Option<StoreFn<T>>,
+    stop: &ShutdownContext,
 ) {
     let Some(at) = gvk_map.get(&resource).copied() else {
         return;
@@ -293,15 +297,18 @@ fn start_feed<T: Watched, S: Storage + Send + Sync + 'static>(
     let mut handler = ResourceEventHandler::<T>::new(Arc::clone(queue), resource, at);
     handler.store = store;
     match data {
-        DataPlane::Api(api) => spawn_api_feed::<T>(api, path, handler, synced),
+        DataPlane::Api(api) => spawn_api_feed::<T>(stop, api, path, handler, synced),
         DataPlane::Storage(s) => {
-            tokio::spawn(run_storage_feed::<T, S>(
-                Arc::clone(s),
-                kubernetes_rs_storage::build_prefix(prefix, None),
-                handler,
-                retry,
-                synced,
-            ));
+            spawn_until_stopped(
+                stop,
+                run_storage_feed::<T, S>(
+                    Arc::clone(s),
+                    kubernetes_rs_storage::build_prefix(prefix, None),
+                    handler,
+                    retry,
+                    synced,
+                ),
+            );
         }
     }
 }
@@ -317,6 +324,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
     gvk_map: &HashMap<EventResource, ActionType>,
     retry: Duration,
     claims: &ResourceClaimCache,
+    stop: &ShutdownContext,
 ) -> Vec<Arc<AtomicBool>> {
     use EventResource as R;
     let syncs = RefCell::new(Vec::new());
@@ -330,6 +338,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         retry,
         &syncs,
         None,
+        stop,
     );
     start_feed::<CSIDriver, S>(
         data,
@@ -341,6 +350,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         retry,
         &syncs,
         None,
+        stop,
     );
     start_feed::<CSIStorageCapacity, S>(
         data,
@@ -352,6 +362,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         retry,
         &syncs,
         None,
+        stop,
     );
     start_feed::<PersistentVolume, S>(
         data,
@@ -363,6 +374,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         retry,
         &syncs,
         None,
+        stop,
     );
     start_feed::<PersistentVolumeClaim, S>(
         data,
@@ -374,6 +386,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         retry,
         &syncs,
         None,
+        stop,
     );
     start_feed::<StorageClass, S>(
         data,
@@ -385,6 +398,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         retry,
         &syncs,
         None,
+        stop,
     );
     start_feed::<VolumeAttachment, S>(
         data,
@@ -396,6 +410,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         retry,
         &syncs,
         None,
+        stop,
     );
     // DynamicResourceAllocation is GA/on in 1.35 (`eventhandlers.go:638-668`).
     start_feed::<ResourceClaim, S>(
@@ -417,6 +432,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
                 }
             }
         })),
+        stop,
     );
     start_feed::<ResourceSlice, S>(
         data,
@@ -428,6 +444,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         retry,
         &syncs,
         None,
+        stop,
     );
     start_feed::<DeviceClass, S>(
         data,
@@ -439,6 +456,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         retry,
         &syncs,
         None,
+        stop,
     );
     syncs.into_inner()
 }

@@ -44,6 +44,7 @@ use kubernetes_rs_common::resources::{
     CSIDriver, CSINode, CSIStorageCapacity, EventType, Node, PersistentVolume,
     PersistentVolumeClaim, Pod, PodDisruptionBudget, PriorityClass, StorageClass, VolumeAttachment,
 };
+use kubernetes_rs_common::signal::ShutdownContext;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::{build_key, Storage};
 use serde_json::json;
@@ -450,12 +451,13 @@ impl VolumeReflectors {
         }
     }
 
-    /// Start every reflector's list+watch loop (informerFactory.Start).
-    pub fn spawn(&self) {
+    /// Start every reflector's list+watch loop
+    /// (`informerFactory.Start(ctx.Done())`): they end when `stop` is cancelled.
+    pub fn spawn(&self, stop: &ShutdownContext) {
         macro_rules! go {
             ($($f:ident),*) => {$({
                 let r = Arc::clone(&self.$f);
-                tokio::spawn(async move { r.run().await });
+                spawn_until_stopped(stop, async move { r.run().await });
             })*};
         }
         go!(
@@ -480,6 +482,22 @@ impl VolumeReflectors {
             self.csi_capacities.wait_for_cache_sync(),
         );
     }
+}
+
+/// An informer goroutine under `informerFactory.Start(ctx.Done())`
+/// (cmd/kube-scheduler/app/server.go:271-277): the task ends when `stop` is
+/// cancelled.
+pub(crate) fn spawn_until_stopped(
+    stop: &ShutdownContext,
+    task: impl std::future::Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    let stop = stop.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = stop.cancelled() => {}
+            _ = task => {}
+        }
+    })
 }
 
 /// A reflector keyed by a plain function pointer (no captured state), shared
@@ -524,12 +542,12 @@ impl StorageListers {
         }
     }
 
-    /// Start every reflector's list+watch loop.
-    pub fn spawn(&self) {
+    /// Start every reflector's list+watch loop, until `stop` is cancelled.
+    pub fn spawn(&self, stop: &ShutdownContext) {
         let pods = Arc::clone(&self.pods);
         let nodes = Arc::clone(&self.nodes);
-        tokio::spawn(async move { pods.run().await });
-        tokio::spawn(async move { nodes.run().await });
+        spawn_until_stopped(stop, async move { pods.run().await });
+        spawn_until_stopped(stop, async move { nodes.run().await });
     }
 
     pub async fn wait_for_cache_sync(&self) {

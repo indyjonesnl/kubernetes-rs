@@ -709,6 +709,7 @@ pub async fn run_cli() -> Result<()> {
     }
     let scheduler = Arc::new(
         Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
+            .with_informer_stop(ctx.clone())
             .with_extenders(extenders)
             .with_handlers_synced(handlers_synced),
     );
@@ -1138,6 +1139,7 @@ pub async fn run_api_mode(
     let backend = data_plane::ApiBackend::new(client).with_event_client(event_client);
     let scheduler = Arc::new(
         Scheduler::new_api_with_profiles(backend, args.interval, profiles.clone())
+            .with_informer_stop(ctx.clone())
             .with_extenders(extenders)
             .with_handlers_synced(handlers_synced.clone()),
     );

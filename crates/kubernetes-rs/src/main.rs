@@ -941,8 +941,11 @@ async fn async_main() -> Result<()> {
         .with_context(shutdown_ctx.clone()),
     );
     info!("Scheduler reading cluster state from embedded api-server at {loopback_url}");
+    let sched_stop = shutdown_ctx.clone();
     tokio::spawn(async move {
-        if let Err(e) = kubernetes_rs_scheduler::run_with_api(sched_client, sched_config).await {
+        if let Err(e) =
+            kubernetes_rs_scheduler::run_with_api(sched_client, sched_config, sched_stop).await
+        {
             error!("Scheduler error: {}", e);
         }
     });

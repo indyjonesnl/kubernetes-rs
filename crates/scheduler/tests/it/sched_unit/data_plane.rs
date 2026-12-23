@@ -198,7 +198,7 @@ mod tests {
             .await
             .unwrap();
         let volumes = VolumeReflectors::for_storage(&storage);
-        volumes.spawn();
+        volumes.spawn(&kubernetes_rs_common::signal::ShutdownContext::new());
         volumes.wait_for_cache_sync().await;
 
         let snap = volumes.volume_snapshot("a");
@@ -252,6 +252,26 @@ mod tests {
     /// (csi.go `pvLister` et al.): the initial list fills the stores, and
     /// create/update/delete events reach them from the watch without a
     /// per-cycle list.
+    /// `informerFactory.Start(ctx.Done())`: the informers stop with the context.
+    #[tokio::test]
+    async fn storage_listers_stop_with_the_context() {
+        use kubernetes_rs_storage::MemoryStorage;
+        let storage = Arc::new(MemoryStorage::new());
+        let listers = StorageListers::for_storage(&storage);
+        let stop = kubernetes_rs_common::signal::ShutdownContext::new();
+        listers.spawn(&stop);
+        listers.wait_for_cache_sync().await;
+
+        stop.cancel();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        storage
+            .create("/registry/nodes/n-a", &node("n-a"))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(listers.nodes().is_empty());
+    }
+
     #[tokio::test]
     async fn storage_listers_follow_the_store() {
         use kubernetes_rs_storage::MemoryStorage;
@@ -270,7 +290,7 @@ mod tests {
             .unwrap();
 
         let listers = StorageListers::for_storage(&storage);
-        listers.spawn();
+        listers.spawn(&kubernetes_rs_common::signal::ShutdownContext::new());
         listers.wait_for_cache_sync().await;
 
         assert_eq!(listers.pods().len(), 2);
@@ -332,7 +352,7 @@ mod tests {
         assert_eq!(data.list_nodes(None).await.unwrap().len(), 1);
 
         let listers = StorageListers::for_storage(&storage);
-        listers.spawn();
+        listers.spawn(&kubernetes_rs_common::signal::ShutdownContext::new());
         listers.wait_for_cache_sync().await;
 
         // With the informers: the reflector stores serve the same reads.
@@ -382,7 +402,7 @@ mod tests {
             .unwrap();
 
         let listers = StorageListers::for_storage(&storage);
-        listers.spawn();
+        listers.spawn(&kubernetes_rs_common::signal::ShutdownContext::new());
         listers.wait_for_cache_sync().await;
         let names = |l: &StorageListers| {
             let mut n: Vec<_> = l.pods().into_iter().map(|p| p.metadata.name).collect();

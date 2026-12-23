@@ -330,6 +330,59 @@ pub fn find_container<'a>(pod: &'a Pod, name: &str) -> Option<&'a Container> {
         .find(|c| c.name == name)
 }
 
+/// Newest first, the order upstream keeps a pod's container statuses in
+/// (`containerStatusByCreated`, kuberuntime/helpers.go:63-67), so that the
+/// first one of a name is the current instance
+/// (`FindContainerStatusByName`, container/runtime.go:426) and the rest are
+/// the dead ones a restart leaves behind.
+fn sort_newest_first(containers: &mut [v1::Container]) {
+    containers.sort_by_key(|c| std::cmp::Reverse(c.created_at));
+}
+
+/// The pod's containers by kubernetes name, each list newest first.
+fn containers_by_name(
+    mut containers: Vec<v1::Container>,
+) -> std::collections::HashMap<String, Vec<v1::Container>> {
+    sort_newest_first(&mut containers);
+    let mut by_name: std::collections::HashMap<String, Vec<v1::Container>> = Default::default();
+    for c in containers {
+        if let Some(name) = container_spec_name(&c) {
+            by_name.entry(name).or_default().push(c);
+        }
+    }
+    by_name
+}
+
+/// `calcRestartCountByLogDir` (kuberuntime_container.go:142-176): one more
+/// than the highest `<n>.log[.*]` in a container's log directory, for when the
+/// runtime has no record of the container any more.
+fn calc_restart_count_by_log_dir(dir: &Path) -> u32 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| !e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let (count, rest) = name.split_once(".log")?;
+            (rest.is_empty() || rest.starts_with('.'))
+                .then(|| count.parse::<u32>().ok())
+                .flatten()
+        })
+        .map(|n| n.saturating_add(1))
+        .max()
+        .unwrap_or(0)
+}
+
+/// `removeContainer` (kuberuntime_container.go:1364-1380): the logs go first,
+/// so a container whose logs could not be removed is retried later.
+async fn remove_container_and_logs(cri: &mut CriClient, id: &str) -> anyhow::Result<()> {
+    crate::container_log_manager::remove_container_logs(cri, id).await?;
+    cri.remove_container(id).await?;
+    Ok(())
+}
+
 /// The status this container reported on the previous sync, across both the
 /// regular and init status lists. Upstream's `oldStatuses` map, built from the
 /// pod's current API status (`kubelet_pods.go:2461-2470`).
@@ -448,21 +501,30 @@ fn is_https_to_http_error(err: &reqwest::Error) -> bool {
     false
 }
 
-/// Bytes of a container's log file and its rotations in the pod log directory.
+/// What `start_pod` does with one init container.
+enum InitStep {
+    Done,
+    /// Still running from an earlier try.
+    Wait(String),
+    /// Create the next instance, after stopping `kill`.
+    Start {
+        kill: Option<String>,
+    },
+    /// Failed and not to be restarted.
+    Failed(i32),
+}
+
+/// Bytes of every file in `<pod log directory>/<container>`: logs, rotations
+/// and termination messages (`fileMetricsByDir`,
+/// host_stats_provider.go:117-133).
 fn container_log_bytes(log_dir: &Path, container: &str) -> u64 {
-    let current = format!("{container}.log");
-    let Ok(entries) = std::fs::read_dir(log_dir) else {
+    let Ok(entries) = std::fs::read_dir(log_dir.join(container)) else {
         return 0;
     };
     entries
         .flatten()
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .and_then(|n| n.strip_prefix(&current))
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        })
         .filter_map(|e| e.metadata().ok())
+        .filter(|m| !m.is_dir())
         .map(|m| m.len())
         .sum()
 }
@@ -1811,6 +1873,7 @@ impl CriContainerRuntime {
             .await?;
         let mut cri = self.cri.clone();
         let image_volume_pulls = self.get_image_volumes(pod, &sandbox_cfg).await?;
+        self.prune_init_containers_before_start(pod).await;
         self.create_and_start_container(
             &mut cri,
             pod,
@@ -1882,16 +1945,43 @@ impl CriContainerRuntime {
         )
     }
 
+    /// `pruneInitContainersBeforeStart` (kuberuntime_container.go:954-987):
+    /// only the newest dead instance of each init container is kept.
+    async fn prune_init_containers_before_start(&self, pod: &Pod) {
+        let inits = pod.spec.as_ref().and_then(|s| s.init_containers.as_ref());
+        for init in inits.into_iter().flatten() {
+            let instances = match self.containers_named(&self.pod_uid(pod), &init.name).await {
+                Ok(instances) => instances,
+                Err(e) => {
+                    warn!("failed to list init container {}: {e}", init.name);
+                    continue;
+                }
+            };
+            let mut cri = self.cri.clone();
+            let dead = instances.iter().filter(|c| {
+                c.state == v1::ContainerState::ContainerExited as i32
+                    || c.state == v1::ContainerState::ContainerUnknown as i32
+            });
+            for c in dead.skip(1) {
+                if let Err(e) = remove_container_and_logs(&mut cri, &c.id).await {
+                    warn!("failed to remove pod init container {}: {e}", init.name);
+                }
+            }
+        }
+    }
+
     /// Host path of a container's termination-message file. Lives next to the
     /// container logs in the per-pod dir; the same path is bind-mounted into the
     /// container at its `terminationMessagePath` on create and read back on exit
     /// (#442). Derivable identically on the create and status paths, so no extra
     /// plumbing is needed.
-    fn termination_log_host_path(&self, pod: &Pod, container_name: &str) -> String {
+    fn termination_log_host_path(&self, pod: &Pod, container_name: &str, attempt: u32) -> String {
         format!(
-            "{}/{}-termination-log",
+            "{}/{}/{}{}",
             self.log_dir_for(pod),
-            container_name
+            container_name,
+            attempt,
+            crate::container_log_manager::TERMINATION_LOG_SUFFIX
         )
     }
 
@@ -1899,7 +1989,13 @@ impl CriContainerRuntime {
     /// container status: for a terminated container, read its termination-message
     /// file (and, for `FallbackToLogsOnError`, the log tail) and override the
     /// runtime-supplied message. No-op for non-terminated states. #442.
-    fn apply_termination_message(&self, pod: &Pod, name: &str, status: &mut ContainerStatus) {
+    fn apply_termination_message(
+        &self,
+        pod: &Pod,
+        name: &str,
+        cri_status: &v1::ContainerStatus,
+        status: &mut ContainerStatus,
+    ) {
         let Some(ContainerState {
             terminated:
                 Some(ContainerStateTerminated {
@@ -1918,10 +2014,19 @@ impl CriContainerRuntime {
             .and_then(|c| c.termination_message_policy.clone())
             .unwrap_or_else(|| "File".to_string());
 
-        let host_path = self.termination_log_host_path(pod, name);
+        let attempt = cri_status.metadata.as_ref().map_or(0, |m| m.attempt);
+        let host_path = self.termination_log_host_path(pod, name, attempt);
         let file_read = std::fs::read_to_string(&host_path).ok();
 
-        let log_path = format!("{}/{}.log", self.log_dir_for(pod), name);
+        let log_path = if cri_status.log_path.is_empty() {
+            format!(
+                "{}/{}",
+                self.log_dir_for(pod),
+                translate::container_log_path(name, attempt)
+            )
+        } else {
+            cri_status.log_path.clone()
+        };
         let exit = *exit_code;
         let reason = reason.clone();
         let resolved = status::resolve_termination_message(
@@ -2217,9 +2322,25 @@ impl CriContainerRuntime {
         // — see `next_restart_attempt`. A CRI query cannot serve here: the
         // exited container (and, on a probe restart, the whole sandbox) is torn
         // down before this runs, so `metadata.attempt` would reset to 0.
-        if let Some(meta) = cfg.metadata.as_mut() {
-            meta.attempt = next_restart_attempt(pod, &container.name);
+        // `startContainer` (kuberuntime_container.go:224-245): the newest
+        // instance's count plus one, or what the log directory says when the
+        // runtime has none. The persisted status is kept as a floor: a sandbox
+        // teardown takes the instances with it.
+        let container_log_dir = format!("{}/{}", self.log_dir_for(pod), container.name);
+        let attempt = match self
+            .newest_container(&self.pod_uid(pod), &container.name)
+            .await?
+        {
+            Some(newest) => newest.metadata.map_or(0, |m| m.attempt) + 1,
+            None => calc_restart_count_by_log_dir(Path::new(&container_log_dir)),
         }
+        .max(next_restart_attempt(pod, &container.name));
+        if let Some(meta) = cfg.metadata.as_mut() {
+            meta.attempt = attempt;
+        }
+        cfg.log_path = translate::container_log_path(&container.name, attempt);
+        std::fs::create_dir_all(&container_log_dir)
+            .map_err(|e| anyhow::anyhow!("create container log directory: {e}"))?;
 
         // Bind-mount a per-container host file at the container's
         // terminationMessagePath so it can write a termination message that the
@@ -2227,7 +2348,7 @@ impl CriContainerRuntime {
         // be created we omit the mount, leaving behaviour unchanged. The file
         // must exist before create so the runtime bind-mounts a file (not a new
         // dir) — matching upstream makeMounts, which Creates+Chmods it first.
-        let term_host = self.termination_log_host_path(pod, &container.name);
+        let term_host = self.termination_log_host_path(pod, &container.name, attempt);
         if let Some(parent) = Path::new(&term_host).parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -2671,19 +2792,38 @@ impl CriContainerRuntime {
         // Plain init containers run sequentially to completion before app
         // containers. Restartable init containers (sidecars) start here too,
         // but they do not gate app startup and are not waited to completion.
+        // `SyncPod` prunes before it starts anything
+        // (kuberuntime_manager.go:1505-1508).
+        self.prune_init_containers_before_start(pod).await;
         if let Some(init_containers) = spec.init_containers.as_ref() {
-            for container in init_containers {
-                let id = self
-                    .create_and_start_container(
-                        &mut cri,
-                        pod,
-                        container,
-                        &sandbox_id,
-                        &sandbox_cfg,
-                        &host_paths,
-                        &image_volume_pulls,
-                    )
-                    .await?;
+            let steps = self.init_steps(pod, init_containers).await?;
+            for (container, step) in init_containers.iter().zip(steps) {
+                let id = match step {
+                    InitStep::Done => continue,
+                    InitStep::Failed(exit_code) => {
+                        return Err(CriRuntimeError::InitContainerFailed {
+                            name: container.name.clone(),
+                            exit_code,
+                        }
+                        .into());
+                    }
+                    InitStep::Wait(id) => id,
+                    InitStep::Start { kill } => {
+                        if let Some(id) = kill {
+                            cri.stop_container(&id, 0).await?;
+                        }
+                        self.create_and_start_container(
+                            &mut cri,
+                            pod,
+                            container,
+                            &sandbox_id,
+                            &sandbox_cfg,
+                            &host_paths,
+                            &image_volume_pulls,
+                        )
+                        .await?
+                    }
+                };
                 if is_restartable_init_container(container) {
                     continue;
                 }
@@ -2722,6 +2862,77 @@ impl CriContainerRuntime {
             .await?;
         }
         Ok(())
+    }
+
+    /// `computeInitContainerActions` (kuberuntime_container.go:1043) for
+    /// `start_pod`, which may find instances from an earlier try on a kept
+    /// sandbox. One step per init container, in spec order.
+    async fn init_steps(&self, pod: &Pod, inits: &[Container]) -> Result<Vec<InitStep>> {
+        let uid = self.pod_uid(pod);
+        // A created or running app container means initialization is over.
+        let mut initialized = false;
+        for app in pod.spec.iter().flat_map(|s| &s.containers) {
+            initialized |= self
+                .newest_container(&uid, &app.name)
+                .await?
+                .is_some_and(|c| {
+                    c.state == v1::ContainerState::ContainerCreated as i32
+                        || c.state == v1::ContainerState::ContainerRunning as i32
+                });
+        }
+        let mut newest = Vec::with_capacity(inits.len());
+        for init in inits {
+            newest.push(self.newest_container(&uid, &init.name).await?);
+        }
+        // Earlier init containers than the last one seen have completed,
+        // even if the runtime has since removed them.
+        let last_seen = newest.iter().rposition(Option::is_some).unwrap_or(0);
+
+        let mut steps = Vec::with_capacity(inits.len());
+        for (i, (init, found)) in inits.iter().zip(newest).enumerate() {
+            let sidecar = is_restartable_init_container(init);
+            if !sidecar && (initialized || i < last_seen) {
+                steps.push(InitStep::Done);
+                continue;
+            }
+            let Some(found) = found else {
+                steps.push(InitStep::Start { kill: None });
+                continue;
+            };
+            let policy = init
+                .restart_policy
+                .as_deref()
+                .or_else(|| pod.spec.as_ref()?.restart_policy.as_deref());
+            steps.push(match v1::ContainerState::try_from(found.state) {
+                Ok(v1::ContainerState::ContainerCreated) => InitStep::Start { kill: None },
+                Ok(v1::ContainerState::ContainerRunning) if sidecar => InitStep::Done,
+                Ok(v1::ContainerState::ContainerRunning) => InitStep::Wait(found.id),
+                // An exited sidecar is the reconcile loop's to restart, with
+                // its back-off.
+                Ok(v1::ContainerState::ContainerExited) if sidecar => InitStep::Done,
+                Ok(v1::ContainerState::ContainerExited) => {
+                    let status = self.cri.clone().container_status(&found.id, false).await?;
+                    let exit_code = status.status.map_or(-1, |s| s.exit_code);
+                    let exited = [crate::lifecycle::RuntimeContainerStatus {
+                        name: init.name.clone(),
+                        state: crate::lifecycle::RuntimeContainerState::Exited,
+                        exit_code,
+                    }];
+                    if exit_code == 0 {
+                        InitStep::Done
+                    } else if crate::lifecycle::should_container_be_restarted(init, pod, &exited) {
+                        InitStep::Start { kill: None }
+                    } else {
+                        InitStep::Failed(exit_code)
+                    }
+                }
+                _ if !sidecar && policy == Some("Never") => InitStep::Failed(-1),
+                _ => InitStep::Start {
+                    kill: Some(found.id),
+                },
+            });
+        }
+        Ok(steps)
     }
 
     /// Find the sandbox id for a pod, if one exists. Keyed on the pod UID, so a
@@ -2832,57 +3043,69 @@ impl CriContainerRuntime {
         let mut cri = self.cri.clone();
         let containers = cri.list_containers(Some(filter)).await?;
 
-        // Index runtime containers by their kubernetes container name. A
-        // restarting container leaves several CRI containers with the same name
-        // (the exited prior attempt plus the current one); keep the one with the
-        // highest `attempt` so the reported `restartCount` is the latest and
-        // never regresses — list order is unspecified, so picking the last-seen
-        // entry made the count flip backwards (the monotonic-restart-count
-        // NodeConformance spec). Matches upstream, which reports the newest
-        // container and the max restart count.
-        let mut by_name: std::collections::HashMap<String, (String, u32)> =
-            std::collections::HashMap::new();
-        for c in &containers {
-            let attempt = c.metadata.as_ref().map(|m| m.attempt).unwrap_or(0);
-            if let Some(name) = c
-                .labels
-                .get(translate::labels::CONTAINER_NAME)
-                .or_else(|| c.metadata.as_ref().map(|m| &m.name))
-            {
-                match by_name.get(name) {
-                    Some((_, prev)) if *prev >= attempt => {}
-                    _ => {
-                        by_name.insert(name.clone(), (c.id.clone(), attempt));
-                    }
-                }
-            }
-        }
-
+        let by_name = containers_by_name(containers);
         let runtime_name = self.runtime_name().await?;
         let mut out = Vec::with_capacity(names.len());
         for name in names {
-            match by_name.get(name) {
-                Some((id, _)) => {
-                    let full = cri.container_status(id, false).await?;
-                    // The allocated spec container and the previously-reported
-                    // status feed `status.resources`/`status.allocatedResources`,
-                    // exactly as upstream's `convertToAPIContainerStatuses`
-                    // pairs `GetContainerSpec(pod, cName)` and `oldStatuses`
-                    // with the runtime status (kubelet_pods.go:2600-2605).
-                    let allocated = find_container(pod, name);
-                    let old = old_container_status(pod, name);
-                    let mut mapped = full
-                        .status
-                        .as_ref()
-                        .map(|s| status::map_container_status(s, runtime_name, allocated, old))
-                        .unwrap_or_else(|| waiting_status(name));
-                    self.apply_termination_message(pod, name, &mut mapped);
-                    out.push(mapped);
-                }
-                None => out.push(waiting_status(name)),
+            let Some(instances) = by_name.get(name) else {
+                out.push(waiting_status(name));
+                continue;
+            };
+            let mut mapped = self
+                .instance_status(&mut cri, pod, name, &instances[0].id, runtime_name)
+                .await?;
+            // `convertToAPIContainerStatuses` (kubelet_pods.go): the instance
+            // before the newest is the `lastState`.
+            if let Some(dead) = instances.get(1) {
+                mapped.last_state = self
+                    .instance_status(&mut cri, pod, name, &dead.id, runtime_name)
+                    .await?
+                    .state;
             }
+            out.push(mapped);
         }
         Ok(out)
+    }
+
+    /// The API status of one runtime instance of container `name`.
+    async fn instance_status(
+        &self,
+        cri: &mut CriClient,
+        pod: &Pod,
+        name: &str,
+        id: &str,
+        runtime_name: &str,
+    ) -> Result<ContainerStatus> {
+        let Some(full) = cri.container_status(id, false).await?.status else {
+            return Ok(waiting_status(name));
+        };
+        // The allocated spec container and the previously-reported status feed
+        // `status.resources`/`status.allocatedResources`, exactly as upstream's
+        // `convertToAPIContainerStatuses` pairs `GetContainerSpec(pod, cName)`
+        // and `oldStatuses` with the runtime status (kubelet_pods.go:2600-2605).
+        let allocated = find_container(pod, name);
+        let old = old_container_status(pod, name);
+        let mut mapped = status::map_container_status(&full, runtime_name, allocated, old);
+        self.apply_termination_message(pod, name, &full, &mut mapped);
+        Ok(mapped)
+    }
+
+    /// The instances of container `name` of the pod, newest first.
+    async fn containers_named(&self, pod_uid: &str, name: &str) -> Result<Vec<v1::Container>> {
+        let mut cri = self.cri.clone();
+        let filter = resize_container_filter(pod_uid, name);
+        let mut containers = cri.list_containers(Some(filter)).await?;
+        sort_newest_first(&mut containers);
+        Ok(containers)
+    }
+
+    /// `podStatus.FindContainerStatusByName`.
+    async fn newest_container(&self, pod_uid: &str, name: &str) -> Result<Option<v1::Container>> {
+        Ok(self
+            .containers_named(pod_uid, name)
+            .await?
+            .into_iter()
+            .next())
     }
 
     /// Statuses for every container in `pod.spec.containers`, in spec order.
@@ -3008,19 +3231,15 @@ impl CriContainerRuntime {
             ..Default::default()
         };
         let mut cri = self.cri.clone();
-        let containers = cri.list_containers(Some(filter)).await.unwrap_or_default();
+        let containers =
+            containers_by_name(cri.list_containers(Some(filter)).await.unwrap_or_default());
         let running = v1::ContainerState::ContainerRunning as i32;
         let exited = v1::ContainerState::ContainerExited as i32;
 
         let mut observed = Vec::with_capacity(init_containers.len());
         for ic in init_containers {
-            let id = containers.iter().find(|c| {
-                c.labels
-                    .get(translate::labels::CONTAINER_NAME)
-                    .map(|n| n == &ic.name)
-                    .unwrap_or(false)
-            });
-            let obs = match id {
+            let newest = containers.get(&ic.name).and_then(|c| c.first());
+            let obs = match newest {
                 None => crate::runtime::InitContainerObserved::NotStarted,
                 Some(c) if c.state == running => crate::runtime::InitContainerObserved::Running,
                 Some(c) if c.state == exited => {
@@ -3100,27 +3319,16 @@ impl CriContainerRuntime {
     /// Whether any container named `container_name` is currently RUNNING. CRI
     /// container names are per-pod, so this matches across all pods by label.
     pub async fn is_container_running(&self, pod_uid: &str, container_name: &str) -> Result<bool> {
-        let filter = v1::ContainerFilter {
-            label_selector: std::collections::HashMap::from([
-                (translate::labels::POD_UID.to_string(), pod_uid.to_string()),
-                (
-                    translate::labels::CONTAINER_NAME.to_string(),
-                    container_name.to_string(),
-                ),
-            ]),
-            ..Default::default()
-        };
-        let mut cri = self.cri.clone();
-        let containers = cri.list_containers(Some(filter)).await?;
         // "Alive" = CREATED or RUNNING. Counting CREATED (not just RUNNING) is
         // essential: during the create→running window a container is CREATED,
         // and a concurrent reconcile that treated it as dead would start a
         // duplicate (port collision → crash-loop). Only EXITED is restartable.
         let created = v1::ContainerState::ContainerCreated as i32;
         let running = v1::ContainerState::ContainerRunning as i32;
-        Ok(containers
-            .iter()
-            .any(|c| c.state == running || c.state == created))
+        Ok(self
+            .newest_container(pod_uid, container_name)
+            .await?
+            .is_some_and(|c| c.state == running || c.state == created))
     }
 
     /// True if the pod's sandbox exists on this runtime (the `pause`-equivalent
@@ -3185,25 +3393,13 @@ impl CriContainerRuntime {
             if exec.command.is_empty() {
                 return Ok(true);
             }
-            // Scope by pod uid + container name so a sibling pod with the same
-            // container name is never probed by mistake.
-            let filter = v1::ContainerFilter {
-                label_selector: std::collections::HashMap::from([
-                    (
-                        translate::labels::POD_UID.to_string(),
-                        self.pod_uid(pod).into_owned(),
-                    ),
-                    (
-                        translate::labels::CONTAINER_NAME.to_string(),
-                        container.name.clone(),
-                    ),
-                ]),
-                ..Default::default()
-            };
-            let mut cri = self.cri.clone();
-            let Some(c) = cri.list_containers(Some(filter)).await?.into_iter().next() else {
+            let Some(c) = self
+                .newest_container(&self.pod_uid(pod), &container.name)
+                .await?
+            else {
                 return Ok(false);
             };
+            let mut cri = self.cri.clone();
             let cmd: Vec<&str> = exec.command.iter().map(String::as_str).collect();
             // Enforce timeoutSeconds node-side: a CRI runtime may not honor
             // ExecSyncRequest.timeout, so bound the call ourselves. A command
@@ -3483,26 +3679,11 @@ impl CriContainerRuntime {
     /// Seconds since the named container started, from CRI `started_at`. `None`
     /// if it is not found or has no start time yet.
     async fn container_age_secs(&self, pod: &Pod, container_name: &str) -> Option<i64> {
-        let filter = v1::ContainerFilter {
-            label_selector: std::collections::HashMap::from([
-                (
-                    translate::labels::POD_UID.to_string(),
-                    self.pod_uid(pod).into_owned(),
-                ),
-                (
-                    translate::labels::CONTAINER_NAME.to_string(),
-                    container_name.to_string(),
-                ),
-            ]),
-            ..Default::default()
-        };
-        let mut cri = self.cri.clone();
-        let c = cri
-            .list_containers(Some(filter))
+        let c = self
+            .newest_container(&self.pod_uid(pod), container_name)
             .await
-            .ok()?
-            .into_iter()
-            .next()?;
+            .ok()??;
+        let mut cri = self.cri.clone();
         let started = cri
             .container_status(&c.id, false)
             .await
@@ -3561,24 +3742,11 @@ impl CriContainerRuntime {
                     "restarting sidecar {} after failed liveness probe",
                     container.name
                 );
-                let filter = v1::ContainerFilter {
-                    label_selector: std::collections::HashMap::from([
-                        (
-                            translate::labels::POD_UID.to_string(),
-                            self.pod_uid(pod).into_owned(),
-                        ),
-                        (
-                            translate::labels::CONTAINER_NAME.to_string(),
-                            container.name.clone(),
-                        ),
-                    ]),
-                    ..Default::default()
-                };
-                let mut cri = self.cri.clone();
-                if let Ok(cs) = cri.list_containers(Some(filter)).await {
-                    for c in cs {
-                        let _ = cri.stop_container(&c.id, 0).await;
-                    }
+                if let Ok(Some(c)) = self
+                    .newest_container(&self.pod_uid(pod), &container.name)
+                    .await
+                {
+                    let _ = self.cri.clone().stop_container(&c.id, 0).await;
                 }
             }
         }
@@ -3817,55 +3985,12 @@ impl CriContainerRuntime {
         pod_uid: &str,
         container_name: &str,
     ) -> Result<i64> {
-        let filter = v1::ContainerFilter {
-            label_selector: std::collections::HashMap::from([
-                (translate::labels::POD_UID.to_string(), pod_uid.to_string()),
-                (
-                    translate::labels::CONTAINER_NAME.to_string(),
-                    container_name.to_string(),
-                ),
-            ]),
-            ..Default::default()
-        };
-        let mut cri = self.cri.clone();
-        // Pick the latest attempt so the exit code reflects the most recent run.
-        let Some(container) = cri
-            .list_containers(Some(filter))
-            .await?
-            .into_iter()
-            .max_by_key(|c| c.metadata.as_ref().map(|m| m.attempt).unwrap_or(0))
-        else {
+        let Some(container) = self.newest_container(pod_uid, container_name).await? else {
             return Ok(0);
         };
+        let mut cri = self.cri.clone();
         let status = cri.container_status(&container.id, false).await?;
         Ok(status.status.map(|s| i64::from(s.exit_code)).unwrap_or(0))
-    }
-
-    /// Remove every exited container named `container_name` so a restart can
-    /// recreate it. Running containers are left alone.
-    pub async fn remove_terminated_container(
-        &self,
-        pod_uid: &str,
-        container_name: &str,
-    ) -> Result<()> {
-        let filter = v1::ContainerFilter {
-            label_selector: std::collections::HashMap::from([
-                (translate::labels::POD_UID.to_string(), pod_uid.to_string()),
-                (
-                    translate::labels::CONTAINER_NAME.to_string(),
-                    container_name.to_string(),
-                ),
-            ]),
-            ..Default::default()
-        };
-        let mut cri = self.cri.clone();
-        let exited = v1::ContainerState::ContainerExited as i32;
-        for c in cri.list_containers(Some(filter)).await? {
-            if c.state == exited {
-                cri.remove_container(&c.id).await?;
-            }
-        }
-        Ok(())
     }
 
     /// Update a container's cgroup limits in place (in-place pod resize). Matches
@@ -3970,7 +4095,7 @@ impl CriContainerRuntime {
             .unwrap_or(false)
     }
 
-    /// Whether any of the pod's containers have exited.
+    /// Whether the current instance of any of the pod's containers has exited.
     pub async fn has_terminated_containers(&self, pod: &Pod) -> bool {
         let filter = v1::ContainerFilter {
             label_selector: std::collections::HashMap::from([(
@@ -3983,7 +4108,11 @@ impl CriContainerRuntime {
         let exited = v1::ContainerState::ContainerExited as i32;
         cri.list_containers(Some(filter))
             .await
-            .map(|cs| cs.iter().any(|c| c.state == exited))
+            .map(|cs| {
+                containers_by_name(cs)
+                    .values()
+                    .any(|instances| instances[0].state == exited)
+            })
             .unwrap_or(false)
     }
 
@@ -4199,7 +4328,7 @@ impl CriContainerRuntime {
                     continue;
                 }
             }
-            match cri.remove_container(&c.id).await {
+            match remove_container_and_logs(cri, &c.id).await {
                 Ok(()) => removed += 1,
                 Err(e) => {
                     tracing::warn!(id = %c.id, "container GC: failed to remove container: {e}")

@@ -57,6 +57,8 @@ struct FakeState {
     image_status_error: Option<String>,
     /// Upstream `FakeImageService.InjectError` for `PullImage`.
     pull_error: Option<String>,
+    /// `ContainerStatus.ExitCode` by container id.
+    exit_codes: HashMap<String, i32>,
     /// `ContainerStatus.LogPath` by container id (upstream's embedded
     /// `ContainerStatus` of `FakeContainer`; `v1::Container` has no such field).
     log_paths: HashMap<String, String>,
@@ -191,6 +193,23 @@ impl FakeCri {
             .unwrap()
             .log_paths
             .insert(id.to_string(), log_path.to_string());
+    }
+
+    /// Set the `ContainerStatus.ExitCode` a container reports.
+    pub fn set_exit_code(&self, id: &str, code: i32) {
+        self.state
+            .lock()
+            .unwrap()
+            .exit_codes
+            .insert(id.to_string(), code);
+    }
+
+    /// Set the creation time (nanoseconds) of a seeded container.
+    pub fn set_created_at(&self, id: &str, created_at: i64) {
+        let mut st = self.state.lock().unwrap();
+        for c in st.containers.iter_mut().filter(|c| c.id == id) {
+            c.created_at = created_at;
+        }
     }
 
     /// Make every `ReopenContainerLog` fail with this status message
@@ -598,6 +617,12 @@ fake_runtime_service! {
             )));
         }
         let id = st.new_id("container");
+        // containerd reports the absolute path:
+        // `PodSandboxConfig.log_directory` joined with `ContainerConfig.log_path`.
+        if let Some(sandbox) = req.sandbox_config.filter(|_| !config.log_path.is_empty()) {
+            let path = std::path::Path::new(&sandbox.log_directory).join(&config.log_path);
+            st.log_paths.insert(id.clone(), path.display().to_string());
+        }
         st.containers.push(v1::Container {
             id: id.clone(),
             pod_sandbox_id: req.pod_sandbox_id,
@@ -738,6 +763,7 @@ fake_runtime_service! {
             labels: c.labels.clone(),
             annotations: c.annotations.clone(),
             log_path: st.log_paths.get(&id).cloned().unwrap_or_default(),
+            exit_code: st.exit_codes.get(&id).copied().unwrap_or_default(),
             ..Default::default()
         };
         Ok(Response::new(v1::ContainerStatusResponse {

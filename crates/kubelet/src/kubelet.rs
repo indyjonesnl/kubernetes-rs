@@ -4876,13 +4876,27 @@ impl Kubelet {
                                         }
                                     }
                                 };
-                                // Remove the exited container (→ recreate next sync) only
-                                // once the backoff window elapses.
+                                // `computeInitContainerActions` starts the failed
+                                // init container again once the backoff window has
+                                // elapsed; the failed instance stays behind.
                                 if do_restart {
-                                    let _ = self
+                                    let volume_paths = self
                                         .runtime
-                                        .remove_terminated_container(&pod.metadata.uid, &ic.name)
-                                        .await;
+                                        .create_pod_volumes(pod)
+                                        .await
+                                        .unwrap_or_default();
+                                    let pod_ip =
+                                        pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
+                                    if let Err(e) = self
+                                        .runtime
+                                        .start_container(pod, ic, &volume_paths, None, None, pod_ip)
+                                        .await
+                                    {
+                                        warn!(
+                                            "Failed to restart init container {} for {}/{}: {}",
+                                            ic.name, namespace, pod_name, e
+                                        );
+                                    }
                                 }
                                 // Update status with CrashLoopBackOff AND make sure
                                 // the PodInitialized=False condition + app-container
@@ -6118,31 +6132,10 @@ impl Kubelet {
                                     matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
                                 });
 
-                                if any_failed {
-                                    // Restart only the failed containers
-                                    warn!(
-                                        "Restarting failed containers for pod {}/{} (OnFailure)",
-                                        namespace, pod_name
-                                    );
-                                    let grace = pod
-                                        .spec
-                                        .as_ref()
-                                        .and_then(|s| s.termination_grace_period_seconds)
-                                        .unwrap_or(30);
-                                    if let Err(e) = self.runtime.stop_pod_for(pod, grace).await {
-                                        error!("Failed to stop pod for restart: {}", e);
-                                    } else if let Err(e) = self.start_pod_observed(pod).await {
-                                        error!("Failed to restart pod: {}", e);
-                                        self.update_pod_status(
-                                            pod,
-                                            Phase::Failed,
-                                            Some("FailedToRestart"),
-                                            Some(&e.to_string()),
-                                        )
-                                        .await?;
-                                    }
-                                    return Ok(());
-                                } else {
+                                // A failed container is restarted on its own by
+                                // `reconcile_container_restarts`; tearing the
+                                // sandbox down would lose the dead containers.
+                                if !any_failed {
                                     // All containers exited 0 — transition to Succeeded
                                     self.publish_terminal_status(
                                         pod,
@@ -6160,6 +6153,14 @@ impl Kubelet {
                                     .await;
                                     return Ok(());
                                 }
+                            }
+
+                            self.surface_crash_loop_back_off(
+                                &mut container_statuses,
+                                &readiness_pod,
+                            );
+                            if let Some(statuses) = init_container_statuses.as_mut() {
+                                self.surface_crash_loop_back_off(statuses, &readiness_pod);
                             }
 
                             // Get pod IP (important for pods started by docker-compose)
@@ -6594,10 +6595,6 @@ impl Kubelet {
             };
 
             if do_restart {
-                let _ = self
-                    .runtime
-                    .remove_terminated_container(&pod.metadata.uid, &c.name)
-                    .await;
                 // Rebuild volume bind paths now — only because we are actually
                 // restarting a container (idempotent re-create; Memory-emptyDir
                 // tmpfs and on-disk data persist as the same dir). Computed once
@@ -6637,41 +6634,14 @@ impl Kubelet {
         let key = build_key("pods", Some(namespace), pod_name);
         if let Ok(mut fresh_pod) = self.storage.get::<Pod>(&key).await {
             if let Ok(mut statuses) = self.get_container_statuses(&fresh_pod).await {
-                {
-                    let map = self.restart_backoff.lock().unwrap();
-                    for cs in statuses.iter_mut() {
-                        if let Some(entry) =
-                            map.get(&format!("{}/{}/{}", namespace, pod_name, cs.name))
-                        {
-                            cs.restart_count = cs.restart_count.max(entry.restart_count);
-                        }
-                        if matches!(
-                            cs.state,
-                            Some(ContainerState {
-                                terminated: Some(ContainerStateTerminated { .. }),
-                                ..
-                            })
-                        ) {
-                            cs.last_state = cs.state.take();
-                            cs.state = Some(ContainerState {
-                                waiting: Some(ContainerStateWaiting {
-                                    reason: Some("CrashLoopBackOff".to_string()),
-                                    message: Some(
-                                        "Back-off restarting failed container".to_string(),
-                                    ),
-                                }),
-                                ..Default::default()
-                            });
-                            cs.ready = false;
-                            cs.started = Some(false);
-                        }
-                    }
-                }
+                self.overlay_restart_backoff(&mut statuses, &fresh_pod);
+                self.surface_crash_loop_back_off(&mut statuses, &fresh_pod);
                 // Restartable init containers (sidecars) carry their own
                 // restart counts in init_container_statuses; overlay the backoff
                 // map there too so a restarted sidecar reports its count.
                 let mut init_statuses = self.get_init_container_statuses(&fresh_pod).await;
                 if let Some(ref mut list) = init_statuses {
+                    self.surface_crash_loop_back_off(list, &fresh_pod);
                     let map = self.restart_backoff.lock().unwrap();
                     for cs in list.iter_mut() {
                         if let Some(entry) =
@@ -6718,6 +6688,53 @@ impl Kubelet {
             if let Some(entry) = map.get(&format!("{}/{}/{}", namespace, pod_name, cs.name)) {
                 cs.restart_count = cs.restart_count.max(entry.restart_count);
             }
+        }
+    }
+
+    /// A terminated container that is backing off before its restart reads as
+    /// `Waiting`/`CrashLoopBackOff` with the termination as `lastState`
+    /// (`convertToAPIContainerStatuses`, kubelet_pods.go, for a container that
+    /// `ShouldContainerBeRestarted`).
+    fn surface_crash_loop_back_off(&self, statuses: &mut [ContainerStatus], pod: &Pod) {
+        let Some(spec) = pod.spec.as_ref() else {
+            return;
+        };
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        let map = self.restart_backoff.lock().unwrap();
+        for cs in statuses.iter_mut() {
+            let key = format!("{}/{}/{}", namespace, pod.metadata.name, cs.name);
+            let Some(terminated) = cs.state.as_ref().and_then(|s| s.terminated.as_ref()) else {
+                continue;
+            };
+            let exited = [crate::lifecycle::RuntimeContainerStatus {
+                name: cs.name.clone(),
+                state: crate::lifecycle::RuntimeContainerState::Exited,
+                exit_code: terminated.exit_code,
+            }];
+            // An init container that exited 0 is not restarted
+            // (kubelet_pods.go:2636-2643).
+            let inits = spec
+                .init_containers
+                .iter()
+                .flatten()
+                .filter(|_| terminated.exit_code != 0);
+            let restarts = spec.containers.iter().chain(inits).any(|c| {
+                c.name == cs.name
+                    && crate::lifecycle::should_container_be_restarted(c, pod, &exited)
+            });
+            if !map.contains_key(&key) || !restarts {
+                continue;
+            }
+            cs.last_state = cs.state.take();
+            cs.state = Some(ContainerState {
+                waiting: Some(ContainerStateWaiting {
+                    reason: Some("CrashLoopBackOff".to_string()),
+                    message: Some("Back-off restarting failed container".to_string()),
+                }),
+                ..Default::default()
+            });
+            cs.ready = false;
+            cs.started = Some(false);
         }
     }
 

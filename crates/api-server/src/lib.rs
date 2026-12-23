@@ -232,6 +232,12 @@ pub struct ApiServerConfig {
     /// `--event-ttl` in seconds: how long an Event lives after its last write
     /// (`0` keeps events forever).
     pub event_ttl: u64,
+    /// The `ctx` of `RunWithContext`: once signaled, `run` goes through the
+    /// `[graceful-termination]` sequence and returns. The default is never
+    /// signaled.
+    pub stop: kubernetes_rs_middleware::lifecycle::LifecycleSignal,
+    /// The `--shutdown-*` options of that sequence.
+    pub shutdown: lifecycle::ShutdownConfig,
 }
 
 /// The `--service-account-*` / `--api-audiences` flags, shared by the
@@ -388,6 +394,8 @@ impl Default for ApiServerConfig {
             service_cluster_ip_range:
                 registry::core::service::ipranges::DEFAULT_SERVICE_CLUSTER_IP_RANGE.to_string(),
             event_ttl: registry::core::event::DEFAULT_EVENT_TTL_SECONDS,
+            stop: kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop"),
+            shutdown: Default::default(),
         }
     }
 }
@@ -488,7 +496,8 @@ pub fn install_server_options(config: &ApiServerConfig) -> anyhow::Result<()> {
 /// Run the API server component.
 ///
 /// This is the main entry point for embedding the API server in the all-in-one binary.
-/// Starts the HTTPS/HTTP server and blocks until shutdown.
+/// Starts the HTTPS/HTTP server and blocks until `config.stop` is signaled and
+/// the `[graceful-termination]` sequence is done.
 pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> anyhow::Result<()> {
     info!("Starting kubernetes-rs API Server");
 
@@ -637,79 +646,122 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     // every Service stored without one.
     bootstrap::start_service_ip_repair_controllers(&state).await?;
 
-    let app = router::build_router(state);
-    // The `MuxAndDiscoveryComplete` goroutine of `RunWithContext`
-    // (genericapiserver.go:541-556), as main.rs starts it. The embedded
-    // server has no stop signal of its own: it runs until the process ends.
-    lifecycle::watch_mux_and_discovery_complete(
-        kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop"),
+    // Gates of the retry-after / watch-termination filters; set before the
+    // chain is built.
+    lifecycle::configure(
+        config.shutdown.send_retry_after,
+        config.shutdown.watch_termination_grace_period,
     );
-
-    if config.tls {
-        // Reuse the cert generated/loaded above so the serving cert matches
-        // the one written into kube-root-ca.crt / SA volumes.
-        let tls_config = prepared_tls
-            .ok_or_else(|| anyhow::anyhow!("TLS config unavailable"))?
-            .into_tls_config();
-
-        let client_cas = request_header_authentication::client_ca_files(
-            config.client_ca_file.as_deref(),
-            request_header.as_ref(),
-        );
-        let client_cert_authn = !client_cas.is_empty();
-        // `--client-ca-file` / `--requestheader-client-ca-file` are dynamic CA
-        // providers: edits to the files take effect without a restart (#3426).
-        let (mtls, plain_config) = if client_cert_authn {
-            info!(
-                "Client certificate authentication enabled (CAs: {})",
-                client_cas.join(", ")
-            );
-            (
-                Some(request_header_authentication::mtls_acceptor(
-                    tls_config,
-                    config.client_ca_file.as_deref(),
-                    request_header.as_ref(),
-                )?),
-                None,
-            )
-        } else {
-            (
-                None,
-                Some(RustlsConfig::from_config(tls_config.into_server_config()?)),
-            )
-        };
-        info!("HTTPS server listening on {}", config.bind_address);
-        let addr = config.bind_address.parse()?;
-        if let Some((acceptor, _ca_reload)) = mtls {
-            // mTLS: serve via PeerCertAcceptor so the verified client cert reaches
-            // handlers for x509 authn (CN→user / O→groups, #1129).
-            let mut server = axum_server::bind(addr).acceptor(acceptor);
-            server
-                .http_builder()
-                .http2()
-                .initial_stream_window_size(256 * 1024)
-                .initial_connection_window_size(256 * 1024 * 100)
-                .max_concurrent_streams(250);
-            server.serve(serve_service(app)).await?;
-        } else {
-            let mut server =
-                axum_server::bind_rustls(addr, plain_config.expect("set when no client CA"));
-            server
-                .http_builder()
-                .http2()
-                .initial_stream_window_size(256 * 1024)
-                .initial_connection_window_size(256 * 1024 * 100)
-                .max_concurrent_streams(250);
-            server.serve(serve_service(app)).await?;
-        }
-    } else {
-        info!(
-            "API Server listening on {} (HTTP, no TLS)",
-            config.bind_address
-        );
-        let listener = tokio::net::TcpListener::bind(&config.bind_address).await?;
-        axum::serve(listener, serve_service(app)).await?;
+    let app = router::build_router(state);
+    // `RunWithContext`'s [graceful-termination] sequence
+    // (genericapiserver.go:525-700), as `cli::run_cli` runs it.
+    let listener_stopped = lifecycle::LifecycleSignal::new("ListenerStopped");
+    let (stop_http_server, termination) = lifecycle::lifecycle().graceful_termination(
+        &config.shutdown,
+        config.stop.clone(),
+        listener_stopped.clone(),
+    );
+    // The `MuxAndDiscoveryComplete` goroutine of `RunWithContext`
+    // (genericapiserver.go:541-556).
+    lifecycle::watch_mux_and_discovery_complete(config.stop.clone());
+    // `stopHTTPServerCtx`: stop listening and drain the connections for
+    // `shutdownTimeout`.
+    let server_handle = axum_server::Handle::new();
+    {
+        let handle = server_handle.clone();
+        let timeout = config.shutdown.http_server_shutdown_timeout();
+        tokio::spawn(async move {
+            stop_http_server.signaled().await;
+            handle.graceful_shutdown(Some(timeout));
+        });
     }
 
-    Ok(())
+    let serve = async {
+        if config.tls {
+            // Reuse the cert generated/loaded above so the serving cert matches
+            // the one written into kube-root-ca.crt / SA volumes.
+            let tls_config = prepared_tls
+                .ok_or_else(|| anyhow::anyhow!("TLS config unavailable"))?
+                .into_tls_config();
+
+            let client_cas = request_header_authentication::client_ca_files(
+                config.client_ca_file.as_deref(),
+                request_header.as_ref(),
+            );
+            let client_cert_authn = !client_cas.is_empty();
+            // `--client-ca-file` / `--requestheader-client-ca-file` are dynamic CA
+            // providers: edits to the files take effect without a restart (#3426).
+            let (mtls, plain_config) = if client_cert_authn {
+                info!(
+                    "Client certificate authentication enabled (CAs: {})",
+                    client_cas.join(", ")
+                );
+                (
+                    Some(request_header_authentication::mtls_acceptor(
+                        tls_config,
+                        config.client_ca_file.as_deref(),
+                        request_header.as_ref(),
+                    )?),
+                    None,
+                )
+            } else {
+                (
+                    None,
+                    Some(RustlsConfig::from_config(tls_config.into_server_config()?)),
+                )
+            };
+            info!("HTTPS server listening on {}", config.bind_address);
+            let addr = config.bind_address.parse()?;
+            if let Some((acceptor, _ca_reload)) = mtls {
+                // mTLS: serve via PeerCertAcceptor so the verified client cert reaches
+                // handlers for x509 authn (CN→user / O→groups, #1129).
+                let mut server = axum_server::bind(addr).acceptor(acceptor);
+                server
+                    .http_builder()
+                    .http2()
+                    .initial_stream_window_size(256 * 1024)
+                    .initial_connection_window_size(256 * 1024 * 100)
+                    .max_concurrent_streams(250);
+                server
+                    .handle(server_handle.clone())
+                    .serve(serve_service(app))
+                    .await?;
+            } else {
+                let mut server =
+                    axum_server::bind_rustls(addr, plain_config.expect("set when no client CA"));
+                server
+                    .http_builder()
+                    .http2()
+                    .initial_stream_window_size(256 * 1024)
+                    .initial_connection_window_size(256 * 1024 * 100)
+                    .max_concurrent_streams(250);
+                server
+                    .handle(server_handle.clone())
+                    .serve(serve_service(app))
+                    .await?;
+            }
+        } else {
+            info!(
+                "API Server listening on {} (HTTP, no TLS)",
+                config.bind_address
+            );
+            // `axum_server` wants an address; resolve a `host:port` name first.
+            let addr = tokio::net::lookup_host(&config.bind_address)
+                .await?
+                .next()
+                .ok_or_else(|| {
+                    anyhow::anyhow!("bind address {} resolved to nothing", config.bind_address)
+                })?;
+            axum_server::bind(addr)
+                .handle(server_handle.clone())
+                .serve(serve_service(app))
+                .await?;
+        }
+        anyhow::Ok(())
+    };
+
+    lifecycle::run_to_termination(serve, listener_stopped, async {
+        termination.await.map_err(anyhow::Error::msg)
+    })
+    .await
 }

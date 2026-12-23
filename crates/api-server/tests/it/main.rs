@@ -423,6 +423,7 @@ mod patch_and_watch_error_mapping_test;
 mod pod_binding_admission_test;
 mod pod_status_proto_state_test;
 mod portforward_connect_admission_test;
+mod run_graceful_termination_test;
 mod run_seeds_default_rbac_test;
 mod synthesized_list_options_test;
 mod watch_expired_error_framing_test;

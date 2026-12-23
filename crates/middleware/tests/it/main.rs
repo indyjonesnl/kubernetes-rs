@@ -27,6 +27,7 @@ mod large_response_negotiation;
 mod legacy_token_observations;
 mod lifecycle_filters;
 mod lifecycle_signals;
+mod loopback_token_order;
 mod mw_unit;
 mod pretty_response;
 mod retry_after_filter;

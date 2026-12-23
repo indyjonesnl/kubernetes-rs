@@ -801,24 +801,103 @@ const ERR_UNRECOGNIZED_ENCODED_VERSION: &str =
     "continue key is not valid: server does not recognize this encoded version";
 
 /// `continueToken` (continue.go:40-44): the wire shape of a continue token.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize)]
 struct WireContinueToken {
-    #[serde(rename = "v", default, deserialize_with = "null_as_default")]
+    #[serde(rename = "v")]
     api_version: String,
-    #[serde(rename = "rv", default, deserialize_with = "null_as_default")]
+    #[serde(rename = "rv")]
     resource_version: i64,
-    #[serde(rename = "start", default, deserialize_with = "null_as_default")]
+    #[serde(rename = "start")]
     start_key: String,
 }
 
-/// Go's `json.Unmarshal` decodes `null` into a field's zero value (a no-op);
-/// serde would reject it for non-`Option` types.
-fn null_as_default<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::Deserialize<'de> + Default,
-{
-    Ok(<Option<T> as serde::Deserialize>::deserialize(d)?.unwrap_or_default())
+/// Decodes as Go's `json.Unmarshal` does in `DecodeContinue` (continue.go:56):
+/// field names match case-insensitively, the last of duplicate keys wins,
+/// `null` leaves a field as it is and unknown fields are ignored.
+impl<'de> serde::Deserialize<'de> for WireContinueToken {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = WireContinueToken;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a continue token object or null")
+            }
+
+            fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+                Ok(WireContinueToken::default())
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut token = WireContinueToken::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    // `encoding/json` `foldName`: ASCII case, plus U+017F,
+                    // which Unicode folds with `s`.
+                    match key.replace('\u{17f}', "s").to_ascii_lowercase().as_str() {
+                        "v" => {
+                            if let Some(v) = map.next_value()? {
+                                token.api_version = v;
+                            }
+                        }
+                        "rv" => {
+                            if let Some(rv) = map.next_value()? {
+                                token.resource_version = rv;
+                            }
+                        }
+                        "start" => {
+                            if let Some(start) = map.next_value()? {
+                                token.start_key = start;
+                            }
+                        }
+                        _ => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(token)
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
+}
+
+/// What Go's `encoding/json` reads from `data`: each byte of an invalid UTF-8
+/// sequence and each unpaired `\uXXXX` surrogate becomes U+FFFD
+/// (`unquoteBytes`, decode.go), where serde_json refuses them.
+fn go_json_text(data: &[u8]) -> String {
+    let mut text = String::with_capacity(data.len());
+    for chunk in data.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|_| char::REPLACEMENT_CHARACTER));
+    }
+    // The code unit of a `\uXXXX` escape starting at `rest`.
+    let unit = |rest: &str| {
+        let hex = rest.strip_prefix("\\u")?.get(..4)?;
+        u16::from_str_radix(hex, 16).ok()
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let len = match unit(rest) {
+            Some(0xD800..=0xDBFF) if matches!(unit(&rest[6..]), Some(0xDC00..=0xDFFF)) => 12,
+            Some(0xD800..=0xDFFF) => {
+                out.push_str("\\ufffd");
+                rest = &rest[6..];
+                continue;
+            }
+            // Any other escape: keep the backslash with what it escapes.
+            _ => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+        };
+        out.push_str(&rest[..len]);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `storage.EncodeContinue` (continue.go:84): base64url (no padding) of
@@ -862,7 +941,8 @@ pub fn decode_default_token(token: &str) -> Result<ContinueToken> {
     let data = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(token)
         .map_err(|e| invalid(e.to_string()))?;
-    let c: WireContinueToken = serde_json::from_slice(&data).map_err(|e| invalid(e.to_string()))?;
+    let c: WireContinueToken =
+        serde_json::from_str(&go_json_text(&data)).map_err(|e| invalid(e.to_string()))?;
     match c.api_version.as_str() {
         "meta.k8s.io/v1" => {
             if c.resource_version == 0 {

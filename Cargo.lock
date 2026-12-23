@@ -3366,6 +3366,7 @@ dependencies = [
  "kubernetes-rs-resources",
  "kubernetes-rs-types",
  "kubernetes-rs-validation-base",
+ "libc",
  "once_cell",
  "p256",
  "p384",

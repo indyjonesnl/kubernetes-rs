@@ -1300,10 +1300,10 @@ pub async fn run_cli() -> Result<()> {
 
     // Initialize leader election if enabled
     let leader_elector = if le.enabled {
-        let identity = args
-            .leader_election_identity
-            .clone()
-            .unwrap_or_else(|| format!("controller-manager-{}", uuid::Uuid::new_v4()));
+        let identity = match args.leader_election_identity.clone() {
+            Some(identity) => identity,
+            None => kubernetes_rs_common::leaderelection::default_identity()?,
+        };
         if args.leader_election_lock_key.is_some() {
             warn!("--leader-election-lock-key is ignored: the lock is a coordination.k8s.io Lease");
         }

@@ -114,6 +114,9 @@ prost-types = "0.13"
 kubernetes-rs-controller-core = { path = "../controller-core" }
 
 [dev-dependencies]
+# Adds the system root store to the test build, so a test can inject a
+# default-trusted CA through SSL_CERT_FILE.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 kubernetes-rs-cel = { path = "../cel" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
 tempfile = "3"

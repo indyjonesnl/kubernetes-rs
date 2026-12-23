@@ -251,7 +251,7 @@ fn out_of_tree_registry() -> Registry {
     r.register_factory(
         "FakeNodeSelector",
         &[ExtensionPoint::Filter],
-        Arc::new(|args| {
+        Arc::new(|args, _| {
             let node_name = args
                 .and_then(|a| a.get("nodeName"))
                 .and_then(|n| n.as_str())
@@ -369,7 +369,7 @@ fn registry_rejects_duplicates_and_unimplemented_points() {
         .register_factory(
             "FakeNodeSelector",
             &[ExtensionPoint::Filter],
-            Arc::new(|_| Ok(PluginInstance::default())),
+            Arc::new(|_, _| Ok(PluginInstance::default())),
         )
         .unwrap_err();
     assert_eq!(err, "a plugin named FakeNodeSelector already exists");
@@ -377,7 +377,7 @@ fn registry_rejects_duplicates_and_unimplemented_points() {
     r.register_factory(
         "Liar",
         &[ExtensionPoint::Filter, ExtensionPoint::Score],
-        Arc::new(|_| {
+        Arc::new(|_, _| {
             Ok(PluginInstance {
                 filter: Some(Arc::new(FakeNodeSelector {
                     node_name: String::new(),
@@ -405,7 +405,7 @@ profiles:
         .register_factory(
             "Post",
             &[ExtensionPoint::PostFilter],
-            Arc::new(|_| Ok(PluginInstance::default())),
+            Arc::new(|_, _| Ok(PluginInstance::default())),
         )
         .unwrap_err();
     assert!(err.contains("cannot be registered out of tree"), "{err}");

@@ -186,10 +186,6 @@ pub struct CycleState {
     skip_filter_plugins: HashSet<String>,
     skip_score_plugins: HashSet<String>,
     skip_pre_bind_plugins: HashSet<String>,
-    /// The framework's `Parallelizer()` (`handle.Parallelizer()` upstream,
-    /// which plugins capture at construction); PreScore plugins that fan out
-    /// over the nodes read it here because ours are built without a handle.
-    parallelizer: crate::parallelize::Parallelizer,
 }
 
 impl Clone for CycleState {
@@ -208,21 +204,11 @@ impl Clone for CycleState {
             skip_filter_plugins: self.skip_filter_plugins.clone(),
             skip_score_plugins: self.skip_score_plugins.clone(),
             skip_pre_bind_plugins: self.skip_pre_bind_plugins.clone(),
-            parallelizer: self.parallelizer,
         }
     }
 }
 
 impl CycleState {
-    /// The workers PreScore plugins fan out over.
-    pub fn parallelizer(&self) -> crate::parallelize::Parallelizer {
-        self.parallelizer
-    }
-
-    pub fn set_parallelizer(&mut self, parallelizer: crate::parallelize::Parallelizer) {
-        self.parallelizer = parallelizer;
-    }
-
     pub fn new() -> Self {
         Self::default()
     }

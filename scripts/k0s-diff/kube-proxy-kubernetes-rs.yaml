@@ -21,7 +21,7 @@
 #                      --api-server-url=https://localhost:6443  (hostNetwork =>
 #                        localhost is the k0s container; api-server listens :6443)
 #                      --kubeconfig=/var/lib/kube-proxy/kubeconfig.conf  (CA + server)
-#                      --cluster-cidr / --node-port-range matched to the apiserver
+#                      --cluster-cidr matched to the apiserver
 #
 # KNOWN CAPABILITY GAP (documented, expected to 401): kubernetes-rs-kube-proxy's
 # API mode builds its ApiClient with token=None (main.rs ~L113) and its
@@ -74,7 +74,6 @@ spec:
         - --api-server-url=https://localhost:6443
         - --kubeconfig=/var/lib/kube-proxy/kubeconfig.conf
         - --cluster-cidr=10.244.0.0/16
-        - --node-port-range=30000:32767
         - --insecure-skip-tls-verify
         - --log-level=info
         env:

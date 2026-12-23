@@ -172,8 +172,7 @@ pub struct NodeNetConfig {
     pub node_name: String,
     /// Where to write the CNI conflist (the dir containerd watches).
     pub cni_conf_path: String,
-    /// CIDRs whose traffic must not be masqueraded — the cluster pod CIDR and
-    /// the Service CIDR.
+    /// CIDRs whose traffic must not be masqueraded: the cluster pod CIDR.
     pub no_masq_cidrs: Vec<String>,
 }
 

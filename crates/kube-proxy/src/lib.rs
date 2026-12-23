@@ -42,16 +42,8 @@ pub struct KubeProxyConfig {
     /// `iptables.syncPeriod` in nanoseconds (`time.Duration`, defaults.go:226, 30s): how soon
     /// a failed sync is retried (`NewBoundedFrequencyRunner`'s retry interval).
     pub sync_period_ns: u64,
-    /// ClusterIP CIDR — must match the apiserver's
-    /// `--service-cluster-ip-range`. Defaults to k8s' `10.96.0.0/12`.
-    /// Used to scope POSTROUTING MASQUERADE so it doesn't fire on
-    /// non-cluster traffic (e.g. Docker's own DNS DNAT).
-    pub service_cluster_ip_range: String,
     /// `bindAddress`: overrides the node's primary IP when specified.
     pub bind_address: String,
-    /// NodePort range in iptables `start:end` form — must match the
-    /// apiserver's `--service-node-port-range`. Defaults to `30000:32767`.
-    pub nodeport_range: String,
     /// When set, kube-proxy also acts as the node's network agent: it writes the
     /// CNI conflist for this node's `spec.podCIDR`, installs host-gw routes to
     /// the other nodes' pod CIDRs, and keeps cluster traffic out of the
@@ -94,8 +86,6 @@ impl Default for KubeProxyConfig {
             min_sync_period_ns: 1_000_000_000,
             sync_period_ns: 30_000_000_000,
             bind_address: String::new(),
-            service_cluster_ip_range: iptables::DEFAULT_CLUSTER_CIDR.to_string(),
-            nodeport_range: iptables::DEFAULT_NODEPORT_RANGE.to_string(),
             node_net: None,
             metrics_bind_address: serve_metrics::default_metrics_bind_address(""),
             enable_profiling: false,
@@ -204,12 +194,9 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     // options.go:374-381 / iptables/proxier.go:257-260: with --init-only, do
     // the privileged system setup (sysctls) and exit before any proxier runs.
     if config.init_only {
-        iptables::IptablesManager::new(
-            config.service_cluster_ip_range.clone(),
-            config.nodeport_range.clone(),
-        )
-        .with_nodeport_addresses(&config.nodeport_addresses, config.localhost_nodeports)
-        .init_only_sysctls()?;
+        iptables::IptablesManager::new()
+            .with_nodeport_addresses(&config.nodeport_addresses, config.localhost_nodeports)
+            .init_only_sysctls()?;
         info!("System initialized and --init-only specified");
         return Ok(());
     }
@@ -272,8 +259,6 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     let kube_proxy = Arc::new(tokio::sync::Mutex::new(
         KubeProxy::new_with_nodeport_addresses(
             Arc::clone(&storage),
-            config.service_cluster_ip_range.clone(),
-            config.nodeport_range.clone(),
             config.node_name.clone(),
             &config.nodeport_addresses,
             config.localhost_nodeports,
@@ -366,10 +351,7 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
 
     let _canary_guard = {
         let force = kube_proxy.lock().await.force_sync_handle();
-        let ops = Arc::new(iptables::IptablesManager::new(
-            config.service_cluster_ip_range.clone(),
-            config.nodeport_range.clone(),
-        ));
+        let ops = Arc::new(iptables::IptablesManager::new());
         // proxier.go:315: Monitor(kubeProxyCanaryChain, [mangle, nat, filter],
         // forceSyncProxyRules, syncPeriod).
         let reload = canary::force_sync_reload(force, Arc::clone(&run_now));

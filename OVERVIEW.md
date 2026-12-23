@@ -273,8 +273,6 @@ kubernetes-rs-kube-proxy --node-name <NAME> [OPTIONS]
 | `--log-level` | `info` | Log level |
 | `--sync-interval` | `1` | Sync interval (seconds) |
 | `--cluster-cidr` | *(none)* | Pod CIDR(s); the `ClusterCIDR` local-traffic detection. |
-| `--service-cluster-ip-range` | `10.96.0.0/12` | kubernetes-rs-only: the apiserver's service range; scopes the extra masquerade rules. |
-| `--node-port-range` | *(built-in default)* | NodePort range as `start:end` (hyphen form accepted and normalized). |
 | `--write-config-to` | *(none)* | Write the effective `KubeProxyConfiguration` to this file and exit. |
 | `--bind-address` | *(none)* | Overrides the node's primary IP; no socket is bound to it. |
 | `--config-sync-period` | `15m` | Recorded in the configuration; must be greater than 0. |
@@ -341,8 +339,7 @@ Selected flags (run `kubernetes-rs --help` for the complete list):
 | `--kubernetes-service-host` | *(env `KUBERNETES_SERVICE_HOST_OVERRIDE`)* | API host injected into pod env |
 | `--disable-proxy` | `false` | Disable the in-process kube-proxy (when iptables is unavailable) |
 | `--cluster-cidr` | *(none)* | Pod CIDR(s), as kube-proxy's `--cluster-cidr` |
-| `--service-cluster-ip-range` | `10.96.0.0/12` | Service ClusterIP range (kubernetes-rs-only; scopes extra masquerade rules) |
-| `--node-port-range` | `30000:32767` | NodePort range (`start:end`) |
+| `--service-cluster-ip-range` | `10.96.0.0/12` | Service ClusterIP range, as kube-apiserver's |
 | `--sync-interval` / `--scheduler-interval` / `--kubelet-sync-interval` / `--proxy-sync-interval` | `5` / `2` / `3` / `1` | Per-component loop intervals (seconds) |
 | `--log-level` | `info` | Log level |
 

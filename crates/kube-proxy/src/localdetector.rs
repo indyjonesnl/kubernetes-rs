@@ -1,8 +1,7 @@
 //! Port of `pkg/proxy/util/localdetector.go` (release-1.35): rule arguments
 //! that match traffic from (or not from) local pods, by pod CIDR, bridge
 //! interface or interface name prefix. `getLocalDetectors`
-//! (`cmd/kube-proxy/app/server_linux.go`) chooses between them; replacing the
-//! `detect_bridge_network` heuristic in iptables.rs is a separate wiring task.
+//! (`cmd/kube-proxy/app/server_linux.go`) chooses between them.
 
 use std::net::Ipv6Addr;
 

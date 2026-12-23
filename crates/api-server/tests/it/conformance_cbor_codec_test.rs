@@ -75,10 +75,19 @@ async fn send(
     (status, content_type, bytes)
 }
 
+fn enable_cbor() {
+    kubernetes_rs_common::feature_gates::set_from_map(&[(
+        "CBORServingAndStorage".to_string(),
+        true,
+    )])
+    .unwrap();
+}
+
 /// POST a ConfigMap encoded as CBOR. The middleware must decode the body
 /// before the handler runs so the resource lands in storage.
 #[tokio::test]
 async fn test_post_cbor_configmap_decoded_and_stored() {
+    enable_cbor();
     let (mem, router) = spawn_router();
 
     let cm = json!({
@@ -119,6 +128,7 @@ async fn test_post_cbor_configmap_decoded_and_stored() {
 /// seeded shape to prove the negotiation + encoding pipeline is lossless.
 #[tokio::test]
 async fn test_get_cbor_round_trip() {
+    enable_cbor();
     let (mem, router) = spawn_router();
 
     // Seed the resource directly via storage so this test does NOT depend on
@@ -172,6 +182,7 @@ async fn test_get_cbor_round_trip() {
 /// the middleware, so the body reaches the CRD handler as JSON.
 #[tokio::test]
 async fn test_crd_handler_accepts_cbor_body() {
+    enable_cbor();
     let (_mem, router) = spawn_router();
 
     let crd = json!({
@@ -220,6 +231,7 @@ async fn test_crd_handler_accepts_cbor_body() {
 /// Upstream `runtime/serializer/cbor.Decode` returns the same error class.
 #[tokio::test]
 async fn test_malformed_cbor_returns_400() {
+    enable_cbor();
     let (mem, router) = spawn_router();
 
     // 0xff alone is a "break" marker outside any indefinite-length container
@@ -258,6 +270,7 @@ async fn test_malformed_cbor_returns_400() {
 /// response negotiation, matching upstream's negotiated-codec factory.
 #[tokio::test]
 async fn test_cbor_request_with_json_accept_returns_json() {
+    enable_cbor();
     let (_mem, router) = spawn_router();
 
     let cm = json!({

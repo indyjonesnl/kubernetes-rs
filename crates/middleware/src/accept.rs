@@ -19,6 +19,8 @@
 
 use std::collections::HashMap;
 
+use kubernetes_rs_common::feature_gates;
+
 /// One clause of an `Accept` header (`goautoneg.Accept`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceptClause {
@@ -143,14 +145,24 @@ pub enum Wire {
     Json,
     Yaml,
     Protobuf,
+    /// Served only with the `CBORServingAndStorage` gate (server/config.go).
+    Cbor,
 }
 
 /// The media types the apiserver serves, in `SupportedMediaTypes()` order.
-const SERVED: [(&str, &str, Wire); 3] = [
+const SERVED: [(&str, &str, Wire); 4] = [
     ("application", "json", Wire::Json),
     ("application", "yaml", Wire::Yaml),
     ("application", "vnd.kubernetes.protobuf", Wire::Protobuf),
+    ("application", "cbor", Wire::Cbor),
 ];
+
+/// `SupportedMediaTypes()`: CBOR is in it only when the gate is on.
+fn supported_media_types() -> impl Iterator<Item = (&'static str, &'static str, Wire)> {
+    SERVED.into_iter().filter(|s| {
+        s.2 != Wire::Cbor || feature_gates::gate_enabled("CBORServingAndStorage").unwrap_or(false)
+    })
+}
 
 /// `options.Convert`: the `as`/`g`/`v` parameters of the winning clause.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -169,12 +181,12 @@ pub struct Negotiated {
     pub pretty: bool,
 }
 
-/// `AllowsMediaTypeTransform` (rest.go:128-157) for an endpoint with a table
-/// convertor and no `StandardSerializers` restriction.
+/// `AllowsMediaTypeTransform` (rest.go:128-157) for an endpoint with no `StandardSerializers` restriction.
 fn allows_media_type_transform(
     mime_type: &str,
     mime_sub_type: &str,
     convert: Option<&Convert>,
+    table_convertor: bool,
 ) -> bool {
     let Some(gvk) = convert else {
         return true;
@@ -185,11 +197,19 @@ fn allows_media_type_transform(
     }
     match gvk.kind.as_str() {
         "Table" => {
-            mime_type == "application" && (mime_sub_type == "json" || mime_sub_type == "yaml")
+            table_convertor
+                && mime_type == "application"
+                && (mime_sub_type == "json" || mime_sub_type == "yaml")
         }
         "PartialObjectMetadata" | "PartialObjectMetadataList" => true,
         _ => false,
     }
+}
+
+/// `StreamSerializer != nil`: JSON and protobuf
+/// (`serializer/codec_factory.go`) and CBOR (`cbor.NewSerializerInfo`).
+fn has_stream_serializer(wire: Wire) -> bool {
+    matches!(wire, Wire::Json | Wire::Protobuf | Wire::Cbor)
 }
 
 /// `acceptMediaTypeOptions` (negotiate.go:184-247): `Some` when the clause's
@@ -197,6 +217,7 @@ fn allows_media_type_transform(
 fn accept_media_type_options(
     params: &HashMap<String, String>,
     served: (&str, &str, Wire),
+    table_convertor: bool,
 ) -> Option<Option<Convert>> {
     let mut convert: Option<Convert> = None;
     for (k, v) in params {
@@ -204,15 +225,17 @@ fn accept_media_type_options(
             "as" => convert.get_or_insert_with(Convert::default).kind = v.clone(),
             "g" => convert.get_or_insert_with(Convert::default).group = v.clone(),
             "v" => convert.get_or_insert_with(Convert::default).version = v.clone(),
-            // `AllowsStreamSchema` is `s == "watch"` and only JSON and
-            // protobuf have a stream serializer.
-            "stream" if !v.is_empty() && (served.2 == Wire::Yaml || v != "watch") => return None,
+            // `AllowsStreamSchema` is `s == "watch"`; YAML has no stream
+            // serializer.
+            "stream" if !v.is_empty() && (!has_stream_serializer(served.2) || v != "watch") => {
+                return None
+            }
             // `AllowsServerVersion` is `version == scope.MetaGroupVersion.Version`.
             "sv" if !v.is_empty() && v != "v1" => return None,
             _ => {}
         }
     }
-    if !allows_media_type_transform(served.0, served.1, convert.as_ref()) {
+    if !allows_media_type_transform(served.0, served.1, convert.as_ref(), table_convertor) {
         return None;
     }
     Some(convert)
@@ -227,6 +250,16 @@ pub fn negotiate(header: &str) -> Option<Negotiated> {
 /// [`negotiate`] for an endpoint whose serializers are restricted to those
 /// `serves` allows (`StandardSerializers`).
 pub fn negotiate_serving(header: &str, serves: impl Fn(Wire) -> bool) -> Option<Negotiated> {
+    negotiate_endpoint(header, serves, true)
+}
+
+/// [`negotiate_serving`] for an endpoint that has a `TableConvertor` or not
+/// (`scope.TableConvertor != nil`, rest.go:145).
+pub fn negotiate_endpoint(
+    header: &str,
+    serves: impl Fn(Wire) -> bool,
+    table_convertor: bool,
+) -> Option<Negotiated> {
     if header.is_empty() {
         return Some(Negotiated {
             wire: SERVED[0].2,
@@ -235,12 +268,14 @@ pub fn negotiate_serving(header: &str, serves: impl Fn(Wire) -> bool) -> Option<
         });
     }
     for clause in parse_accept(header) {
-        for served in SERVED.into_iter().filter(|s| serves(s.2)) {
+        for served in supported_media_types().filter(|s| serves(s.2)) {
             let matches = (clause.typ == served.0 && clause.sub == served.1)
                 || (clause.typ == served.0 && clause.sub == "*")
                 || (clause.typ == "*" && clause.sub == "*");
             if matches {
-                if let Some(convert) = accept_media_type_options(&clause.params, served) {
+                if let Some(convert) =
+                    accept_media_type_options(&clause.params, served, table_convertor)
+                {
                     return Some(Negotiated {
                         wire: served.2,
                         convert,
@@ -253,27 +288,36 @@ pub fn negotiate_serving(header: &str, serves: impl Fn(Wire) -> bool) -> Option<
     None
 }
 
-/// True when no clause is satisfiable AND at least one clause asks for a
-/// transformation this middleware owns (`as=Table`, `as=PartialObjectMetadata`
-/// or `as=PartialObjectMetadataList`) on a served media type: the endpoint
-/// refused it, which `NegotiateOutputMediaType` reports as
-/// `NewNotAcceptableError` (negotiate.go:51-56, errors.go:37-39), whatever
-/// other (unknown) clauses the header carries. Other unsatisfiable headers
-/// (aggregated discovery `as=APIGroupDiscoveryList`, `text/plain` on raw
-/// endpoints) belong to their own handlers until per-endpoint negotiation
-/// exists (#5303, #5304).
-pub fn refused_transformation(header: &str) -> bool {
-    let clauses = parse_accept(header);
-    !clauses.is_empty()
-        && negotiate(header).is_none()
-        && clauses.iter().any(|c| {
-            matches!(
-                c.params.get("as").map(String::as_str),
-                Some("Table" | "PartialObjectMetadata" | "PartialObjectMetadataList")
-            ) && SERVED.iter().any(|s| {
-                (c.typ == s.0 && (c.sub == s.1 || c.sub == "*")) || (c.typ == "*" && c.sub == "*")
-            })
+/// `NegotiateOutputMediaType` and `NegotiateOutputMediaTypeStream`
+/// (negotiation/negotiate.go:51-71) for a resource endpoint: the
+/// `NewNotAcceptableError` message (errors.go:37-39) when `header` names no
+/// media type the endpoint serves, with the list `MediaTypesForSerializer`
+/// builds. `protobuf` says whether the endpoint has a protobuf serializer
+/// (custom resources have none); a `watch` needs a stream serializer.
+pub fn not_acceptable(
+    header: &str,
+    watch: bool,
+    protobuf: bool,
+    table_convertor: bool,
+) -> Option<String> {
+    let serves =
+        |wire| (protobuf || wire != Wire::Protobuf) && (!watch || has_stream_serializer(wire));
+    if negotiate_endpoint(header, serves, table_convertor).is_some() {
+        return None;
+    }
+    let supported: Vec<String> = supported_media_types()
+        .filter(|s| serves(s.2))
+        // `MediaTypesForSerializer`: CBOR streams are `application/cbor-seq`.
+        .map(|s| match (watch, s.2) {
+            (true, Wire::Cbor) => "application/cbor-seq".to_string(),
+            (true, _) => format!("{}/{};stream=watch", s.0, s.1),
+            (false, _) => format!("{}/{}", s.0, s.1),
         })
+        .collect();
+    Some(format!(
+        "only the following media types are accepted: {}",
+        supported.join(", ")
+    ))
 }
 
 /// The `application/json` + `as=Table` negotiation the LIST handlers branch on.
@@ -334,15 +378,6 @@ mod tests {
     fn only_protobuf_table_is_refused() {
         let h = "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io";
         assert!(negotiate(h).is_none());
-        assert!(refused_transformation(h));
-        // Unknown clauses do not hide a refused transformation (negotiate.go:262-275).
-        assert!(refused_transformation(&format!("{h},text/html")));
-        // A clause for a media type this server does not model is not a 406 here.
-        assert!(!refused_transformation("text/html"));
-        assert!(!refused_transformation(
-            "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
-        ));
-        assert!(!refused_transformation(""));
     }
 
     #[test]

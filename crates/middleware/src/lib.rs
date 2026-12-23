@@ -1575,13 +1575,6 @@ pub async fn normalize_content_type_middleware(
                 axum::http::header::CONTENT_TYPE,
                 axum::http::HeaderValue::from_static("application/json"),
             );
-            // Remember that this request arrived as CBOR so the response
-            // wrapper can emit CBOR if the client also asked for it (or
-            // if it sent the CBOR header without an explicit Accept).
-            new_request.headers_mut().insert(
-                axum::http::HeaderName::from_static("x-was-cbor"),
-                axum::http::HeaderValue::from_static("true"),
-            );
             request = new_request;
         }
         // Handle protobuf Content-Type: extract JSON from K8s protobuf envelope.
@@ -1704,21 +1697,17 @@ pub async fn normalize_content_type_middleware(
     let accept_wants_protobuf =
         accept_header.contains("application/vnd.kubernetes.protobuf") && !is_watch_request;
 
-    // CBOR response negotiation. We honor either an explicit
-    // `Accept: application/cbor` header OR the convention that a CBOR-encoded
-    // request (recorded via `x-was-cbor` in the request branch above) should
-    // get a CBOR-encoded response unless the client explicitly asked for a
-    // different type. Watch streams are excluded — they emit chunked JSON
-    // lines which cannot be collected into a single CBOR item.
-    let was_cbor_request = request
-        .headers()
-        .get("x-was-cbor")
-        .and_then(|v| v.to_str().ok())
-        == Some("true");
-    let accept_specifies_concrete_type = !accept_header.is_empty() && accept_header != "*/*";
-    let wants_cbor = !is_watch_request
-        && (cbor::accept_wants_cbor(&accept_header)
-            || (was_cbor_request && !accept_specifies_concrete_type));
+    // CBOR is one of the negotiated serializers (`NegotiateOutputMediaType`),
+    // served only with the `CBORServingAndStorage` gate.
+    let wants_cbor = crate::accept::negotiate(&accept_header)
+        .is_some_and(|n| n.wire == crate::accept::Wire::Cbor && n.convert.is_none());
+    // Whether the response is a watch stream; `;stream=watch` on a get or a
+    // list does not make it one.
+    let watch_uri = request.uri().path().contains("/watch/")
+        || request
+            .uri()
+            .query()
+            .is_some_and(|q| q.contains("watch=true") || q.contains("watch=1"));
 
     // Detect whether the client negotiated protobuf for Status responses.
     // Status (the metav1 error/result envelope) is small and well-defined, so
@@ -1735,10 +1724,11 @@ pub async fn normalize_content_type_middleware(
     // (server/routes/version.go). An `as=` conversion encodes its own YAML
     // below.
     let path = request.uri().path();
-    let wants_yaml = (path == "/api"
+    let serialized_path = path == "/api"
         || path.starts_with("/api/")
         || path == "/apis"
-        || path.starts_with("/apis/"))
+        || path.starts_with("/apis/");
+    let wants_yaml = serialized_path
         && match crate::accept::negotiate(&accept_header) {
             Some(n) => n.wire == crate::accept::Wire::Yaml && n.convert.is_none(),
             // Every clause was refused, as `;stream=watch` is for YAML.
@@ -1749,89 +1739,67 @@ pub async fn normalize_content_type_middleware(
 
     let mut response = next.run(request).await;
 
-    // `NegotiateOutputMediaType` -> `NewNotAcceptableError`
-    // (negotiation/negotiate.go:51-56, errors.go:37-39): every Accept clause
-    // asks for `as=Table` over protobuf, which `AllowsMediaTypeTransform`
-    // refuses, so no clause is satisfiable.
-    if response.status().is_success() && crate::accept::refused_transformation(&accept_header) {
-        return Ok(kubernetes_rs_common::error::Error::NotAcceptable(
-            "only the following media types are accepted: application/json, application/yaml, \
-             application/vnd.kubernetes.protobuf"
-                .to_string(),
-        )
-        .into_response());
-    }
-
     // The re-encodings below (CBOR, protobuf, Table, PartialObjectMetadata)
     // read the whole response with no size cap: upstream's `transformObject`
     // (endpoints/handlers/response.go) and `SerializeObject`
     // (responsewriters/writers.go) encode a result of any size.
 
-    // Wrap response in CBOR if the client negotiated it. We only wrap
-    // successful 2xx responses with `application/json` bodies — error
-    // Status objects stay JSON so clients always see a consistent failure
-    // shape (upstream's CBOR serializer behaves the same way: errors are
-    // never re-encoded, the wire format follows the handler output).
-    if wants_cbor {
-        let response_ct = response
+    // The CBOR serializer writes every object of a resource or discovery
+    // endpoint, errors included (`WriteObjectNegotiated`,
+    // responsewriters/writers.go); a proxied body is the backend's.
+    if wants_cbor
+        && serialized_path
+        && response
+            .extensions()
+            .get::<crate::pretty::ProxiedResponse>()
+            .is_none()
+        && response
             .headers()
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let status = response.status();
-        if status.is_success() && response_ct.starts_with("application/json") {
-            let (parts, body) = response.into_parts();
-            match axum::body::to_bytes(body, usize::MAX).await {
-                Ok(json_bytes) => match serde_json::from_slice::<serde_json::Value>(&json_bytes) {
-                    Ok(value) => match cbor::encode_json_to_cbor(&value) {
-                        Ok(cbor_bytes) => {
-                            let mut resp = Response::from_parts(parts, Body::from(cbor_bytes));
-                            resp.headers_mut().insert(
-                                axum::http::header::CONTENT_TYPE,
-                                axum::http::HeaderValue::from_static(cbor::CBOR_CONTENT_TYPE),
-                            );
-                            // Drop any stale Content-Length the upstream set
-                            // for the JSON body — Axum will recompute the
-                            // length from the new body on its own.
-                            resp.headers_mut()
-                                .remove(axum::http::header::CONTENT_LENGTH);
-                            return Ok(resp);
-                        }
-                        Err(e) => {
-                            warn!("CBOR encode failed: {}", e);
-                            return Ok(Response::builder()
-                                .status(StatusCode::INTERNAL_SERVER_ERROR)
-                                .body(Body::empty())
-                                .unwrap());
-                        }
-                    },
-                    Err(_) => {
-                        // Body wasn't JSON — return it untouched.
-                        return Ok(Response::from_parts(parts, Body::from(json_bytes)));
-                    }
-                },
-                Err(_) => {
-                    return Ok(Response::builder()
-                        .status(StatusCode::INTERNAL_SERVER_ERROR)
-                        .body(Body::empty())
-                        .unwrap());
-                }
-            }
+            .is_some_and(|ct| ct.starts_with("application/json"))
+    {
+        let (mut parts, body) = response.into_parts();
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+        // This is the negotiated encoding of an error `Status`: the error
+        // layer outside has no CBOR serializer and must not rewrite it.
+        parts
+            .extensions
+            .remove::<kubernetes_rs_common::error::ErrorStatus>();
+        // A watch is served as `application/cbor-seq` even when the client
+        // asked for `application/cbor` (`serveWatchHandler`,
+        // endpoints/handlers/watch.go).
+        if watch_uri && parts.status == StatusCode::OK {
+            parts.headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static(cbor::CBOR_SEQUENCE_CONTENT_TYPE),
+            );
+            let events = WatchEventTransformBody::new(body, |v| v).with_cbor();
+            return Ok(Response::from_parts(parts, Body::new(events)));
         }
+        let Ok(json_bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+            return Ok(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&json_bytes) else {
+            // Body wasn't JSON: return it untouched.
+            return Ok(Response::from_parts(parts, Body::from(json_bytes)));
+        };
+        return Ok(match cbor::encode_json_to_cbor(&value) {
+            Ok(cbor_bytes) => {
+                parts.headers.insert(
+                    axum::http::header::CONTENT_TYPE,
+                    axum::http::HeaderValue::from_static(cbor::CBOR_CONTENT_TYPE),
+                );
+                Response::from_parts(parts, Body::from(cbor_bytes))
+            }
+            Err(e) => {
+                warn!("CBOR encode failed: {}", e);
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        });
     }
 
     if wants_yaml && is_serialized_object(&response) {
-        // YAML has no `StreamSerializer`, so a watch is refused
-        // (`NegotiateOutputMediaTypeStream`, negotiate.go:66-71).
-        if is_watch_request {
-            return Ok(kubernetes_rs_common::error::Error::NotAcceptable(
-                "only the following media types are accepted: application/json;stream=watch, \
-                 application/vnd.kubernetes.protobuf;stream=watch"
-                    .to_string(),
-            )
-            .into_response());
-        }
         response = encode_yaml_response(response).await;
     }
 
@@ -2024,7 +1992,10 @@ pub async fn normalize_content_type_middleware(
         .extensions()
         .get::<crate::pretty::ProxiedResponse>()
         .is_some();
-    if let Some(neg) = parse_accept_as_target(&accept_header).filter(|_| !proxied) {
+    let no_table = response.extensions().get::<NoTableConvertor>().is_some();
+    if let Some(neg) = parse_accept_as_target(&accept_header)
+        .filter(|n| !proxied && !(no_table && n.target == AsTarget::Table))
+    {
         let group_version = neg.group_version();
         // `optionsForTransform`: invalid Table options fail the request
         // before anything is converted.
@@ -2073,7 +2044,7 @@ pub async fn normalize_content_type_middleware(
                     )),
                     // JSON is still passed through untransformed.
                     AsTarget::PartialObjectMetadataList => match neg.wire {
-                        AsWire::Protobuf => Box::new(|v| v),
+                        AsWire::Protobuf | AsWire::Cbor => Box::new(|v| v),
                         _ => return Ok(response),
                     },
                 };
@@ -2092,6 +2063,13 @@ pub async fn normalize_content_type_middleware(
                     axum::http::HeaderValue::from_static(
                         "application/vnd.kubernetes.protobuf;stream=watch",
                     ),
+                );
+            }
+            if matches!(neg.wire, AsWire::Cbor) {
+                events = events.with_cbor();
+                parts.headers.insert(
+                    axum::http::header::CONTENT_TYPE,
+                    axum::http::HeaderValue::from_static(cbor::CBOR_SEQUENCE_CONTENT_TYPE),
                 );
             }
             return Ok(Response::from_parts(parts, Body::new(events)));
@@ -2174,7 +2152,7 @@ pub async fn normalize_content_type_middleware(
                                 }
                                 // `TrackSerializeResponseObjectLatency`
                                 // (responsewriters/writers.go:354).
-                                let mut yaml_error: Option<String> = None;
+                                let mut encode_error: Option<String> = None;
                                 let (new_body, new_ct) = kubernetes_rs_common::latency_trackers::track_serialize_response_object_latency_sync(|| {
                                 let converted_json = serde_json::to_vec(&converted)
                                     .unwrap_or_else(|_| json_bytes.to_vec());
@@ -2194,12 +2172,27 @@ pub async fn normalize_content_type_middleware(
                                         match serde_yaml::to_string(&converted) {
                                             Ok(y) => y.into_bytes(),
                                             Err(e) => {
-                                                yaml_error = Some(e.to_string());
+                                                encode_error = Some(format!("failed to encode YAML: {e}"));
                                                 Vec::new()
                                             }
                                         },
                                         format!(
                                             "application/yaml;as={};v={};g=meta.k8s.io",
+                                            neg.target.name(),
+                                            neg.version
+                                        ),
+                                    ),
+                                    // Table is refused over CBOR (rest.go:147-150).
+                                    AsWire::Cbor => (
+                                        match cbor::encode_json_to_cbor(&converted) {
+                                            Ok(c) => c,
+                                            Err(e) => {
+                                                encode_error = Some(format!("failed to encode CBOR: {e}"));
+                                                Vec::new()
+                                            }
+                                        },
+                                        format!(
+                                            "application/cbor;as={};v={};g=meta.k8s.io",
                                             neg.target.name(),
                                             neg.version
                                         ),
@@ -2231,11 +2224,9 @@ pub async fn normalize_content_type_middleware(
                                     }
                                 }
                                 });
-                                if let Some(e) = yaml_error {
-                                    return Ok(kubernetes_rs_common::error::Error::Internal(
-                                        format!("failed to encode YAML: {e}"),
-                                    )
-                                    .into_response());
+                                if let Some(e) = encode_error {
+                                    return Ok(kubernetes_rs_common::error::Error::Internal(e)
+                                        .into_response());
                                 }
                                 let mut resp = Response::from_parts(parts, Body::from(new_body));
                                 if let Ok(hv) = axum::http::HeaderValue::from_str(&new_ct) {
@@ -2337,6 +2328,7 @@ enum AsWire {
     Json,
     Yaml,
     Protobuf,
+    Cbor,
 }
 
 /// Outcome of [`parse_accept_as_target`]: the target conversion and the wire
@@ -2380,6 +2372,7 @@ fn parse_accept_as_target(accept: &str) -> Option<AsNegotiation> {
         crate::accept::Wire::Json => AsWire::Json,
         crate::accept::Wire::Yaml => AsWire::Yaml,
         crate::accept::Wire::Protobuf => AsWire::Protobuf,
+        crate::accept::Wire::Cbor => AsWire::Cbor,
     };
     Some(AsNegotiation {
         target,
@@ -2478,6 +2471,8 @@ pub struct WatchEventTransformBody {
     /// Write length-delimited protobuf `WatchEvent` frames instead of JSON
     /// lines.
     pub protobuf: bool,
+    /// Write `application/cbor-seq` items instead of JSON lines.
+    pub cbor: bool,
     /// No event object can be encoded, only a `Status`.
     pub unencodable_objects: bool,
 }
@@ -2494,6 +2489,7 @@ impl WatchEventTransformBody {
             ready: std::collections::VecDeque::new(),
             inner_done: false,
             protobuf: false,
+            cbor: false,
             unencodable_objects: false,
         }
     }
@@ -2514,6 +2510,24 @@ impl WatchEventTransformBody {
     pub fn with_protobuf(mut self) -> Self {
         self.protobuf = true;
         self
+    }
+
+    /// The CBOR stream serializer: see [`cbor::encode_watch_event`].
+    pub fn with_cbor(mut self) -> Self {
+        self.cbor = true;
+        self
+    }
+
+    fn cbor_item(&mut self, line: &[u8]) -> Option<bytes::Bytes> {
+        let mut event: serde_json::Value = serde_json::from_slice(line).ok()?;
+        let mut object = event.get_mut("object")?.take();
+        // `doTransformObject`: a Status is never transformed.
+        if object["kind"] != "Status" {
+            object = (self.transform)(object);
+        }
+        cbor::encode_watch_event(event["type"].as_str()?, &object)
+            .ok()
+            .map(bytes::Bytes::from)
     }
 
     fn protobuf_frame(&mut self, line: &[u8]) -> Option<bytes::Bytes> {
@@ -2547,6 +2561,9 @@ impl WatchEventTransformBody {
             // The handlers write watch events only; one that cannot be encoded
             // is dropped.
             return self.protobuf_frame(line).unwrap_or_default();
+        }
+        if self.cbor {
+            return self.cbor_item(line).unwrap_or_default();
         }
         let rewritten = serde_json::from_slice::<serde_json::Value>(line)
             .ok()
@@ -2965,6 +2982,12 @@ pub fn decode_k8s_protobuf_request_body(body_bytes: &[u8]) -> Result<Vec<u8>, St
 /// PATCH has none: its body is a patch document, not a decoded object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestScopeGvk(pub kubernetes_rs_protobuf::DefaultGvk);
+
+/// Response extension of an endpoint whose storage has no `TableConvertor`:
+/// a Table clause is not acceptable there, so nothing is converted to one
+/// (`AllowsMediaTypeTransform`, rest.go:145).
+#[derive(Clone, Copy, Debug)]
+pub struct NoTableConvertor;
 
 /// [`decode_k8s_protobuf_request_body`] with `Serializer.Decode`'s default
 /// `gvk`: an envelope with an empty kind / version takes the request scope's

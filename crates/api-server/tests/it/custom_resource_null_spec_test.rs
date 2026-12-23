@@ -154,3 +154,36 @@ async fn defaulting_covers_the_whole_object_and_creates_nothing() {
     assert_eq!(out["spec"]["a"], json!(7), "{out}");
     assert_eq!(out["status"]["b"], json!(9), "{out}");
 }
+
+/// Custom resources have no protobuf serializer (crd_handler.go).
+#[tokio::test]
+async fn protobuf_only_is_not_acceptable_for_custom_resources() {
+    let api = setup().await;
+    let (status, _, _, _) = api
+        .send_with_headers(
+            "GET",
+            WIDGETS,
+            &[("accept", "application/vnd.kubernetes.protobuf")],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+}
+
+/// The CRD is resolved before the response type is negotiated: what does not
+/// exist stays 404 whatever the `Accept`.
+#[tokio::test]
+async fn unknown_custom_resources_are_not_found_before_negotiation() {
+    let api = setup().await;
+    for path in [
+        "/apis/example.com/v1/namespaces/default/gadgets",
+        "/apis/example.com/v2/namespaces/default/widgets",
+        "/apis/example.com/v1/widgets/w/status",
+        "/apis/example.com/v1/namespaces/default/widgets/w/status",
+    ] {
+        let (status, _, _, _) = api
+            .send_with_headers("GET", path, &[("accept", "text/html")], None)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+}

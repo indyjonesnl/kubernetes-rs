@@ -154,6 +154,13 @@ fn validate_pod_template_spec_opts(
         None,
     ));
 
+    // `ValidatePodTemplateSpec` (validation.go:7074-7075).
+    errs.extend(crate::pod::validate_annotations_and_fields_match(
+        template.metadata.as_ref().unwrap_or(&Default::default()),
+        &template.spec,
+        &fld_path.child("spec"),
+    ));
+
     // `ValidatePodTemplateSpec` (validation.go:7077-7079).
     if template
         .spec

@@ -882,5 +882,64 @@ for kind in BASES:
         add(f"{kind}/update/combo-{n}:" + "+".join(pick), "update", kind,
             apply(base, [S("metadata.resourceVersion", "1")] + ops), old=old)
 
+# Seccomp / AppArmor annotation-vs-field consistency
+# (validateSeccompAnnotationsAndFields, validateAppArmorAnnotationsAndFieldsMatchOnCreate).
+# Appended explicitly so the seeded combinations above do not change.
+SECCOMP_POD = "seccomp.security.alpha.kubernetes.io/pod"
+SECCOMP_CTR = "container.seccomp.security.alpha.kubernetes.io/c"
+APPARMOR_CTR = "container.apparmor.security.beta.kubernetes.io/c"
+
+
+def seccomp(t, profile=None):
+    p = {"type": t}
+    if profile:
+        p["localhostProfile"] = profile
+    return {"seccompProfile": p}
+
+
+def apparmor(t, profile=None):
+    p = {"type": t}
+    if profile:
+        p["localhostProfile"] = profile
+    return {"appArmorProfile": p}
+
+
+# label -> (annotations, pod securityContext, container securityContext)
+PROFILE_CASES = {}
+for name, value, t, profile in [
+    ("unconfined-ok", "unconfined", "Unconfined", None),
+    ("unconfined-bad", "runtime/default", "Unconfined", None),
+    ("default-ok", "runtime/default", "RuntimeDefault", None),
+    ("docker-default-ok", "docker/default", "RuntimeDefault", None),
+    ("default-bad", "unconfined", "RuntimeDefault", None),
+    ("localhost-ok", "localhost/p.json", "Localhost", "p.json"),
+    ("localhost-type-bad", "runtime/default", "Localhost", "p.json"),
+    ("localhost-profile-bad", "localhost/other.json", "Localhost", "p.json"),
+]:
+    PROFILE_CASES[f"seccomp-pod-{name}"] = ({SECCOMP_POD: value}, seccomp(t, profile), None)
+    PROFILE_CASES[f"seccomp-ctr-{name}"] = ({SECCOMP_CTR: value}, None, seccomp(t, profile))
+    if name != "docker-default-ok":
+        PROFILE_CASES[f"apparmor-ctr-{name}"] = ({APPARMOR_CTR: value}, None, apparmor(t, profile))
+        PROFILE_CASES[f"apparmor-pod-{name}"] = ({APPARMOR_CTR: value}, apparmor(t, profile), None)
+
+for label, (annotations, pod_sc, ctr_sc) in PROFILE_CASES.items():
+    spec = copy.deepcopy(POD)
+    if pod_sc:
+        spec["securityContext"] = pod_sc
+    if ctr_sc:
+        spec["containers"][0]["securityContext"] = ctr_sc
+    pod = mk("Pod")
+    pod["spec"] = copy.deepcopy(spec)
+    pod["metadata"]["annotations"] = annotations
+    add(f"Pod/create/{label}", "create", "Pod", pod)
+    dep = mk("Deployment")
+    dep["spec"]["template"]["spec"] = copy.deepcopy(spec)
+    dep["spec"]["template"]["metadata"]["annotations"] = annotations
+    add(f"Deployment/create/{label}", "create", "Deployment", dep)
+    # ValidatePodUpdate does not run the consistency checks.
+    old = copy.deepcopy(pod)
+    old["metadata"]["resourceVersion"] = "1"
+    add(f"Pod/update/{label}", "update", "Pod", copy.deepcopy(old), old=old)
+
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 open(sys.argv[1], "a").write("\n")

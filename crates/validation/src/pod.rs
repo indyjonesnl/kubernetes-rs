@@ -136,7 +136,141 @@ pub fn validate_pod_create(pod: &Pod, allow_relaxed_dns_search: bool) -> ErrorLi
         opts.allow_relaxed_dns_search_validation |= allow_relaxed_dns_search;
         opts
     });
-    validate_pod_create_with_options(pod, &opts.unwrap_or_default())
+    let mut errs = validate_pod_create_with_options(pod, &opts.unwrap_or_default());
+    // `ValidatePodCreate`'s last two checks (validation.go:5612-5613). Update
+    // and the subresources do not run them.
+    if let Some(spec) = pod.spec.as_ref() {
+        errs.extend(validate_annotations_and_fields_match(
+            &pod.metadata,
+            spec,
+            &Path::new("spec"),
+        ));
+    }
+    errs
+}
+
+/// `validateSeccompAnnotationsAndFields` (validation.go:5619-5655) followed by
+/// `validateAppArmorAnnotationsAndFieldsMatchOnCreate` (:5377-5426), the order
+/// both of their callers use (:5612-5613, :7074-7075).
+pub(crate) fn validate_annotations_and_fields_match(
+    meta: &kubernetes_rs_types::types::ObjectMeta,
+    spec: &PodSpec,
+    spec_path: &Path,
+) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
+    let annotation = |key: &str| meta.annotations.as_ref().and_then(|a| a.get(key));
+    // `podshelper.VisitContainersWithPath` (pkg/apis/core/pods/helpers.go:35-55).
+    let containers = || {
+        let init = spec.init_containers.iter().flatten().enumerate();
+        let ephemeral = spec.ephemeral_containers.iter().flatten().enumerate();
+        init.map(|(i, c)| {
+            let path = spec_path.child("initContainers").index(i);
+            (c.name.as_str(), c.security_context.as_ref(), path)
+        })
+        .chain(spec.containers.iter().enumerate().map(|(i, c)| {
+            let path = spec_path.child("containers").index(i);
+            (c.name.as_str(), c.security_context.as_ref(), path)
+        }))
+        .chain(ephemeral.map(|(i, c)| {
+            let path = spec_path.child("ephemeralContainers").index(i);
+            (c.name.as_str(), c.security_context.as_ref(), path)
+        }))
+    };
+
+    let pod_security_context = spec.security_context.as_ref();
+    if let Some(profile) = pod_security_context.and_then(|sc| sc.seccomp_profile.as_ref()) {
+        if let Some(value) = annotation("seccomp.security.alpha.kubernetes.io/pod") {
+            let path = spec_path.child("securityContext").child("seccompProfile");
+            errs.extend(validate_seccomp_annotation_and_field_match(
+                value, profile, &path,
+            ));
+        }
+    }
+    for (name, sc, path) in containers() {
+        let Some(profile) = sc.and_then(|sc| sc.seccomp_profile.as_ref()) else {
+            continue;
+        };
+        let key = format!("container.seccomp.security.alpha.kubernetes.io/{name}");
+        if let Some(value) = annotation(&key) {
+            let path = path.child("securityContext").child("seccompProfile");
+            errs.extend(validate_seccomp_annotation_and_field_match(
+                value, profile, &path,
+            ));
+        }
+    }
+
+    // AppArmor consistency is not checked for windows pods.
+    if spec.os.as_ref().is_some_and(|os| os.name == "windows") {
+        return errs;
+    }
+    let pod_profile = pod_security_context.and_then(|sc| sc.app_armor_profile.as_ref());
+    for (name, sc, path) in containers() {
+        let Some(profile) = sc
+            .and_then(|sc| sc.app_armor_profile.as_ref())
+            .or(pod_profile)
+        else {
+            continue;
+        };
+        let key = format!("container.apparmor.security.beta.kubernetes.io/{name}");
+        let Some(value) = annotation(&key) else {
+            continue;
+        };
+        let path = path.child("securityContext").child("appArmorProfile");
+        let matches = match profile.type_.as_str() {
+            "Unconfined" => value == "unconfined",
+            "RuntimeDefault" => value == "runtime/default",
+            "Localhost" => match value.strip_prefix("localhost/") {
+                Some(file) => {
+                    if profile.localhost_profile.as_deref() != Some(file) {
+                        errs.push(Error::forbidden(
+                            &path.child("localhostProfile"),
+                            "apparmor profile in annotation and field must match",
+                        ));
+                    }
+                    true
+                }
+                None => false,
+            },
+            _ => true,
+        };
+        if !matches {
+            errs.push(Error::forbidden(
+                &path.child("type"),
+                "apparmor type in annotation and field must match",
+            ));
+        }
+    }
+    errs
+}
+
+/// `validateSeccompAnnotationsAndFieldsMatch` (validation.go:5657-5682).
+fn validate_seccomp_annotation_and_field_match(
+    value: &str,
+    field: &SeccompProfile,
+    fld_path: &Path,
+) -> Option<Error> {
+    let type_mismatch = || {
+        Error::forbidden(
+            &fld_path.child("type"),
+            "seccomp type in annotation and field must match",
+        )
+    };
+    match field.r#type.as_str() {
+        "Unconfined" => (value != "unconfined").then(type_mismatch),
+        "RuntimeDefault" => {
+            (value != "runtime/default" && value != "docker/default").then(type_mismatch)
+        }
+        "Localhost" => match value.strip_prefix("localhost/") {
+            None => Some(type_mismatch()),
+            Some(file) => (field.localhost_profile.as_deref() != Some(file)).then(|| {
+                Error::forbidden(
+                    &fld_path.child("localhostProfile"),
+                    "seccomp profile in annotation and field must match",
+                )
+            }),
+        },
+        _ => None,
+    }
 }
 
 /// [`validate_pod_create`] with the options already derived. Callers that

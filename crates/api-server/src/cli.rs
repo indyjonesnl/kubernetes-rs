@@ -632,7 +632,8 @@ pub async fn flush_audit_backends(
 
 /// `SetupSignalContext` (apiserver/pkg/server/signal.go): the first
 /// SIGTERM/SIGINT signals `stop` (starting the graceful termination), a second
-/// one exits the process at once.
+/// one exits the process at once. The handlers are registered before this
+/// returns.
 pub fn spawn_stop_signal_handler(stop: kubernetes_rs_middleware::lifecycle::LifecycleSignal) {
     use tokio::signal::unix::{signal, SignalKind};
     let (Ok(mut term), Ok(mut int)) = (
@@ -704,6 +705,12 @@ pub fn main_blocking() -> Result<()> {
 
 /// The api-server command line, run to completion (see [`main_blocking`]).
 pub async fn run_cli() -> Result<()> {
+    // `ctx := genericapiserver.SetupSignalContext()` is the first thing
+    // `NewAPIServerCommand` does (cmd/kube-apiserver/app/server.go:72), so a
+    // SIGTERM during startup ends in the graceful termination and not in the
+    // signal's default action. `stop` is the `ctx` of `RunWithContext`.
+    let stop = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop");
+    spawn_stop_signal_handler(stop.clone());
     // `fs.Changed` for the legacy authorization flags needs the raw matches.
     let cmd = <Args as clap::CommandFactory>::command();
     let matches = cmd.clone().get_matches();
@@ -979,9 +986,6 @@ pub async fn run_cli() -> Result<()> {
     }
     // `--encryption-provider-config` (LoadEncryptionConfig,
     // encryptionconfig/config.go:226): a bad file stops startup, as upstream.
-    // The server's "Stop" lifecycle signal (`ctx` of `RunWithContext`), created
-    // early so the reload controller's `Run(ctx)` ends with the server.
-    let stop = kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop");
     let transformers = match &args.upstream.encryption_provider_config {
         Some(path) => {
             let (set, hash) = crate::encryption_config::load_encryption_config_with_hash(path)
@@ -1295,7 +1299,6 @@ pub async fn run_cli() -> Result<()> {
     // The `MuxAndDiscoveryComplete` goroutine of `RunWithContext`
     // (genericapiserver.go:541-556).
     crate::lifecycle::watch_mux_and_discovery_complete(stop.clone());
-    spawn_stop_signal_handler(stop);
     let http_server_shutdown_timeout = shutdown_cfg.http_server_shutdown_timeout();
     // `stopHTTPServerCtx`: the HTTP server stops listening (and drains
     // connections for `shutdownTimeout`) when this signal fires.

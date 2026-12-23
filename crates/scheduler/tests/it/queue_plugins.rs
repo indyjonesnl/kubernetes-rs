@@ -59,7 +59,7 @@ fn registry() -> Registry {
     r.register_factory(
         "LowestPriorityFirst",
         &[ExtensionPoint::QueueSort],
-        Arc::new(|_| {
+        Arc::new(|_, _| {
             Ok(PluginInstance {
                 queue_sort: Some(Arc::new(LowestPriorityFirst)),
                 ..Default::default()
@@ -70,7 +70,7 @@ fn registry() -> Registry {
     r.register_factory(
         "HoldLabelGate",
         &[ExtensionPoint::PreEnqueue],
-        Arc::new(|_| {
+        Arc::new(|_, _| {
             Ok(PluginInstance {
                 pre_enqueue: Some(Arc::new(HoldLabelGate)),
                 ..Default::default()
@@ -163,7 +163,7 @@ fn queue_sort_factory_without_queue_sort_object_is_rejected() {
     r.register_factory(
         "Broken",
         &[ExtensionPoint::QueueSort],
-        Arc::new(|_| Ok(PluginInstance::default())),
+        Arc::new(|_, _| Ok(PluginInstance::default())),
     )
     .unwrap();
     let doc = r#"

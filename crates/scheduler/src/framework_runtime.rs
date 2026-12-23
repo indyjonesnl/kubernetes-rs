@@ -441,10 +441,31 @@ impl PluginInstance {
 
 /// `runtime.PluginFactory` (registry.go): builds a plugin from its
 /// `pluginConfig` args (`None` when the profile has no entry for it).
-/// Deviation: upstream also passes the `fwk.Handle`; kubernetes-rs plugin
-/// objects receive their [`Handle`] per call instead.
-pub type PluginFactory =
-    Arc<dyn Fn(Option<&serde_json::Value>) -> Result<PluginInstance, String> + Send + Sync>;
+/// The factory also gets the [`PluginHandle`]; cluster access is still passed
+/// to each call as a [`Handle`].
+pub type PluginFactory = Arc<
+    dyn Fn(Option<&serde_json::Value>, PluginHandle) -> Result<PluginInstance, String>
+        + Send
+        + Sync,
+>;
+
+/// The part of `fwk.Handle` (framework/interface.go) a plugin keeps from its
+/// construction: `Parallelizer()`. Shared with the framework, so
+/// [`Framework::set_parallelism`] after `NewFramework` reaches the plugins.
+#[derive(Debug, Clone, Default)]
+pub struct PluginHandle(Arc<std::sync::RwLock<crate::parallelize::Parallelizer>>);
+
+impl PluginHandle {
+    /// `Handle.Parallelizer()`.
+    pub fn parallelizer(&self) -> crate::parallelize::Parallelizer {
+        *self.0.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_parallelism(&self, parallelism: usize) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) =
+            crate::parallelize::Parallelizer::new(parallelism);
+    }
+}
 
 /// `runtime.Registry`: plugin name -> the extension points the plugin
 /// implements (what Go checks with `reflect.Type.Implements`), plus the
@@ -635,7 +656,7 @@ pub const MAX_PERMIT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 pub struct Framework {
     /// `f.parallelizer` (framework.go `WithParallelism`): the workers Filter
     /// and Score fan out over; `DefaultParallelism` (16) unless configured.
-    parallelizer: crate::parallelize::Parallelizer,
+    handle: PluginHandle,
     /// `f.queueSortPlugins` / `f.preEnqueuePlugins` (framework.go:62-64).
     queue_sort_plugin_objects: QueueSortPluginObjects,
     pre_enqueue_plugin_objects: PreEnqueuePluginObjects,
@@ -837,12 +858,12 @@ impl std::fmt::Debug for PreFilterPluginObjects {
 impl Framework {
     /// `Framework.Parallelizer` (framework.go).
     pub fn parallelizer(&self) -> crate::parallelize::Parallelizer {
-        self.parallelizer
+        self.handle.parallelizer()
     }
 
     /// `WithParallelism`: how many workers Filter and Score use.
     pub fn set_parallelism(&mut self, parallelism: usize) {
-        self.parallelizer = crate::parallelize::Parallelizer::new(parallelism);
+        self.handle.set_parallelism(parallelism);
     }
 
     /// `metrics.FrameworkExtensionPointDuration.WithLabelValues(point,
@@ -891,7 +912,6 @@ impl Framework {
         all_nodes: &[Node],
         handle: &dyn Handle,
     ) -> Status {
-        state.set_parallelizer(self.parallelizer);
         let mut skip: HashSet<String> = HashSet::new();
         for pl in &self.pre_score_plugin_objects.0 {
             let s = pl
@@ -1359,7 +1379,7 @@ impl Framework {
             .iter()
             .filter(|pl| !state.skip_score_plugins().contains(pl.name()))
             .collect();
-        let parallelizer = self.parallelizer;
+        let parallelizer = self.parallelizer();
         let cancelled = AtomicBool::new(false);
         let first_error: Mutex<Option<String>> = Mutex::new(None);
         let fail = |pl: &str, status: &Status| {
@@ -2076,7 +2096,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         names.sort_unstable();
         for name in names {
             let args = profile.plugin_args.and_then(|m| m.get(name));
-            let instance = (r.factories[name])(args)
+            let instance = (r.factories[name])(args, f.handle.clone())
                 .map_err(|e| format!("initializing plugin {name:?}: {e}"))?;
             for ep in &plugins_map[name].clone() {
                 if !instance.implements(*ep) {
@@ -2090,6 +2110,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         }
     }
     let ext = |name: &str| external.get(name);
+    let handle = f.handle.clone();
     f.queue_sort_plugin_objects = QueueSortPluginObjects(
         f.plugins_at(ExtensionPoint::QueueSort)
             .iter()
@@ -2119,7 +2140,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         f.plugins_at(ExtensionPoint::Filter)
             .iter()
             .filter_map(|name| {
-                crate::in_tree::new_filter_plugin(name, &plugin_args(profile))
+                crate::in_tree::new_filter_plugin(name, &plugin_args(profile, &handle))
                     .or_else(|| ext(name).and_then(|p| p.filter.clone()))
             })
             .collect(),
@@ -2129,7 +2150,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         f.plugins_at(ExtensionPoint::PreFilter)
             .iter()
             .filter_map(|name| {
-                crate::in_tree::new_pre_filter_plugin(name, &plugin_args(profile))
+                crate::in_tree::new_pre_filter_plugin(name, &plugin_args(profile, &handle))
                     .or_else(|| ext(name).and_then(|p| p.pre_filter.clone()))
             })
             .collect(),
@@ -2138,7 +2159,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         f.plugins_at(ExtensionPoint::PreScore)
             .iter()
             .filter_map(|name| {
-                crate::in_tree::new_pre_score_plugin(name, &plugin_args(profile))
+                crate::in_tree::new_pre_score_plugin(name, &plugin_args(profile, &handle))
                     .or_else(|| ext(name).and_then(|p| p.pre_score.clone()))
             })
             .collect(),
@@ -2147,7 +2168,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         f.plugins_at(ExtensionPoint::Score)
             .iter()
             .filter_map(|name| {
-                crate::in_tree::new_score_plugin(name, &plugin_args(profile))
+                crate::in_tree::new_score_plugin(name, &plugin_args(profile, &handle))
                     .or_else(|| ext(name).and_then(|p| p.score.clone()))
             })
             .collect(),
@@ -2156,7 +2177,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         f.plugins_at(ExtensionPoint::Reserve)
             .iter()
             .filter_map(|name| {
-                crate::in_tree::new_reserve_plugin(name, &plugin_args(profile))
+                crate::in_tree::new_reserve_plugin(name, &plugin_args(profile, &handle))
                     .or_else(|| ext(name).and_then(|p| p.reserve.clone()))
             })
             .collect(),
@@ -2165,7 +2186,7 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
         f.plugins_at(ExtensionPoint::PreBind)
             .iter()
             .filter_map(|name| {
-                crate::in_tree::new_pre_bind_plugin(name, &plugin_args(profile))
+                crate::in_tree::new_pre_bind_plugin(name, &plugin_args(profile, &handle))
                     .or_else(|| ext(name).and_then(|p| p.pre_bind.clone()))
             })
             .collect(),
@@ -2196,8 +2217,12 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
 }
 
 /// The plugin factories' arguments from the profile.
-fn plugin_args<'a>(profile: &ProfileSpec<'a>) -> crate::in_tree::FilterPluginArgs<'a> {
+fn plugin_args<'a>(
+    profile: &ProfileSpec<'a>,
+    handle: &PluginHandle,
+) -> crate::in_tree::FilterPluginArgs<'a> {
     crate::in_tree::FilterPluginArgs {
+        handle: handle.clone(),
         added_affinity: profile.added_affinity,
         fit_scorer: profile.fit_scorer,
         balanced_scorer: profile.balanced_scorer,

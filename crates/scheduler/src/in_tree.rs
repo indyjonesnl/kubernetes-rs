@@ -4,6 +4,7 @@
 
 use crate::advanced::toleration_matches_taint;
 use crate::framework_runtime::names;
+use crate::framework_runtime::PluginHandle;
 use crate::fwk::{
     BindPlugin, ClaimWriteError, Code, CycleState, FilterPlugin, Handle, NodeInfo, NodeScore,
     Plugin, PostFilterPlugin, PreBindPlugin, PreFilterExtensions, PreFilterPlugin, PreFilterResult,
@@ -40,6 +41,8 @@ pub struct FilterPluginArgs<'a> {
     /// `None` when the profile has no such pluginConfig, in which case the
     /// scheme defaults apply.
     pub dynamic_resources: Option<crate::scheduler_config::DynamicResourcesArgs>,
+    /// The `fwk.Handle` the factories are given.
+    pub handle: PluginHandle,
 }
 
 /// The factory for an in-tree Filter plugin by name, `None` for names
@@ -110,9 +113,11 @@ pub fn new_pre_score_plugin(
         }
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinityScore {
             args: args.inter_pod_affinity,
+            handle: args.handle.clone(),
         })),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpreadScore {
             args: args.pod_topology_spread.cloned().unwrap_or_default(),
+            handle: args.handle.clone(),
         })),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBindingScore::new(
             args.volume_shape
@@ -134,9 +139,11 @@ pub fn new_score_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<d
         names::IMAGE_LOCALITY => Some(Arc::new(ImageLocality)),
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinityScore {
             args: args.inter_pod_affinity,
+            handle: args.handle.clone(),
         })),
         names::POD_TOPOLOGY_SPREAD => Some(Arc::new(PodTopologySpreadScore {
             args: args.pod_topology_spread.cloned().unwrap_or_default(),
+            handle: args.handle.clone(),
         })),
         names::VOLUME_BINDING => Some(Arc::new(VolumeBindingScore::new(
             args.volume_shape
@@ -3332,6 +3339,8 @@ const INTER_POD_AFFINITY_SCORE_STATE_KEY: &str = "PreScoreInterPodAffinity";
 /// `namespaceSelector`, as before this was a plugin object.
 pub struct InterPodAffinityScore {
     pub args: crate::inter_pod_affinity_score::Args,
+    /// Kept for `Handle.Parallelizer()`.
+    pub handle: PluginHandle,
 }
 
 impl Plugin for InterPodAffinityScore {
@@ -3366,7 +3375,7 @@ impl PreScorePlugin for InterPodAffinityScore {
             all_pods,
             &namespaces,
             &self.args,
-            state.parallelizer(),
+            self.handle.parallelizer(),
         ) {
             Ok(Some(s)) => {
                 state.write(INTER_POD_AFFINITY_SCORE_STATE_KEY, s);
@@ -3415,6 +3424,8 @@ const POD_TOPOLOGY_SPREAD_SCORE_STATE_KEY: &str = "PreScorePodTopologySpread";
 /// (`scoring.go:126-271`) over [`crate::pod_topology_spread_score`].
 pub struct PodTopologySpreadScore {
     pub args: crate::pod_topology_spread_score::Args,
+    /// Kept for `Handle.Parallelizer()`.
+    pub handle: PluginHandle,
 }
 
 impl Plugin for PodTopologySpreadScore {
@@ -3452,7 +3463,7 @@ impl PreScorePlugin for PodTopologySpreadScore {
             &by_node,
             &self.args,
             default_selector.as_ref(),
-            state.parallelizer(),
+            self.handle.parallelizer(),
         ) {
             Ok(Some(s)) => {
                 state.write(POD_TOPOLOGY_SPREAD_SCORE_STATE_KEY, s);

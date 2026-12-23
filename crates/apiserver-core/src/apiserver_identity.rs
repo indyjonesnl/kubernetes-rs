@@ -9,10 +9,11 @@
 //! `APIServerIdentity` is Beta/default-on since 1.26 so it is not gated.
 //! Both hooks start background work and return nil (never fatal).
 //!
-//! Deviations: no `stop-kube-apiserver-identity-lease-controller` pre-shutdown
-//! hook (this server has no graceful-shutdown phase to hang it on; the
-//! expired lease is GC'd instead, and Start() deletes a stale one);
-//! `UnknownVersionInteroperabilityProxy` is Alpha/off, so the peer-address
+//! The `stop-kube-apiserver-identity-lease-controller` pre-shutdown hook
+//! (server.go:298-301) deletes the lease, so that peers drop this apiserver at
+//! once.
+//!
+//! Deviations: `UnknownVersionInteroperabilityProxy` is Alpha/off, so the peer-address
 //! annotation (server.go:349-353) is not written; the GC reads storage
 //! directly instead of a label-filtered informer.
 
@@ -22,6 +23,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use kubernetes_rs_common::resources::{Lease, LeaseSpec};
 use kubernetes_rs_common::Error;
+use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
 use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
 use sha2::{Digest, Sha256};
 use tracing::{error, info};
@@ -43,6 +45,10 @@ pub const LABEL_HOSTNAME: &str = "kubernetes.io/hostname";
 /// Hook names (server.go:295, :304).
 pub const IDENTITY_LEASE_CONTROLLER_HOOK: &str = "start-kube-apiserver-identity-lease-controller";
 pub const IDENTITY_LEASE_GC_HOOK: &str = "start-kube-apiserver-identity-lease-garbage-collector";
+pub const STOP_IDENTITY_LEASE_CONTROLLER_HOOK: &str =
+    "stop-kube-apiserver-identity-lease-controller";
+/// `shutdownTimeout` (lease/controller.go:46).
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// `maxUpdateRetries` / `maxBackoff` (lease/controller.go:42, :44).
 const MAX_UPDATE_RETRIES: usize = 5;
 const MAX_BACKOFF: Duration = Duration::from_secs(7);
@@ -100,6 +106,10 @@ pub struct LeaseController {
     hostname: String,
     duration_seconds: i32,
     latest: Option<Lease>,
+    /// `stopCalled` (controller.go:99) and the cancellation of the run
+    /// context: signaled without the lock, so a sync that is retrying can
+    /// be ended.
+    cancel: LifecycleSignal,
 }
 
 impl LeaseController {
@@ -116,16 +126,44 @@ impl LeaseController {
             hostname,
             duration_seconds: IDENTITY_LEASE_DURATION_SECONDS,
             latest: None,
+            cancel: LifecycleSignal::new("IdentityLeaseControllerStopped"),
         }
     }
 
     /// `Start` (controller.go:112-124): delete a stale lease from a previous
     /// instance of this apiserver before heartbeating.
     pub async fn delete_old_lease(&self) {
-        match self.storage.delete(&lease_key(&self.lease_name)).await {
-            Ok(()) | Err(Error::NotFound(_)) => {}
-            Err(e) => error!("error deleting old lease {}: {e}", self.lease_name),
+        let key = lease_key(&self.lease_name);
+        // `Stop` cancels it too, as it waits for the lock this is run under.
+        let delete = tokio::time::timeout(SHUTDOWN_TIMEOUT, self.storage.delete(&key));
+        tokio::select! {
+            _ = self.cancel.signaled() => {}
+            deleted = delete => match deleted {
+                Ok(Ok(()) | Err(Error::NotFound(_))) => {}
+                Ok(Err(e)) => error!("error deleting old lease {}: {e}", self.lease_name),
+                Err(_) => error!("error deleting old lease {}: timed out", self.lease_name),
+            }
         }
+    }
+
+    /// `Stop` (controller.go:123-140): no more heartbeats, and the lease goes.
+    /// A sync in progress is cancelled first, as it may retry for as long as
+    /// storage fails; the lock then keeps it from recreating the lease.
+    pub async fn stop(this: &tokio::sync::Mutex<Self>, cancel: &LifecycleSignal) {
+        cancel.signal();
+        let controller = this.lock().await;
+        info!("Cleaning up lease on exit: {}", controller.lease_name);
+        let key = lease_key(&controller.lease_name);
+        match tokio::time::timeout(SHUTDOWN_TIMEOUT, controller.storage.delete(&key)).await {
+            Ok(Ok(()) | Err(Error::NotFound(_))) => {}
+            Ok(Err(e)) => error!("Unable to delete lease {key}: {e}"),
+            Err(_) => error!("Unable to delete lease {key}: timed out"),
+        }
+    }
+
+    /// The signal [`Self::stop`] takes.
+    pub fn cancel_signal(&self) -> LifecycleSignal {
+        self.cancel.clone()
     }
 
     /// `newLease` (controller.go:285-312).
@@ -208,6 +246,9 @@ impl LeaseController {
 
     /// `sync` (controller.go:166-196): one heartbeat.
     pub async fn sync(&mut self, now: impl Fn() -> DateTime<Utc>) {
+        if self.cancel.is_signaled() {
+            return;
+        }
         if let Some(latest) = self.latest.clone() {
             // Optimistic update from the last known version avoids the GET.
             if self.retry_update_lease(latest, &now).await.is_ok() {
@@ -226,14 +267,22 @@ impl LeaseController {
 
     /// `Run`: `wait.JitterUntilWithContext(ctx, c.sync, renewInterval, 0.04, true)`
     /// (controller.go:140-146); the context is never cancelled here.
-    pub async fn run(self) {
-        let this = tokio::sync::Mutex::new(self);
+    /// The mutex is `reconcilingLock`: it keeps [`Self::stop`] from racing
+    /// with a sync.
+    pub async fn run(this: Arc<tokio::sync::Mutex<Self>>) {
+        let cancel = this.lock().await.cancel_signal();
         kubernetes_rs_common::wait::jitter_until(
-            || async { this.lock().await.sync(Utc::now).await },
+            || async {
+                // Dropping the sync releases the lock.
+                tokio::select! {
+                    _ = cancel.signaled() => {}
+                    _ = async { this.lock().await.sync(Utc::now).await } => {}
+                }
+            },
             IDENTITY_LEASE_RENEW_INTERVAL,
             0.04,
             true,
-            std::future::pending::<()>(),
+            cancel.signaled(),
         )
         .await
     }
@@ -295,10 +344,22 @@ pub fn spawn_identity_lease_controller(
         // holderIdentity = APIServerID + "_" + uuid (server.go:279)
         let holder = format!("{id}_{}", uuid::Uuid::new_v4());
         let controller = LeaseController::new(storage, id, holder, hostname);
+        let cancel = controller.cancel_signal();
+        let controller = Arc::new(tokio::sync::Mutex::new(controller));
+        let stopping = controller.clone();
+        if let Err(e) = crate::pre_shutdown_hooks::global().add(
+            STOP_IDENTITY_LEASE_CONTROLLER_HOOK,
+            || async move {
+                LeaseController::stop(&stopping, &cancel).await;
+                Ok(())
+            },
+        ) {
+            error!("{e}");
+        }
         tokio::spawn(async move {
             info!("Starting kube-apiserver identity lease controller");
-            controller.delete_old_lease().await;
-            controller.run().await;
+            controller.lock().await.delete_old_lease().await;
+            LeaseController::run(controller).await;
         });
     })
 }

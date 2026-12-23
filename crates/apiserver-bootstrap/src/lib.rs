@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use kubernetes_rs_common::resources::{EndpointSlice, Endpoints};
 use kubernetes_rs_storage::Storage;
 use kubernetes_rs_storage::StorageBackend;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
@@ -1025,6 +1026,54 @@ pub async fn reconcile_kubernetes_endpoint<S: Storage + ?Sized>(
     Ok(())
 }
 
+/// `RemoveEndpoints` (pkg/controlplane/reconcilers/lease.go:329-339): take this
+/// apiserver's address out of the `kubernetes` Endpoints and EndpointSlice.
+/// The objects stay; ones that do not exist are not created (`doReconcile`
+/// :202-205 once `StopReconciling` was called).
+///
+/// Upstream first removes its master lease and then writes the addresses of the
+/// leases that remain. This reconciler keeps no master leases (it serves one
+/// apiserver and writes only its own address), so removing the address is the
+/// whole of it, and the stopped loop cannot write it back.
+pub async fn remove_kubernetes_endpoint<S: Storage + ?Sized>(storage: &S, ip: &str) -> Result<()> {
+    match storage.get::<Endpoints>(ENDPOINTS_KEY).await {
+        Ok(mut endpoints) => {
+            // `RepackSubsets` drops a subset without addresses.
+            endpoints.subsets.retain_mut(|subset| {
+                if let Some(addresses) = subset.addresses.as_mut() {
+                    addresses.retain(|a| a.ip != ip);
+                }
+                subset.addresses.as_ref().is_some_and(|a| !a.is_empty())
+            });
+            storage
+                .update(ENDPOINTS_KEY, &endpoints)
+                .await
+                .context("Failed to update kubernetes Endpoints")?;
+        }
+        Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
+        Err(e) => return Err(e).context("Failed to get kubernetes Endpoints"),
+    }
+    match storage.get::<EndpointSlice>(ENDPOINTSLICE_KEY).await {
+        Ok(mut slice) => {
+            slice
+                .endpoints
+                .retain(|e| !e.addresses.iter().any(|a| a == ip));
+            // `endpointSliceFromEndpoints` (endpointsadapter.go:128-144): no
+            // subset, no ports.
+            if slice.endpoints.is_empty() {
+                slice.ports.clear();
+            }
+            storage
+                .update(ENDPOINTSLICE_KEY, &slice)
+                .await
+                .context("Failed to update kubernetes EndpointSlice")?;
+        }
+        Err(kubernetes_rs_common::Error::NotFound(_)) => {}
+        Err(e) => return Err(e).context("Failed to get kubernetes EndpointSlice"),
+    }
+    Ok(())
+}
+
 /// Bootstrap the `kubernetes` Service Endpoints + EndpointSlice in the default
 /// namespace, pointing them at this api-server's discovered IP. Run once at
 /// startup so the endpoint is correct immediately; [`spawn_endpoint_reconciler`]
@@ -1058,6 +1107,11 @@ pub async fn bootstrap_kubernetes_service(
 /// Registered as the `bootstrap-controller` post-start hook
 /// (pkg/controlplane/instance.go:360-363: `Start` the controller, `return nil`
 /// -- never fatal).
+///
+/// The `stop-kubernetes-service-controller` pre-shutdown hook
+/// (instance.go:364-367, `Controller.Stop`,
+/// controller/kubernetesservice/controller.go:113-143) stops the loop and
+/// removes this apiserver's endpoint.
 pub fn spawn_endpoint_reconciler(
     storage: Arc<StorageBackend>,
     api_server_port: u16,
@@ -1067,9 +1121,65 @@ pub fn spawn_endpoint_reconciler(
     kubernetes_rs_apiserver_core::post_start_hooks::spawn_starting_hook(
         BOOTSTRAP_CONTROLLER_HOOK,
         move || {
-            spawn_endpoint_reconciler_loop(storage, api_server_port, service_ip, advertise);
+            let stop = Arc::new(ReconcilerStop::default());
+            spawn_endpoint_reconciler_loop(
+                storage.clone(),
+                api_server_port,
+                service_ip,
+                advertise,
+                stop.clone(),
+            );
+            if let Err(e) = kubernetes_rs_apiserver_core::pre_shutdown_hooks::global()
+                .add(STOP_KUBERNETES_SERVICE_CONTROLLER_HOOK, move || {
+                    stop_endpoint_reconciler(storage, advertise, stop)
+                })
+            {
+                warn!("{e}");
+            }
         },
     )
+}
+
+/// `stopReconcilingCalled` and `reconcilingLock` (reconcilers/lease.go).
+#[derive(Default)]
+struct ReconcilerStop {
+    called: AtomicBool,
+    reconciling: tokio::sync::Mutex<()>,
+}
+
+/// Waits at most `limit` for `work`, which runs in its own task and so carries
+/// on after the wait has timed out. `None` on timeout or if `work` panicked.
+pub async fn wait_at_most<T: Send + 'static>(
+    limit: std::time::Duration,
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    let task = tokio::spawn(work);
+    tokio::time::timeout(limit, task).await.ok()?.ok()
+}
+
+async fn stop_endpoint_reconciler(
+    storage: Arc<StorageBackend>,
+    advertise: AdvertiseAddress,
+    stop: Arc<ReconcilerStop>,
+) -> std::result::Result<(), String> {
+    // `StopReconciling`: set before waiting for the lock, so that no further
+    // reconcile starts even if the removal below times out.
+    stop.called.store(true, Ordering::SeqCst);
+    let remove = async move {
+        // Wait for a reconcile in progress.
+        let _reconciling = stop.reconciling.lock().await;
+        info!("Shutting down kubernetes service endpoint reconciler");
+        let ip = advertise.resolve()?.to_string();
+        remove_kubernetes_endpoint(storage.as_ref(), &ip).await
+    };
+    // "don't block server shutdown forever if we can't reach etcd to remove
+    // ourselves" (controller.go:136-142).
+    match wait_at_most(2 * ENDPOINT_RECONCILE_INTERVAL, remove).await {
+        Some(Err(e)) => warn!("Unable to remove endpoints from kubernetes service: {e:#}"),
+        Some(Ok(())) => {}
+        None => warn!("RemoveEndpoints() timed out"),
+    }
+    Ok(())
 }
 
 fn spawn_endpoint_reconciler_loop(
@@ -1077,6 +1187,7 @@ fn spawn_endpoint_reconciler_loop(
     api_server_port: u16,
     service_ip: std::net::IpAddr,
     advertise: AdvertiseAddress,
+    stop: Arc<ReconcilerStop>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(ENDPOINT_RECONCILE_INTERVAL);
@@ -1084,6 +1195,10 @@ fn spawn_endpoint_reconciler_loop(
         ticker.tick().await;
         loop {
             ticker.tick().await;
+            let _reconciling = stop.reconciling.lock().await;
+            if stop.called.load(Ordering::SeqCst) {
+                return;
+            }
             let ip = match advertise.resolve() {
                 Ok(ip) => ip.to_string(),
                 Err(e) => {
@@ -2068,6 +2183,7 @@ pub async fn bootstrap_system_priority_classes<S: Storage + ?Sized>(storage: &S)
 
 /// `instance.go:360`.
 pub const BOOTSTRAP_CONTROLLER_HOOK: &str = "bootstrap-controller";
+pub const STOP_KUBERNETES_SERVICE_CONTROLLER_HOOK: &str = "stop-kubernetes-service-controller";
 /// `pkg/controlplane/instance.go:370`.
 pub const SERVICE_CIDR_CONTROLLER_HOOK: &str = "start-kubernetes-service-cidr-controller";
 /// `kube-aggregator/pkg/apiserver/apiserver.go:339` and `:361`. One controller

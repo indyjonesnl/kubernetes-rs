@@ -36,6 +36,7 @@ pub mod node_graph_populator;
 pub mod node_restriction;
 pub mod patch;
 pub mod post_start_hooks;
+pub mod pre_shutdown_hooks;
 pub mod request_scope;
 pub mod response;
 pub mod served_rest_mapper;

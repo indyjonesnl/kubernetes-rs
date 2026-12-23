@@ -981,6 +981,24 @@ mod tests {
         (controller, storage, ds, pod_name)
     }
 
+    /// `syncDaemonSet` (daemon_controller.go:1244-1254) returns for a
+    /// DaemonSet being deleted: its pods are the garbage collector's to delete
+    /// or, with `--cascade=orphan`, to keep.
+    #[tokio::test]
+    async fn a_daemonset_being_deleted_leaves_its_pods_alone() {
+        let (controller, storage, mut ds, pod_name) = one_pod_fixture("or").await;
+        ds.metadata.deletion_timestamp = Some(chrono::Utc::now());
+        ds.metadata.finalizers = Some(vec!["orphan".to_string()]);
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        let pod: Pod = storage
+            .get(&format!("/registry/pods/default/{pod_name}"))
+            .await
+            .unwrap();
+        assert!(pod.metadata.deletion_timestamp.is_none());
+    }
+
     /// `RealPodControl.DeletePod` is a graceful `Pods(ns).Delete(ctx, podID,
     /// DeleteOptions{})` (pkg/controller/controller_utils.go:618): a failed
     /// pod gets a deletionTimestamp, it does not vanish.

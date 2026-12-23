@@ -606,10 +606,11 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         let name = &daemonset.metadata.name;
         let namespace = daemonset.metadata.namespace.as_ref().unwrap();
 
-        // When DaemonSet is being deleted, actively delete all owned pods
-        // instead of waiting for GC (which can be slow and cause cascading delays)
+        // `syncDaemonSet` (daemon_controller.go:1244-1254): the pods and history
+        // of a DaemonSet being deleted belong to the garbage collector, which
+        // deletes or (`--cascade=orphan`) keeps them.
         if daemonset.metadata.is_being_deleted() {
-            return self.delete_owned_pods(daemonset).await;
+            return Ok(());
         }
 
         debug!("Reconciling DaemonSet {}/{}", namespace, name);
@@ -1192,37 +1193,6 @@ impl<S: Storage + 'static> DaemonSetController<S> {
 
     /// Delete all pods owned by a DaemonSet that is being deleted.
     ///
-    /// Issues a DELETE per pod, as upstream's DaemonSet controller does
-    /// (pkg/controller/daemon/daemon_controller.go -> podControl.DeletePod).
-    /// Writing `deletionTimestamp` directly is rejected by any api-server that
-    /// enforces its immutability, leaving the pods running forever.
-    async fn delete_owned_pods(&self, daemonset: &DaemonSet) -> Result<()> {
-        let ns = daemonset.metadata.namespace.as_deref().unwrap_or("default");
-        let ds_name = &daemonset.metadata.name;
-        let pod_prefix = kubernetes_rs_storage::build_prefix("pods", Some(ns));
-        let pods: Vec<Pod> = self.storage.list(&pod_prefix).await?;
-
-        for pod in &pods {
-            // Check if pod is owned by this DaemonSet
-            if let Some(refs) = &pod.metadata.owner_references {
-                for owner_ref in refs {
-                    if owner_ref.kind == "DaemonSet"
-                        && owner_ref.name == *ds_name
-                        && pod.metadata.deletion_timestamp.is_none()
-                    {
-                        let pod_key = build_key("pods", Some(ns), &pod.metadata.name);
-                        let _ = self.storage.delete_gracefully(&pod_key).await;
-                        info!(
-                            "Deleted pod {} (DaemonSet {} being deleted)",
-                            pod.metadata.name, ds_name
-                        );
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Garbage-collect ControllerRevisions owned by this DaemonSet that exceed
     /// `spec.revisionHistoryLimit`. Mirrors upstream `cleanupHistory`
     /// (pkg/controller/daemon/update.go) with one kubernetes-rs refinement: the

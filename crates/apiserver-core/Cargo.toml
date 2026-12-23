@@ -58,6 +58,7 @@ rustls-native-certs = "0.8"
 sha2 = "0.10"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] } # start_paused tests
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 prost.workspace = true
 rcgen.workspace = true

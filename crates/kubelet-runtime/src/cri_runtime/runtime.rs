@@ -3869,11 +3869,11 @@ impl CriContainerRuntime {
     /// create about how a milliCPU value maps to shares/quota.
     pub async fn update_container_resources(
         &self,
-        pod_uid: &str,
+        pod: &Pod,
         container: &Container,
         container_id: Option<&str>,
     ) -> Result<()> {
-        let Some(resources) = translate::linux_resources(container) else {
+        let Some(resources) = translate::linux_resources(pod, container) else {
             return Ok(());
         };
         // The exact container of the kubelet's runtime status
@@ -3885,7 +3885,7 @@ impl CriContainerRuntime {
         }
         let container_name = container.name.as_str();
         let mut cri = self.cri.clone();
-        let filter = resize_container_filter(pod_uid, container_name);
+        let filter = resize_container_filter(&pod.metadata.uid, container_name);
         // A miss used to `return Ok(())`, so a resize that resolved to no
         // container reported success and the caller logged "Updated container
         // ... (resize)" over a no-op. Surface it instead.
@@ -3896,7 +3896,7 @@ impl CriContainerRuntime {
         let found = cri.list_containers(Some(filter)).await?;
         let Some(running) = select_resize_target(found) else {
             return Err(CriRuntimeError::ResizeTargetNotFound {
-                pod_uid: pod_uid.to_string(),
+                pod_uid: pod.metadata.uid.clone(),
                 container: container_name.to_string(),
             });
         };
@@ -4801,11 +4801,11 @@ pub fn create_sub_path_dirs(
 impl crate::allocation::actuation::ContainerResizer for CriContainerRuntime {
     async fn update_container_resources(
         &self,
-        pod_uid: &str,
+        pod: &Pod,
         container: &Container,
         container_id: Option<&str>,
     ) -> std::result::Result<(), String> {
-        CriContainerRuntime::update_container_resources(self, pod_uid, container, container_id)
+        CriContainerRuntime::update_container_resources(self, pod, container, container_id)
             .await
             .map_err(|e| e.to_string())
     }

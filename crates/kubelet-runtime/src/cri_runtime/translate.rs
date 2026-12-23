@@ -1508,6 +1508,25 @@ fn milli_cpu_to_quota(milli_cpu: i64, period: i64) -> i64 {
     ((milli_cpu * period) / MILLI_CPU_TO_CPU).max(MIN_QUOTA_PERIOD)
 }
 
+/// The pod-level limits containers fall back to (`getCPULimit` /
+/// `getMemoryLimit`, kuberuntime_container_linux.go): `None` unless
+/// `PodLevelResources` is on and `IsPodLevelResourcesSet`
+/// (component-helpers/resource/helpers.go).
+fn pod_level_limits(pod: &Pod) -> Option<&HashMap<String, String>> {
+    use kubernetes_rs_common::feature_gates::{enabled, Feature};
+    use kubernetes_rs_common::quota::is_supported_pod_level_resource;
+    let resources = pod.spec.as_ref()?.resources.as_ref()?;
+    let is_set = [&resources.requests, &resources.limits]
+        .into_iter()
+        .flatten()
+        .flat_map(|m| m.keys())
+        .any(|name| is_supported_pod_level_resource(name));
+    if !is_set || !enabled(Feature::PodLevelResources) {
+        return None;
+    }
+    resources.limits.as_ref()
+}
+
 /// Port of upstream `calculateLinuxResources`
 /// (`pkg/kubelet/kuberuntime/kuberuntime_container_linux.go`).
 ///
@@ -1519,7 +1538,7 @@ fn milli_cpu_to_quota(milli_cpu: i64, period: i64) -> i64 {
 /// byte-identical cgroup values to what the container was created with. A
 /// hand-rolled second copy of this math skipped the `MinQuotaPeriod` floor and
 /// had the kernel reject sub-10m CPU limits.
-pub fn linux_resources(container: &Container) -> Option<v1::LinuxContainerResources> {
+pub fn linux_resources(pod: &Pod, container: &Container) -> Option<v1::LinuxContainerResources> {
     let req = container.resources.as_ref();
     let cpu_of = |which: fn(
         &kubernetes_rs_common::types::ResourceRequirements,
@@ -1529,11 +1548,19 @@ pub fn linux_resources(container: &Container) -> Option<v1::LinuxContainerResour
             .and_then(|q| parse_cpu_millicores(q))
     };
     let cpu_request = cpu_of(|r| &r.requests);
-    let cpu_limit = cpu_of(|r| &r.limits);
+    // `getCPULimit` / `getMemoryLimit`: a container without a limit takes the
+    // pod-level one.
+    let pod_limits = pod_level_limits(pod);
+    let pod_limit = |name: &str| pod_limits.and_then(|m| m.get(name));
+    let cpu_limit = cpu_of(|r| &r.limits)
+        .filter(|limit| *limit != 0)
+        .or_else(|| pod_limit("cpu").and_then(|q| parse_cpu_millicores(q)));
     let mem_limit = req
         .and_then(|r| r.limits.as_ref())
         .and_then(|m| m.get("memory"))
-        .and_then(|q| parse_memory_bytes(q));
+        .and_then(|q| parse_memory_bytes(q))
+        .filter(|limit| *limit != 0)
+        .or_else(|| pod_limit("memory").and_then(|q| parse_memory_bytes(q)));
 
     let mut r = v1::LinuxContainerResources {
         // request, else limit, else 0 → MinShares.
@@ -2004,7 +2031,7 @@ pub fn container_config_with_mounts(
     labels.insert(labels::CONTAINER_NAME.to_string(), container.name.clone());
 
     let linux = {
-        let mut resources = linux_resources(container);
+        let mut resources = linux_resources(pod, container);
         // `generateLinuxContainerResources` (kuberuntime_container_linux.go:145):
         // `lcr.OomScoreAdj = GetContainerOOMScoreAdjust(pod, container,
         // machineInfo.MemoryCapacity)`. Left at 0 when the machine memory is

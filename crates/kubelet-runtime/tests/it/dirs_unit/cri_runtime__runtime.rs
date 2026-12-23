@@ -86,7 +86,13 @@ mod tests {
             ..Default::default()
         };
 
-        let r = translate::linux_resources(&container).expect("resources");
+        let pod: kubernetes_rs_common::resources::Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p"}, "spec": {"containers": []},
+        }))
+        .unwrap();
+
+        let r = translate::linux_resources(&pod, &container).expect("resources");
 
         assert_eq!(
             r.cpu_quota, 1000,

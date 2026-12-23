@@ -530,6 +530,7 @@ fn admission_request(
             username: "admin".to_string(),
             uid: "admin-uid".to_string(),
             groups: vec!["system:masters".to_string()],
+            extra: Default::default(),
         },
         object: Some(obj),
         old_object: None,
@@ -543,6 +544,7 @@ fn admin_user_info() -> UserInfo {
         username: "admin".to_string(),
         uid: "admin-uid".to_string(),
         groups: vec!["system:masters".to_string()],
+        extra: Default::default(),
     }
 }
 

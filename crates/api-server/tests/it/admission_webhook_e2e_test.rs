@@ -343,6 +343,7 @@ async fn test_webhook_client_calls_validating_allow() {
             username: "admin".to_string(),
             uid: "admin-uid".to_string(),
             groups: vec!["system:masters".to_string()],
+            extra: Default::default(),
         },
         object: Some(json!({"metadata": {"name": "test-pod"}})),
         old_object: None,
@@ -405,6 +406,7 @@ async fn test_webhook_client_calls_validating_deny() {
             username: "admin".to_string(),
             uid: "admin-uid".to_string(),
             groups: vec!["system:masters".to_string()],
+            extra: Default::default(),
         },
         object: Some(json!({"metadata": {"name": "bad-pod"}})),
         old_object: None,
@@ -471,6 +473,7 @@ async fn test_webhook_client_calls_mutating() {
             username: "admin".to_string(),
             uid: "admin-uid".to_string(),
             groups: vec!["system:masters".to_string()],
+            extra: Default::default(),
         },
         object: Some(json!({"metadata": {"name": "test-pod", "labels": {}}})),
         old_object: None,
@@ -532,6 +535,7 @@ async fn test_webhook_client_failure_policy_ignore() {
             username: "admin".to_string(),
             uid: "admin-uid".to_string(),
             groups: vec!["system:masters".to_string()],
+            extra: Default::default(),
         },
         object: Some(json!({"metadata": {"name": "test-pod"}})),
         old_object: None,
@@ -621,6 +625,7 @@ async fn test_webhook_manager_runs_validating_webhooks() {
                 username: "admin".to_string(),
                 uid: "admin-uid".to_string(),
                 groups: vec!["system:masters".to_string()],
+                extra: Default::default(),
             },
         )
         .await
@@ -711,6 +716,7 @@ async fn test_webhook_manager_runs_mutating_webhooks() {
                 username: "admin".to_string(),
                 uid: "admin-uid".to_string(),
                 groups: vec!["system:masters".to_string()],
+                extra: Default::default(),
             },
         )
         .await
@@ -803,6 +809,7 @@ async fn test_webhook_manager_denial_stops_request() {
                 username: "admin".to_string(),
                 uid: "admin-uid".to_string(),
                 groups: vec!["system:masters".to_string()],
+                extra: Default::default(),
             },
         )
         .await
@@ -873,6 +880,7 @@ async fn test_webhook_timeout_fail_policy_aborts_at_deadline() {
             username: "admin".to_string(),
             uid: "admin-uid".to_string(),
             groups: vec!["system:masters".to_string()],
+            extra: Default::default(),
         },
         object: Some(json!({"metadata": {"name": "slow-pod"}})),
         old_object: None,
@@ -953,6 +961,7 @@ async fn test_webhook_timeout_ignore_policy_allows_request() {
             username: "admin".to_string(),
             uid: "admin-uid".to_string(),
             groups: vec!["system:masters".to_string()],
+            extra: Default::default(),
         },
         object: Some(json!({"metadata": {"name": "slow-pod"}})),
         old_object: None,
@@ -1070,6 +1079,7 @@ async fn test_mutating_webhook_reinvocation_if_needed_triggers_when_changed() {
                 username: "admin".to_string(),
                 uid: "admin-uid".to_string(),
                 groups: vec!["system:masters".to_string()],
+                extra: Default::default(),
             },
         )
         .await
@@ -1187,6 +1197,7 @@ async fn test_mutating_webhook_reinvocation_if_needed_skipped_when_unchanged() {
                 username: "admin".to_string(),
                 uid: "admin-uid".to_string(),
                 groups: vec!["system:masters".to_string()],
+                extra: Default::default(),
             },
         )
         .await
@@ -1310,6 +1321,7 @@ async fn test_mutating_webhook_reinvocation_never_does_not_reinvoke() {
                 username: "admin".to_string(),
                 uid: "admin-uid".to_string(),
                 groups: vec!["system:masters".to_string()],
+                extra: Default::default(),
             },
         )
         .await

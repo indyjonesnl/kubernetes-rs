@@ -143,6 +143,7 @@ mod tests {
             username: "admin".to_string(),
             uid: "admin-uid".to_string(),
             groups: vec!["system:masters".to_string()],
+            extra: Default::default(),
         };
 
         // Call run_validating_webhooks — the webhook URL is unreachable,

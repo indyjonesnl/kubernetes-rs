@@ -306,6 +306,7 @@ async fn run_with(
                 username: "u".into(),
                 uid: "1".into(),
                 groups: vec![],
+                extra: Default::default(),
             },
         )
         .await

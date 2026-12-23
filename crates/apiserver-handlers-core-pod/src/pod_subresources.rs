@@ -853,11 +853,7 @@ pub async fn exec(
     info!("Exec {}/{}: cmd={:?}", namespace, name, query.command);
 
     // Save user info for webhook check before auth moves ownership
-    let webhook_user_info = kubernetes_rs_common::admission::UserInfo {
-        username: auth_ctx.user.username.clone(),
-        uid: auth_ctx.user.uid.clone(),
-        groups: auth_ctx.user.groups.clone(),
-    };
+    let webhook_user_info = kubernetes_rs_common::admission::UserInfo::from(&auth_ctx.user);
 
     // Check authorization
     let attrs = RequestAttributes::new(auth_ctx.user, "create", "pods")
@@ -969,11 +965,7 @@ pub async fn attach(
     let query = parse_exec_query(&raw_query);
 
     // Save user info for webhook check before auth moves ownership
-    let webhook_user_info = kubernetes_rs_common::admission::UserInfo {
-        username: auth_ctx.user.username.clone(),
-        uid: auth_ctx.user.uid.clone(),
-        groups: auth_ctx.user.groups.clone(),
-    };
+    let webhook_user_info = kubernetes_rs_common::admission::UserInfo::from(&auth_ctx.user);
 
     // Check authorization
     let attrs = RequestAttributes::new(auth_ctx.user, "create", "pods")
@@ -1141,11 +1133,7 @@ pub async fn portforward(
 
     let raw_query = req.uri().query().unwrap_or("").to_string();
 
-    let webhook_user_info = kubernetes_rs_common::admission::UserInfo {
-        username: auth_ctx.user.username.clone(),
-        uid: auth_ctx.user.uid.clone(),
-        groups: auth_ctx.user.groups.clone(),
-    };
+    let webhook_user_info = kubernetes_rs_common::admission::UserInfo::from(&auth_ctx.user);
 
     // Check authorization
     let attrs = RequestAttributes::new(auth_ctx.user, "create", "pods")

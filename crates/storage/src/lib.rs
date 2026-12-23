@@ -17,6 +17,7 @@ pub mod etcd_endpoint;
 pub mod event_bus;
 pub mod event_recorder;
 pub mod latency;
+pub mod lease_candidate;
 pub mod lease_lock;
 pub mod memory;
 pub mod metadata;

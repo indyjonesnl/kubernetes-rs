@@ -13,6 +13,7 @@ mod etcd_tls;
 mod event_bus;
 mod event_recorder;
 mod latency;
+mod lease_candidate;
 mod lease_lock;
 mod lib;
 mod memory;

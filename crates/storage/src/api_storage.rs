@@ -427,6 +427,7 @@ pub fn static_resource_info(rt: &str) -> Option<(&'static str, bool)> {
         "poddisruptionbudgets" => ("/apis/policy/v1", true),
         // coordination.k8s.io/v1 — namespaced
         "leases" => ("/apis/coordination.k8s.io/v1", true),
+        "leasecandidates" => ("/apis/coordination.k8s.io/v1beta1", true),
         // storage.k8s.io/v1 — cluster-scoped
         "storageclasses"
         | "volumeattachments"

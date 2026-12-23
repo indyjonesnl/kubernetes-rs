@@ -14,7 +14,7 @@ use axum::{routing::get, Router};
 use clap::Parser;
 use kubernetes_rs_common::observability::MetricsRegistry;
 use kubernetes_rs_middleware::healthz::{
-    install_handler, install_livez_handler, install_readyz_handler,
+    informer_sync_healthz, install_handler, install_livez_handler, install_readyz_handler,
 };
 use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
 use kubernetes_rs_storage::api_storage::ApiStorage;
@@ -624,7 +624,7 @@ pub async fn run_cli() -> Result<()> {
     // the binding subresource + status + events. Resolve the api-server URL and
     // CA from --kubeconfig (preferred) or the explicit flags.
     if args.api_server_url.is_some() || args.kubeconfig.is_some() {
-        return run_api_mode(args, &component_config, &profiles, flags).await;
+        return run_api_mode(args, &component_config, &profiles, flags, effective_version).await;
     }
 
     let storage_config = match args.storage_backend.as_str() {
@@ -680,11 +680,14 @@ pub async fn run_cli() -> Result<()> {
     let watchdog = le
         .enabled
         .then(|| Arc::new(LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT)));
-    let healthz = build_healthz(
+    let mut healthz = build_healthz(
         watchdog.clone(),
         shutdown_initiated,
         handlers_synced.clone(),
     );
+    let identity = leader_identity(le.enabled, args.leader_election_identity.clone())?;
+    let candidate =
+        coordinated_lease_candidate(identity.as_deref(), &effective_version, &mut healthz);
     serve_secure(
         &args,
         &component_config,
@@ -694,16 +697,12 @@ pub async fn run_cli() -> Result<()> {
     )
     .await?;
 
+    if let Some(candidate) = candidate {
+        candidate.start(storage.clone(), &ctx);
+    }
     let elector = le
         .enabled
-        .then(|| {
-            new_leader_elector(
-                storage.clone(),
-                &ctx,
-                &component_config,
-                args.leader_election_identity.clone(),
-            )
-        })
+        .then(|| new_leader_elector(storage.clone(), &ctx, &component_config, identity))
         .transpose()?;
     if args.leader_election_lock_key.is_some() {
         warn!("--leader-election-lock-key is ignored: the lock is a coordination.k8s.io Lease");
@@ -753,6 +752,82 @@ pub fn leader_election_event_source(
             .to_string(),
         None => profile::DEFAULT_SCHEDULER_NAME.to_string(),
     }
+}
+
+/// The lease candidate of coordinated leader election, to be started once
+/// there is a client for it.
+pub struct PendingLeaseCandidate {
+    identity: String,
+    spec: kubernetes_rs_common::resources::coordination::LeaseCandidateSpec,
+    synced: Arc<AtomicBool>,
+}
+
+impl PendingLeaseCandidate {
+    /// `go leaseCandidate.Run(ctx)` in `kube-system`.
+    pub fn start<S>(self, storage: Arc<S>, ctx: &kubernetes_rs_common::signal::ShutdownContext)
+    where
+        S: kubernetes_rs_storage::Storage + Send + Sync + 'static,
+    {
+        let controller = kubernetes_rs_storage::lease_candidate::LeaseCandidateController::new(
+            storage,
+            "kube-system",
+            self.identity,
+            self.spec,
+        )
+        .with_synced_flag(self.synced);
+        let ctx = ctx.clone();
+        tokio::spawn(async move { controller.run(ctx).await });
+    }
+}
+
+/// cmd/kube-scheduler/app/server.go:221-245: with leader election and
+/// `CoordinatedLeaderElection`, a lease candidate for `kube-scheduler` and its
+/// informer-sync check on `/readyz`.
+pub fn coordinated_lease_candidate(
+    identity: Option<&str>,
+    effective_version: &kubernetes_rs_common::compatibility::EffectiveVersion,
+    healthz: &mut crate::healthz::HealthzMaterial,
+) -> Option<PendingLeaseCandidate> {
+    let identity = identity?;
+    if !kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::CoordinatedLeaderElection,
+    ) {
+        return None;
+    }
+    // `FinalizeVersion`: major.minor.patch.
+    let finalize = |v: kubernetes_rs_common::feature_gates::Version| format!("{v}.0");
+    let synced = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&synced);
+    healthz
+        .readyz_checks
+        .push(Arc::new(informer_sync_healthz(move || {
+            if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                Vec::new()
+            } else {
+                vec!["*v1beta1.LeaseCandidate".to_string()]
+            }
+        })));
+    Some(PendingLeaseCandidate {
+        identity: identity.to_string(),
+        spec: kubernetes_rs_common::resources::coordination::LeaseCandidateSpec {
+            lease_name: "kube-scheduler".to_string(),
+            binary_version: finalize(effective_version.binary_version()),
+            emulation_version: finalize(effective_version.emulation_version()),
+            strategy: kubernetes_rs_common::resources::coordination::OLDEST_EMULATION_VERSION
+                .to_string(),
+            ..Default::default()
+        },
+        synced,
+    })
+}
+
+/// The lock identity, when leader election is on.
+fn leader_identity(enabled: bool, flag: Option<String>) -> Result<Option<String>> {
+    Ok(match flag {
+        _ if !enabled => None,
+        Some(identity) => Some(identity),
+        None => Some(kubernetes_rs_common::leaderelection::default_identity()?),
+    })
 }
 
 /// `makeLeaderElectionConfig` (cmd/kube-scheduler/app/options/options.go:347-375):
@@ -818,6 +893,10 @@ where
                 on_new_leader: None,
             },
             watch_dog: None,
+            // server.go:297-299
+            coordinated: kubernetes_rs_common::feature_gates::enabled(
+                kubernetes_rs_common::feature_gates::Feature::CoordinatedLeaderElection,
+            ),
         },
     )?);
     Ok(elector)
@@ -944,6 +1023,7 @@ pub async fn run_api_mode(
     component_config: &crate::component_config::KubeSchedulerConfiguration,
     profiles: &profile::Map,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
 ) -> Result<()> {
     use kubernetes_rs_client::kubeconfig::KubeConfig;
 
@@ -973,11 +1053,14 @@ pub async fn run_api_mode(
     let watchdog = le
         .enabled
         .then(|| Arc::new(LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT)));
-    let healthz = build_healthz(
+    let mut healthz = build_healthz(
         watchdog.clone(),
         shutdown_initiated,
         handlers_synced.clone(),
     );
+    let identity = leader_identity(le.enabled, args.leader_election_identity.clone())?;
+    let candidate =
+        coordinated_lease_candidate(identity.as_deref(), &effective_version, &mut healthz);
     serve_secure(
         &args,
         component_config,
@@ -1049,6 +1132,9 @@ pub async fn run_api_mode(
         }
         None => Vec::new(),
     };
+    if let Some(candidate) = candidate {
+        candidate.start(Arc::new(ApiStorage::new(Arc::clone(&client))), &ctx);
+    }
     let backend = data_plane::ApiBackend::new(client).with_event_client(event_client);
     let scheduler = Arc::new(
         Scheduler::new_api_with_profiles(backend, args.interval, profiles.clone())
@@ -1077,7 +1163,7 @@ pub async fn run_api_mode(
             Arc::new(ApiStorage::new(Arc::new(lock_client))),
             &ctx,
             component_config,
-            args.leader_election_identity.clone(),
+            identity,
         )?)
     } else {
         None

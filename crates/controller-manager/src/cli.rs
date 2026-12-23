@@ -1394,6 +1394,7 @@ pub async fn run_cli() -> Result<()> {
                     on_new_leader: None,
                 },
                 watch_dog: None,
+                coordinated: false,
             },
         )?);
 

@@ -12,9 +12,10 @@
 //! `HealthzAdaptor`, healthzadaptor.go) is ported as
 //! [`LeaderElector::check`] and [`HealthzAdaptor`].
 //!
-//! Not ported: coordinated leader election (`tryCoordinatedRenew`,
-//! `PreferredHolder` / `Strategy` handling beyond round-tripping the fields),
-//! and metrics.
+//! With [`ElectionConfig::coordinated`] the elector only renews a lease the
+//! coordinated election gave it (`tryCoordinatedRenew`).
+//!
+//! Not ported: metrics.
 
 use crate::signal::ShutdownContext;
 use crate::{Error, Result};
@@ -117,6 +118,10 @@ pub struct ElectionConfig {
     /// `LeaderElectionConfig.WatchDog` (leaderelection.go:149-151): registered
     /// with the elector by [`LeaderElector::run_or_die`].
     pub watch_dog: Option<Arc<HealthzAdaptor>>,
+    /// `LeaderElectionConfig.Coordinated` (leaderelection.go:163-165): the
+    /// coordinated election controller picks the holder of the lease
+    /// (`CoordinatedLeaderElection` feature gate).
+    pub coordinated: bool,
 }
 
 pub struct Observed {
@@ -261,7 +266,7 @@ impl LeaderElector {
             if ctx.is_cancelled() {
                 return false;
             }
-            let succeeded = self.try_acquire_or_renew().await;
+            let succeeded = self.try_acquire_or_coordinated_renew().await;
             self.maybe_report_transition();
             if succeeded {
                 self.config.lock.record_event("became leader").await;
@@ -288,7 +293,7 @@ impl LeaderElector {
             // wait.PollUntilContextTimeout(ctx, RetryPeriod, RenewDeadline, immediate=true, ..)
             let poll = async {
                 loop {
-                    if self.try_acquire_or_renew().await {
+                    if self.try_acquire_or_coordinated_renew().await {
                         return true;
                     }
                     tokio::time::sleep(self.config.retry_period).await;
@@ -354,6 +359,80 @@ impl LeaderElector {
         tokio::time::timeout(self.config.renew_deadline, work)
             .await
             .unwrap_or(false)
+    }
+
+    /// The `le.config.Coordinated` switch of `acquire` and `renew`.
+    async fn try_acquire_or_coordinated_renew(&self) -> bool {
+        if self.config.coordinated {
+            self.try_coordinated_renew().await
+        } else {
+            self.try_acquire_or_renew().await
+        }
+    }
+
+    /// `tryCoordinatedRenew` (leaderelection.go:344-430): true if this client
+    /// was made the holder of an unexpired lease and renewed it. It never
+    /// creates a lease or takes one over.
+    pub async fn try_coordinated_renew(&self) -> bool {
+        let lock = &self.config.lock;
+        let now = (self.clock)();
+
+        // 1. obtain the electionRecord
+        let old = match lock.get().await {
+            Ok(r) => r,
+            Err(Error::NotFound(e)) => {
+                info!(lock = %lock.describe(), error = %e, "Lease lock not found");
+                return false;
+            }
+            Err(e) => {
+                error!(lock = %lock.describe(), error = %e, "Error retrieving lease lock");
+                return false;
+            }
+        };
+
+        // 2. Record obtained, check the Identity & Time
+        let observed_time = {
+            let mut o = self.observed.lock().unwrap();
+            if o.record != old {
+                o.record = old.clone();
+                o.time = (self.clock)();
+            }
+            o.time
+        };
+        let duration = chrono::Duration::seconds(old.lease_duration_seconds.into());
+        if observed_time + duration < now {
+            info!(lock = %lock.describe(), "Lease has expired");
+            return false;
+        }
+        if !self.is_leader() {
+            debug!(
+                lock = %lock.describe(), holder = %old.holder_identity,
+                "Lease is held and has not yet expired"
+            );
+            return false;
+        }
+        // 2b. If the lease has been marked as "end of term", don't renew it
+        if !old.preferred_holder.is_empty() {
+            debug!(lock = %lock.describe(), "Lease is marked as 'end of term'");
+            return false;
+        }
+
+        // 3. We're going to try to update.
+        let record = LeaderElectionRecord {
+            holder_identity: lock.identity(),
+            lease_duration_seconds: self.config.lease_duration.as_secs() as i32,
+            renew_time: now,
+            acquire_time: old.acquire_time,
+            leader_transitions: old.leader_transitions,
+            strategy: old.strategy,
+            ..Default::default()
+        };
+        if let Err(e) = lock.update(&record).await {
+            error!(lock = %lock.describe(), error = %e, "Failed to update lock");
+            return false;
+        }
+        self.set_observed(&record);
+        true
     }
 
     /// `tryAcquireOrRenew` (leaderelection.go:~390-470), non-coordinated path.

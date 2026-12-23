@@ -47,6 +47,8 @@ pub struct MemoryStorage {
     /// Number of remaining update() calls that will return Error::Conflict
     /// before delegating to the real update. Used by tests to inject CAS conflicts.
     conflict_update_count: Arc<AtomicUsize>,
+    /// Number of remaining list() calls that fail. Test hook.
+    failing_list_count: Arc<AtomicUsize>,
     /// When set, `apply()` answers `Error::UnsupportedMediaType` (a server
     /// without Server Side Apply rejecting the apply PATCH, `415`). Test hook.
     reject_apply: Arc<std::sync::atomic::AtomicBool>,
@@ -93,6 +95,7 @@ impl MemoryStorage {
             data: Arc::new(RwLock::new(HashMap::new())),
             bus: crate::EventBus::new(crate::event_bus::DEFAULT_CAPACITY),
             conflict_update_count: Arc::new(AtomicUsize::new(0)),
+            failing_list_count: Arc::new(AtomicUsize::new(0)),
             reject_apply: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             apply_calls: Arc::new(AtomicUsize::new(0)),
             compacted_revision: Arc::new(std::sync::atomic::AtomicI64::new(0)),
@@ -218,6 +221,11 @@ impl MemoryStorage {
     /// Subsequent calls behave normally. Used by tests to verify retry logic.
     pub fn inject_conflicts(&self, n: usize) {
         self.conflict_update_count.store(n, Ordering::SeqCst);
+    }
+
+    /// Arrange for the next `n` calls to `list()` to fail with a storage error.
+    pub fn inject_list_errors(&self, n: usize) {
+        self.failing_list_count.store(n, Ordering::SeqCst);
     }
 
     /// Make every `apply()` fail with `Error::UnsupportedMediaType`, as an
@@ -549,6 +557,12 @@ impl Storage for MemoryStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        let failing = self
+            .failing_list_count
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1));
+        if failing.is_ok() {
+            return Err(Error::Storage("injected list error for test".to_string()));
+        }
         let data = self.data.read().unwrap();
         // Return matches in key (lexicographic) order. A plain HashMap iterates
         // randomly, which makes order-dependent tests flaky AND lets a test pass

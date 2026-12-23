@@ -90,6 +90,7 @@ mod tests {
             name: "test".into(),
             callbacks: callbacks(),
             watch_dog: None,
+            coordinated: false,
         }
     }
 

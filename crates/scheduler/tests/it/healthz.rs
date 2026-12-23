@@ -79,6 +79,7 @@ fn elector_at(
             on_new_leader: None,
         },
         watch_dog: None,
+        coordinated: false,
     })
     .unwrap();
     let mut observed = e.observed.lock().unwrap();

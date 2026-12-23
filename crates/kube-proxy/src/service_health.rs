@@ -162,6 +162,7 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> EventRecorder
             action: Some(action.to_string()),
             reporting_component: Some(self.component.clone()),
             reporting_instance: Some(self.reporting_instance.clone()),
+            related: None,
         };
         let (recorder, reason, note) =
             (self.recorder.clone(), reason.to_string(), note.to_string());
@@ -1097,6 +1098,7 @@ mod tests {
             action: Some("Listen".into()),
             reporting_component: Some("kube-proxy".into()),
             reporting_instance: Some("kube-proxy-h".into()),
+            related: None,
         };
         let src = |host: &str| EventSource {
             component: "kube-proxy".into(),

@@ -71,7 +71,10 @@ fn build_event_with_details_sets_action_and_reporting_identity() {
         "default-scheduler",
         Some("Binding"),
         Some("default-scheduler-host"),
+        Some(("Pod", "default", "preemptor", "uid-456")),
     );
+    assert_eq!(ev["related"]["name"], "preemptor");
+    assert_eq!(ev["related"]["uid"], "uid-456");
     assert_eq!(ev["action"], "Binding");
     assert_eq!(ev["reportingComponent"], "default-scheduler");
     assert_eq!(ev["reportingInstance"], "default-scheduler-host");

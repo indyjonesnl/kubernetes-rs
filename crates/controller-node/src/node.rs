@@ -116,6 +116,9 @@ pub struct NodeController<S: Storage> {
     pub node_startup_grace_period: Duration,
     /// `nc.nodeMonitorGracePeriod` (`--node-monitor-grace-period`).
     pub node_monitor_grace_period: Duration,
+    /// `nc.nodeMonitorPeriod` (`--node-monitor-period`): the health-monitor
+    /// loop's period.
+    pub node_monitor_period: std::time::Duration,
 }
 
 /// `nodeHealthData` (node_lifecycle_controller.go:168-173). `status` is kept
@@ -221,6 +224,7 @@ impl<S: Storage + 'static> NodeController<S> {
             nodes_to_retry: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             node_startup_grace_period: Duration::seconds(NODE_STARTUP_GRACE_PERIOD_SECS as i64),
             node_monitor_grace_period: Duration::seconds(NODE_MONITOR_GRACE_PERIOD_SECONDS),
+            node_monitor_period: NODE_MONITOR_PERIOD,
         }
     }
 
@@ -229,6 +233,16 @@ impl<S: Storage + 'static> NodeController<S> {
     pub fn with_grace_periods(mut self, startup: Duration, monitor: Duration) -> Self {
         self.node_startup_grace_period = startup;
         self.node_monitor_grace_period = monitor;
+        self
+    }
+
+    /// Applies `--node-monitor-period`. `wait.UntilWithContext` runs a
+    /// non-positive period back to back; an interval needs a non-zero one.
+    pub fn with_monitor_period(mut self, period: Duration) -> Self {
+        self.node_monitor_period = period
+            .to_std()
+            .unwrap_or_default()
+            .max(std::time::Duration::from_nanos(1));
         self
     }
 
@@ -298,7 +312,7 @@ impl<S: Storage + 'static> NodeController<S> {
         tokio::spawn({
             let monitor = Arc::clone(&self);
             async move {
-                let mut tick = tokio::time::interval(NODE_MONITOR_PERIOD);
+                let mut tick = tokio::time::interval(monitor.node_monitor_period);
                 loop {
                     tick.tick().await;
                     if let Err(e) = monitor.monitor_node_health().await {

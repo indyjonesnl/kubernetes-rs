@@ -149,6 +149,8 @@ pub struct ControllerManagerConfig {
     /// (`options/garbagecollectorcontroller.go:37`), default true.
     pub enable_garbage_collector: bool,
     pub sync_interval: u64,
+    /// The node-lifecycle controller's grace and monitor periods.
+    pub node_lifecycle: flags_node_lifecycle::NodeLifecycleFlags,
     /// The `--mirroring-*` flags of the EndpointSlice mirroring controller.
     pub endpointslice_mirroring: controllers::endpointslicemirroring::Options,
     /// Recycler plugin config of the PV binder, from the `--pv-recycler-*`
@@ -1021,8 +1023,16 @@ where
     }));
 
     if let Some(s) = client("Node", "Node controller") {
+        let node_lifecycle = config.node_lifecycle.clone();
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(NodeController::new(s));
+            let c = Arc::new(
+                NodeController::new(s)
+                    .with_grace_periods(
+                        node_lifecycle.node_startup_grace_period,
+                        node_lifecycle.node_monitor_grace_period,
+                    )
+                    .with_monitor_period(node_lifecycle.node_monitor_period),
+            );
             if let Err(e) = c.run().await {
                 error!("Node controller error: {}", e);
             }

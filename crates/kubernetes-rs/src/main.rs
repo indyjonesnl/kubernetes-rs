@@ -756,6 +756,7 @@ async fn async_main() -> Result<()> {
             .service_account
             .service_account_signing_key_file
             .is_some(),
+        node_lifecycle: Default::default(),
         csr_signing: Default::default(),
         controllers: args.controllers.clone(),
         // The all-in-one has no `--enable-garbage-collector`; upstream default.

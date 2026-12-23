@@ -6,6 +6,10 @@
 //! Upstream binds both with `pflag.DurationVar`, i.e. a signed Go duration, so a
 //! negative value is accepted (`Validate()` does not reject it). Both values are
 //! applied to the `NodeController` (`nodeStartupGracePeriod`, `nodeMonitorGracePeriod`).
+//! `--node-monitor-period` is `KubeCloudShared.NodeMonitorPeriod`
+//! (cloud-provider/options/kubecloudshared.go:61, default 5s:
+//! cloud-provider/config/v1alpha1/defaults.go:59), which the node-lifecycle
+//! controller is built with (app/core.go:203).
 
 use chrono::Duration;
 use clap::Args;
@@ -24,6 +28,10 @@ pub struct NodeLifecycleFlags {
     /// `--node-monitor-grace-period` (options/nodelifecyclecontroller.go:41). Default 50s.
     #[arg(long = "node-monitor-grace-period", value_parser = parse_duration, default_value = "50s", allow_hyphen_values = true)]
     pub node_monitor_grace_period: Duration,
+
+    /// `--node-monitor-period` (kubecloudshared.go:61). Default 5s.
+    #[arg(long = "node-monitor-period", value_parser = parse_duration, default_value = "5s", allow_hyphen_values = true)]
+    pub node_monitor_period: Duration,
 }
 
 impl Default for NodeLifecycleFlags {
@@ -31,6 +39,7 @@ impl Default for NodeLifecycleFlags {
         Self {
             node_startup_grace_period: Duration::seconds(60),
             node_monitor_grace_period: Duration::seconds(50),
+            node_monitor_period: Duration::seconds(5),
         }
     }
 }

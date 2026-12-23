@@ -401,6 +401,12 @@ pub struct Args {
     #[command(flatten)]
     pub authorization: kubernetes_rs_middleware::secure_serving::options::AuthorizationFlags,
 
+    /// Upstream `--master` (kube-controller-manager/app/options/options.go:308):
+    /// the api-server address, overriding any in the kubeconfig. It wins over
+    /// `--api-server-url` (`clientcmd.BuildConfigFromFlags`).
+    #[arg(long, default_value = "")]
+    pub master: String,
+
     /// API server base URL for the HPA metrics client
     #[arg(long, default_value = "https://api-server:6443")]
     pub api_server_url: String,
@@ -671,6 +677,13 @@ pub struct LeaderElectionSettings {
 }
 
 impl Args {
+    /// `--master` overrides the server address.
+    pub fn apply_master(&mut self) {
+        if !self.master.is_empty() {
+            self.api_server_url = self.master.clone();
+        }
+    }
+
     /// Upstream flag names win over the native ones when given (same shape as
     /// the scheduler, #3907).
     pub fn leader_election_settings(&self) -> Result<LeaderElectionSettings, String> {
@@ -949,6 +962,9 @@ pub async fn run_api_mode(
     use kubernetes_rs_client::http::ApiClient;
     use kubernetes_rs_client::kubeconfig::KubeConfig;
 
+    let mut args = args;
+    args.apply_master();
+
     // API mode runs the lib's controllers, so serve the lib's registry (the
     // bin compiles its own copy of `controllers`, with a separate registry).
     // API mode has no leader election: /healthz serves the ping fallback until
@@ -1053,6 +1069,7 @@ pub fn api_mode_config(
         enable_garbage_collector: args.garbage_collector_enabled(),
         csr_sar_reviewer: None,
         use_service_account_credentials: args.use_service_account_credentials.unwrap_or(false),
+        node_lifecycle: args.node_lifecycle_flags.clone(),
         csr_signing: csr_signing_config(args, &controller_selector_for(args)),
         sync_interval: args.sync_interval,
         endpointslice_mirroring: args.endpoint_flags.mirroring_options(),
@@ -1256,7 +1273,7 @@ pub async fn run_cli() -> Result<()> {
         .map_err(|e| anyhow::anyhow!(e))?;
 
     // In-cluster static-pod path: run as an api-server client, no storage handle.
-    if args.kubeconfig.is_some() {
+    if args.kubeconfig.is_some() || !args.master.is_empty() {
         info!(
             "Starting kubernetes-rs Controller Manager (API mode) {}",
             kubernetes_rs_common::build_info::version_line()
@@ -2440,7 +2457,8 @@ pub async fn run_cli() -> Result<()> {
         .with_grace_periods(
             args.node_lifecycle_flags.node_startup_grace_period,
             args.node_lifecycle_flags.node_monitor_grace_period,
-        ),
+        )
+        .with_monitor_period(args.node_lifecycle_flags.node_monitor_period),
     );
     spawn_controller!("Node controller", leader_elector, {
         let controller = node_controller.clone();

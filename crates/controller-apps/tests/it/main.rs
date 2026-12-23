@@ -3,6 +3,7 @@
 mod controller_history;
 mod controller_ref_manager;
 mod daemonset;
+mod daemonset_events;
 mod daemonset_util;
 mod deployment;
 mod deployment_claim;

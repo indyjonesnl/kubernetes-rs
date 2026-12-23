@@ -2,6 +2,10 @@ use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, CanAdoptFn, ControllerKind,
     ControllerRefManager, PatchControl, StoragePatchControl,
 };
+use crate::pod_control::{
+    FAILED_CREATE_POD_REASON, FAILED_DELETE_POD_REASON, SUCCESSFUL_CREATE_POD_REASON,
+    SUCCESSFUL_DELETE_POD_REASON,
+};
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::node::Taint;
@@ -9,18 +13,22 @@ use kubernetes_rs_common::resources::pod::Toleration;
 use kubernetes_rs_common::resources::policy::IntOrString;
 use kubernetes_rs_common::resources::workloads::DEPRECATED_TEMPLATE_GENERATION;
 use kubernetes_rs_common::resources::{
-    ControllerRevision, DaemonSet, DaemonSetStatus, Node, Pod, PodStatus,
+    ControllerRevision, DaemonSet, DaemonSetStatus, EventType, Node, Pod, PodStatus,
 };
 use kubernetes_rs_common::types::{
     label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector,
 };
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_controller_support::expectations::ControllerExpectations;
-use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
+use kubernetes_rs_controller_support::pod_creation::{
+    is_namespace_terminating_rejection, slow_start_batches_capped,
+};
 use kubernetes_rs_controller_support::pod_informer::{
     ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
 };
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
+use kubernetes_rs_storage::{
+    build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -112,6 +120,8 @@ pub struct DaemonSetController<S: Storage> {
     /// handlers this controller registers (daemon_controller.go:207-218,
     /// `podInformer.Informer().AddEventHandler`).
     pub pod_informer: Arc<SharedPodInformer<S>>,
+    /// `dsc.eventRecorder`.
+    pub(crate) recorder: EventRecorder<S>,
 }
 
 /// `BurstReplicas` (pkg/controller/daemon/daemon_controller.go:61): caps the
@@ -148,6 +158,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
     /// informer the binary shares between controllers.
     pub fn with_pod_informer(storage: Arc<S>, pod_informer: Arc<SharedPodInformer<S>>) -> Self {
         Self {
+            recorder: EventRecorder::new(storage.clone()),
             storage,
             expectations: Arc::new(ControllerExpectations::new()),
             pod_informer,
@@ -210,15 +221,26 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             for result in results {
                 match result {
                     Ok(pod_name) => {
+                        self.record_daemonset_event(
+                            daemonset,
+                            EventType::Normal,
+                            SUCCESSFUL_CREATE_POD_REASON,
+                            &format!("Created pod: {pod_name}"),
+                        )
+                        .await;
                         self.expectations
                             .record_created(exp_key, &format!("{}/{}", namespace, pod_name));
                     }
                     Err(e) => {
-                        // kubernetes-rs deviation: upstream returns without
-                        // lowering for a NamespaceTerminating cause
-                        // (:1034-1038); we lower for every failure so the
-                        // record never waits out its TTL. AlreadyExists is
-                        // benign (race / re-reconcile), as before.
+                        // A terminating namespace is no failure: every further
+                        // create fails too (:1033-1038). `createPods` records
+                        // no event for it either (controller_utils.go:594).
+                        if e.downcast_ref()
+                            .is_some_and(is_namespace_terminating_rejection)
+                        {
+                            continue;
+                        }
+                        // AlreadyExists is benign (race / re-reconcile).
                         self.expectations.creation_observed(exp_key);
                         let text = e.to_string();
                         // Typed `apierrors.IsAlreadyExists` (errors.go:542-544);
@@ -229,6 +251,13 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                             continue;
                         }
                         warn!("Failed to create DaemonSet pod in {}: {}", namespace, e);
+                        self.record_daemonset_event(
+                            daemonset,
+                            EventType::Warning,
+                            FAILED_CREATE_POD_REASON,
+                            &format!("Error creating: {e}"),
+                        )
+                        .await;
                         batch_failed = true;
                         first_err.get_or_insert(e);
                     }
@@ -245,14 +274,32 @@ impl<S: Storage + 'static> DaemonSetController<S> {
 
         for (name, observed) in pod_names.iter().zip(&observed_keys) {
             let pod_key = build_key("pods", Some(namespace), name);
-            if let Err(e) = self.storage.delete_gracefully(&pod_key).await {
-                self.expectations.deletion_observed_of(exp_key, observed);
-                if !matches!(e, kubernetes_rs_common::Error::NotFound(_)) {
-                    warn!(
-                        "Failed to delete DaemonSet pod {}/{}: {}",
-                        namespace, name, e
-                    );
-                    first_err.get_or_insert(e.into());
+            match self.storage.delete_gracefully(&pod_key).await {
+                Ok(()) => {
+                    self.record_daemonset_event(
+                        daemonset,
+                        EventType::Normal,
+                        SUCCESSFUL_DELETE_POD_REASON,
+                        &format!("Deleted pod: {name}"),
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    self.expectations.deletion_observed_of(exp_key, observed);
+                    if !matches!(e, kubernetes_rs_common::Error::NotFound(_)) {
+                        warn!(
+                            "Failed to delete DaemonSet pod {}/{}: {}",
+                            namespace, name, e
+                        );
+                        self.record_daemonset_event(
+                            daemonset,
+                            EventType::Warning,
+                            FAILED_DELETE_POD_REASON,
+                            &format!("Error deleting: {e}"),
+                        )
+                        .await;
+                        first_err.get_or_insert(e.into());
+                    }
                 }
             }
         }
@@ -606,13 +653,6 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         let name = &daemonset.metadata.name;
         let namespace = daemonset.metadata.namespace.as_ref().unwrap();
 
-        // `syncDaemonSet` (daemon_controller.go:1244-1254): the pods and history
-        // of a DaemonSet being deleted belong to the garbage collector, which
-        // deletes or (`--cascade=orphan`) keeps them.
-        if daemonset.metadata.is_being_deleted() {
-            return Ok(());
-        }
-
         debug!("Reconciling DaemonSet {}/{}", namespace, name);
 
         // `getDaemonPods` / `controlledHistories` parse the selector first.
@@ -625,9 +665,22 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         };
         // `syncDaemonSet` (daemon_controller.go:1230-1234).
         if matches!(selector, Selector::Everything) {
-            warn!("DaemonSet {namespace}/{name} is selecting all pods. A non-empty selector is required.");
+            self.record_daemonset_event(
+                daemonset,
+                EventType::Warning,
+                "SelectingAll",
+                "This daemon set is selecting all pods. A non-empty selector is required.",
+            )
+            .await;
             return Ok(());
         }
+        // `syncDaemonSet` (daemon_controller.go:1244-1254): the pods and history
+        // of a DaemonSet being deleted belong to the garbage collector, which
+        // deletes or (`--cascade=orphan`) keeps them.
+        if daemonset.metadata.is_being_deleted() {
+            return Ok(());
+        }
+
         self.claim_revisions(daemonset, &selector).await?;
 
         // Ensure a ControllerRevision exists for the current template.
@@ -869,6 +922,8 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         // Pods this sync removes: failed/succeeded pods and pods on nodes that
         // no longer qualify (upstream `podsToDelete` from `podsShouldBeOnNode`).
         let mut pods_to_delete: Vec<String> = Vec::new();
+        // The terminal ones among them, with their node, for their events.
+        let mut terminal_pods: Vec<(&Pod, &String)> = Vec::new();
         for pod in daemonset_pods.iter() {
             if let Some(node_name) = pod.spec.as_ref().and_then(|s| s.node_name.as_ref()) {
                 // Check if pod is in a terminal phase (Failed or Succeeded)
@@ -894,6 +949,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                     // with the other pods this sync removes (`syncNodes`).
                     if pod.metadata.deletion_timestamp.is_none() {
                         pods_to_delete.push(pod.metadata.name.clone());
+                        terminal_pods.push((pod, node_name));
                     }
                     // Don't add to pods_by_node — the node needs a new pod.
                     // The replacement will be created in the same reconcile cycle below.
@@ -933,6 +989,34 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         // `syncDaemonSet` (daemon_controller.go:1263-1266): while earlier
         // creations/deletions are unobserved, do nothing but update status.
         if exp_satisfied {
+            // `podsShouldBeOnNode` (daemon_controller.go:815-842) reports the
+            // failed and succeeded pods of the nodes that keep running one.
+            for (pod, node_name) in terminal_pods {
+                if !eligible_node_names.contains(node_name.as_str()) {
+                    continue;
+                }
+                let failed = pod
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.phase, Some(Phase::Failed)));
+                let (event_type, reason, state, action) = if failed {
+                    (EventType::Warning, "FailedDaemonPod", "failed", "kill")
+                } else {
+                    (
+                        EventType::Normal,
+                        "SucceededDaemonPod",
+                        "succeeded",
+                        "delete",
+                    )
+                };
+                let message = format!(
+                    "Found {state} daemon pod {namespace}/{} on node {node_name}, will try to {action} it",
+                    pod.metadata.name
+                );
+                self.record_daemonset_event(daemonset, event_type, reason, &message)
+                    .await;
+            }
+
             // Manage phase: one pod per eligible node (only nodes with NO
             // pod) plus everything collected above to delete, in ONE
             // `syncNodes` call (daemon_controller.go:984-1073) so both

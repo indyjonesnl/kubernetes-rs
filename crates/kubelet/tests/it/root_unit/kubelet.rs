@@ -4684,7 +4684,8 @@ mod kubelet_admit_tests {
             c["ports"] = json!([{"containerPort":80,"hostPort":8080,"protocol":"TCP"}]);
         }
         serde_json::from_value(json!({"apiVersion":"v1","kind":"Pod",
-            "metadata":{"name":name,"namespace":"default","uid":uid},
+            "metadata":{"name":name,"namespace":"default","uid":uid,
+                "creationTimestamp":"2026-01-02T00:00:00Z"},
             "spec":{"nodeName":"node-a","containers":[c]}}))
         .unwrap()
     }
@@ -4700,6 +4701,8 @@ mod kubelet_admit_tests {
         let storage = std::sync::Arc::new(StorageBackend::new_memory());
         let k = kubelet(&dir, storage.clone()).await;
         let mut running = pod("run", "u1", "3", false);
+        // Added before the pods under test.
+        running.metadata.creation_timestamp = Some("2026-01-01T00:00:00Z".parse().unwrap());
         running.status = Some(kubernetes_rs_common::resources::PodStatus {
             phase: Some(Phase::Running),
             ..Default::default()
@@ -4708,6 +4711,7 @@ mod kubelet_admit_tests {
             .create("/registry/pods/default/run", &running)
             .await
             .unwrap();
+        assert!(k.admit_pod(&running).await);
         let big = pod("big", "u2", "2", false);
         let r = k.can_admit_pod(&big).await;
         assert!(!r.admit, "{r:?}");
@@ -4724,6 +4728,8 @@ mod kubelet_admit_tests {
         let storage = std::sync::Arc::new(StorageBackend::new_memory());
         let k = kubelet(&dir, storage.clone()).await;
         let mut running = pod("run", "u1", "100m", true);
+        // Added before the pods under test.
+        running.metadata.creation_timestamp = Some("2026-01-01T00:00:00Z".parse().unwrap());
         running.status = Some(kubernetes_rs_common::resources::PodStatus {
             phase: Some(Phase::Running),
             ..Default::default()
@@ -4733,6 +4739,7 @@ mod kubelet_admit_tests {
             .await
             .unwrap();
 
+        assert!(k.admit_pod(&running).await);
         let other = pod("other", "u2", "100m", true);
         let r = k.can_admit_pod(&other).await;
         assert!(!r.admit);
@@ -4740,6 +4747,66 @@ mod kubelet_admit_tests {
 
         // The stored pod itself is excluded (same UID).
         assert!(k.can_admit_pod(&running).await.admit);
+    }
+
+    /// `HandlePodAdditions` after a restart: running pods are admitted again,
+    /// in creation order whichever worker gets there first.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn running_pods_are_readmitted_in_creation_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = kubelet(&dir, storage.clone()).await;
+        let mut old = pod("old", "u1", "3", false);
+        old.metadata.creation_timestamp = Some("2026-01-01T00:00:00Z".parse().unwrap());
+        let new = pod("new", "u2", "3", false);
+        for p in [&mut old.clone(), &mut new.clone()] {
+            p.status = Some(kubernetes_rs_common::resources::PodStatus {
+                phase: Some(Phase::Running),
+                ..Default::default()
+            });
+            let key = format!("/registry/pods/default/{}", p.metadata.name);
+            storage.create(&key, p).await.unwrap();
+        }
+
+        assert!(!k.admit_pod(&new).await);
+        assert!(k.admit_pod(&old).await);
+        assert_eq!(k.admission_rejections("OutOfcpu"), 1);
+        let rejected: Pod = storage.get("/registry/pods/default/new").await.unwrap();
+        let status = rejected.status.unwrap();
+        assert_eq!(status.phase, Some(Phase::Failed));
+        assert_eq!(status.reason.as_deref(), Some("OutOfcpu"));
+    }
+
+    /// An older pod that is turned down, asked for after a newer one, reserves
+    /// nothing: the newer one is admitted.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_rejected_older_pod_reserves_nothing() {
+        let too_big = pod("old", "u1", "100", false);
+        let mut forbidden = pod("old", "u1", "3", false);
+        forbidden.spec.as_mut().unwrap().security_context = Some(
+            serde_json::from_value(serde_json::json!({
+                "sysctls": [{"name": "kernel.msgmax", "value": "1"}]
+            }))
+            .unwrap(),
+        );
+        for (mut old, reason) in [(too_big, "OutOfcpu"), (forbidden, "SysctlForbidden")] {
+            let dir = tempfile::tempdir().unwrap();
+            let storage = std::sync::Arc::new(StorageBackend::new_memory());
+            let k = kubelet(&dir, storage.clone()).await;
+            old.metadata.creation_timestamp = Some("2026-01-01T00:00:00Z".parse().unwrap());
+            let new = pod("new", "u2", "3", false);
+            for p in [&old, &new] {
+                let key = format!("/registry/pods/default/{}", p.metadata.name);
+                storage.create(&key, p).await.unwrap();
+            }
+
+            assert!(k.admit_pod(&new).await, "{reason}");
+            // Its own worker, still holding the object from before rejection.
+            assert!(!k.admit_pod(&old).await);
+            assert_eq!(k.admission_rejections(reason), 1);
+        }
     }
 
     #[tokio::test]

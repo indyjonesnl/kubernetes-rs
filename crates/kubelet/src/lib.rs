@@ -1,3 +1,4 @@
+pub mod admission_metrics;
 pub mod allocation;
 pub mod certificate;
 #[doc(hidden)]
@@ -235,6 +236,7 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeletConfig) -> anyhow:
     );
 
     k.register_pod_certificate_metrics(&metrics.registry);
+    k.register_admission_metrics(&metrics.registry);
 
     let server_state = server::ServerState {
         node_name: config.node_name.clone(),

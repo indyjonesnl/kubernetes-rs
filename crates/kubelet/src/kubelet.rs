@@ -701,6 +701,11 @@ pub struct Kubelet {
     /// handlers when a pod is added (`HandlePodAdditions`), never on a later
     /// sync, so node pressure must not reject a pod that is already in.
     admitted_pods: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// UIDs `rejectPod` turned down: a rejected pod is not admitted again.
+    rejected_pods: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// One admission at a time (`HandlePodAdditions`).
+    admission_lock: tokio::sync::Mutex<()>,
+    admission_metrics: crate::admission_metrics::AdmissionMetrics,
     /// `Kubelet.nodeIPs` (kubelet.go:1450): the parsed `--node-ip`, threaded
     /// from `RunKubelet` -> `createAndInitKubelet` -> `NewMainKubelet`
     /// (server.go:1216-1240, kubelet.go:428, 637).
@@ -1454,6 +1459,9 @@ impl Kubelet {
             static_pods,
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
             admitted_pods: Default::default(),
+            rejected_pods: Default::default(),
+            admission_lock: Default::default(),
+            admission_metrics: Default::default(),
             node_ips,
             external_cloud_provider,
             node_labels: HashMap::new(),
@@ -3476,6 +3484,10 @@ impl Kubelet {
                 .lock()
                 .unwrap()
                 .remove(&removed.metadata.uid);
+            self.rejected_pods
+                .lock()
+                .unwrap()
+                .remove(&removed.metadata.uid);
         }
         self.resize.handle_delta(&delta).await;
 
@@ -4649,88 +4661,15 @@ impl Kubelet {
         };
         let is_running = if init_incomplete { false } else { is_running };
 
-        // K8s kubelet admission: the eviction manager's admit handler, the
-        // first one registered (kubelet.go:1060). Under node pressure it
-        // rejects new non-critical pods. Like `HandlePodAdditions`, every
-        // pod that is not terminating or terminal is evaluated when first
-        // seen, running or not.
+        // `HandlePodAdditions` (kubelet.go:2747-2760): every pod that is not
+        // terminating or terminal is admitted when first seen, running or not,
+        // so a restarted kubelet re-admits what its predecessor started.
         if !phase_is_terminal(pod.status.as_ref().and_then(|s| s.phase.as_ref()))
             && pod.metadata.deletion_timestamp.is_none()
-            && !self
-                .admitted_pods
-                .lock()
-                .unwrap()
-                .contains(&pod.metadata.uid)
+            && !self.admit_pod(pod).await
         {
-            let result = self.eviction_manager.lock().unwrap().admit(pod);
-            if !result.admit {
-                info!(
-                    "Pod {}/{} rejected: {} {}",
-                    namespace, pod_name, result.reason, result.message
-                );
-                self.reject_pod(pod, &result.reason, &result.message).await;
-                return Ok(());
-            }
+            return Ok(());
         }
-
-        // K8s kubelet admission: reject a pod requesting a forbidden sysctl. A
-        // sysctl is allowed only if it is safe (namespaced + isolated) or
-        // explicitly permitted via --allowed-unsafe-sysctls; otherwise the pod
-        // is rejected with Phase=Failed, reason=SysctlForbidden (without ever
-        // creating containers). K8s ref: pkg/kubelet/sysctl/allowlist.go::Admit.
-        if matches!(current_phase, Phase::Pending) && !is_running {
-            if let Err(message) = self.sysctl_allowlist.admit(pod) {
-                info!("Pod {}/{} rejected: {}", namespace, pod_name, message);
-                self.reject_pod(pod, crate::sysctl::FORBIDDEN_REASON, &message)
-                    .await;
-                return Ok(());
-            }
-        }
-
-        // K8s kubelet admission: the predicate admit handler. Ports
-        // `allocationManager.AddPod` -> `canAdmitPod` running
-        // `lifecycle.NewPredicateAdmitHandler(...).Admit`
-        // (pkg/kubelet/allocation/allocation_manager.go:668,
-        // pkg/kubelet/lifecycle/predicate.go:118; handler registered after the
-        // sysctl allowlist at pkg/kubelet/kubelet.go:1060). It covers the OS
-        // label/field checks, node name/affinity, taints, host ports and
-        // resource fit; on reject `rejectPod` (kubelet.go:2475) fails the pod
-        // with the handler's reason and message.
-        if matches!(current_phase, Phase::Pending) && !is_running {
-            let result = self.can_admit_pod(pod).await;
-            if !result.admit {
-                info!(
-                    "Pod {}/{} rejected: {} {}",
-                    namespace, pod_name, result.reason, result.message
-                );
-                self.reject_pod(pod, &result.reason, &result.message).await;
-                return Ok(());
-            }
-            // `AddPod` checkpoints the admitted resources.
-            self.resize.record_admitted(pod);
-        }
-        // K8s kubelet admission: the graceful node shutdown manager (registered
-        // last, after the lifecycle predicate handler — kubelet.go:1060,
-        // :1092-1106). Rejects every pod once the node is shutting down.
-        if matches!(current_phase, Phase::Pending) && !is_running {
-            let attrs = crate::nodeshutdown::PodAdmitAttributes {
-                pod: Arc::new(pod.clone()),
-                other_pods: Vec::new(),
-            };
-            let result = self.shutdown_manager.lock().unwrap().admit(Some(&attrs));
-            if !result.admit {
-                info!(
-                    "Pod {}/{} rejected: {} {}",
-                    namespace, pod_name, result.reason, result.message
-                );
-                self.reject_pod(pod, &result.reason, &result.message).await;
-                return Ok(());
-            }
-        }
-        self.admitted_pods
-            .lock()
-            .unwrap()
-            .insert(pod.metadata.uid.clone());
 
         // Stale-read guard: re-read the pod from storage to detect a concurrent
         // phase update (e.g., admission controller sets Phase::Failed between
@@ -7850,6 +7789,124 @@ impl Kubelet {
         result
     }
 
+    /// Admit `pod` once. `HandlePodAdditions` (kubelet.go:2730-2760) runs on
+    /// the sync loop and takes the pods in creation order, one at a time, so
+    /// every pod created before this one has its turn first. Returns whether
+    /// the pod is admitted.
+    pub async fn admit_pod(&self, pod: &Pod) -> bool {
+        let _serial = self.admission_lock.lock().await;
+        if !self.admission_decided(&pod.metadata.uid) {
+            let key_of = |p: &Pod| (p.metadata.creation_timestamp, p.metadata.name.clone());
+            let me = key_of(pod);
+            let mut earlier = self.node_pods_to_admit().await;
+            earlier.retain(|p| p.metadata.uid != pod.metadata.uid && key_of(p) < me);
+            earlier.sort_by_key(key_of);
+            for p in &earlier {
+                self.admit_next(p).await;
+            }
+        }
+        self.admit_next(pod).await
+    }
+
+    fn admission_decided(&self, uid: &str) -> bool {
+        self.admitted_pods.lock().unwrap().contains(uid)
+            || self.rejected_pods.lock().unwrap().contains(uid)
+    }
+
+    /// The pods of this node that are neither terminating nor terminal.
+    async fn node_pods_to_admit(&self) -> Vec<Pod> {
+        let mut pods: Vec<Pod> = self
+            .storage
+            .list(&build_prefix("pods", None))
+            .await
+            .unwrap_or_default();
+        pods.retain(|p| {
+            p.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(self.node_name.as_str())
+                && p.metadata.deletion_timestamp.is_none()
+                && !phase_is_terminal(p.status.as_ref().and_then(|s| s.phase.as_ref()))
+        });
+        pods
+    }
+
+    /// One pod's turn: the handlers in the order they are registered
+    /// (kubelet.go:1060-1106), then `rejectPod` and the rejection metric.
+    async fn admit_next(&self, pod: &Pod) -> bool {
+        if self.admission_decided(&pod.metadata.uid) {
+            return self
+                .admitted_pods
+                .lock()
+                .unwrap()
+                .contains(&pod.metadata.uid);
+        }
+        // The eviction manager's admit handler comes first.
+        let mut result = self.eviction_manager.lock().unwrap().admit(pod);
+        // `sysctl/allowlist.go::Admit`.
+        if result.admit {
+            if let Err(message) = self.sysctl_allowlist.admit(pod) {
+                result = crate::lifecycle_predicate::PodAdmitResult {
+                    admit: false,
+                    reason: crate::sysctl::FORBIDDEN_REASON.to_string(),
+                    message,
+                };
+            }
+        }
+        // The predicate admit handler, `allocationManager.AddPod` ->
+        // `canAdmitPod` (allocation_manager.go:668, predicate.go:118).
+        if result.admit {
+            result = self.can_admit_pod(pod).await;
+        }
+        // The graceful node shutdown manager, registered last.
+        if result.admit {
+            let attrs = crate::nodeshutdown::PodAdmitAttributes {
+                pod: Arc::new(pod.clone()),
+                other_pods: Vec::new(),
+            };
+            let shutdown = self.shutdown_manager.lock().unwrap().admit(Some(&attrs));
+            if !shutdown.admit {
+                result = crate::lifecycle_predicate::PodAdmitResult {
+                    admit: false,
+                    reason: shutdown.reason,
+                    message: shutdown.message,
+                };
+            }
+        }
+        if !result.admit {
+            info!(
+                "Pod {}/{} rejected: {} {}",
+                pod.metadata.namespace.as_deref().unwrap_or("default"),
+                pod.metadata.name,
+                result.reason,
+                result.message
+            );
+            self.reject_pod(pod, &result.reason, &result.message).await;
+            self.admission_metrics.record_rejection(&result.reason);
+            self.rejected_pods
+                .lock()
+                .unwrap()
+                .insert(pod.metadata.uid.clone());
+            return false;
+        }
+        // `AddPod` checkpoints the resources only once every handler has
+        // admitted the pod.
+        self.resize.record_admitted(pod);
+        self.admitted_pods
+            .lock()
+            .unwrap()
+            .insert(pod.metadata.uid.clone());
+        true
+    }
+
+    /// Expose `kubelet_admission_rejections_total` on `registry`.
+    pub fn register_admission_metrics(&self, registry: &prometheus::Registry) {
+        if let Err(e) = self.admission_metrics.register(registry) {
+            warn!("registering kubelet_admission_rejections_total: {e}");
+        }
+    }
+
+    pub fn admission_rejections(&self, reason: &str) -> u64 {
+        self.admission_metrics.rejections(reason)
+    }
+
     /// `canAdmitPod` (allocation_manager.go:668) with the predicate admit
     /// handler. `OtherPods` is `GetActivePods()` minus the pod itself: pods
     /// bound to this node that are not terminal or deleted. A Pending pod is
@@ -7858,32 +7915,15 @@ impl Kubelet {
     /// admission here is per pod and a later pod has not been admitted yet.
     /// `getNodeAnyWayFunc` reads the node from storage.
     pub async fn can_admit_pod(&self, pod: &Pod) -> crate::lifecycle_predicate::PodAdmitResult {
-        let all: Vec<Pod> = self
-            .storage
-            .list(&build_prefix("pods", None))
-            .await
-            .unwrap_or_default();
-        let key_of = |p: &Pod| (p.metadata.creation_timestamp, p.metadata.name.clone());
-        let me = key_of(pod);
-        let other: Vec<Pod> = all
-            .into_iter()
-            .filter(|p| {
-                p.metadata.uid != pod.metadata.uid
-                    && p.spec.as_ref().and_then(|s| s.node_name.as_deref())
-                        == Some(self.node_name.as_str())
-                    && p.metadata.deletion_timestamp.is_none()
-                    && !matches!(
-                        p.status.as_ref().and_then(|s| s.phase.as_ref()),
-                        Some(Phase::Failed) | Some(Phase::Succeeded)
-                    )
-            })
-            .filter(|p| {
-                matches!(
-                    p.status.as_ref().and_then(|s| s.phase.as_ref()),
-                    Some(Phase::Running)
-                ) || key_of(p) < me
-            })
-            .collect();
+        // `OtherPods`: only pods already admitted hold resources
+        // (allocation_manager.go `canAdmitPod`).
+        let mut other = self.node_pods_to_admit().await;
+        {
+            let admitted = self.admitted_pods.lock().unwrap();
+            other.retain(|p| {
+                p.metadata.uid != pod.metadata.uid && admitted.contains(&p.metadata.uid)
+            });
+        }
         let node_key = build_key("nodes", None, &self.node_name);
         let storage = self.storage.clone();
         // `getNodeAnyWay` (kubelet_getters.go:301): `GetNode`, else `initialNode`.

@@ -29,6 +29,7 @@ async fn request_headers(disable: bool, insecure: bool) -> String {
         &TransportOptions {
             tls_server_name: None,
             disable_compression: disable,
+            proxy_url: None,
         },
     )
     .unwrap();

@@ -127,17 +127,24 @@ struct BaseTls {
     insecure_skip_tls_verify: bool,
     ca_pem: Option<Vec<u8>>,
     identity: Option<ClientIdentity>,
-    /// `tls-server-name` that is an IP literal (see
-    /// [`ApiClient::with_tls_server_name`]): the URL is unchanged and the
-    /// certificate is verified against this address.
-    ip_override: Option<std::net::IpAddr>,
+    /// `tls-server-name` applied without rewriting the URL (see
+    /// [`ApiClient::with_tls_server_name`]): an IP literal. The certificate is
+    /// verified against it.
+    verify_name: Option<rustls::pki_types::ServerName<'static>>,
     /// `tls-server-name` override: the name the URL host was rewritten to and
     /// the address it is pinned to (see [`ApiClient::with_tls_server_name`]).
     pinned: Option<Arc<OriginalHostResolver>>,
+    /// The proxy of a rewritten URL (see [`crate::proxy_tunnel`]), and the
+    /// client certificate it presents to an `https` proxy.
+    tunnel: Option<Tunnelled>,
     /// `rest.Config.DisableCompression`: no `Accept-Encoding: gzip`.
     disable_compression: bool,
     /// A non-empty `TLSClientConfig.ServerName` was given.
     server_name_set: bool,
+    /// `rest.Config.Proxy`.
+    proxy: Option<reqwest::Url>,
+    /// `http.ProxyFromEnvironment`, which applies without one.
+    env_proxy: crate::env_proxy::EnvProxy,
 }
 
 impl BaseTls {
@@ -145,8 +152,8 @@ impl BaseTls {
     /// (client-go transport/transport.go:78: HasCA, HasCertAuth, Insecure or
     /// ServerName set). Without one, `tlsTransportCache.get` returns the shared
     /// `http.DefaultTransport` (transport/cache.go:103-105) before
-    /// `DisableCompression` is applied (cache.go:140), so gzip stays on. No
-    /// proxy-url or dialer is wired into this client.
+    /// `DisableCompression` is applied (cache.go:140), so gzip stays on. A
+    /// `Config.Proxy` also forces a dedicated transport (cache.go:103).
     ///
     /// `identity` is the effective client identity of the client being built:
     /// the static one, or an exec-plugin certificate (`HasCertCallback`).
@@ -155,7 +162,13 @@ impl BaseTls {
             || self.ca_pem.is_some()
             || identity.is_some()
             || self.server_name_set
+            || self.proxy.is_some()
     }
+}
+
+struct Tunnelled {
+    tunnel: crate::proxy_tunnel::Tunnel,
+    identity: Arc<std::sync::Mutex<Option<ClientIdentity>>>,
 }
 
 /// A client certificate and key (PEM, certificate chain first) as reqwest's
@@ -272,11 +285,12 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyVerifier {
     }
 }
 
-/// The rustls config for an IP-literal `tls-server-name`: the same trust
-/// (webpki roots, or the kubeconfig CA) and client identity as the reqwest
-/// builder would use, with [`FixedNameVerifier`].
-fn ip_override_tls_config(
-    ip: std::net::IpAddr,
+/// The rustls config for a `tls-server-name` that reqwest cannot express (an
+/// IP literal, and the TLS to an `https` proxy): the same trust (webpki roots,
+/// or the kubeconfig CA) and client identity as the reqwest builder would use,
+/// with [`FixedNameVerifier`].
+fn name_override_tls_config(
+    name: rustls::pki_types::ServerName<'static>,
     insecure: bool,
     ca_pem: Option<&[u8]>,
     identity: Option<&ClientIdentity>,
@@ -303,7 +317,7 @@ fn ip_override_tls_config(
             )
             .build()
             .context("building the server certificate verifier")?,
-            name: rustls::pki_types::ServerName::IpAddress(ip.into()),
+            name,
         })
     };
     let builder = rustls::ClientConfig::builder_with_provider(provider)
@@ -407,9 +421,38 @@ fn build_reqwest_client_with(
     let mut builder = Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .tcp_keepalive(std::time::Duration::from_secs(60));
-    if let Some(ip) = tls.ip_override {
-        builder = builder.use_preconfigured_tls(ip_override_tls_config(
-            ip,
+    if let Some(t) = &tls.tunnel {
+        *t.identity.lock().unwrap_or_else(|e| e.into_inner()) = identity.cloned();
+        builder =
+            builder.proxy(reqwest::Proxy::all(t.tunnel.url()).context("invalid proxy tunnel URL")?);
+    } else if tls.pinned.is_some() {
+        // No proxy applies to the configured server: reqwest must not look
+        // one up for the override name the URL now carries.
+        builder = builder.no_proxy();
+    } else if let Some(proxy) = &tls.proxy {
+        // `http.ProxyURL`: replaces the environment's proxies, `NO_PROXY`
+        // included.
+        builder = builder.proxy(reqwest::Proxy::all(proxy.clone()).context("invalid proxy-url")?);
+    } else if tls.env_proxy.is_empty() {
+        builder = builder.no_proxy();
+    } else {
+        let env = tls.env_proxy.clone();
+        // Go asks for a proxy per request, so a redirect onto a refused
+        // combination fails too; the proxy callback cannot report that.
+        let redirects = env.clone();
+        builder = builder.redirect(reqwest::redirect::Policy::custom(
+            move |attempt| match redirects.proxy_for(attempt.url()) {
+                Err(refused) => attempt.error(refused),
+                Ok(_) => reqwest::redirect::Policy::default().redirect(attempt),
+            },
+        ));
+        builder = builder.proxy(reqwest::Proxy::custom(move |url| {
+            env.proxy_for(url).ok().flatten()
+        }));
+    }
+    if let Some(name) = tls.verify_name.clone() {
+        builder = builder.use_preconfigured_tls(name_override_tls_config(
+            name,
             tls.insecure_skip_tls_verify,
             tls.ca_pem.as_deref(),
             identity,
@@ -422,7 +465,7 @@ fn build_reqwest_client_with(
         builder = builder.add_root_certificate(cert);
     }
     // The IP-override rustls config above already carries the identity.
-    if let Some(id) = identity.filter(|_| tls.ip_override.is_none()) {
+    if let Some(id) = identity.filter(|_| tls.verify_name.is_none()) {
         builder = builder.identity(id.id.clone());
     }
     if let Some(t) = total_timeout {
@@ -871,6 +914,32 @@ pub struct TransportOptions {
     pub tls_server_name: Option<String>,
     /// `Config.DisableCompression`.
     pub disable_compression: bool,
+    /// The kubeconfig `cluster.proxy-url`, which becomes `Config.Proxy`
+    /// (client-go tools/clientcmd/client_config.go:198-204). Unset or empty
+    /// leaves the proxy to the environment.
+    pub proxy_url: Option<String>,
+}
+
+/// `parseProxyURL` (client-go tools/clientcmd/helpers.go:38-50). `socks5` is
+/// returned as reqwest's `socks5h`: Go's SOCKS5 dialer leaves resolving the
+/// server name to the proxy.
+fn parse_proxy_url(proxy_url: &str) -> Result<reqwest::Url> {
+    let unsupported = |scheme: &str| {
+        anyhow::anyhow!("unsupported scheme {scheme:?}, must be http, https, or socks5")
+    };
+    let mut url = match reqwest::Url::parse(proxy_url) {
+        Ok(url) => url,
+        Err(url::ParseError::RelativeUrlWithoutBase) => return Err(unsupported("")),
+        Err(_) => anyhow::bail!("could not parse: {proxy_url}"),
+    };
+    match url.scheme() {
+        "http" | "https" => {}
+        "socks5" => url
+            .set_scheme("socks5h")
+            .map_err(|()| anyhow::anyhow!("could not parse: {proxy_url}"))?,
+        other => return Err(unsupported(other)),
+    }
+    Ok(url)
 }
 
 impl ApiClient {
@@ -954,7 +1023,9 @@ impl ApiClient {
     /// host becomes `server_name`, a custom resolver maps that name back to the
     /// original host and returns all of its addresses on every dial (like Go's
     /// dialer; no address is pinned at construction) and the original
-    /// authority is sent as the `Host` header. HTTP/2 takes `:authority` from
+    /// authority is sent as the `Host` header. When a proxy applies to the
+    /// original URL, [`crate::proxy_tunnel`] takes the resolver's place, so the
+    /// proxy is still asked for the configured server. HTTP/2 takes `:authority` from
     /// the URL, so these clients speak HTTP/1.1 only (see
     /// `build_reqwest_client`): the one difference from Go, which negotiates h2.
     /// An empty `server_name` is "unset", as upstream.
@@ -978,6 +1049,7 @@ impl ApiClient {
             &TransportOptions {
                 tls_server_name: tls_server_name.map(str::to_string),
                 disable_compression: false,
+                proxy_url: None,
             },
         )
     }
@@ -997,20 +1069,48 @@ impl ApiClient {
     ) -> Result<Self> {
         let tls_server_name = opts.tls_server_name.as_deref();
         let mut pinned: Option<Arc<OriginalHostResolver>> = None;
-        let mut ip_override: Option<std::net::IpAddr> = None;
+        let mut verify_name: Option<rustls::pki_types::ServerName<'static>> = None;
+        let proxy = opts
+            .proxy_url
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(parse_proxy_url)
+            .transpose()?;
+        let env_proxy = crate::env_proxy::EnvProxy::from_env();
+        // Go fails every request of a refused combination.
+        if let (None, Ok(url)) = (&proxy, reqwest::Url::parse(base_url)) {
+            env_proxy.proxy_for(&url).map_err(anyhow::Error::msg)?;
+        }
+        // The real proxy and configured server of a rewritten URL.
+        let mut tunnelled: Option<(crate::proxy_tunnel::Upstream, String, u16)> = None;
         let mut host_header: Option<String> = None;
         let mut base_url = base_url.to_string();
         if let Some(name) = tls_server_name.filter(|n| !n.is_empty()) {
             let mut url = reqwest::Url::parse(&base_url)
                 .with_context(|| format!("parsing server URL {base_url:?}"))?;
-            if let Ok(ip) = name.trim_start_matches('[').trim_end_matches(']').parse() {
+            if let Ok(ip) = name
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+            {
                 // An IP is verified against the certificate's IP SANs and sent
                 // as no SNI (Go, `tls.Config.ServerName`); the URL stays on the
-                // configured server (see `ip_override_tls_config`).
-                ip_override = Some(ip);
-            } else if url.host_str() != Some(name) {
+                // configured server (see `name_override_tls_config`).
+                verify_name = Some(rustls::pki_types::ServerName::IpAddress(ip.into()));
+            } else if url.scheme() == "https" && url.host_str() != Some(name) {
+                // Go applies `ServerName` to TLS only.
+                // Both proxy choices are made for the configured server.
+                let chosen = match &proxy {
+                    Some(p) => Some(p.clone()),
+                    None => env_proxy.proxy_for(&url).map_err(anyhow::Error::msg)?,
+                };
+                let upstream = chosen
+                    .as_ref()
+                    .map(crate::proxy_tunnel::Upstream::from_url)
+                    .transpose()?;
                 let host = url.host_str().unwrap_or_default();
                 let port = url.port_or_known_default().unwrap_or(443);
+                tunnelled = upstream.map(|u| (u, host.to_string(), port));
                 host_header = Some(match url.port() {
                     Some(p) => format!("{host}:{p}"),
                     None => host.to_string(),
@@ -1054,6 +1154,39 @@ impl ApiClient {
             (None, None) => None,
         };
 
+        let tunnel = match tunnelled {
+            Some((upstream, host, port)) => {
+                let name = tls_server_name.unwrap_or_default();
+                let name = rustls::pki_types::ServerName::try_from(name.to_string())
+                    .with_context(|| format!("invalid tls-server-name {name:?}"))?;
+                let presented = Arc::new(std::sync::Mutex::new(identity.clone()));
+                let proxy_identity = presented.clone();
+                let ca = ca_pem.clone();
+                let tunnel = crate::proxy_tunnel::Tunnel::start(
+                    upstream,
+                    &host,
+                    port,
+                    Box::new(move || {
+                        let identity = proxy_identity.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut config = name_override_tls_config(
+                            name.clone(),
+                            insecure_skip_tls_verify,
+                            ca.as_deref(),
+                            identity.as_ref(),
+                        )?;
+                        // Unlike an IP override, a DNS name is sent as SNI.
+                        config.enable_sni = true;
+                        Ok((config, name.clone()))
+                    }),
+                )?;
+                Some(Tunnelled {
+                    tunnel,
+                    identity: presented,
+                })
+            }
+            None => None,
+        };
+
         // Build a reqwest client with the shared TLS config. `total_timeout`
         // is applied only to the CRUD client — the stream client must stay open
         // for long-lived watches. Both get a connect-timeout and TCP keepalive
@@ -1063,10 +1196,13 @@ impl ApiClient {
             insecure_skip_tls_verify,
             ca_pem,
             identity,
-            ip_override,
+            verify_name,
             pinned,
+            tunnel,
             disable_compression: opts.disable_compression,
             server_name_set: tls_server_name.is_some_and(|n| !n.is_empty()),
+            proxy,
+            env_proxy,
         });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
             build_reqwest_client(&base_tls, base_tls.identity.as_ref(), total_timeout)
@@ -2374,6 +2510,7 @@ mod tests {
             &TransportOptions {
                 tls_server_name: None,
                 disable_compression: true,
+                proxy_url: None,
             },
         )
         .unwrap();

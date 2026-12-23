@@ -28,6 +28,7 @@ mod oracle_watch;
 mod pager_test;
 mod process_batch_test;
 mod protobuf_envelope_test;
+mod proxy_url_test;
 mod real_fifo_test;
 mod reflector_consumer_test;
 mod reflector_live_test;

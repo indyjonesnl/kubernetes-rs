@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 rand = "0.9"
 anyhow.workspace = true
+url = "2.5"
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
@@ -15,7 +16,14 @@ base64.workspace = true
 chrono.workspace = true
 futures.workspace = true
 async-trait.workspace = true
-tokio = { workspace = true, features = ["sync", "time", "macros", "net"] }
+tokio = { workspace = true, features = [
+    "sync",
+    "time",
+    "macros",
+    "net",
+    "rt",
+    "io-util",
+] }
 tracing = "0.1"
 # EventCorrelator (client-go tools/record/events_cache.go) for the event recorder
 kubernetes-rs-common = { path = "../common" }
@@ -26,6 +34,10 @@ kubernetes-rs-protobuf = { path = "../protobuf" }
 rustls = { workspace = true }
 rustls-pemfile = "2.1"
 webpki-roots = "0.26"
+# The loopback tunnel for a DNS tls-server-name behind a proxy (proxy_tunnel.rs):
+# TLS to an https proxy. Already in the tree through reqwest.
+tokio-rustls = { workspace = true }
+percent-encoding = "2.3"
 x509-parser.workspace = true
 # Decode PKCS#1 / SEC1 / PKCS#8 private keys to compare the key material itself
 # (Go's reflect.DeepEqual on the parsed tls.Certificate.PrivateKey). Already in the tree via rustls/rcgen.
@@ -38,6 +50,7 @@ reqwest = { version = "0.12", default-features = false, features = [
     "stream",
     "rustls-tls",
     "gzip",
+    "socks",
 ] }
 
 [dev-dependencies]
@@ -65,4 +78,3 @@ pem = { workspace = true }
 pkcs8 = "0.10"
 sec1 = { version = "0.7", default-features = false, features = ["der"] }
 der = "0.7"
-tokio-rustls = { workspace = true }

@@ -5,9 +5,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_client::http::{ApiClient, TransportOptions};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 #[derive(Default, Debug)]
@@ -20,6 +20,14 @@ struct Seen {
 /// Server presenting a leaf certificate valid only for `leaf_names`, signed by
 /// a CA. Returns (port, CA PEM, what the server saw).
 async fn spawn(leaf_names: &[&str]) -> (u16, Vec<u8>, Arc<Mutex<Seen>>) {
+    let (port, ca, seen, _) = spawn_with_acceptor(leaf_names).await;
+    (port, ca, seen)
+}
+
+/// [`spawn`], plus the server's TLS acceptor for a second TLS endpoint.
+async fn spawn_with_acceptor(
+    leaf_names: &[&str],
+) -> (u16, Vec<u8>, Arc<Mutex<Seen>>, tokio_rustls::TlsAcceptor) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let ca_key = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
@@ -49,6 +57,7 @@ async fn spawn(leaf_names: &[&str]) -> (u16, Vec<u8>, Arc<Mutex<Seen>>) {
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Seen::default()));
     let s2 = seen.clone();
+    let second = acceptor.clone();
     tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
@@ -76,7 +85,7 @@ async fn spawn(leaf_names: &[&str]) -> (u16, Vec<u8>, Arc<Mutex<Seen>>) {
             });
         }
     });
-    (port, ca.pem().into_bytes(), seen)
+    (port, ca.pem().into_bytes(), seen, second)
 }
 
 fn client(port: u16, ca: Vec<u8>, name: Option<&str>) -> ApiClient {
@@ -251,4 +260,333 @@ fn empty_server_name_is_unset() {
         Some("")
     )
     .is_ok());
+}
+
+/// What a proxy was asked for.
+#[derive(Default, Debug, Clone)]
+struct Asked {
+    /// The `CONNECT` request head, or the SOCKS5 `host:port`.
+    target: String,
+    /// SNI of the TLS to the proxy itself.
+    sni: Option<String>,
+}
+
+/// Splice `client` to the test server, whatever name the proxy was given.
+async fn splice(mut client: impl AsyncRead + AsyncWrite + Unpin, target: &str) {
+    let port: u16 = target.rsplit(':').next().unwrap().parse().unwrap();
+    let mut upstream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+}
+
+async fn serve_connect(mut client: impl AsyncRead + AsyncWrite + Unpin, asked: Arc<Mutex<Asked>>) {
+    let mut buf = vec![0u8; 4096];
+    let n = client.read(&mut buf).await.unwrap_or(0);
+    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+    let Some(target) = head.split_whitespace().nth(1).map(str::to_string) else {
+        return;
+    };
+    asked.lock().unwrap().target = head;
+    client
+        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        .await
+        .unwrap();
+    splice(client, &target).await;
+}
+
+/// A CONNECT proxy, over TLS when given an acceptor.
+async fn connect_proxy(tls: Option<tokio_rustls::TlsAcceptor>) -> (String, Arc<Mutex<Asked>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let url = format!("{scheme}://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Asked::default()));
+    let a2 = asked.clone();
+    tokio::spawn(async move {
+        loop {
+            let (client, _) = listener.accept().await.unwrap();
+            let asked = a2.clone();
+            let tls = tls.clone();
+            tokio::spawn(async move {
+                match tls {
+                    Some(acceptor) => {
+                        let Ok(client) = acceptor.accept(client).await else {
+                            return;
+                        };
+                        asked.lock().unwrap().sni =
+                            client.get_ref().1.server_name().map(str::to_string);
+                        serve_connect(client, asked).await;
+                    }
+                    None => serve_connect(client, asked).await,
+                }
+            });
+        }
+    });
+    (url, asked)
+}
+
+/// A SOCKS5 proxy without authentication that only takes a domain name.
+async fn socks5_proxy() -> (String, Arc<Mutex<Asked>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("socks5://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Asked::default()));
+    let a2 = asked.clone();
+    tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut greeting = [0u8; 3];
+        client.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting, [5, 1, 0]);
+        client.write_all(&[5, 0]).await.unwrap();
+        let mut request = [0u8; 5];
+        client.read_exact(&mut request).await.unwrap();
+        assert_eq!(&request[..4], &[5, 1, 0, 3]);
+        let mut rest = vec![0u8; usize::from(request[4]) + 2];
+        client.read_exact(&mut rest).await.unwrap();
+        let (name, port) = rest.split_at(rest.len() - 2);
+        let target = format!(
+            "{}:{}",
+            String::from_utf8_lossy(name),
+            u16::from_be_bytes([port[0], port[1]])
+        );
+        a2.lock().unwrap().target = target.clone();
+        client
+            .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+        splice(client, &target).await;
+    });
+    (url, asked)
+}
+
+/// A client for `server.invalid`, which only a proxy can reach, with the
+/// override the certificate is for.
+fn proxied_client(port: u16, ca: Vec<u8>, proxy_url: Option<String>) -> ApiClient {
+    ApiClient::with_transport_options(
+        &format!("https://server.invalid:{port}"),
+        false,
+        Some(ca),
+        None,
+        None,
+        None,
+        &TransportOptions {
+            tls_server_name: Some("kube.example.test".to_string()),
+            proxy_url,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+/// The server saw the override as SNI and the configured server as `Host`.
+fn assert_server_saw_override(seen: &Mutex<Seen>, port: u16) {
+    let s = seen.lock().unwrap();
+    assert_eq!(s.sni.as_deref(), Some("kube.example.test"));
+    assert!(
+        s.request.contains(&format!("host: server.invalid:{port}")),
+        "{}",
+        s.request
+    );
+}
+
+/// `Config.Proxy` and `TLSClientConfig.ServerName` are independent: the proxy
+/// is asked for the configured server, the override is the SNI and the
+/// verified name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_proxy_is_asked_for_the_server_and_the_override_is_sent_as_sni() {
+    let (port, ca, seen) = spawn(&["kube.example.test"]).await;
+    let (proxy, asked) = connect_proxy(None).await;
+    let proxy = proxy.replace("http://", "http://us%40er:secret@");
+    let c = proxied_client(port, ca, Some(proxy));
+    let _: serde_json::Value = c.get("/version").await.unwrap();
+    let head = asked.lock().unwrap().target.clone();
+    assert!(
+        head.starts_with(&format!("CONNECT server.invalid:{port} HTTP/1.1\r\n")),
+        "{head}"
+    );
+    // base64("us@er:secret")
+    assert!(
+        head.contains("Proxy-Authorization: Basic dXNAZXI6c2VjcmV0"),
+        "{head}"
+    );
+    assert_server_saw_override(&seen, port);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn socks5_proxy_resolves_the_server_and_the_override_is_sent_as_sni() {
+    let (port, ca, seen) = spawn(&["kube.example.test"]).await;
+    let (proxy, asked) = socks5_proxy().await;
+    let c = proxied_client(port, ca, Some(proxy));
+    let _: serde_json::Value = c.get("/version").await.unwrap();
+    assert_eq!(
+        asked.lock().unwrap().target,
+        format!("server.invalid:{port}")
+    );
+    assert_server_saw_override(&seen, port);
+}
+
+/// Go's transport applies `ServerName` to the TLS of an `https` proxy too
+/// (net/http transport.go `addTLS`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn https_proxy_is_verified_against_the_override_name() {
+    // One CA signs both the server and the proxy certificate.
+    let (port, ca, seen, proxy_tls) = spawn_with_acceptor(&["kube.example.test"]).await;
+    let (proxy, asked) = connect_proxy(Some(proxy_tls)).await;
+    let c = proxied_client(port, ca, Some(proxy));
+    let _: serde_json::Value = c.get("/version").await.unwrap();
+    assert_eq!(
+        asked.lock().unwrap().sni.as_deref(),
+        Some("kube.example.test")
+    );
+    assert_server_saw_override(&seen, port);
+}
+
+/// Run `test` of this binary again with `env` set: the proxy variables are
+/// process-wide.
+fn rerun_with_env(test: &str, env: &[(&str, &str)]) {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args([
+        "--exact",
+        &format!("tls_server_name_test::{test}"),
+        "--nocapture",
+    ]);
+    for name in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "REQUEST_METHOD",
+    ] {
+        command.env_remove(name);
+    }
+    let output = command
+        .env("ENV_PROXY_CHILD", "1")
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// `NO_PROXY` is matched against the configured server, never the override.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn environment_proxy_is_asked_for_the_server() {
+    if std::env::var_os("ENV_PROXY_CHILD").is_none() {
+        // The proxy's address is only known in the child: see there.
+        rerun_with_env("environment_proxy_is_asked_for_the_server", &[]);
+        return;
+    }
+    let (port, ca, seen) = spawn(&["kube.example.test"]).await;
+    let (proxy, asked) = connect_proxy(None).await;
+    // nextest and `rerun_with_env` give this test its own process.
+    std::env::set_var("HTTPS_PROXY", proxy);
+    // A leading dot does not exclude the domain itself in Go.
+    std::env::set_var("NO_PROXY", "kube.example.test,.server.invalid");
+    let c = proxied_client(port, ca, None);
+    let _: serde_json::Value = c.get("/version").await.unwrap();
+    let head = asked.lock().unwrap().target.clone();
+    assert!(
+        head.starts_with(&format!("CONNECT server.invalid:{port} HTTP/1.1\r\n")),
+        "{head}"
+    );
+    assert_server_saw_override(&seen, port);
+}
+
+/// Go never proxies a loopback server from the environment, whatever name the
+/// URL was rewritten to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn environment_proxy_is_not_used_for_a_loopback_server() {
+    if std::env::var_os("ENV_PROXY_CHILD").is_none() {
+        rerun_with_env(
+            "environment_proxy_is_not_used_for_a_loopback_server",
+            &[("HTTPS_PROXY", "http://127.0.0.1:1")],
+        );
+        return;
+    }
+    let (port, ca, seen) = spawn(&["kube.example.test"]).await;
+    let c = client(port, ca, Some("kube.example.test"));
+    let _: serde_json::Value = c.get("/version").await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().sni.as_deref(),
+        Some("kube.example.test")
+    );
+}
+
+/// Without an override the environment proxy is chosen the same way, its
+/// credentials included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn environment_proxy_applies_as_go_reads_it_without_an_override() {
+    if std::env::var_os("ENV_PROXY_CHILD").is_none() {
+        rerun_with_env(
+            "environment_proxy_applies_as_go_reads_it_without_an_override",
+            &[],
+        );
+        return;
+    }
+    let (port, ca, _) = spawn(&["server.invalid"]).await;
+    let (proxy, asked) = connect_proxy(None).await;
+    std::env::set_var(
+        "HTTPS_PROXY",
+        proxy.replace("http://", "http://user:secret@"),
+    );
+    std::env::set_var("NO_PROXY", ".server.invalid");
+    let c = client_for("server.invalid", port, ca);
+    let _: serde_json::Value = c.get("/version").await.unwrap();
+    let head = asked.lock().unwrap().target.to_lowercase();
+    // base64("user:secret")
+    assert!(
+        head.contains("proxy-authorization: basic dxnlcjpzzwnyzxq="),
+        "{head}"
+    );
+}
+
+fn client_for(host: &str, port: u16, ca: Vec<u8>) -> ApiClient {
+    ApiClient::with_tls(
+        &format!("https://{host}:{port}"),
+        false,
+        Some(ca),
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+}
+
+/// Go refuses `HTTP_PROXY` in a CGI environment for every request, redirected
+/// ones included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirect_onto_a_refused_cgi_proxy_fails() {
+    if std::env::var_os("ENV_PROXY_CHILD").is_none() {
+        rerun_with_env(
+            "redirect_onto_a_refused_cgi_proxy_fails",
+            &[
+                ("REQUEST_METHOD", "GET"),
+                ("HTTP_PROXY", "http://127.0.0.1:1"),
+            ],
+        );
+        return;
+    }
+    let (_, ca, _, acceptor) = spawn_with_acceptor(&["127.0.0.1"]).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        let _ = tls.read(&mut [0u8; 4096]).await;
+        let _ = tls
+            .write_all(b"HTTP/1.1 302 Found\r\nlocation: http://other.invalid/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await;
+        let _ = tls.shutdown().await;
+    });
+    let c = client_for("127.0.0.1", port, ca);
+    let r = c.get_raw_with_headers("/version", &[]).await;
+    let error = format!("{:#}", r.map(|r| r.status).unwrap_err());
+    assert!(error.contains("CGI environment"), "{error}");
 }

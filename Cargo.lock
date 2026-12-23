@@ -3321,6 +3321,7 @@ dependencies = [
  "kubernetes-rs-protobuf",
  "kubernetes-rs-test-support",
  "pem",
+ "percent-encoding",
  "pkcs1",
  "pkcs8",
  "rand 0.9.4",
@@ -3336,6 +3337,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "url",
  "webpki-roots 0.26.11",
  "x509-parser",
 ]

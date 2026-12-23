@@ -297,3 +297,23 @@ async fn crd_update_and_recreate_reach_the_next_custom_resource_write() {
     );
     assert_eq!(create_cr(&router, "f", 101).await, 201);
 }
+
+/// The validator's own counter would miss a request path that compiled
+/// through the evaluator's program cache, so the process-wide count of
+/// executable programs must not move after the first validation either.
+/// (nextest runs each test in its own process, so no other test moves it.)
+#[test]
+fn no_executable_program_is_built_after_the_first_validation() {
+    let c = crd("uid-executable-count", "1", &["self.a > 5", "self.a > 7"]);
+    let before = kubernetes_rs_cel::cel::executable_compilations();
+    assert!(!ok(&c, 1));
+    let after_first = kubernetes_rs_cel::cel::executable_compilations();
+    assert!(after_first > before, "the rules were compiled");
+    for a in 0..10 {
+        ok(&c, a);
+    }
+    assert_eq!(
+        kubernetes_rs_cel::cel::executable_compilations(),
+        after_first
+    );
+}

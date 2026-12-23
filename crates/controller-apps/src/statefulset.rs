@@ -19,7 +19,9 @@ use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
 use kubernetes_rs_controller_support::pod_informer::{
     ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
 };
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
+use kubernetes_rs_storage::{
+    build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -63,6 +65,7 @@ pub struct StatefulSetController<S: Storage> {
     /// handlers this controller registers (stateful_set.go:127-141,
     /// `podInformer.Informer().AddEventHandler`).
     pub pod_informer: Arc<SharedPodInformer<S>>,
+    pub(crate) recorder: EventRecorder<S>,
 }
 
 impl<S: Storage + 'static> StatefulSetController<S> {
@@ -78,6 +81,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
     /// informer the binary shares between controllers.
     pub fn with_pod_informer(storage: Arc<S>, pod_informer: Arc<SharedPodInformer<S>>) -> Self {
         Self {
+            recorder: EventRecorder::new(storage.clone()),
             storage,
             pod_informer,
         }
@@ -405,7 +409,10 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 // (pkg/controller/statefulset/stateful_set_control.go:428 ->
                 // DeleteStatefulPod).
                 let pod_key = build_key("pods", Some(namespace), &pod.metadata.name);
-                if let Err(e) = self.storage.delete_gracefully(&pod_key).await {
+                if let Err(e) = self
+                    .delete_stateful_pod(statefulset, namespace, &pod.metadata.name)
+                    .await
+                {
                     error!("failed to delete terminal pod {}: {}", pod_key, e);
                 }
                 info!(
@@ -480,14 +487,13 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             for i in 0..desired_replicas {
                 let pod_name = get_pod_name(name, i);
                 let pod_key = build_key("pods", Some(namespace), &pod_name);
-                // Treat evicted/terminating pods (deletionTimestamp set) as missing
-                // so the controller recreates them. The kubelet handles actual
-                // deletion from storage after graceful shutdown.
-                let pod_exists = match self.storage.get::<Pod>(&pod_key).await {
-                    Ok(pod) => pod.metadata.deletion_timestamp.is_none(),
-                    Err(_) => false,
-                };
-                if pod_exists {
+                // `processReplica` (stateful_set_control.go): an existing pod
+                // is not created again; a terminating one is waited for under
+                // monotonic (OrderedReady) management.
+                if let Ok(pod) = self.storage.get::<Pod>(&pod_key).await {
+                    if pod.metadata.deletion_timestamp.is_some() && is_ordered_ready {
+                        break;
+                    }
                     continue;
                 }
                 // For OrderedReady policy, check that the previous pod is Ready before
@@ -644,6 +650,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                     let blocked = Self::condemned_blocked(pod, true, first_unhealthy_name.as_ref());
                     if let Err(e) = self
                         .delete_condemned_pod(
+                            statefulset,
                             namespace,
                             pod,
                             blocked,
@@ -671,6 +678,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                     let results =
                         futures::future::join_all(targets[next..next + batch].iter().map(|pod| {
                             self.delete_condemned_pod(
+                                statefulset,
                                 namespace,
                                 pod,
                                 false,
@@ -782,7 +790,10 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                             // (stateful_set_control.go:721 ->
                             // DeleteStatefulPod) and recreating at the new
                             // revision.
-                            if let Err(e) = self.storage.delete_gracefully(&pod_key).await {
+                            if let Err(e) = self
+                                .delete_stateful_pod(statefulset, namespace, &pod.metadata.name)
+                                .await
+                            {
                                 error!("failed to delete pod {} for update: {}", pod_key, e);
                             } else {
                                 info!(
@@ -1166,6 +1177,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
     /// that is already terminating). It must NOT steer control flow.
     async fn delete_condemned_pod(
         &self,
+        statefulset: &StatefulSet,
         namespace: &str,
         pod: &Pod,
         blocked: bool,
@@ -1186,7 +1198,8 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                     // DELETE the pod; do NOT write deletionTimestamp (it is
                     // immutable on update; an api-server rejects us stamping it).
                     // The graceful variant keeps terminationGracePeriodSeconds.
-                    self.storage.delete_gracefully(&pod_key).await?;
+                    self.delete_stateful_pod(statefulset, namespace, &pod.metadata.name)
+                        .await?;
                     info!(
                         "Scale down: deleted pod {} ({} -> {})",
                         pod.metadata.name, current_replicas, desired_replicas
@@ -1425,6 +1438,8 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         ordinal: i32,
         namespace: &str,
     ) -> Result<()> {
+        let pod_name = get_pod_name(&statefulset.metadata.name, ordinal);
+        let mut errors: Vec<String> = Vec::new();
         if let Some(ref templates) = statefulset.spec.volume_claim_templates {
             for template in templates {
                 let pvc_name = get_persistent_volume_claim_name(
@@ -1434,14 +1449,25 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 );
                 let key = build_key("persistentvolumeclaims", Some(namespace), &pvc_name);
 
-                // Check if PVC already exists
-                if self
-                    .storage
-                    .get::<PersistentVolumeClaim>(&key)
-                    .await
-                    .is_ok()
-                {
-                    continue; // PVC already exists
+                match self.storage.get::<PersistentVolumeClaim>(&key).await {
+                    Ok(pvc) => {
+                        if pvc.metadata.deletion_timestamp.is_some() {
+                            errors.push(format!("pvc {pvc_name} is being deleted"));
+                        }
+                        continue;
+                    }
+                    Err(kubernetes_rs_common::Error::NotFound(_)) => {}
+                    Err(e) => {
+                        errors.push(format!("failed to retrieve PVC {pvc_name}: {e}"));
+                        self.record_claim_event(
+                            statefulset,
+                            &pod_name,
+                            &pvc_name,
+                            Some(&e.to_string()),
+                        )
+                        .await;
+                        continue;
+                    }
                 }
 
                 // Create PVC from template
@@ -1491,14 +1517,41 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                     status: None,
                 };
 
-                self.storage.create(&key, &pvc).await?;
-                info!(
-                    "Created PVC {} for StatefulSet {}/{}",
-                    pvc_name, namespace, statefulset.metadata.name
-                );
+                match self.storage.create(&key, &pvc).await {
+                    Ok(_) => {
+                        info!(
+                            "Created PVC {} for StatefulSet {}/{}",
+                            pvc_name, namespace, statefulset.metadata.name
+                        );
+                        self.record_claim_event(statefulset, &pod_name, &pvc_name, None)
+                            .await;
+                    }
+                    Err(e) => {
+                        errors.push(format!("failed to create PVC {pvc_name}: {e}"));
+                        if !matches!(e, kubernetes_rs_common::Error::AlreadyExists(_)) {
+                            self.record_claim_event(
+                                statefulset,
+                                &pod_name,
+                                &pvc_name,
+                                Some(&e.to_string()),
+                            )
+                            .await;
+                        }
+                    }
+                }
             }
         }
-        Ok(())
+        if errors.is_empty() {
+            return Ok(());
+        }
+        // `utilerrors.NewAggregate`, then `CreateStatefulPod` reports the pod.
+        let error = match errors.as_slice() {
+            [only] => only.clone(),
+            _ => format!("[{}]", errors.join(", ")),
+        };
+        self.record_pod_event("Create", statefulset, &pod_name, Some(&error))
+            .await;
+        Err(anyhow::anyhow!(error))
     }
 
     /// Delete PVCs for ordinals at or above `desired_replicas` when the
@@ -1722,13 +1775,30 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         };
 
         let key = format!("/registry/pods/{}/{}", namespace, pod_name);
-        match self.storage.create(&key, &pod).await {
-            Ok(_) => Ok(()),
-            Err(kubernetes_rs_common::Error::AlreadyExists(_)) => {
-                debug!("Pod {} already exists, skipping creation", pod_name);
+        self.create_stateful_pod(statefulset, &key, &pod).await
+    }
+
+    /// The pod half of `CreateStatefulPod`: an existing pod is not reported.
+    async fn create_stateful_pod(
+        &self,
+        statefulset: &StatefulSet,
+        key: &str,
+        pod: &Pod,
+    ) -> Result<()> {
+        let name = &pod.metadata.name;
+        match self.storage.create(key, pod).await {
+            Ok(_) => {
+                self.record_pod_event("Create", statefulset, name, None)
+                    .await;
                 Ok(())
             }
-            Err(e) => Err(e.into()),
+            // `CreateStatefulPod` returns it without an event.
+            Err(e @ kubernetes_rs_common::Error::AlreadyExists(_)) => Err(e.into()),
+            Err(e) => {
+                self.record_pod_event("Create", statefulset, name, Some(&e.to_string()))
+                    .await;
+                Err(e.into())
+            }
         }
     }
 
@@ -1835,14 +1905,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         };
 
         let key = format!("/registry/pods/{}/{}", namespace, pod_name);
-        match self.storage.create(&key, &pod).await {
-            Ok(_) => Ok(()),
-            Err(kubernetes_rs_common::Error::AlreadyExists(_)) => {
-                debug!("Pod {} already exists, skipping creation", pod_name);
-                Ok(())
-            }
-            Err(e) => Err(e.into()),
-        }
+        self.create_stateful_pod(statefulset, &key, &pod).await
     }
 
     /// Look up a ControllerRevision and extract the PodTemplateSpec from its data field.

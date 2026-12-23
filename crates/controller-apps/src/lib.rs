@@ -13,3 +13,4 @@ pub mod replicaset;
 pub mod replicationcontroller;
 pub mod stateful_set_utils;
 pub mod statefulset;
+mod statefulset_events;

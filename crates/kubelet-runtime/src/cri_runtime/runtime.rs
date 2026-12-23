@@ -632,19 +632,18 @@ enum InitStep {
     Failed(i32),
 }
 
-/// Bytes of every file in `<pod log directory>/<container>`: logs, rotations
-/// and termination messages (`fileMetricsByDir`,
+/// Bytes and file count of everything in `<pod log directory>/<container>`: logs,
+/// rotations and termination messages (`fileMetricsByDir`,
 /// host_stats_provider.go:117-133).
-fn container_log_bytes(log_dir: &Path, container: &str) -> u64 {
+fn container_log_usage(log_dir: &Path, container: &str) -> (u64, u64) {
     let Ok(entries) = std::fs::read_dir(log_dir.join(container)) else {
-        return 0;
+        return (0, 0);
     };
     entries
         .flatten()
         .filter_map(|e| e.metadata().ok())
         .filter(|m| !m.is_dir())
-        .map(|m| m.len())
-        .sum()
+        .fold((0, 0), |(bytes, files), m| (bytes + m.len(), files + 1))
 }
 
 /// Read the tail of a container log file for the `FallbackToLogsOnError` path,
@@ -2020,6 +2019,16 @@ impl CriContainerRuntime {
         };
         let mut cri = self.cri.clone();
         let stats = cri.list_container_stats(Some(filter)).await?;
+        Ok(self.disk_usage_of(pod, &stats))
+    }
+
+    /// The usage that does not come from the runtime: each container's log
+    /// files (`containerLogDirs`, pkg/kubelet/stats/cri_stats_provider.go).
+    pub fn container_log_disk_usage(&self, pod: &Pod) -> Vec<ContainerDiskUsage> {
+        self.disk_usage_of(pod, &[])
+    }
+
+    fn disk_usage_of(&self, pod: &Pod, stats: &[v1::ContainerStats]) -> Vec<ContainerDiskUsage> {
         let log_dir = self.log_dir_for(pod);
         let names = pod.spec.iter().flat_map(|s| {
             let init = s.init_containers.iter().flatten().map(|c| &c.name);
@@ -2027,20 +2036,58 @@ impl CriContainerRuntime {
             let ephemeral = s.ephemeral_containers.iter().flatten().map(|c| &c.name);
             init.chain(app).chain(ephemeral)
         });
-        Ok(names
-            .map(|name| ContainerDiskUsage {
-                name: name.clone(),
-                rootfs_bytes: stats
+        names
+            .map(|name| {
+                let reported: Vec<_> = stats
                     .iter()
                     .filter(|s| {
                         s.attributes.as_ref().is_some_and(|a| {
                             a.labels.get(translate::labels::CONTAINER_NAME) == Some(name)
                         })
                     })
-                    .filter_map(|s| s.writable_layer.as_ref()?.used_bytes.as_ref())
-                    .map(|used| used.value)
-                    .sum(),
-                log_bytes: container_log_bytes(Path::new(&log_dir), name),
+                    .collect();
+                let layers = || reported.iter().filter_map(|s| s.writable_layer.as_ref());
+                let working_sets: Vec<u64> = reported
+                    .iter()
+                    .filter_map(|s| s.memory.as_ref()?.working_set_bytes.as_ref())
+                    .map(|v| v.value)
+                    .collect();
+                let (log_bytes, log_inodes) = container_log_usage(Path::new(&log_dir), name);
+                ContainerDiskUsage {
+                    name: name.clone(),
+                    rootfs_bytes: layers()
+                        .filter_map(|l| l.used_bytes.as_ref())
+                        .map(|v| v.value)
+                        .sum(),
+                    rootfs_inodes: layers()
+                        .filter_map(|l| l.inodes_used.as_ref())
+                        .map(|v| v.value)
+                        .sum(),
+                    log_bytes,
+                    log_inodes,
+                    memory_working_set_bytes: (!working_sets.is_empty())
+                        .then(|| working_sets.iter().sum()),
+                    reported: !reported.is_empty(),
+                }
+            })
+            .collect()
+    }
+
+    /// The pod-level memory working set and process count of every sandbox,
+    /// by pod UID.
+    pub async fn sandbox_usage(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (Option<u64>, Option<u64>)>> {
+        let mut cri = self.cri.clone();
+        let stats = cri.list_pod_sandbox_stats(None).await?;
+        Ok(stats
+            .into_iter()
+            .filter_map(|s| {
+                let uid = s.attributes?.metadata?.uid;
+                let linux = s.linux?;
+                let memory = linux.memory.and_then(|m| m.working_set_bytes);
+                let processes = linux.process.and_then(|p| p.process_count);
+                Some((uid, (memory.map(|v| v.value), processes.map(|v| v.value))))
             })
             .collect())
     }

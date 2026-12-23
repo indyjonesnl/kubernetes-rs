@@ -1,6 +1,6 @@
 use crate::cri_runtime::runtime::ProbeFailure;
 use crate::cri_runtime::CriContainerRuntime;
-use crate::eviction::{get_node_stats, get_pod_stats, EvictionManager, EvictionSignal};
+use crate::eviction::{get_node_stats, EvictionManager, EvictionSignal};
 use std::path::Path;
 
 use crate::eviction_notifier::{
@@ -7778,6 +7778,20 @@ impl Kubelet {
         reason: Option<&str>,
         message: Option<&str>,
     ) -> Result<()> {
+        self.update_pod_status_with_condition(pod, phase, reason, message, None)
+            .await
+    }
+
+    /// [`Self::update_pod_status`] with a condition set on the generated
+    /// status, as the status func of a `killPodFunc` does.
+    async fn update_pod_status_with_condition(
+        &self,
+        pod: &Pod,
+        phase: Phase,
+        reason: Option<&str>,
+        message: Option<&str>,
+        condition: Option<PodCondition>,
+    ) -> Result<()> {
         let key = build_key(
             "pods",
             pod.metadata.namespace.as_deref(),
@@ -7828,7 +7842,17 @@ impl Kubelet {
             self.host_ip_fields(),
             chrono::Utc::now(),
         );
-        new_pod.status = Some(self.generate_api_pod_status(&new_pod, input));
+        let mut status = self.generate_api_pod_status(&new_pod, input);
+        if let Some(mut condition) = condition {
+            let observed = crate::nodeshutdown::calculate_pod_condition_observed_generation(
+                &status,
+                new_pod.metadata.generation.unwrap_or(0),
+                &condition.condition_type,
+            );
+            condition.observed_generation = (observed != 0).then_some(observed);
+            crate::nodeshutdown::update_pod_condition(&mut status, condition);
+        }
+        new_pod.status = Some(status);
 
         // The host-IP block of `generateAPIPodStatus`
         // (kubelet_pods.go:2005-2040): sets HostIP/HostIPs, lets hostNetwork
@@ -8489,7 +8513,6 @@ impl Kubelet {
             // `immediateEvictionGracePeriodSeconds` (:62).
             if let Err(e) = self.runtime.stop_pod_for(pod, 1).await {
                 error!("Failed to stop evicted pod {}: {e}", pod.metadata.name);
-                continue;
             }
             self.update_pod_status(pod, Phase::Failed, Some("Evicted"), Some(&message))
                 .await?;
@@ -8505,15 +8528,39 @@ impl Kubelet {
         // `byEvictionPriority` + `getReclaimableThreshold`: memory first, then
         // the first remaining signal; try node-level reclaim for it before
         // evicting end-user pods (`eviction_manager.go:376-392`).
-        if let Some(signal) = signals
+        let Some(&signal) = signals
             .iter()
-            .find(|s| **s == EvictionSignal::MemoryAvailable)
+            .find(|s| {
+                matches!(
+                    s,
+                    EvictionSignal::MemoryAvailable | EvictionSignal::AllocatableMemoryAvailable
+                )
+            })
             .or_else(|| signals.first())
-        {
+        else {
+            return Ok(None);
+        };
+        let resource = crate::eviction::starved_resource(signal);
+        crate::volume_plugins::util::node_expander::record_event(
+            &self.node_event_recorder,
+            &kubernetes_rs_common::resources::ObjectReference {
+                api_version: Some("v1".to_string()),
+                kind: Some("Node".to_string()),
+                name: Some(self.node_name.clone()),
+                namespace: Some(String::new()),
+                ..Default::default()
+            },
+            Some(&self.node_name),
+            kubernetes_rs_common::resources::EventType::Warning,
+            "EvictionThresholdMet",
+            &format!("Attempting to reclaim {resource}"),
+        )
+        .await;
+        let node_stats = {
             let stats = self.observe_node_stats().await;
             let funcs =
                 crate::eviction::build_signal_to_node_reclaim_funcs(stats.imagefs.is_some(), false)
-                    .remove(signal)
+                    .remove(&signal)
                     .unwrap_or_default();
             let reclaimer = KubeletNodeReclaimer { kubelet: self };
             if crate::eviction::reclaim_node_level_resources(&funcs, &reclaimer, |s| {
@@ -8527,7 +8574,8 @@ impl Kubelet {
                 );
                 return Ok(None);
             }
-        }
+            stats
+        };
 
         // Get all pods assigned to this node
         let all_pods_prefix = build_prefix("pods", None);
@@ -8542,81 +8590,130 @@ impl Kubelet {
                     .map(|n| n == &self.node_name)
                     .unwrap_or(false)
             })
-            .filter(|p| {
-                // Only consider running pods for eviction
-                p.status
-                    .as_ref()
-                    .map(|s| s.phase == Some(Phase::Running))
-                    .unwrap_or(false)
-            })
+            // `ActivePodsFunc` is `GetActivePods`: `filterOutInactivePods`.
+            .filter(|p| !crate::nodeshutdown::wiring::is_pod_inactive(p, &self.pod_states))
             .collect();
 
-        // Get pod resource usage statistics
-        let pod_stats = get_pod_stats(&node_pods).await;
+        let pod_stats = self.eviction_pod_stats(&node_pods).await;
+        let dedicated_image_fs = node_stats.imagefs.is_some();
+        let ranked = crate::eviction::rank_pods_for_eviction(
+            &node_pods,
+            &pod_stats,
+            signal,
+            dedicated_image_fs,
+        );
 
-        // For each active signal, select pods for eviction
-        for signal in signals {
-            let pods_to_evict = {
-                let eviction_manager = self.eviction_manager.lock().unwrap();
-                eviction_manager.select_pods_for_eviction(&node_pods, &pod_stats, signal)
+        // "we kill at most a single pod during each eviction interval"
+        // (eviction_manager.go:420-442).
+        if let Some(pod) = ranked.into_iter().next() {
+            // 1s for hard thresholds, MaxPodGracePeriodSeconds for soft.
+            let (grace, message) = {
+                let manager = self.eviction_manager.lock().unwrap();
+                (
+                    manager.grace_period_override(pod, &signal),
+                    manager.eviction_message(
+                        signal,
+                        &node_stats,
+                        pod,
+                        pod_stats.get(&pod.metadata.uid),
+                    ),
+                )
             };
-
-            for pod_key in pods_to_evict {
-                warn!(
-                    "Evicting pod {} due to resource pressure ({:?})",
-                    pod_key, signal
-                );
-
-                // Parse namespace and name from key
-                let parts: Vec<&str> = pod_key.split('/').collect();
-                if parts.len() != 2 {
-                    continue;
-                }
-                let namespace = parts[0];
-                let name = parts[1];
-
-                // Find the pod
-                if let Some(pod) = node_pods.iter().find(|p| {
-                    p.metadata.namespace.as_deref().unwrap_or("default") == namespace
-                        && p.metadata.name == name
-                }) {
-                    // Upstream synchronize (eviction_manager.go:422-428): 1s for
-                    // hard thresholds, MaxPodGracePeriodSeconds for soft.
-                    let grace = self
-                        .eviction_manager
-                        .lock()
-                        .unwrap()
-                        .grace_period_override(pod, signal);
-                    if let Err(e) = self.runtime.stop_pod_for(pod, grace).await {
-                        error!("Failed to stop evicted pod {}: {}", pod_key, e);
-                        continue;
-                    }
-
-                    // Update pod status to reflect eviction
-                    if let Err(e) = self
-                        .update_pod_status(
-                            pod,
-                            Phase::Failed,
-                            Some("Evicted"),
-                            Some(&format!(
-                                "Pod evicted due to resource pressure: {:?}",
-                                signal
-                            )),
-                        )
-                        .await
-                    {
-                        error!("Failed to update evicted pod status: {}", e);
-                    }
-
-                    info!("Successfully evicted pod {}", pod_key);
-                    // "we kill at most a single pod during each eviction
-                    // interval" (eviction_manager.go:420-442).
-                    return Ok(Some(pod.clone()));
-                }
+            warn!("Evicting pod {}: {message}", pod.metadata.name);
+            crate::volume_plugins::util::node_expander::record_event(
+                &self.node_event_recorder,
+                &crate::events::pod_object_reference(pod),
+                Some(&self.node_name),
+                kubernetes_rs_common::resources::EventType::Warning,
+                "Evicted",
+                &message,
+            )
+            .await;
+            // `evictPod` returns true when the kill fails too: the status is
+            // set and no other pod is tried in this pass.
+            if let Err(e) = self.runtime.stop_pod_for(pod, grace).await {
+                error!("Failed to stop evicted pod {}: {e}", pod.metadata.name);
             }
+            let disruption = PodCondition {
+                condition_type: "DisruptionTarget".to_string(),
+                observed_generation: pod.metadata.generation,
+                status: "True".to_string(),
+                reason: Some("TerminationByKubelet".to_string()),
+                message: Some(message.clone()),
+                last_probe_time: None,
+                last_transition_time: None,
+            };
+            if let Err(e) = self
+                .update_pod_status_with_condition(
+                    pod,
+                    Phase::Failed,
+                    Some("Evicted"),
+                    Some(&message),
+                    Some(disruption),
+                )
+                .await
+            {
+                error!("Failed to update evicted pod status: {e}");
+            }
+            return Ok(Some(pod.clone()));
         }
 
         Ok(None)
+    }
+
+    /// The `statsFunc` of `synchronize`, keyed by pod UID. A pod with no
+    /// measurement at all has no entry; a failed CRI call loses only what it
+    /// would have reported.
+    async fn eviction_pod_stats(&self, pods: &[Pod]) -> HashMap<String, crate::eviction::PodStats> {
+        let sandboxes = self.runtime.sandbox_usage().await.unwrap_or_else(|e| {
+            debug!("pod sandbox stats: {e}");
+            Default::default()
+        });
+        let mut out = HashMap::new();
+        for pod in pods {
+            let containers = match self.runtime.container_disk_usage(pod).await {
+                Ok(containers) => containers,
+                Err(e) => {
+                    debug!("container stats of pod {}: {e}", pod.metadata.name);
+                    self.runtime.container_log_disk_usage(pod)
+                }
+            };
+            let sandbox = sandboxes.get(&pod.metadata.uid).copied();
+            let volumes: HashMap<_, _> = self
+                .resource_analyzer
+                .get()
+                .and_then(|a| a.get_pod_volume_stats(&pod.metadata.uid))
+                .into_iter()
+                .flat_map(|s| s.ephemeral_volumes)
+                .map(|v| {
+                    let usage = crate::eviction::VolumeUsage {
+                        used_bytes: v.used_bytes.unwrap_or(0),
+                        inodes_used: v.inodes_used.unwrap_or(0),
+                    };
+                    (v.name, usage)
+                })
+                .collect();
+            if sandbox.is_none()
+                && volumes.is_empty()
+                && containers.iter().all(|c| !c.reported && c.log_inodes == 0)
+            {
+                continue;
+            }
+            let (memory, processes) = sandbox.unwrap_or_default();
+            let stats = crate::eviction::PodStats {
+                memory_working_set_bytes: memory.unwrap_or_else(|| {
+                    containers
+                        .iter()
+                        .filter_map(|c| c.memory_working_set_bytes)
+                        .sum()
+                }),
+                process_count: processes.unwrap_or(0),
+                containers,
+                volumes,
+            };
+            out.insert(pod.metadata.uid.clone(), stats);
+        }
+        out
     }
 }
 

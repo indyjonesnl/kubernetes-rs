@@ -764,11 +764,7 @@ mod tests {
     // Ports pkg/kubelet/eviction/eviction_manager_test.go
     // TestStaticCriticalPodsAreNotEvicted / TestCriticalPodsAreNotEvicted:
     // static, mirror and system-critical-priority pods are never evicted.
-    fn candidate(
-        name: &str,
-        annotations: &[(&str, &str)],
-        priority: Option<i32>,
-    ) -> (Pod, PodStats) {
+    fn candidate(name: &str, annotations: &[(&str, &str)], priority: Option<i32>) -> Pod {
         let mut pod = Pod::new(
             name,
             kubernetes_rs_common::resources::PodSpec {
@@ -776,6 +772,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        pod.metadata.uid = name.to_string();
         pod.metadata.namespace = Some("kube-system".to_string());
         if !annotations.is_empty() {
             pod.metadata.annotations = Some(
@@ -785,14 +782,7 @@ mod tests {
                     .collect(),
             );
         }
-        let stats = PodStats {
-            name: name.to_string(),
-            namespace: "kube-system".to_string(),
-            memory_usage_bytes: 1 << 30,
-            disk_usage_bytes: 1 << 30,
-            qos_class: QoSClass::BestEffort,
-        };
-        (pod, stats)
+        pod
     }
 
     #[test]
@@ -806,33 +796,252 @@ mod tests {
             ("mirror", vec![("kubernetes.io/config.mirror", "abc")], None),
             ("critical", vec![], Some(SYSTEM_CRITICAL_PRIORITY)),
         ];
-        let (normal, normal_stats) =
-            candidate("normal", &[("kubernetes.io/config.source", "api")], Some(0));
+        let normal = candidate("normal", &[("kubernetes.io/config.source", "api")], Some(0));
         for (name, ann, prio) in cases {
-            let (pod, stats) = candidate(name, &ann, prio);
-            let mut stats_map = HashMap::new();
-            stats_map.insert(format!("kube-system/{}", name), stats);
-            stats_map.insert("kube-system/normal".to_string(), normal_stats.clone());
-            let m = EvictionManager::new();
-            let picked = m.select_pods_for_eviction(
-                &[pod, normal.clone()],
-                &stats_map,
-                &EvictionSignal::NodeFsAvailable,
+            let pods = [candidate(name, &ann, prio), normal.clone()];
+            let ranked = rank_pods_for_eviction(
+                &pods,
+                &HashMap::new(),
+                EvictionSignal::NodeFsAvailable,
+                false,
             );
-            assert_eq!(picked, vec!["kube-system/normal".to_string()], "{name}");
+            assert_eq!(names(&ranked), ["normal"], "{name}");
         }
     }
 
     #[test]
     fn is_critical_pod_matches_upstream() {
-        let (p, _) = candidate(
+        let p = candidate(
             "a",
             &[("kubernetes.io/config.source", "api")],
             Some(SYSTEM_CRITICAL_PRIORITY - 1),
         );
         assert!(!is_critical_pod(&p));
-        let (p, _) = candidate("b", &[], None);
+        let p = candidate("b", &[], None);
         assert!(!is_critical_pod(&p));
+    }
+
+    fn names<'a>(pods: &[&'a Pod]) -> Vec<&'a str> {
+        pods.iter().map(|p| p.metadata.name.as_str()).collect()
+    }
+
+    const MI: u64 = 1 << 20;
+
+    fn pod_requesting(name: &str, priority: i32, memory: Option<&str>) -> Pod {
+        let requests = memory.map(|m| serde_json::json!({"requests": {"memory": m}}));
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": name, "uid": name},
+            "spec": {"priority": priority, "containers": [{
+                "name": "c", "image": "i", "resources": requests,
+            }]},
+        }))
+        .unwrap()
+    }
+
+    // TestOrderedByPriorityMemory (helpers_test.go:1189).
+    #[test]
+    fn memory_ranks_by_above_requests_then_priority_then_usage_over_request() {
+        let cases = [
+            ("above-low-high-usage", 1, None, 500),
+            ("above-low-low-usage", 1, None, 50),
+            ("above-high-high-usage", 2, Some("100Mi"), 600),
+            ("above-high-low-usage", 2, Some("100Mi"), 150),
+            ("below-low-high-usage", 1, Some("1Gi"), 800),
+            ("below-low-low-usage", 1, Some("1Gi"), 200),
+            ("below-high-high-usage", 2, Some("1Gi"), 800),
+            ("below-high-low-usage", 2, Some("1Gi"), 200),
+        ];
+        let pods: Vec<Pod> = cases
+            .iter()
+            .rev()
+            .map(|(n, p, r, _)| pod_requesting(n, *p, *r))
+            .collect();
+        let stats: HashMap<String, PodStats> = cases
+            .iter()
+            .map(|(n, _, _, used)| {
+                let stats = PodStats {
+                    memory_working_set_bytes: used * MI,
+                    ..Default::default()
+                };
+                (n.to_string(), stats)
+            })
+            .collect();
+        let ranked = rank_pods_for_eviction(&pods, &stats, EvictionSignal::MemoryAvailable, false);
+        let expected: Vec<&str> = cases.iter().map(|c| c.0).collect();
+        assert_eq!(names(&ranked), expected);
+    }
+
+    // `exceedMemoryRequests` is a `Quantity.Cmp`: one byte is above a request
+    // of 100m bytes.
+    #[test]
+    fn a_fractional_request_is_not_rounded_up_before_comparing() {
+        let pods = [
+            pod_requesting("within", 0, Some("1Gi")),
+            pod_requesting("above", 1, Some("100m")),
+        ];
+        let stats: HashMap<String, PodStats> = ["within", "above"]
+            .iter()
+            .map(|n| {
+                let stats = PodStats {
+                    memory_working_set_bytes: 1,
+                    ..Default::default()
+                };
+                (n.to_string(), stats)
+            })
+            .collect();
+        let ranked = rank_pods_for_eviction(&pods, &stats, EvictionSignal::MemoryAvailable, false);
+        assert_eq!(names(&ranked), ["above", "within"]);
+    }
+
+    // TestOrderedByPriorityProcess (helpers_test.go:1239); a pod without
+    // stats goes first within its priority.
+    #[test]
+    fn pids_rank_by_priority_then_process_count() {
+        let cases = [
+            ("low-no-stats", 1, None),
+            ("low-high-usage", 1, Some(20)),
+            ("low-low-usage", 1, Some(6)),
+            ("high-high-usage", 2, Some(20)),
+            ("high-low-usage", 2, Some(5)),
+        ];
+        let pods: Vec<Pod> = cases
+            .iter()
+            .rev()
+            .map(|(n, p, _)| pod_requesting(n, *p, None))
+            .collect();
+        let stats: HashMap<String, PodStats> = cases
+            .iter()
+            .filter_map(|(n, _, count)| {
+                let stats = PodStats {
+                    process_count: (*count)?,
+                    ..Default::default()
+                };
+                Some((n.to_string(), stats))
+            })
+            .collect();
+        let ranked = rank_pods_for_eviction(&pods, &stats, EvictionSignal::PidAvailable, false);
+        let expected: Vec<&str> = cases.iter().map(|c| c.0).collect();
+        assert_eq!(names(&ranked), expected);
+    }
+
+    // `buildSignalToRankFunc`: with a dedicated imagefs, nodefs counts logs and
+    // local volumes, imagefs the writable layers.
+    #[test]
+    fn disk_ranking_counts_the_filesystem_under_pressure() {
+        let pod = |name: &str| -> Pod {
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": name, "uid": name},
+                "spec": {
+                    "containers": [{"name": "c", "image": "i"}],
+                    "volumes": [{"name": "scratch", "emptyDir": {}}],
+                },
+            }))
+            .unwrap()
+        };
+        let stats = |rootfs: u64, volume: u64| PodStats {
+            containers: vec![ContainerDiskUsage {
+                name: "c".to_string(),
+                rootfs_bytes: rootfs,
+                ..Default::default()
+            }],
+            volumes: HashMap::from([(
+                "scratch".to_string(),
+                VolumeUsage {
+                    used_bytes: volume,
+                    inodes_used: 0,
+                },
+            )]),
+            ..Default::default()
+        };
+        let pods = [pod("layer"), pod("volume")];
+        let stats = HashMap::from([
+            ("layer".to_string(), stats(100 * MI, 0)),
+            ("volume".to_string(), stats(0, 50 * MI)),
+        ]);
+        let rank =
+            |signal, dedicated| names(&rank_pods_for_eviction(&pods, &stats, signal, dedicated));
+        assert_eq!(
+            rank(EvictionSignal::NodeFsAvailable, false),
+            ["layer", "volume"]
+        );
+        assert_eq!(
+            rank(EvictionSignal::NodeFsAvailable, true),
+            ["volume", "layer"]
+        );
+        assert_eq!(
+            rank(EvictionSignal::ImageFsAvailable, true),
+            ["layer", "volume"]
+        );
+    }
+
+    // `localVolumeNames` (helpers.go) counts hostPath volumes too.
+    #[test]
+    fn disk_ranking_counts_host_path_volume_stats() {
+        let pod = |name: &str| -> Pod {
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": name, "uid": name},
+                "spec": {
+                    "containers": [{"name": "c", "image": "i"}],
+                    "volumes": [{"name": "host", "hostPath": {"path": "/x"}}],
+                },
+            }))
+            .unwrap()
+        };
+        let stats = |used_bytes: u64| PodStats {
+            volumes: HashMap::from([(
+                "host".to_string(),
+                VolumeUsage {
+                    used_bytes,
+                    inodes_used: 0,
+                },
+            )]),
+            ..Default::default()
+        };
+        let pods = [pod("small"), pod("big")];
+        let stats = HashMap::from([
+            ("small".to_string(), stats(MI)),
+            ("big".to_string(), stats(2 * MI)),
+        ]);
+        let ranked = rank_pods_for_eviction(&pods, &stats, EvictionSignal::NodeFsAvailable, false);
+        assert_eq!(names(&ranked), ["big", "small"]);
+    }
+
+    // `evictionMessage` (helpers.go:1240-1304).
+    #[test]
+    fn eviction_message_names_the_threshold_and_the_containers_over_request() {
+        let mut manager = EvictionManager::new();
+        let node = NodeStats {
+            memory_available_bytes: 50 * MI,
+            memory_total_bytes: 1024 * MI,
+            nodefs_available_bytes: 1 << 40,
+            nodefs_total_bytes: 1 << 40,
+            nodefs_inodes_free: 1000,
+            nodefs_inodes_total: 1000,
+            pid_available: 1000,
+            pid_total: 1000,
+            imagefs: None,
+            allocatable_memory: None,
+        };
+        manager.check_eviction_needed(&node);
+        let pod = pod_requesting("p", 0, Some("100Mi"));
+        let stats = PodStats {
+            memory_working_set_bytes: 200 * MI,
+            containers: vec![ContainerDiskUsage {
+                name: "c".to_string(),
+                memory_working_set_bytes: Some(200 * MI),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            manager.eviction_message(EvictionSignal::MemoryAvailable, &node, &pod, Some(&stats)),
+            "The node was low on resource: memory. Threshold quantity: 100Mi, \
+             available: 50Mi. Container c was using 200Mi, request is 100Mi, has \
+             larger consumption of memory. "
+        );
     }
 
     // Ports pkg/kubelet/eviction/eviction_manager_test.go TestNodeReclaimFuncs
@@ -1106,6 +1315,7 @@ mod local_storage_eviction_tests {
                     name: name.to_string(),
                     rootfs_bytes: *rootfs_bytes,
                     log_bytes: *log_bytes,
+                    ..Default::default()
                 })
                 .collect(),
         }

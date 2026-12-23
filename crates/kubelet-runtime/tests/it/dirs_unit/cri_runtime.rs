@@ -32,6 +32,47 @@ mod fake_cri_tests {
         (rt, tmp)
     }
 
+    /// `updateContainerResources` sends what `generateContainerResources`
+    /// builds (kuberuntime_container.go:411-420): everything the create path
+    /// sets, so a resize keeps the OOM score adjustment and recomputes the swap
+    /// limit for the new memory request.
+    #[tokio::test]
+    async fn a_resize_sends_the_create_path_resources() {
+        use kubernetes_rs_kubelet_runtime::swap_util::{SwapBehavior, SwapEnvironment};
+        const GI: u64 = 1 << 30;
+        let fake = FakeCri::new();
+        let (rt, _tmp) = runtime_on(&fake).await;
+        let rt = rt.with_swap_environment(SwapEnvironment {
+            behavior: SwapBehavior::from_config("LimitedSwap"),
+            swap_controller_available: true,
+            cgroup2_unified: true,
+            memory_capacity: 40 * GI,
+            swap_capacity: 5 * GI,
+        });
+        // Burstable: request below limit.
+        let pod: kubernetes_rs_common::resources::Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{"name": "c", "image": "i", "resources": {
+                "requests": {"memory": "8Gi"}, "limits": {"memory": "16Gi"},
+            }}]},
+        }))
+        .unwrap();
+        let container = &pod.spec.as_ref().unwrap().containers[0];
+
+        rt.update_container_resources(&pod, container, Some("id-1"))
+            .await
+            .unwrap();
+
+        let updates = fake.resource_updates();
+        let linux = updates[0].linux.as_ref().unwrap();
+        assert_eq!(updates[0].container_id, "id-1");
+        assert_eq!(linux.memory_limit_in_bytes, 16 * GI as i64);
+        // 8Gi / 40Gi of the 5Gi swap.
+        assert_eq!(linux.unified["memory.swap.max"], GI.to_string());
+        assert_ne!(linux.oom_score_adj, 0);
+    }
+
     /// The pod total counts init containers too.
     #[tokio::test]
     async fn container_disk_usage_covers_init_containers() {

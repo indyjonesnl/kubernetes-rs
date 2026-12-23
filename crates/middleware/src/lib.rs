@@ -1774,6 +1774,11 @@ pub async fn normalize_content_type_middleware(
         .into_response());
     }
 
+    // The re-encodings below (CBOR, protobuf, Table, PartialObjectMetadata)
+    // read the whole response with no size cap: upstream's `transformObject`
+    // (endpoints/handlers/response.go) and `SerializeObject`
+    // (responsewriters/writers.go) encode a result of any size.
+
     // Wrap response in CBOR if the client negotiated it. We only wrap
     // successful 2xx responses with `application/json` bodies — error
     // Status objects stay JSON so clients always see a consistent failure
@@ -1789,7 +1794,7 @@ pub async fn normalize_content_type_middleware(
         let status = response.status();
         if status.is_success() && response_ct.starts_with("application/json") {
             let (parts, body) = response.into_parts();
-            match axum::body::to_bytes(body, 10 * 1024 * 1024).await {
+            match axum::body::to_bytes(body, usize::MAX).await {
                 Ok(json_bytes) => match serde_json::from_slice::<serde_json::Value>(&json_bytes) {
                     Ok(value) => match cbor::encode_json_to_cbor(&value) {
                         Ok(cbor_bytes) => {
@@ -1961,7 +1966,7 @@ pub async fn normalize_content_type_middleware(
             .to_string();
         if response_ct.starts_with("application/json") {
             let (parts, body) = response.into_parts();
-            if let Ok(json_bytes) = axum::body::to_bytes(body, 10 * 1024 * 1024).await {
+            if let Ok(json_bytes) = axum::body::to_bytes(body, usize::MAX).await {
                 let pb = if opt_in.is_from_body() {
                     let tm: serde_json::Value =
                         serde_json::from_slice(&json_bytes).unwrap_or_default();
@@ -2055,7 +2060,7 @@ pub async fn normalize_content_type_middleware(
                 .to_string();
             if response_ct.starts_with("application/json") {
                 let (parts, body) = response.into_parts();
-                match axum::body::to_bytes(body, 10 * 1024 * 1024).await {
+                match axum::body::to_bytes(body, usize::MAX).await {
                     Ok(json_bytes) => {
                         match serde_json::from_slice::<serde_json::Value>(&json_bytes) {
                             Ok(v) => {

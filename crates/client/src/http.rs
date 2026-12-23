@@ -1478,8 +1478,9 @@ impl ApiClient {
         self
     }
 
-    /// Apply the current-context user's `token`, `tokenFile` and `exec`, the
-    /// credentials [`Self::with_tls`]'s arguments cannot carry (clientcmd
+    /// Apply the current-context user's `token`, `tokenFile`,
+    /// `username`/`password`, `exec` and impersonation, what
+    /// [`Self::with_tls`]'s arguments cannot carry (clientcmd
     /// `getUserIdentificationPartialConfig`, client_config.go:273-314).
     pub fn with_kubeconfig_credentials(
         mut self,
@@ -1492,8 +1493,46 @@ impl ApiClient {
         let Ok(user) = config.get_user(context) else {
             return Ok(self);
         };
+        // `validateAuthInfo` (clientcmd/validation.go:348-351).
+        let impersonate = user.impersonate.as_deref().unwrap_or_default();
+        let uid = user.impersonate_uid.as_deref().unwrap_or_default();
+        if impersonate.is_empty()
+            && (!uid.is_empty()
+                || !user.impersonate_groups.is_empty()
+                || !user.impersonate_user_extra.is_empty())
+        {
+            anyhow::bail!(
+                "requesting uid, groups or user-extra for {} without impersonating a user",
+                context.user
+            );
+        }
+        if !impersonate.is_empty() {
+            self = self.with_extra_headers(impersonation_headers(
+                impersonate,
+                uid,
+                &user.impersonate_groups,
+                &user.impersonate_user_extra,
+            ));
+        }
         if self.token.is_none() {
             self.token = user.token.clone().filter(|t| !t.is_empty());
+        }
+        let username = user.username.as_deref().unwrap_or_default();
+        let password = user.password.as_deref().unwrap_or_default();
+        // `validateAuthInfo` (validation.go:264-277, :343-345) counts either
+        // of them as basic auth ...
+        if user.token.as_deref().is_some_and(|t| !t.is_empty())
+            && (!username.is_empty() || !password.is_empty())
+        {
+            anyhow::bail!(
+                "more than one authentication method found for {}; found [token basicAuth], only one is allowed",
+                context.user
+            );
+        }
+        // ... while only a username sends it (`HasBasicAuth`,
+        // transport/config.go:105-107).
+        if !username.is_empty() {
+            self = self.with_basic_auth(username, password)?;
         }
         if let Some(path) = user.token_file.as_deref().filter(|p| !p.is_empty()) {
             self = self.with_bearer_token_file(path)?;
@@ -2375,6 +2414,34 @@ pub struct RawResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+/// The headers `impersonatingRoundTripper.RoundTrip` sets
+/// (transport/round_trippers.go:247-267): `Impersonate-User`,
+/// `Impersonate-Uid`, one `Impersonate-Group` per group and one
+/// `Impersonate-Extra-<escaped key>` per extra value.
+pub fn impersonation_headers<'a>(
+    user: &str,
+    uid: &str,
+    groups: &[String],
+    extra: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
+) -> Vec<(String, String)> {
+    let mut h = vec![("Impersonate-User".to_string(), user.to_string())];
+    if !uid.is_empty() {
+        h.push(("Impersonate-Uid".to_string(), uid.to_string()));
+    }
+    for g in groups {
+        h.push(("Impersonate-Group".to_string(), g.clone()));
+    }
+    for (k, vs) in extra {
+        for v in vs {
+            h.push((
+                format!("Impersonate-Extra-{}", header_key_escape(k)),
+                v.clone(),
+            ));
+        }
+    }
+    h
 }
 
 /// `headerKeyEscape` (transport/round_trippers.go:697): %-encode every byte

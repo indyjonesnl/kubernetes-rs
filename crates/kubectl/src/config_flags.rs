@@ -577,15 +577,11 @@ fn parse_go_duration(s: &str) -> Option<Duration> {
     Some(Duration::from_nanos(total_ns as u64))
 }
 
-use kubernetes_rs_client::http::header_key_escape;
-
 impl AuthInfo {
     /// The impersonation headers client-go adds: `HTTPWrappersForConfig`
     /// (transport/transport.go) wraps the transport when any of user, uid,
     /// groups or extra is set, and `impersonatingRoundTripper.RoundTrip`
-    /// (round_trippers.go:247-267) sets `Impersonate-User`, `Impersonate-Uid`,
-    /// one `Impersonate-Group` per group and `Impersonate-Extra-<escaped key>`
-    /// per value.
+    /// (round_trippers.go:247-267) sets the headers.
     pub fn impersonation_headers(&self) -> Vec<(String, String)> {
         if self.impersonate.is_empty()
             && self.impersonate_uid.is_empty()
@@ -594,22 +590,12 @@ impl AuthInfo {
         {
             return Vec::new();
         }
-        let mut h = vec![("Impersonate-User".to_string(), self.impersonate.clone())];
-        if !self.impersonate_uid.is_empty() {
-            h.push(("Impersonate-Uid".to_string(), self.impersonate_uid.clone()));
-        }
-        for g in &self.impersonate_groups {
-            h.push(("Impersonate-Group".to_string(), g.clone()));
-        }
-        for (k, vs) in &self.impersonate_user_extra {
-            for v in vs {
-                h.push((
-                    format!("Impersonate-Extra-{}", header_key_escape(k)),
-                    v.clone(),
-                ));
-            }
-        }
-        h
+        kubernetes_rs_client::http::impersonation_headers(
+            &self.impersonate,
+            &self.impersonate_uid,
+            &self.impersonate_groups,
+            &self.impersonate_user_extra,
+        )
     }
 }
 

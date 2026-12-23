@@ -17,6 +17,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::Args as ClapArgs;
+use kubernetes_rs_apiserver_registry::generic::store::{set_rest_options, RestOptions};
 use kubernetes_rs_storage::EtcdTlsConfig;
 use std::net::IpAddr;
 
@@ -288,6 +289,17 @@ pub struct UpstreamCompatArgs {
     #[arg(long, value_delimiter = ',')]
     pub watch_cache_sizes: Vec<String>,
 
+    /// `--delete-collection-workers` (etcd.go:142, default 1): the workers of
+    /// one DeleteCollection call. Applied by
+    /// [`UpstreamCompatArgs::apply_rest_options`].
+    #[arg(long, default_value_t = 1, allow_negative_numbers = true)]
+    pub delete_collection_workers: i64,
+
+    /// `--enable-garbage-collector` (etcd.go:145, default true): "MUST be
+    /// synced with the corresponding flag of the kube-controller-manager".
+    #[arg(long, default_value_t = true, num_args = 0..=1, require_equals = true, default_missing_value = "true", action = clap::ArgAction::Set)]
+    pub enable_garbage_collector: bool,
+
     /// `--storage-media-type` (options/etcd.go `StorageMediaType`): the media
     /// type objects are persisted with, `application/json` or
     /// `application/vnd.kubernetes.protobuf`. Applied by
@@ -400,6 +412,18 @@ impl UpstreamCompatArgs {
         kubernetes_rs_apiserver_core::post_start_hooks::global()
             .set_livez_grace_period(std::time::Duration::from_nanos(nanos));
         Ok(())
+    }
+
+    /// The etcd options every registry Store takes (etcd.go:429-430).
+    pub fn rest_options(&self) -> RestOptions {
+        RestOptions {
+            enable_garbage_collection: self.enable_garbage_collector,
+            delete_collection_workers: self.delete_collection_workers,
+        }
+    }
+
+    pub fn apply_rest_options(&self) {
+        set_rest_options(self.rest_options());
     }
 
     /// [`apply_min_request_timeout`] for this command line.
@@ -1011,6 +1035,24 @@ mod tests {
         .unwrap();
         assert_eq!(ok["deployments.apps"], 65536);
         assert_eq!(ok["replicasets.extensions"], 65536);
+    }
+
+    /// `AddFlags` / `NewEtcdOptions` (etcd.go:82-83, :142-147).
+    #[test]
+    fn delete_collection_workers_and_garbage_collector_flags() {
+        let parse = |v: &[&str]| {
+            let argv = std::iter::once("api-server").chain(v.iter().copied());
+            Args::try_parse_from(argv).unwrap().upstream.rest_options()
+        };
+        assert_eq!(parse(&[]), RestOptions::default());
+        let set = parse(&[
+            "--delete-collection-workers",
+            "-1",
+            "--enable-garbage-collector=false",
+        ]);
+        assert_eq!(set.delete_collection_workers, -1);
+        assert!(!set.enable_garbage_collection);
+        assert!(parse(&["--enable-garbage-collector"]).enable_garbage_collection);
     }
 
     #[test]

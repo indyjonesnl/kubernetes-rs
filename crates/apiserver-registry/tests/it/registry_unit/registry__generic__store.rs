@@ -434,6 +434,89 @@ mod tests {
         assert!(err.is_not_found(), "{err:?}");
     }
 
+    /// Admits a delete only once `n` of them are in flight together.
+    struct Together(tokio::sync::Barrier);
+    #[async_trait]
+    impl ValidateObject<ConfigMap> for Together {
+        async fn validate(&self, _: &RequestContext, _: &ConfigMap) -> Result<()> {
+            self.0.wait().await;
+            Ok(())
+        }
+    }
+
+    /// `DeleteCollectionWorkers` deletes run at a time (store.go:1262-1287).
+    #[tokio::test]
+    async fn delete_collection_runs_its_workers_concurrently() {
+        let mut registry = store(TestStrategy::default());
+        registry.delete_collection_workers = 3;
+        let mut items = Vec::new();
+        for name in ["a", "b", "c"] {
+            items.push(create(&registry, cm(name)).await);
+        }
+        let together = Together(tokio::sync::Barrier::new(3));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            registry.delete_collection(&ctx(), items, Some(&together), &zero_delete_options()),
+        )
+        .await
+        .expect("three deletes in flight")
+        .unwrap();
+    }
+
+    /// Refuses the delete of the object named `a`.
+    struct DenyA;
+    #[async_trait]
+    impl ValidateObject<ConfigMap> for DenyA {
+        async fn validate(&self, _: &RequestContext, obj: &ConfigMap) -> Result<()> {
+            match obj.metadata.name.as_str() {
+                "a" => Err(Error::Forbidden("admission denied".to_string())),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    /// A worker returns at its first error (store.go:1280-1284): one worker
+    /// stops the sweep, a second one finishes it. Either way the call fails.
+    #[tokio::test]
+    async fn delete_collection_error_stops_only_the_failing_worker() {
+        for (workers, survivors) in [(0, 3), (1, 3), (2, 1)] {
+            let mut registry = store(TestStrategy::default());
+            registry.delete_collection_workers = workers;
+            let mut items = Vec::new();
+            for name in ["a", "b", "c"] {
+                items.push(create(&registry, cm(name)).await);
+            }
+            let err = registry
+                .delete_collection(&ctx(), items, Some(&DenyA), &zero_delete_options())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, Error::Forbidden(_)), "{err:?}");
+            let mut left = 0;
+            for name in ["a", "b", "c"] {
+                let found = registry.get(&ctx(), name, &GetOptions::default()).await;
+                left += usize::from(found.is_ok());
+            }
+            assert_eq!(left, survivors, "{workers} workers");
+        }
+    }
+
+    /// `CompleteWithOptions` copies the RESTOptions onto the store
+    /// (store.go:1603-1607). The options are process-wide, so this relies on
+    /// nextest's process per test.
+    #[test]
+    fn a_new_store_takes_the_rest_options() {
+        let defaults = store(TestStrategy::default());
+        assert!(defaults.enable_garbage_collection);
+        assert_eq!(defaults.delete_collection_workers, 1);
+        set_rest_options(RestOptions {
+            enable_garbage_collection: false,
+            delete_collection_workers: 4,
+        });
+        let configured = store(TestStrategy::default());
+        assert!(!configured.enable_garbage_collection);
+        assert_eq!(configured.delete_collection_workers, 4);
+    }
+
     /// `TestStoreUpdate` (store_test.go:763-844), the not-found half.
     #[tokio::test]
     async fn update_is_not_found_unless_create_on_update_is_allowed() {

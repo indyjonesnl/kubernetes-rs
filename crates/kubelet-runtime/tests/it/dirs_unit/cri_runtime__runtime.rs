@@ -32,6 +32,25 @@ mod tests {
     use kubernetes_rs_storage::{Storage, StorageBackend};
     use std::collections::HashMap;
 
+    /// The stored event for this object and reason; event names are unique per
+    /// occurrence, so it is found by content.
+    async fn recorded(
+        storage: &StorageBackend,
+        involved: &kubernetes_rs_common::resources::ObjectReference,
+        reason: &str,
+    ) -> Option<Event> {
+        storage
+            .list::<Event>("/registry/events/default/")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| {
+                e.reason == reason
+                    && e.involved_object.name == involved.name
+                    && e.involved_object.field_path == involved.field_path
+            })
+    }
+
     /// Regression for the in-place-resize specs: the resize was silently
     /// dropped because the caller passed a `<pod>_<container>` composite name
     /// while the CRI label holds the BARE container name
@@ -728,14 +747,13 @@ mod tests {
         );
         let obj =
             kubernetes_rs_kubelet_core::events::container_object_reference(&pod, &container.name);
-        let key = format!(
-            "/registry/events/default/{}",
-            Event::generate_name(
-                &obj,
-                kubernetes_rs_kubelet_core::events::CONTAINER_PROBE_WARNING
-            )
-        );
-        let event: Event = storage.get(&key).await.expect("warning event recorded");
+        let event: Event = recorded(
+            &storage,
+            &obj,
+            kubernetes_rs_kubelet_core::events::CONTAINER_PROBE_WARNING,
+        )
+        .await
+        .expect("warning event recorded");
         assert_eq!(
             event.reason,
             kubernetes_rs_kubelet_core::events::CONTAINER_PROBE_WARNING
@@ -930,11 +948,13 @@ mod tests {
         // Verify the event is visible to a WaitForErrorEventOrSuccess-style watcher:
         // search for a "Started" reason event on this pod.
         let obj = kubernetes_rs_kubelet_core::events::container_object_reference(&pod, "app");
-        let key = format!(
-            "/registry/events/default/{}",
-            Event::generate_name(&obj, kubernetes_rs_kubelet_core::events::STARTED_CONTAINER)
-        );
-        let ev: Event = storage.get(&key).await.expect(
+        let ev: Event = recorded(
+            &storage,
+            &obj,
+            kubernetes_rs_kubelet_core::events::STARTED_CONTAINER,
+        )
+        .await
+        .expect(
             "Started event must be present so WaitForErrorEventOrSuccess can return; \
              without it NC sysctl tests time out with `context deadline exceeded`",
         );
@@ -995,14 +1015,13 @@ mod tests {
             .await;
 
         let obj = kubernetes_rs_kubelet_core::events::container_object_reference(&pod, "app");
-        let key = format!(
-            "/registry/events/default/{}",
-            Event::generate_name(&obj, kubernetes_rs_kubelet_core::events::CREATED_CONTAINER)
-        );
-        let ev: Event = storage
-            .get(&key)
-            .await
-            .expect("Created event must be present");
+        let ev: Event = recorded(
+            &storage,
+            &obj,
+            kubernetes_rs_kubelet_core::events::CREATED_CONTAINER,
+        )
+        .await
+        .expect("Created event must be present");
         assert_eq!(
             ev.reason,
             kubernetes_rs_kubelet_core::events::CREATED_CONTAINER
@@ -1213,17 +1232,13 @@ mod tests {
         // A FailedPostStartHook Warning event was recorded, with the generic
         // message (upstream keeps the handler error out to avoid secret leaks).
         let obj = kubernetes_rs_kubelet_core::events::container_object_reference(&pod, "app");
-        let key = format!(
-            "/registry/events/default/{}",
-            Event::generate_name(
-                &obj,
-                kubernetes_rs_kubelet_core::events::FAILED_POST_START_HOOK
-            )
-        );
-        let ev: Event = storage
-            .get(&key)
-            .await
-            .expect("FailedPostStartHook event must be recorded");
+        let ev: Event = recorded(
+            &storage,
+            &obj,
+            kubernetes_rs_kubelet_core::events::FAILED_POST_START_HOOK,
+        )
+        .await
+        .expect("FailedPostStartHook event must be recorded");
         assert_eq!(
             ev.reason,
             kubernetes_rs_kubelet_core::events::FAILED_POST_START_HOOK

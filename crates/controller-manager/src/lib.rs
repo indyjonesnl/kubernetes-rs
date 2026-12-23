@@ -24,7 +24,6 @@ use controllers::{
     endpointslice::EndpointSliceController,
     endpointslicemirroring::EndpointSliceMirroringController,
     ephemeral_volume::EphemeralVolumeController,
-    events::EventsController,
     garbage_collector::GarbageCollector,
     hpa::HorizontalPodAutoscalerController,
     hpa_metrics_client::HttpMetricsConfig,
@@ -585,12 +584,6 @@ where
         if let Err(e) = c.run().await {
             error!("EndpointSliceMirroring controller error: {}", e);
         }
-    }));
-
-    let s = storage_for("Events");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(EventsController::new(s, interval));
-        c.run().await;
     }));
 
     let s = storage_for("ResourceQuota");

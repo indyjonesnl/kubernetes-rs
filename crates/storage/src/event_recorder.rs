@@ -5,16 +5,15 @@
 //! with its own ad-hoc de-duplication. That meant the spam-filter and
 //! aggregation stages of [`EventCorrelator`] (ported in
 //! `crates/common/src/event_correlator.rs`) were never exercised at emit time —
-//! only the count/de-dup branch was, and only inside the controller-manager's
-//! `EventsController`.
+//! only the count/de-dup branch was.
 //!
 //! [`EventRecorder`] routes every emission through the correlator before it
 //! touches storage, mirroring upstream's `recordToSink`:
 //!
 //! 1. **Correlate** — run the event through spam-filter → aggregate → count.
 //!    If the spam-filter trips, the event is dropped (`skip`).
-//! 2. **Persist** — for a fresh `(involvedObject, reason)` create a new `Event`;
-//!    for a recurrence bump `count` / `lastTimestamp` / `series` on the stored
+//! 2. **Persist** — for a new event create an `Event`; for a recurrence of an
+//!    isomorphic one bump `count` / `lastTimestamp` / `series` on the stored
 //!    object.
 //!
 //! Storage remains the authority on `count` (it is read back and bumped), so a
@@ -35,6 +34,7 @@ use kubernetes_rs_common::resources::{
     Event, EventSeries, EventSource, EventType, ObjectReference,
 };
 use kubernetes_rs_common::Result;
+use kubernetes_rs_validation_base::metav1::is_dns1123_subdomain;
 
 use crate::Storage;
 
@@ -242,8 +242,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             .await
     }
 
-    /// Create a fresh `Event`, or bump the existing one for this
-    /// `(involvedObject, reason)`.
+    /// Create a fresh `Event`, or bump the existing one of the same name.
     async fn persist(
         &self,
         involved: &ObjectReference,
@@ -253,17 +252,19 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         details: &EventDetails,
     ) -> Result<()> {
         let namespace = involved.namespace.as_deref().unwrap_or("default");
-        // Stable, message-independent name (object.reason.uid) — identical to
-        // the key the controller-manager already uses, so emissions from any
-        // component de-duplicate against the same stored object.
-        let mut name = Event::generate_name(involved, &correlated.reason);
-        // Upstream's isomorphic-event identity (`getKey`, client-go
-        // events/event_broadcaster.go) includes action, reportingController and
-        // reportingInstance, so events from different reporters stay distinct.
-        // Events recorded without details keep the shared name above.
-        if let Some(suffix) = details.identity_suffix(source, &event_type) {
-            name = format!("{name}.{suffix}");
-        }
+        // Without details this is the `record` recorder: the correlator's name,
+        // which is shared only by isomorphic events (`getEventKey`: object
+        // including fieldPath, type, reason, message) or by one aggregate.
+        //
+        // With details it is the `events` recorder. Its naming and correlation
+        // are not yet a port of client-go tools/events and are left as they were.
+        let name = match details.identity_suffix(source, &event_type) {
+            Some(suffix) => format!(
+                "{}.{suffix}",
+                Event::generate_name(involved, &correlated.reason)
+            ),
+            None => correlated.name.clone(),
+        };
         let key = format!("/registry/events/{}/{}", namespace, name);
 
         if let Ok(mut existing) = self.storage.get::<Event>(&key).await {
@@ -309,6 +310,17 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
     }
 }
 
+/// `GenerateEventName` (client-go `tools/record/util/util.go:50`). The fallback
+/// for a name that is not a DNS subdomain is a UUID, as upstream.
+fn generate_event_name(ref_name: &str, unix_nano: i64) -> String {
+    let name = format!("{ref_name}.{unix_nano:x}");
+    if is_dns1123_subdomain(&name).is_empty() {
+        name
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    }
+}
+
 /// Translate the wire `(involved, source, type, reason, message)` tuple into the
 /// correlator's minimal event model.
 fn build_correlator_event(
@@ -321,7 +333,12 @@ fn build_correlator_event(
 ) -> CorrelatorEvent {
     let now = chrono::Utc::now();
     CorrelatorEvent {
-        name: String::new(),
+        // `recorderImpl.makeEvent` names every new event; `eventObserve`
+        // replaces the name with the earlier one for an isomorphic event.
+        name: generate_event_name(
+            involved.name.as_deref().unwrap_or_default(),
+            now.timestamp_nanos_opt().unwrap_or_default(),
+        ),
         namespace: involved.namespace.clone().unwrap_or_default(),
         resource_version: String::new(),
         reason: reason.to_string(),

@@ -4200,6 +4200,7 @@ dependencies = [
  "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-protobuf",
+ "kubernetes-rs-validation-base",
  "prometheus",
  "prost 0.13.5",
  "rcgen",

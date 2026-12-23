@@ -18,7 +18,6 @@ use controllers::{
     endpointslice::EndpointSliceController,
     endpointslicemirroring::EndpointSliceMirroringController,
     ephemeral_volume::EphemeralVolumeController,
-    events::EventsController,
     garbage_collector::GarbageCollector,
     hpa::HorizontalPodAutoscalerController,
     hpa_metrics_client::HttpMetricsConfig,
@@ -1939,15 +1938,6 @@ pub async fn run_cli() -> Result<()> {
             if let Err(e) = controller.run().await {
                 tracing::error!("EndpointSliceMirroring controller error: {}", e);
             }
-        }
-    });
-
-    // Start Events controller
-    let events_controller = Arc::new(EventsController::new(storage.clone(), args.sync_interval));
-    spawn_controller!("Events controller", leader_elector, {
-        let controller = events_controller.clone();
-        async move {
-            controller.run().await;
         }
     });
 

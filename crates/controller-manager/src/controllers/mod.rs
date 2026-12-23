@@ -38,7 +38,6 @@ pub use kubernetes_rs_controller_endpoints::endpointslice_tracker;
 pub use kubernetes_rs_controller_endpoints::endpointslicemirroring;
 pub use kubernetes_rs_controller_ephemeral::ephemeral_volume;
 pub use kubernetes_rs_controller_ephemeral::ephemeral_volume_metrics;
-pub mod events;
 pub use kubernetes_rs_controller_hpa::hpa;
 pub use kubernetes_rs_controller_hpa::hpa_behavior;
 pub use kubernetes_rs_controller_hpa::hpa_metrics_client;

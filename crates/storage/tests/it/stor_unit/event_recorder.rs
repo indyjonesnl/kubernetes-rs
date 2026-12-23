@@ -39,10 +39,12 @@ mod tests {
     }
 
     async fn stored(storage: &MemoryStorage, ns: &str, name: &str, reason: &str) -> Option<Event> {
-        let obj = obj_ref(name, ns);
-        let event_name = Event::generate_name(&obj, reason);
-        let key = format!("/registry/events/{}/{}", ns, event_name);
-        storage.get::<Event>(&key).await.ok()
+        storage
+            .list::<Event>(&format!("/registry/events/{ns}/"))
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.reason == reason && e.involved_object.name.as_deref() == Some(name))
     }
 
     /// `getKey` (client-go tools/events/event_broadcaster.go) copies the whole
@@ -90,7 +92,7 @@ mod tests {
             .is_some());
         // A recurrence rewrites the object and must re-arm the lease.
         recorder
-            .event(&involved, &source(), EventType::Normal, "Started", "m2")
+            .event(&involved, &source(), EventType::Normal, "Started", "m")
             .await
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
@@ -161,13 +163,13 @@ mod tests {
             .await
             .unwrap();
         recorder
-            .event(&obj, &source(), EventType::Normal, "Pulled", "pulled v2")
+            .event(&obj, &source(), EventType::Normal, "Pulled", "pulled v1")
             .await
             .unwrap();
 
         let ev = stored(&storage, "default", "web", "Pulled").await.unwrap();
         assert_eq!(ev.count, 2, "second occurrence bumps count");
-        assert_eq!(ev.message, "pulled v2", "message advances to latest");
+        assert_eq!(ev.message, "pulled v1");
         let series = ev.series.expect("series should track count");
         assert_eq!(series.count, 2);
     }
@@ -177,20 +179,20 @@ mod tests {
         // 40 identical emissions in a tight loop. The spam key excludes reason
         // and message, so all share one token bucket: burst is 25, refill is
         // 1/300s (negligible in <1s), so exactly the first 25 are accepted and
-        // the rest are dropped. Since all 25 share one (object, reason) name,
-        // they collapse onto a single Event whose count equals the burst.
+        // the rest are dropped. The 25 are isomorphic, so they collapse onto a
+        // single Event whose count equals the burst.
         let storage = Arc::new(MemoryStorage::new());
         let recorder = EventRecorder::new(Arc::clone(&storage));
         let obj = obj_ref("noisy", "default");
 
-        for i in 0..40 {
+        for _ in 0..40 {
             recorder
                 .event(
                     &obj,
                     &source(),
                     EventType::Warning,
                     "BackOff",
-                    &format!("back-off restarting #{i}"),
+                    "back-off restarting",
                 )
                 .await
                 .unwrap();
@@ -204,5 +206,30 @@ mod tests {
             "spam filter must cap the flood at burst=25, got {}",
             ev.count
         );
+    }
+
+    /// `record` names each event `<object>.<unix nanos>`; only isomorphic
+    /// events (`getEventKey`) share one.
+    #[tokio::test]
+    async fn events_differing_in_message_are_stored_separately() {
+        let storage = Arc::new(MemoryStorage::new());
+        let recorder = EventRecorder::new(Arc::clone(&storage));
+        let obj = obj_ref("web", "default");
+
+        for message in ["a", "b", "a"] {
+            recorder
+                .event(&obj, &source(), EventType::Normal, "Pulled", message)
+                .await
+                .unwrap();
+        }
+
+        let mut events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
+        events.sort_by(|a, b| a.message.cmp(&b.message));
+        let got: Vec<_> = events
+            .iter()
+            .map(|e| (e.message.as_str(), e.count))
+            .collect();
+        assert_eq!(got, [("a", 2), ("b", 1)]);
+        assert!(events.iter().all(|e| e.metadata.name.starts_with("web.")));
     }
 }

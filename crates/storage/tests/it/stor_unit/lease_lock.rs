@@ -76,12 +76,14 @@ mod tests {
         lock.record_event("stopped leading").await;
         let events: Vec<kubernetes_rs_common::resources::Event> =
             storage.list("/registry/events/kube-system/").await.unwrap();
-        assert_eq!(events.len(), 1, "same (object, reason) bumps one Event");
+        // The messages differ, so these are two events (`getEventKey`).
+        let mut messages: Vec<_> = events.iter().map(|e| e.message.as_str()).collect();
+        messages.sort_unstable();
+        assert_eq!(messages, ["a became leader", "a stopped leading"]);
         let e = &events[0];
         assert_eq!(e.reason, "LeaderElection");
         assert_eq!(e.event_type, EventType::Normal);
-        assert_eq!(e.message, "a stopped leading");
-        assert_eq!(e.count, 2);
+        assert_eq!(e.count, 1);
         assert_eq!(e.source.component, "kube-controller-manager");
         assert_eq!(e.involved_object.kind.as_deref(), Some("Lease"));
         assert_eq!(

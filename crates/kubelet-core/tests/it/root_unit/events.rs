@@ -14,6 +14,25 @@ mod tests {
     use kubernetes_rs_storage::{Storage, StorageBackend};
     use std::sync::Arc;
 
+    /// The stored event for this object and reason; event names are unique per
+    /// occurrence, so it is found by content.
+    async fn recorded(
+        storage: &StorageBackend,
+        involved: &kubernetes_rs_common::resources::ObjectReference,
+        reason: &str,
+    ) -> Option<Event> {
+        storage
+            .list::<Event>("/registry/events/default/")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| {
+                e.reason == reason
+                    && e.involved_object.name == involved.name
+                    && e.involved_object.field_path == involved.field_path
+            })
+    }
+
     fn make_pod(name: &str, namespace: &str, node: Option<&str>) -> Pod {
         Pod {
             type_meta: TypeMeta {
@@ -66,11 +85,9 @@ mod tests {
         .unwrap();
 
         let obj = container_object_reference(&pod, "app");
-        let key = format!(
-            "/registry/events/default/{}",
-            Event::generate_name(&obj, STARTED_CONTAINER)
-        );
-        let ev: Event = storage.get(&key).await.expect("event should be recorded");
+        let ev: Event = recorded(&storage, &obj, STARTED_CONTAINER)
+            .await
+            .expect("event should be recorded");
         assert_eq!(ev.reason, "Started");
         assert_eq!(ev.source.component, "kubelet");
         assert_eq!(ev.source.host.as_deref(), Some("node-7"));
@@ -98,13 +115,42 @@ mod tests {
         .unwrap();
 
         let obj = container_object_reference(&pod, "app");
-        let key = format!(
-            "/registry/events/default/{}",
-            Event::generate_name(&obj, FAILED_TO_PULL_IMAGE)
-        );
-        let ev: Event = storage.get(&key).await.unwrap();
+        let ev: Event = recorded(&storage, &obj, FAILED_TO_PULL_IMAGE)
+            .await
+            .unwrap();
         assert_eq!(ev.event_type, EventType::Warning);
         assert!(ev.source.host.is_none(), "no node → no host");
+    }
+
+    /// #5790: an init container's events are not merged into the app
+    /// container's (`getEventKey` includes the fieldPath and the message).
+    #[tokio::test]
+    async fn init_and_app_container_events_are_separate() {
+        let storage = Arc::new(StorageBackend::new_memory());
+        let recorder = EventRecorder::new(Arc::clone(&storage));
+        let pod = make_pod("web", "default", Some("node-1"));
+
+        for name in ["sidecar", "main", "sidecar"] {
+            emit_lifecycle_event(
+                &recorder,
+                &pod,
+                Some(name),
+                CREATED_CONTAINER,
+                EventType::Normal,
+                &format!("Created container {name}"),
+            )
+            .await
+            .unwrap();
+        }
+
+        for (name, count) in [("sidecar", 2), ("main", 1)] {
+            let obj = container_object_reference(&pod, name);
+            let ev = recorded(&storage, &obj, CREATED_CONTAINER)
+                .await
+                .expect("one event per container");
+            assert_eq!(ev.message, format!("Created container {name}"));
+            assert_eq!(ev.count, count);
+        }
     }
 
     /// Go's `json.Marshal` HTML-escapes `<`, `>` and `&` in the resize event

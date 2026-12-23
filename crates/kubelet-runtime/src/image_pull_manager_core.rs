@@ -523,6 +523,15 @@ impl ImageLister for StaticImageLister {
     }
 }
 
+/// Whether a previous run left pull intents under `root_dir`. `initialize`
+/// lists the runtime's images only then (image_pull_manager.go), so the
+/// caller, which lists them up front, checks this first. A records directory
+/// that cannot be opened fails the manager's construction, so it is `false`.
+pub fn has_image_pull_intents(root_dir: &Path) -> bool {
+    use super::image_pull_manager::{FsPullRecordsAccessor, PullRecordsAccessor};
+    FsPullRecordsAccessor::new(root_dir).is_ok_and(|a| !a.list_image_pull_intents().0.is_empty())
+}
+
 /// The image pull manager wiring of `NewKubeGenericRuntimeManager`
 /// (`pkg/kubelet/kuberuntime/kuberuntime_manager.go:316-345`).
 ///

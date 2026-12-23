@@ -720,6 +720,29 @@ async fn reqwest_path_rejects_backend_signed_by_a_ca_outside_the_bundle() {
     assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// As above for a CA the client would trust by default. The test build's
+/// reqwest also loads the system store (`rustls-tls-native-roots`, a
+/// dev-dependency feature), which `SSL_CERT_FILE` points at a generated CA:
+/// with no caBundle that backend is trusted, with a private one pinned it is
+/// not (`rootCertPool`, client-go/transport/transport.go).
+#[tokio::test]
+async fn pinned_ca_bundle_rejects_a_default_trusted_root() {
+    let system = TestCa::new("system");
+    let dir = tempfile::tempdir().unwrap();
+    let roots = dir.path().join("roots.pem");
+    std::fs::write(&roots, system.pem()).unwrap();
+    // nextest runs each test in its own process.
+    std::env::set_var("SSL_CERT_FILE", &roots);
+    let addr = tls_backend(&system).await;
+
+    let resp = forward_get(&tls_target(addr, None)).await;
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+
+    let pinned = TestCa::new("pinned");
+    let resp = forward_get(&tls_target(addr, Some(pinned.pem()))).await;
+    assert_eq!(resp.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+}
+
 /// Same through `forward_to_aggregator_with_dialer` (the egress-selector
 /// path): pooled hyper client, exclusive trust.
 #[tokio::test]

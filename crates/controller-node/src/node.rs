@@ -10,7 +10,9 @@ use futures::StreamExt;
 use kubernetes_rs_common::resources::node::Taint;
 use kubernetes_rs_common::resources::{Lease, Node, NodeCondition, NodeStatus, Pod};
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
+use kubernetes_rs_storage::{
+    build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
@@ -119,6 +121,8 @@ pub struct NodeController<S: Storage> {
     /// `nc.nodeMonitorPeriod` (`--node-monitor-period`): the health-monitor
     /// loop's period.
     pub node_monitor_period: std::time::Duration,
+    /// `nc.recorder`.
+    pub(crate) recorder: EventRecorder<S>,
 }
 
 /// `nodeHealthData` (node_lifecycle_controller.go:168-173). `status` is kept
@@ -215,6 +219,7 @@ impl<S: Storage + 'static> NodeController<S> {
 
     pub fn with_eviction_config(storage: Arc<S>, eviction: EvictionConfig) -> Self {
         Self {
+            recorder: EventRecorder::new(storage.clone()),
             storage,
             eviction,
             evictor: Arc::new(tokio::sync::Mutex::new(Evictor::default())),
@@ -509,10 +514,15 @@ impl<S: Storage + 'static> NodeController<S> {
         }
         cond.status = "False".to_string();
         cond.last_transition_time = Some(Utc::now());
-        match self.storage.update(pod_key, &*pod).await {
-            Ok(_) | Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(()),
+        let result = match self.storage.update(pod_key, &*pod).await {
+            Ok(_) => Ok(()),
+            Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
             Err(e) => Err(e.into()),
-        }
+        };
+        // After the update, "to make sure pod still exists"
+        // (controller_utils.go:152).
+        self.record_pod_not_ready(pod).await;
+        result
     }
 
     /// `controllerutil.MarkPodsNotReady` (controller_utils.go:121-155): pods
@@ -627,7 +637,7 @@ impl<S: Storage + 'static> NodeController<S> {
     async fn register_nodes(&self, nodes: &[Node]) {
         let mut added: Vec<&Node> = Vec::new();
         let mut new_zone_representatives: Vec<&Node> = Vec::new();
-        let mut deleted: Vec<String> = Vec::new();
+        let mut deleted: Vec<(String, String)> = Vec::new();
         {
             let ev = self.evictor.lock().await;
             for node in nodes {
@@ -645,9 +655,9 @@ impl<S: Storage + 'static> NodeController<S> {
                     nodes.iter().map(|n| n.metadata.name.as_str()).collect();
                 deleted = ev
                     .known_node_set
-                    .keys()
-                    .filter(|k| !observed.contains(k.as_str()))
-                    .cloned()
+                    .iter()
+                    .filter(|(name, _)| !observed.contains(name.as_str()))
+                    .map(|(name, uid)| (name.clone(), uid.clone()))
                     .collect();
             }
         }
@@ -657,6 +667,14 @@ impl<S: Storage + 'static> NodeController<S> {
         }
         for node in added {
             debug!("Controller observed a new Node {}", node.metadata.name);
+            let name = &node.metadata.name;
+            self.record_node_event(
+                name,
+                &node.metadata.uid,
+                "RegisteredNode",
+                &format!("Registered Node {name} in Controller"),
+            )
+            .await;
             self.evictor
                 .lock()
                 .await
@@ -670,8 +688,15 @@ impl<S: Storage + 'static> NodeController<S> {
                 );
             }
         }
-        for name in deleted {
+        for (name, uid) in deleted {
             debug!("Controller observed a Node deletion {}", name);
+            self.record_node_event(
+                &name,
+                &uid,
+                "RemovingNode",
+                &format!("Removing Node {name} from Controller"),
+            )
+            .await;
             self.evictor.lock().await.known_node_set.remove(&name);
             // :430 `nc.nodesToRetry.Delete(node.Name)`
             self.nodes_to_retry.lock().unwrap().remove(&name);
@@ -764,7 +789,8 @@ impl<S: Storage + 'static> NodeController<S> {
             if should_mark_pods_not_ready(ready_status, &observed_ready.status, needs_retry) {
                 if transitioned {
                     // Report node event only once when status changed.
-                    info!("Node {} event: NodeNotReady", node_name);
+                    self.record_node_status_change(node_name, &node.metadata.uid, "NodeNotReady")
+                        .await;
                 }
                 if let Err(e) = self.mark_pods_not_ready(pods, node_name).await {
                     error!(

@@ -80,6 +80,9 @@ spec:
     - "@CERTS_PATH@/controller-manager.conf"
     - "--sync-interval"
     - "5"
+    # kubeadm's value (cmd/kubeadm/app/phases/controlplane/manifests.go): each
+    # controller authenticates as its own kube-system ServiceAccount.
+    - "--use-service-account-credentials=true"
 @NODE_IPAM_ARGS@
 @CSI_ATTACH_ARGS@
     volumeMounts:

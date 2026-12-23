@@ -755,6 +755,12 @@ async fn async_main() -> Result<()> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let cm_config = kubernetes_rs_controller_manager::ControllerManagerConfig {
+        // kubeadm's `--use-service-account-credentials=true`. Tokens can only
+        // be issued with a signing key.
+        use_service_account_credentials: args
+            .service_account
+            .service_account_signing_key_file
+            .is_some(),
         csr_signing: Default::default(),
         controllers: args.controllers.clone(),
         // The all-in-one has no `--enable-garbage-collector`; upstream default.

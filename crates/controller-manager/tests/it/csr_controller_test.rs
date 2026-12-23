@@ -601,6 +601,7 @@ mod sar_approval {
                 controllers: Vec::new(),
                 enable_garbage_collector: true,
                 csr_sar_reviewer: Some(Arc::new(Counting(calls.clone()))),
+                use_service_account_credentials: false,
                 csr_signing: Default::default(),
             },
         );
@@ -647,6 +648,7 @@ mod sar_approval {
             controllers: Vec::new(),
             enable_garbage_collector: true,
             csr_sar_reviewer: Some(Arc::new(Fixed(true))),
+            use_service_account_credentials: false,
             csr_signing,
         }
     }

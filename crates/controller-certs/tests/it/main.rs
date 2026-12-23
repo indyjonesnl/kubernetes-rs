@@ -13,6 +13,5 @@ mod flags_csr_signing;
 mod legacy_serviceaccount_token_cleaner;
 mod root_ca_cert_publisher;
 mod sa_token_api;
-mod sa_token_refresher;
 mod sa_token_source;
 mod serviceaccount;

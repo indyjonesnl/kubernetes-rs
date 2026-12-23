@@ -73,6 +73,8 @@ pub struct ApiClient {
     /// When set, `token` is only the fallback if a re-read fails
     /// (`bearerAuthRoundTripper.RoundTrip`, round_trippers.go:326-334).
     token_source: Option<Arc<crate::token_source::CachingTokenSource>>,
+    /// A token fetched on demand ([`Self::with_async_token_source`]).
+    async_token_source: Option<Arc<dyn crate::token_source::AsyncTokenSource>>,
     /// Throttles every request EXCEPT watches (client-go `rest/request.go:763-764`).
     /// Unlimited unless the component opts in via [`Self::with_rate_limit`]. A
     /// limiter belongs to ONE client: [`Self::for_controller`] gives a clone its
@@ -169,6 +171,73 @@ impl BaseTls {
 struct Tunnelled {
     tunnel: crate::proxy_tunnel::Tunnel,
     identity: Arc<std::sync::Mutex<Option<ClientIdentity>>>,
+    spec: TunnelSpec,
+}
+
+/// What a tunnel is started from.
+#[derive(Clone)]
+struct TunnelSpec {
+    upstream: crate::proxy_tunnel::Upstream,
+    host: String,
+    port: u16,
+    name: rustls::pki_types::ServerName<'static>,
+    insecure_skip_tls_verify: bool,
+    ca_pem: Option<Vec<u8>>,
+}
+
+impl Tunnelled {
+    /// A tunnel presenting `identity` until a client build replaces it.
+    fn start(spec: TunnelSpec, identity: Option<ClientIdentity>) -> Result<Self> {
+        let presented = Arc::new(std::sync::Mutex::new(identity));
+        let proxy_identity = presented.clone();
+        let tls = spec.clone();
+        let tunnel = crate::proxy_tunnel::Tunnel::start(
+            spec.upstream.clone(),
+            &spec.host,
+            spec.port,
+            Box::new(move || {
+                let identity = proxy_identity.lock().unwrap_or_else(|e| e.into_inner());
+                let mut config = name_override_tls_config(
+                    tls.name.clone(),
+                    tls.insecure_skip_tls_verify,
+                    tls.ca_pem.as_deref(),
+                    identity.as_ref(),
+                )?;
+                // Unlike an IP override, a DNS name is sent as SNI.
+                config.enable_sni = true;
+                Ok((config, tls.name.clone()))
+            }),
+        )?;
+        Ok(Self {
+            tunnel,
+            identity: presented,
+            spec,
+        })
+    }
+}
+
+impl BaseTls {
+    /// The same server trust with no client identity. It has a tunnel of its
+    /// own: a tunnel presents the identity of the client last built over it.
+    fn without_identity(&self) -> Result<Self> {
+        let tunnel = self
+            .tunnel
+            .as_ref()
+            .map(|t| Tunnelled::start(t.spec.clone(), None))
+            .transpose()?;
+        Ok(Self {
+            insecure_skip_tls_verify: self.insecure_skip_tls_verify,
+            ca_pem: self.ca_pem.clone(),
+            identity: None,
+            verify_name: self.verify_name.clone(),
+            pinned: self.pinned.clone(),
+            tunnel,
+            disable_compression: self.disable_compression,
+            server_name_set: self.server_name_set,
+            proxy: self.proxy.clone(),
+            env_proxy: self.env_proxy.clone(),
+        })
+    }
 }
 
 /// A client certificate and key (PEM, certificate chain first) as reqwest's
@@ -1168,30 +1237,15 @@ impl ApiClient {
                 let name = tls_server_name.unwrap_or_default();
                 let name = rustls::pki_types::ServerName::try_from(name.to_string())
                     .with_context(|| format!("invalid tls-server-name {name:?}"))?;
-                let presented = Arc::new(std::sync::Mutex::new(identity.clone()));
-                let proxy_identity = presented.clone();
-                let ca = ca_pem.clone();
-                let tunnel = crate::proxy_tunnel::Tunnel::start(
+                let spec = TunnelSpec {
                     upstream,
-                    &host,
+                    host,
                     port,
-                    Box::new(move || {
-                        let identity = proxy_identity.lock().unwrap_or_else(|e| e.into_inner());
-                        let mut config = name_override_tls_config(
-                            name.clone(),
-                            insecure_skip_tls_verify,
-                            ca.as_deref(),
-                            identity.as_ref(),
-                        )?;
-                        // Unlike an IP override, a DNS name is sent as SNI.
-                        config.enable_sni = true;
-                        Ok((config, name.clone()))
-                    }),
-                )?;
-                Some(Tunnelled {
-                    tunnel,
-                    identity: presented,
-                })
+                    name,
+                    insecure_skip_tls_verify,
+                    ca_pem: ca_pem.clone(),
+                };
+                Some(Tunnelled::start(spec, identity.clone())?)
             }
             None => None,
         };
@@ -1236,6 +1290,7 @@ impl ApiClient {
             exec_auth: None,
             warning_handler: None,
             token_source: None,
+            async_token_source: None,
             static_cert_auth: base_tls.identity.is_some(),
             base_tls,
             exec_identity: Arc::new(std::sync::Mutex::new(None)),
@@ -1331,12 +1386,48 @@ impl ApiClient {
             exec_auth: self.exec_auth.clone(),
             warning_handler: self.warning_handler.clone(),
             token_source: self.token_source.clone(),
+            async_token_source: self.async_token_source.clone(),
             base_tls: self.base_tls.clone(),
             static_cert_auth: self.static_cert_auth,
             exec_identity: self.exec_identity.clone(),
             request_timeout: self.request_timeout,
             stream_timeout: self.stream_timeout,
         }
+    }
+
+    /// A copy of this client with the same server and CA but none of its
+    /// credentials or impersonation (`rest.AnonymousClientConfig`,
+    /// rest/config.go), its own rate limiter and `User-Agent` as in
+    /// [`Self::for_controller`]. The per-controller clients of
+    /// `--use-service-account-credentials` start from this
+    /// (`cmd/kube-controller-manager/app/controllermanager.go`
+    /// `createClientBuilders`).
+    pub fn anonymous_for(&self, name: &str) -> Result<Self> {
+        let tls = self.base_tls.without_identity()?;
+        let mut out = self.for_controller(name);
+        out.client = build_reqwest_client(&tls, None, out.request_timeout)?;
+        out.stream_client = build_reqwest_client(&tls, None, out.stream_timeout)?;
+        out.base_tls = Arc::new(tls);
+        out.token = None;
+        out.token_source = None;
+        out.async_token_source = None;
+        out.basic_auth = None;
+        out.exec_auth = None;
+        out.static_cert_auth = false;
+        out.exec_identity = Arc::new(std::sync::Mutex::new(None));
+        out.extra_headers
+            .retain(|(k, _)| k.eq_ignore_ascii_case("Host"));
+        Ok(out)
+    }
+
+    /// Authenticate with a token fetched on demand, which takes precedence
+    /// over any other bearer token.
+    pub fn with_async_token_source(
+        mut self,
+        source: Arc<dyn crate::token_source::AsyncTokenSource>,
+    ) -> Self {
+        self.async_token_source = Some(source);
+        self
     }
 
     /// Set the component's default `User-Agent` and send it on every request
@@ -1724,12 +1815,20 @@ impl ApiClient {
     }
 
     /// `RoundTrip` (exec.go:376-381), response half: a 401 makes
-    /// `maybeRefreshCreds`; a refresh error is only logged.
-    async fn exec_after_response(
+    /// `maybeRefreshCreds`; a refresh error is only logged. A 401 also drops
+    /// a cached token fetched before the request was sent
+    /// (`tokenSourceTransport.RoundTrip`, token_source.go:117-133).
+    async fn auth_after_response(
         &self,
         creds: &Option<Arc<crate::exec_auth::Credentials>>,
         status: StatusCode,
+        sent: std::time::Instant,
     ) {
+        if let Some(source) = &self.async_token_source {
+            if status == StatusCode::UNAUTHORIZED {
+                source.reset_token_older_than(sent).await;
+            }
+        }
         if let (Some(auth), Some(creds)) = (&self.exec_auth, creds) {
             if status == StatusCode::UNAUTHORIZED {
                 let (a, c) = (auth.clone(), creds.clone());
@@ -1744,8 +1843,18 @@ impl ApiClient {
 
     /// Authentication and impersonation of a request: bearer token, else
     /// basic auth (`HTTPWrappersForConfig`), then the impersonation headers.
-    fn with_auth(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        if let Some(token) = self.current_token() {
+    ///
+    /// A request whose token cannot be had is not sent (`oauth2.Transport`
+    /// returns the source's error).
+    async fn with_auth(
+        &self,
+        mut request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder> {
+        let token = match &self.async_token_source {
+            Some(source) => Some(source.token().await.map_err(|e| anyhow::anyhow!(e))?),
+            None => self.current_token(),
+        };
+        if let Some(token) = token {
             request = request.header("Authorization", format!("Bearer {}", token));
         } else if let Some((user, password)) = &self.basic_auth {
             request = request.basic_auth(user, Some(password));
@@ -1753,7 +1862,7 @@ impl ApiClient {
         for (k, v) in &self.extra_headers {
             request = request.header(k.as_str(), v.as_str());
         }
-        request
+        Ok(request)
     }
 
     /// Replace the backoff manager (`Config.BackoffManager`, rest/config.go).
@@ -1812,9 +1921,11 @@ impl ApiClient {
         }
         loop {
             let next = current.try_clone();
+            let sent = std::time::Instant::now();
             let result = current.send().await;
             if let Ok(r) = &result {
-                self.exec_after_response(&exec_creds, r.status()).await;
+                self.auth_after_response(&exec_creds, r.status(), sent)
+                    .await;
             }
             // `After` (with_retry.go:270-278): feed the outcome (status, or 0
             // for a transport error) to the backoff manager.
@@ -1912,7 +2023,7 @@ impl ApiClient {
         }
         request = self.with_user_agent(request);
 
-        request = self.with_auth(request);
+        request = self.with_auth(request).await.map_err(GetError::Other)?;
 
         let response = self
             .send_retrying(request)
@@ -1962,7 +2073,7 @@ impl ApiClient {
         let mut request = self.stream_client.get(&url);
         request = self.with_user_agent(request);
 
-        request = self.with_auth(request);
+        request = self.with_auth(request).await.map_err(GetError::Other)?;
 
         let response = self
             .send_retrying_on(request, true)
@@ -2025,7 +2136,7 @@ impl ApiClient {
             request = request.header("Sec-WebSocket-Protocol", protocols.join(", "));
         }
         request = self.with_user_agent(request);
-        request = self.with_auth(request);
+        request = self.with_auth(request).await?;
         // An exec plugin's client certificate is presented on the upgrade
         // connection too (`TLSConfigFor` reads the same `GetCertHolder`,
         // transport.go:149-189), over an HTTP/1.1-only client: an upgrade cannot
@@ -2033,13 +2144,14 @@ impl ApiClient {
         let (request, creds) = self
             .with_exec_creds_on(request, ClientKind::Upgrade)
             .await?;
+        let sent = std::time::Instant::now();
         let resp = request
             .send()
             .await
             .context("sending the websocket upgrade request")?;
         // `roundTripper.RoundTrip` (exec.go:356-374): a 401 makes
         // `maybeRefreshCreds`.
-        self.exec_after_response(&creds, resp.status()).await;
+        self.auth_after_response(&creds, resp.status(), sent).await;
         Ok(resp)
     }
 
@@ -2064,7 +2176,10 @@ impl ApiClient {
         let mut request = self.client.post(&url).json(body);
         request = self.with_user_agent(request);
 
-        request = self.with_auth(request);
+        request = match self.with_auth(request).await {
+            Ok(r) => r,
+            Err(e) => return (0, Err(e)),
+        };
 
         let response = match self
             .send_retrying(request)
@@ -2102,7 +2217,7 @@ impl ApiClient {
         let mut request = self.client.put(&url).json(body);
         request = self.with_user_agent(request);
 
-        request = self.with_auth(request);
+        request = self.with_auth(request).await?;
 
         let response = self
             .send_retrying(request)
@@ -2185,7 +2300,7 @@ impl ApiClient {
         let mut request = self.client.delete(&url);
         request = self.with_user_agent(request);
 
-        request = self.with_auth(request);
+        request = self.with_auth(request).await?;
 
         if let Some(b) = body {
             request = request.header("Content-Type", "application/json").json(b);
@@ -2223,7 +2338,7 @@ impl ApiClient {
         let mut request = self.client.get(&url);
         request = self.with_user_agent(request);
 
-        request = self.with_auth(request);
+        request = self.with_auth(request).await?;
 
         let response = self
             .send_retrying(request)
@@ -2262,7 +2377,7 @@ impl ApiClient {
             .body(body);
         request = self.with_user_agent(request);
 
-        request = self.with_auth(request);
+        request = self.with_auth(request).await?;
 
         let response = self
             .send_retrying(request)
@@ -2291,7 +2406,7 @@ impl ApiClient {
         let mut request = self.client.get(&url);
         request = self.with_user_agent(request);
 
-        request = self.with_auth(request);
+        request = self.with_auth(request).await?;
 
         let response = self
             .send_retrying(request)
@@ -2339,7 +2454,7 @@ impl ApiClient {
             request = request.header(k.as_str(), v.as_str());
         }
         request = self.with_user_agent(request);
-        request = self.with_auth(request);
+        request = self.with_auth(request).await?;
         let response = self
             .send_retrying(request)
             .await
@@ -2385,7 +2500,7 @@ impl ApiClient {
         let mut request = self.client.get(&url).header("Accept", accept);
         request = self.with_user_agent(request);
 
-        request = self.with_auth(request);
+        request = self.with_auth(request).await?;
 
         let response = self
             .send_retrying(request)

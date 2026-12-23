@@ -71,7 +71,6 @@ pub use kubernetes_rs_controller_apps::replicaset;
 pub use kubernetes_rs_controller_apps::replicationcontroller;
 pub use kubernetes_rs_controller_certs::root_ca_cert_publisher;
 pub use kubernetes_rs_controller_certs::sa_token_api;
-pub use kubernetes_rs_controller_certs::sa_token_refresher;
 pub use kubernetes_rs_controller_certs::sa_token_source;
 pub use kubernetes_rs_controller_csi::pv_protection;
 pub use kubernetes_rs_controller_csi::pvc_protection;

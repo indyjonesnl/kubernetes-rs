@@ -1,6 +1,7 @@
 // Library interface for controller-manager
 #[doc(hidden)]
 pub mod cli;
+pub mod clients;
 pub mod cloud_provider;
 pub mod controller_selector;
 pub mod controllers;
@@ -11,6 +12,10 @@ pub mod flags_endpoint;
 pub mod flags_node_lifecycle;
 pub mod flags_sync_period_volume;
 pub mod healthz;
+pub use clients::{
+    ControllerClients, NAMESPACE_BURST_FACTOR, NAMESPACE_CONTROLLER_CLIENT, NAMESPACE_QPS_FACTOR,
+    TOKENS_CONTROLLER_CLIENT,
+};
 pub use controllers::*;
 /// `--controllers` validation, for every binary that takes the flag.
 pub use kubernetes_rs_controller_core::known_controllers::validate_controllers_flag;
@@ -56,7 +61,6 @@ use controllers::{
 };
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_middleware::healthz::MutableHealthzHandler;
-use kubernetes_rs_storage::api_storage::ApiStorage;
 use kubernetes_rs_storage::{Storage, StorageBackend};
 use std::sync::Arc;
 use tracing::{error, info};
@@ -214,6 +218,10 @@ pub struct ControllerManagerConfig {
     /// recognition alone).
     pub csr_sar_reviewer:
         Option<Arc<dyn crate::controllers::csr_sar_approver::SubjectAccessReviewer>>,
+    /// `--use-service-account-credentials` (kubecloudshared.go:57): each
+    /// controller authenticates as its own `kube-system` ServiceAccount. API
+    /// mode only ([`run_with_api`]).
+    pub use_service_account_credentials: bool,
     /// CSR signing/approving configuration (`--cluster-signing-*`,
     /// `--controllers` roles); see [`flags_csr_signing::CsrSigningConfig`].
     pub csr_signing: flags_csr_signing::CsrSigningConfig,
@@ -249,17 +257,27 @@ pub async fn run_with_api_and_healthz(
     config: ControllerManagerConfig,
     healthz: Option<Arc<MutableHealthzHandler>>,
 ) -> anyhow::Result<()> {
-    let base = ApiStorage::new(Arc::clone(&client));
+    let clients = ControllerClients::new(client, config.use_service_account_credentials);
+    let base = clients.base_storage();
     let mut config = config;
     // One client for the CSR controller's operations and its
     // SubjectAccessReviews, as the approver's (certificates.go:195).
-    let certificate_client = controller_client(&client, CERTIFICATE_CONTROLLER_CLIENT);
+    let certificate_client = clients.client(CERTIFICATE_CONTROLLER_CLIENT);
     if config.csr_sar_reviewer.is_none() {
         config.csr_sar_reviewer = Some(Arc::new(
             crate::controllers::csr_sar_approver::ApiSubjectAccessReviewer::new(
                 certificate_client.clone(),
             ),
         ));
+    }
+    if config.use_service_account_credentials {
+        // The metrics clients come from the `horizontal-pod-autoscaler` client
+        // config (cmd/kube-controller-manager/app/autoscaling.go).
+        if let Some(metrics) = config.metrics_config.as_mut() {
+            metrics.api_client = Some(controllers::hpa_metrics_client::MetricsApiClient(
+                clients.client("HorizontalPodAutoscaler"),
+            ));
+        }
     }
     // Wrap each per-controller `ApiStorage` in `StorageBackend::Api` so API mode
     // and direct mode share ONE instantiation of `run_controllers` /
@@ -271,7 +289,7 @@ pub async fn run_with_api_and_healthz(
     run_controllers(
         move |name| {
             Arc::new(StorageBackend::Api(base.with_client(api_mode_client(
-                &client,
+                &clients,
                 &certificate_client,
                 name,
             ))))
@@ -282,51 +300,30 @@ pub async fn run_with_api_and_healthz(
     .await
 }
 
-/// The api client one controller talks through: a clone of `skeleton` with its
-/// OWN rate limiter, so a busy controller cannot starve the others. This is
-/// `ClientBuilder.ClientOrDie(name)` upstream
-/// (`staging/src/k8s.io/controller-manager/pkg/clientbuilder/client_builder.go:40-47`),
-/// where QPS/Burst (`--kube-api-qps` / `--kube-api-burst`, default 20/30:
-/// `pkg/controller/apis/config/v1alpha1/defaults.go:59,62`) apply per client.
-///
-/// The namespace controller's client is scaled up, as upstream's is
-/// (`newNamespaceController`, `cmd/kube-controller-manager/app/core.go:637-657`):
-/// "the namespace cleanup controller is very chatty ... the ratelimiter
-/// negatively affects its speed", so `QPS *= 20; Burst *= 100`.
+/// The api client one controller talks through when all share one identity:
+/// see [`ControllerClients::client`].
 pub fn controller_client(skeleton: &ApiClient, name: &str) -> Arc<ApiClient> {
-    let client = skeleton.for_controller(name);
-    Arc::new(if name == NAMESPACE_CONTROLLER_CLIENT {
-        client.with_scaled_rate_limit(NAMESPACE_QPS_FACTOR, NAMESPACE_BURST_FACTOR)
-    } else {
-        client
-    })
+    Arc::new(clients::scale_for(name, skeleton.for_controller(name)))
 }
 
 /// The client of one `storage_for` name: the CSR controller's is
 /// `certificate_client`, every other controller gets its own
-/// [`controller_client`].
+/// ([`ControllerClients::client`]).
 pub fn api_mode_client(
-    skeleton: &ApiClient,
+    clients: &ControllerClients,
     certificate_client: &Arc<ApiClient>,
     name: &str,
 ) -> Arc<ApiClient> {
     if name == "CertificateSigningRequest" {
         certificate_client.clone()
     } else {
-        controller_client(skeleton, name)
+        clients.client(name)
     }
 }
 
 /// `controllerContext.NewClient("certificate-controller")`
 /// (`cmd/kube-controller-manager/app/certificates.go:70,195`).
 pub const CERTIFICATE_CONTROLLER_CLIENT: &str = "certificate-controller";
-
-/// The `storage_for` name the namespace controller is built under.
-pub const NAMESPACE_CONTROLLER_CLIENT: &str = "Namespace";
-/// `nsKubeconfig.QPS *= 20` (`cmd/kube-controller-manager/app/core.go:646`).
-pub const NAMESPACE_QPS_FACTOR: f64 = 20.0;
-/// `nsKubeconfig.Burst *= 100` (`cmd/kube-controller-manager/app/core.go:647`).
-pub const NAMESPACE_BURST_FACTOR: f64 = 100.0;
 
 /// Spawn all controllers as tokio tasks and wait for ctrl-c. Generic over the
 /// storage seam so the SAME controllers run against either a real
@@ -965,10 +962,13 @@ where
     }
 
     if let Some(s) = client("ServiceAccount", "ServiceAccount controller") {
+        let token_storage = storage_for(TOKENS_CONTROLLER_CLIENT);
         let sa_ca = config.ca_cert_pem.clone();
         let sa_key_file = config.service_account_private_key_file.clone();
         handles.push(tokio::spawn(async move {
-            let mut c = ServiceAccountController::new(s).with_ca_cert(sa_ca);
+            let mut c = ServiceAccountController::new(s)
+                .with_token_storage(token_storage)
+                .with_ca_cert(sa_ca);
             if let Some(p) = sa_key_file {
                 match controllers::serviceaccount::load_signing_key_file(&p) {
                     Ok(k) => c = c.with_signing_key(k),

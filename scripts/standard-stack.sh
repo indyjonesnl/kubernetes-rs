@@ -376,18 +376,6 @@ cmd_addons() {
   # the compose stack's trimmed roles over them would be wrong.
   kc label node "$NODE_NAME" node-role.kubernetes.io/control-plane= --overwrite
 
-  # TEMPORARY WORKAROUND, not upstream behaviour (#4857). The controller-manager is
-  # started with kubeadm's --use-service-account-credentials=true, so upstream
-  # authenticates each controller as its own system:controller:<name> SA and keeps
-  # the system:kube-controller-manager role narrow. Ours accepts and ignores the
-  # flag (cli.rs, use_service_account_credentials), so every controller runs as the
-  # one narrow identity and is Forbidden. Until per-controller SA credentials are
-  # ported, give that identity cluster-admin so the rest of the stack can be
-  # exercised, then delete this binding and re-run to see the per-controller roles
-  # (cmd/kubeadm/app/phases/controlplane/manifests.go:338-339).
-  kc create clusterrolebinding standard-stack-controller-manager-admin \
-    --clusterrole=cluster-admin --user=system:kube-controller-manager --dry-run=client -o yaml | kc apply -f -
-
   log "Flannel ${FLANNEL_VERSION} (stock manifest, vxlan, Network $POD_CIDR)"
   kc apply -f "$ADDON_DIR/kube-flannel.yml"
   wait_for "node podCIDR" 120 bash -c "[ -n \"\$(kubectl --kubeconfig '$KUBECONFIG_OUT' get node '$NODE_NAME' -o jsonpath='{.spec.podCIDR}')\" ]"

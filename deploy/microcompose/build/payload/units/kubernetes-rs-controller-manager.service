@@ -8,6 +8,7 @@ Environment=RUST_LOG=info
 # node-IPAM expansion from scripts/bootstrap-cluster.sh (cluster-cidr, /24 per node).
 ExecStart=/usr/local/bin/controller-manager --api-server-url https://api-server:6443 \
   --kubeconfig /etc/kubernetes-rs/pki/controller-manager.conf --sync-interval 5 \
+  --use-service-account-credentials=true \
   --allocate-node-cidrs --cluster-cidr 10.244.0.0/16 --node-cidr-mask-size 24
 Restart=always
 [Install]

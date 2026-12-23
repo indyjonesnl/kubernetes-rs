@@ -66,12 +66,18 @@ mod tests {
             groups: vec![],
             extra: Default::default(),
         };
+        let url_name = old
+            .as_ref()
+            .and_then(|o| o["metadata"]["name"].as_str())
+            .unwrap_or_default()
+            .to_string();
         let admission = Admission {
             state,
             kind: &gvk,
             resource: &gvr,
             subresource,
             namespace: Some("default"),
+            name: &url_name,
             user: &user,
             dry_run: false,
             forbid_create: false,

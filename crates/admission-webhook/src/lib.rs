@@ -3227,8 +3227,15 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         resource: Option<&str>,
         namespace: Option<&str>,
     ) -> Result<()> {
+        // These callers have no request: its name is the object's.
+        let name = [object, old_object]
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.pointer("/metadata/name").and_then(Value::as_str))
+            .find(|n| !n.is_empty())
+            .unwrap_or("");
         self.run_validating_admission_policies_authz(
-            operation, gvk, object, old_object, resource, namespace, None,
+            operation, gvk, object, old_object, resource, namespace, name, None,
         )
         .await
     }
@@ -3250,6 +3257,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         old_object: Option<&Value>,
         resource: Option<&str>,
         namespace: Option<&str>,
+        request_name: &str,
         authz: Option<&crate::cel_evaluators::VapAuthorizer>,
     ) -> Result<()> {
         admission_metrics::with_controller_metrics(
@@ -3257,7 +3265,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             operation,
             admission_metrics::STEP_VALIDATE,
             self.evaluate_validating_admission_policies(
-                operation, gvk, object, old_object, resource, namespace, authz,
+                operation,
+                gvk,
+                object,
+                old_object,
+                resource,
+                namespace,
+                request_name,
+                authz,
             ),
         )
         .await
@@ -3272,6 +3287,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         old_object: Option<&Value>,
         resource: Option<&str>,
         namespace: Option<&str>,
+        request_name: &str,
         authz: Option<&crate::cel_evaluators::VapAuthorizer>,
     ) -> Result<()> {
         use kubernetes_rs_cel::CELEvaluator;
@@ -3385,16 +3401,6 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     version: gvk.version.clone(),
                     resource: derived_resource.clone(),
                 };
-                let rule_name = object
-                    .and_then(|o| o.pointer("/metadata/name"))
-                    .and_then(|n| n.as_str())
-                    .filter(|n| !n.is_empty())
-                    .or_else(|| {
-                        old_object
-                            .and_then(|o| o.pointer("/metadata/name"))
-                            .and_then(|n| n.as_str())
-                    })
-                    .unwrap_or("");
                 let internal = |e: String| {
                     kubernetes_rs_common::Error::Internal(format!(
                         "unable to determine equivalent resources of {}: {e}",
@@ -3410,7 +3416,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     operation,
                     &rule_gvr,
                     namespace,
-                    rule_name,
+                    request_name,
                 )
                 .await
                 .map_err(internal)?;
@@ -3421,7 +3427,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                         operation,
                         &rule_gvr,
                         namespace,
-                        rule_name,
+                        request_name,
                     )
                     .await
                     .map_err(internal)?
@@ -3505,20 +3511,6 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 
             // Check matchConditions from the policy spec.
             // Source of truth: `crate::cel_evaluators::MatchConditionEvaluator`.
-            let obj_name = object
-                .and_then(|o| o.pointer("/metadata/name"))
-                .and_then(|n| n.as_str())
-                .unwrap_or("");
-            // The request's name (`attr.GetName()`): the object's, else the
-            // old object's on DELETE.
-            let request_name = if obj_name.is_empty() {
-                old_object
-                    .and_then(|o| o.pointer("/metadata/name"))
-                    .and_then(|n| n.as_str())
-                    .unwrap_or("")
-            } else {
-                obj_name
-            };
             let authz_user = authz.map(|a| UserInfo {
                 username: a.user.username.clone(),
                 uid: a.user.uid.clone(),
@@ -3531,7 +3523,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 operation,
                 gvk,
                 namespace,
-                obj_name,
+                request_name,
                 authz_user.as_ref(),
                 authz.map(|a| (a, derived_resource.as_str(), request_name)),
             );
@@ -3587,7 +3579,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     "resource": derived_resource,
                 },
                 "namespace": namespace.unwrap_or(""),
-                "name": object.and_then(|o| o.get("metadata")).and_then(|m| m.get("name")).and_then(|n| n.as_str()).unwrap_or(""),
+                "name": request_name,
                 "userInfo": match &authz_user {
                     Some(u) => serde_json::json!({
                         "username": u.username,

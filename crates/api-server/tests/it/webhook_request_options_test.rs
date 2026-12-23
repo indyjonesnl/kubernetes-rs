@@ -173,6 +173,7 @@ async fn run(
         resource: &resource,
         subresource: None,
         namespace: Some("default"),
+        name: &config_map().metadata.name,
         user: &user,
         dry_run: false,
         forbid_create: false,

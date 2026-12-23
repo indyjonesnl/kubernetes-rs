@@ -445,6 +445,7 @@ mod tests {
                 resource: &resource,
                 subresource: None,
                 namespace: Some("default"),
+                name: "",
                 user: &user,
                 dry_run: false,
                 forbid_create: false,

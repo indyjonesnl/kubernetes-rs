@@ -234,6 +234,7 @@ async fn admit(state: &ApiServerState, op: Operation) -> ConfigMap {
         resource: &resource,
         subresource: None,
         namespace: Some("default"),
+        name: "cm",
         user: &user,
         dry_run: false,
         forbid_create: false,

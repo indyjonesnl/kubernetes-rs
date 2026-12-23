@@ -53,6 +53,25 @@ async fn run<T>(
 where
     T: kubernetes_rs_apiserver_registry::rest::Object + serde::de::DeserializeOwned,
 {
+    // The name in the URL: none on a create of a whole object.
+    let url_name = match (&op, subresource) {
+        (Operation::Create, None) => String::new(),
+        _ => obj["metadata"]["name"].as_str().unwrap_or("").to_string(),
+    };
+    run_named::<T>(resource, subresource, &url_name, op, obj, old).await
+}
+
+async fn run_named<T>(
+    resource: &str,
+    subresource: Option<&str>,
+    url_name: &str,
+    op: Operation,
+    obj: Value,
+    old: Option<Value>,
+) -> Result<(), String>
+where
+    T: kubernetes_rs_apiserver_registry::rest::Object + serde::de::DeserializeOwned,
+{
     let _g = EnabledForTest::new(&["NodeRestriction"]);
     let state = state().await;
     let kind = GroupVersionKind {
@@ -77,6 +96,7 @@ where
         resource: &resource,
         subresource,
         namespace: Some("ns"),
+        name: url_name,
         user: &user,
         dry_run: false,
         forbid_create: false,
@@ -173,6 +193,40 @@ async fn a_node_may_only_evict_its_own_pods() {
         "can only evict pods with spec.nodeName set to itself",
     );
     assert_denied(evict("missing").await, "not found");
+}
+
+/// `admitPodEviction` takes the pod from the URL over the body's name
+/// (admission.go:420-427).
+#[tokio::test]
+async fn the_evicted_pod_is_the_one_the_url_names() {
+    let evict = |url: &'static str, body: &'static str| {
+        let body = json!({"apiVersion": "policy/v1", "kind": "Eviction",
+                          "metadata": {"name": body, "namespace": "ns"}});
+        run_named::<Eviction>("pods", Some("eviction"), url, Operation::Create, body, None)
+    };
+    assert_denied(
+        evict("foreign", "own").await,
+        "can only evict pods with spec.nodeName set to itself",
+    );
+    assert_denied(
+        evict("foreign", "").await,
+        r#"pods "foreign" is forbidden: node mine can only evict pods"#,
+    );
+    evict("own", "").await.unwrap();
+}
+
+/// `admitPod` looks a deleted pod up by the request name
+/// (admission.go:256-261), which DELETECOLLECTION does not have.
+#[tokio::test]
+async fn a_node_may_not_delete_a_collection_of_pods() {
+    let own = pod("own", "mine", json!({}), json!({}));
+    run::<Pod>("pods", None, Operation::Delete, own.clone(), None)
+        .await
+        .unwrap();
+    assert_denied(
+        run_named::<Pod>("pods", None, "", Operation::Delete, own, None).await,
+        r#"pods "" not found"#,
+    );
 }
 
 fn pvc(labels: Value, request: &str, status: Value) -> Value {

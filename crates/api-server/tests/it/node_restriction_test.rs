@@ -240,7 +240,8 @@ async fn a_mirror_pod_may_not_reference_api_objects() {
 /// The repro from #1906: a kubelet deleting the mirror pod it owns.
 #[tokio::test]
 async fn a_node_may_delete_a_pod_bound_to_itself() {
-    admit_pod_delete(&node_ctx(NODE), &mirror_pod()).expect("a node may delete its own mirror pod");
+    admit_pod_delete(&node_ctx(NODE), "p", &mirror_pod())
+        .expect("a node may delete its own mirror pod");
 }
 
 /// Upstream's delete rule is `spec.nodeName` only — mirror-ness is not part of
@@ -249,7 +250,7 @@ async fn a_node_may_delete_a_pod_bound_to_itself() {
 async fn a_node_may_delete_a_non_mirror_pod_bound_to_itself() {
     let mut pod = mirror_pod();
     pod.metadata.annotations = None;
-    admit_pod_delete(&node_ctx(NODE), &pod)
+    admit_pod_delete(&node_ctx(NODE), "p", &pod)
         .expect("the delete rule looks at spec.nodeName, not the mirror annotation");
 }
 
@@ -259,7 +260,7 @@ async fn a_node_may_not_delete_a_pod_bound_to_another_node() {
     pod.spec.as_mut().unwrap().node_name = Some("node-2".to_string());
 
     let msg = forbidden_message(
-        admit_pod_delete(&node_ctx(NODE), &pod)
+        admit_pod_delete(&node_ctx(NODE), "p", &pod)
             .expect_err("deleting another node's pod must be refused"),
     );
     assert!(
@@ -272,7 +273,7 @@ async fn a_node_may_not_delete_a_pod_bound_to_another_node() {
 async fn an_unscheduled_pod_is_not_deletable_by_a_node() {
     let mut pod = mirror_pod();
     pod.spec.as_mut().unwrap().node_name = None;
-    admit_pod_delete(&node_ctx(NODE), &pod)
+    admit_pod_delete(&node_ctx(NODE), "p", &pod)
         .expect_err("an unbound pod is bound to no node, so no node may delete it");
 }
 
@@ -294,7 +295,7 @@ async fn a_non_node_user_is_not_restricted() {
     admit_pod_create(&storage, &human_ctx(), &pod)
         .await
         .expect("a human's pod create is not this plugin's business");
-    admit_pod_delete(&human_ctx(), &pod).expect("nor is a human's delete");
+    admit_pod_delete(&human_ctx(), "p", &pod).expect("nor is a human's delete");
 }
 
 /// `DefaultNodeIdentity` requires the `system:nodes` group as well as the

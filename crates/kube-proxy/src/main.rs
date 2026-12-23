@@ -1356,33 +1356,29 @@ mod client_connection_tests {
             .unwrap()
             .unwrap();
 
-        // qps 5, burst 2: two requests at once, the third waits ~200ms.
-        let c = build_api_client(&conn, 5.0, 2.0).unwrap();
-        let t = Instant::now();
+        // qps 0.5, burst 2: two requests at once, the third waits for the
+        // next token, 2s after the bucket was created. The upper bounds only
+        // have to stay below that, so a loaded machine does not trip them.
+        let created = Instant::now();
+        let c = build_api_client(&conn, 0.5, 2.0).unwrap();
         for _ in 0..2 {
             let _: serde_json::Value = c.get("/x").await.unwrap();
         }
-        assert!(
-            t.elapsed() < Duration::from_millis(150),
-            "{:?}",
-            t.elapsed()
-        );
         // watches take no token
-        let t = Instant::now();
         for _ in 0..3 {
             c.get_stream("/x").await.unwrap();
         }
         assert!(
-            t.elapsed() < Duration::from_millis(150),
+            created.elapsed() < Duration::from_millis(1800),
             "{:?}",
-            t.elapsed()
+            created.elapsed()
         );
-        let t = Instant::now();
         let _: serde_json::Value = c.get("/x").await.unwrap();
+        // A lower bound: load can only add to it.
         assert!(
-            t.elapsed() >= Duration::from_millis(150),
+            created.elapsed() >= Duration::from_millis(1900),
             "{:?}",
-            t.elapsed()
+            created.elapsed()
         );
 
         // qps 0 / burst 0 -> client-go defaults 5/10.
@@ -1392,14 +1388,11 @@ mod client_connection_tests {
         // negative QPS: unthrottled.
         let n = build_api_client(&conn, -1.0, 1.0).unwrap();
         let t = Instant::now();
-        for _ in 0..20 {
+        // Throttled at the 5/10 defaults, 30 requests would take 4s.
+        for _ in 0..30 {
             let _: serde_json::Value = n.get("/x").await.unwrap();
         }
-        assert!(
-            t.elapsed() < Duration::from_millis(500),
-            "{:?}",
-            t.elapsed()
-        );
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
     }
 }
 

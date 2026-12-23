@@ -7,7 +7,6 @@
 #   gen_cases.py        optional; (re)writes cases.json deterministically (seeded)
 #   cases.json          committed inputs
 #   expected.json       committed upstream outputs (this script writes it)
-#   known-divergences.json  committed; read by the Rust test and report.py
 #   UPSTREAM            branch + exact commit the expectations came from
 #   ORACLE.md           what is covered: Go functions, upstream tests, Rust test
 #

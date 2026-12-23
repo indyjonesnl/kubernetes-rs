@@ -39,11 +39,6 @@ Fixed (small, upstream-derived):
   (`errors.go:209-217`); reached by `LimitPodHardAntiAffinityTopology` on a pod
   that only has `generateName`.
 
-Pinned (`known-divergences.json`, 8 cases, issue #4998): the Pod path of
-LimitRanger (`apply_limit_range_with`) is not a port; init containers are not
-defaulted or validated, `maxLimitRequestRatio` accepts a missing/zero
-request or limit, `type: Pod` has no ratio check and ignores init containers.
-
 ## Not covered
 - Webhook `matchPolicy` Equivalent, `namespaceSelector`, match conditions and
   `ShouldCallHook` (need informers/listers; Rust code is being changed by

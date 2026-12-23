@@ -1,14 +1,13 @@
 //! Differential test against the runtime-free part of upstream
 //! `generateAPIPodStatus` (pkg/kubelet/kubelet_pods.go:1889): phase merge,
 //! reason/message preservation, ShouldEvict, terminal guard, condition
-//! preservation, resize conditions, PodScheduled. Inputs, expected outputs and
-//! known divergences live in `conformance/oracle/podstatus/`; expected.json is
+//! preservation, resize conditions, PodScheduled. Inputs and expected outputs
+//! live in `conformance/oracle/podstatus/`; expected.json is
 //! produced by real Go via `conformance/oracle/regen.sh podstatus`.
 //!
-//! `ORACLE_DUMP=<path>` writes every mismatch instead of failing (set
-//! known-divergences.json to `[]` first).
+//! `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -95,7 +94,6 @@ fn run(c: &Value) -> Value {
 fn podstatus_matches_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
     let cases = cases.as_array().unwrap();
     assert!(cases.len() > 250, "corpus too small: {}", cases.len());
     let want: HashMap<String, &Value> = expected
@@ -117,37 +115,16 @@ fn podstatus_matches_upstream() {
         std::fs::write(path, serde_json::to_string_pretty(&mismatches).unwrap()).unwrap();
         return;
     }
-    let known: HashMap<String, &Value> = known
-        .as_array()
-        .unwrap()
+    let failures: Vec<String> = mismatches
         .iter()
-        .map(|k| (k["id"].as_str().unwrap().to_string(), k))
-        .collect();
-    let mut failures = Vec::new();
-    let mut seen = HashSet::new();
-    for m in &mismatches {
-        let id = m["id"].as_str().unwrap();
-        match known.get(id) {
-            Some(k) if k["rust"] == m["rust"] => {
-                seen.insert(id.to_string());
-            }
-            Some(k) => failures.push(format!(
-                "{id}: known divergence ({}) changed\n  upstream {}\n  rust     {}\n  pinned   {}",
-                k["reason"], m["upstream"], m["rust"], k["rust"]
-            )),
-            None => failures.push(format!(
+        .map(|m| {
+            let id = m["id"].as_str().unwrap();
+            format!(
                 "{id}\n  upstream {}\n  rust     {}",
                 m["upstream"], m["rust"]
-            )),
-        }
-    }
-    for id in known.keys() {
-        if !seen.contains(id) && !failures.iter().any(|f| f.starts_with(id)) {
-            failures.push(format!(
-                "{id}: now matches upstream, remove it from known-divergences.json"
-            ));
-        }
-    }
+            )
+        })
+        .collect();
     assert!(
         failures.is_empty(),
         "{} unexpected divergence(s):\n{}",

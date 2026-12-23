@@ -78,8 +78,6 @@ over such members (including the runtime overload picked by the first element).
 keys are read by property name (upstream reads the escaped name from the raw
 object and never finds a key that needs escaping).
 
-No divergences are pinned.
-
 `cost-second-node` depends on Go map order (`Validator.validate` ranges over
 the properties), so a regeneration may swap which node runs out of budget.
 Keep the committed expectation (property order).

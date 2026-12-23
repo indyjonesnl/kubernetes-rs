@@ -21,5 +21,3 @@ fields, the `RecognizesData` content-type rule, encode cases (nil vs empty
 Decode: the error string, or apiVersion / kind / raw (nil vs empty) /
 contentEncoding / contentType, all as hex. Encode: the full message bytes.
 
-## Pinned divergences
-None.

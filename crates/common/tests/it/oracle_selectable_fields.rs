@@ -25,7 +25,6 @@ fn st<'a>(v: &'a Value, k: &str) -> &'a str {
 fn field_labels_and_selectable_fields_match_upstream() {
     let expected = read("expected.json");
     let cases = read("cases.json");
-    let known = read("known-divergences.json");
     let mut mismatches: Vec<Value> = Vec::new();
 
     for e in expected["labels"].as_array().unwrap() {
@@ -74,24 +73,10 @@ fn field_labels_and_selectable_fields_match_upstream() {
         std::fs::write(path, serde_json::to_string_pretty(&mismatches).unwrap()).unwrap();
         return;
     }
-    let known: Vec<&str> = known
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|k| st(k, "id"))
-        .collect();
-    let unexpected: Vec<&Value> = mismatches
-        .iter()
-        .filter(|m| !known.contains(&m["id"].as_str().unwrap()))
-        .collect();
     assert!(
-        unexpected.is_empty(),
+        mismatches.is_empty(),
         "{} mismatches vs upstream, e.g.:\n{}",
-        unexpected.len(),
-        serde_json::to_string_pretty(&unexpected.iter().take(8).collect::<Vec<_>>()).unwrap()
-    );
-    assert!(
-        known.is_empty(),
-        "zero-divergence policy: known-divergences.json must be empty"
+        mismatches.len(),
+        serde_json::to_string_pretty(&mismatches.iter().take(8).collect::<Vec<_>>()).unwrap()
     );
 }

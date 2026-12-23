@@ -164,9 +164,6 @@ fn rust_default(kind: &str, api: &str, obj: &Value) -> Result<Value, String> {
 fn defaulting_matches_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
-    let known = known.as_object().cloned().unwrap_or_default();
-    let mut seen_known = Vec::new();
     let mut failures = Vec::new();
     let cases = cases.as_array().unwrap();
     let expected = expected.as_array().unwrap();
@@ -188,25 +185,9 @@ fn defaulting_matches_upstream() {
             Err(err) => json!({"error": err}),
         };
         if up == rs {
-            assert!(!known.contains_key(id), "stale known divergence: {id}");
-            continue;
-        }
-        if let Some(k) = known.get(id) {
-            assert_eq!(&rs, &k["rust"], "known divergence {id} changed");
-            seen_known.push(id.to_string());
             continue;
         }
         failures.push(json!({"id": id, "upstream": up, "rust": rs}));
-    }
-    for k in known.keys() {
-        assert!(
-            cases.iter().any(|c| c["id"].as_str() == Some(k.as_str())),
-            "known divergence {k} matches no corpus case"
-        );
-        assert!(
-            seen_known.contains(k) || !failures.iter().any(|f| f["id"] == *k),
-            "{k}"
-        );
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();

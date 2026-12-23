@@ -2,8 +2,7 @@
 //! (`conformance/oracle/authnboot/oracle.go`:
 //! `plugin/pkg/auth/authenticator/token/bootstrap`). Each case is a bearer
 //! token plus optionally one Secret in the lister; compared: ok, error, user
-//! name and groups. `ORACLE_DUMP=<path>` writes every mismatch (blank
-//! `known-divergences.json` first) instead of failing.
+//! name and groups. `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
 
 use kubernetes_rs_api_server::bootstrap_token_authenticator::BootstrapTokenAuthenticator;
 use kubernetes_rs_common::resources::Secret;
@@ -24,9 +23,7 @@ fn read(name: &str) -> Value {
 async fn bootstrap_token_authn_matches_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
     let mut failures: Vec<Value> = vec![];
-    let mut seen = std::collections::BTreeSet::new();
 
     for (case, exp) in cases
         .as_array()
@@ -83,16 +80,8 @@ async fn bootstrap_token_authn_matches_upstream() {
         }
         for (part, u, r) in parts {
             let key = format!("{id}#{part}");
-            if let Some(k) = known.get(&key) {
-                assert_eq!(&r, &k["rust"], "known divergence {key} changed");
-                seen.insert(key);
-            } else {
-                failures.push(json!({"id": key, "upstream": u, "rust": r}));
-            }
+            failures.push(json!({"id": key, "upstream": u, "rust": r}));
         }
-    }
-    for k in known.as_object().unwrap().keys() {
-        assert!(seen.contains(k), "stale known divergence: {k}");
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();

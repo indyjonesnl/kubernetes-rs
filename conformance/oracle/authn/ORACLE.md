@@ -25,8 +25,7 @@ forged tokens (alg none/HS256, bad kid), every bound-object failure
 terminating), warnafter, missing private claims, `sub` that disagrees with the
 private claims, and 120 seeded random combinations.
 
-Regenerate: `conformance/oracle/regen.sh authn`. `ORACLE_DUMP=/tmp/d.json`
-(blank `known-divergences.json` first) lists mismatches.
+Regenerate: `conformance/oracle/regen.sh authn`. `ORACLE_DUMP=/tmp/d.json` lists mismatches.
 
 Fixed with this oracle (test-first; first run: 139 mismatches, 0 after):
 - the username came from the token's `sub`; upstream builds it from the
@@ -65,7 +64,7 @@ without `kid`, in both orders, so the signature check itself decides.
 `jsonwebtoken` has no ES512, so `sa_keys::VerificationKey::es512` carries a
 `p521` verifying key and `sa_keys::verify_es512` follows go-jose's
 `ecEncrypterVerifier.verifyPayload` (SHA-512, `r || s` of 66-byte halves); the
-token manager verifies ES512 itself. 0 divergences, 0 pinned. Mutation: an
+token manager verifies ES512 itself. 0 divergences. Mutation: an
 accept-all `verify_es512` fails 15 cases. Signing with a P-521 private key is
 still unsupported (`signing_key_from_pem` skips it).
 

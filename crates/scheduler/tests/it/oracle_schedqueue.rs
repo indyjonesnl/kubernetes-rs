@@ -4,8 +4,7 @@
 //! delete / pop on a fake clock, the order Pop returns pods in, the pods left
 //! pending, and `PrioritySort.Less` over a (priority, timestamp) matrix.
 //!
-//! `ORACLE_DUMP=<path>` writes every mismatch (blank `known-divergences.json`
-//! first) instead of failing.
+//! `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
 
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_scheduler::queue::scheduling_queue::{
@@ -108,9 +107,6 @@ fn parts(v: &Value) -> Vec<(String, Value)> {
 fn scheduling_queue_matches_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
-    let known = known.as_object().cloned().unwrap_or_default();
-    let mut seen = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
     for (c, x) in cases
         .as_array()
@@ -126,16 +122,8 @@ fn scheduling_queue_matches_upstream() {
                 continue;
             }
             let key = format!("{id}#{k}");
-            if let Some(kn) = known.get(&key) {
-                assert_eq!(r, &kn["rust"], "known divergence {key} changed");
-                seen.insert(key);
-            } else {
-                failures.push(json!({"id": key, "upstream": u, "rust": r}));
-            }
+            failures.push(json!({"id": key, "upstream": u, "rust": r}));
         }
-    }
-    for k in known.keys() {
-        assert!(seen.contains(k), "stale known divergence: {k}");
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();

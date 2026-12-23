@@ -21,10 +21,6 @@ use serde_json::Value;
 
 const GOLDENS: &str = include_str!("../corpus/crd_goldens.jsonl");
 
-/// Requests the Rust side deliberately answers differently, with the reason.
-/// Keyed by the request's `expr` + `schema` JSON.
-const KNOWN_DIVERGENCES: &[(&str, &str)] = &[];
-
 /// `(ok, maxCost, maxCardinality)`.
 type Outcome = (bool, Option<u64>, Option<u64>);
 
@@ -81,9 +77,6 @@ fn crd_rule_costs_match_the_oracle() {
         let golden: Value = serde_json::from_str(line).unwrap();
         let (req, resp) = (&golden["req"], &golden["resp"]);
         let key = format!("{} @ {}", req["expr"], req["schema"]);
-        if KNOWN_DIVERGENCES.iter().any(|(k, _)| *k == key) {
-            continue;
-        }
         let (want, got) = (oracle(resp), ours(req));
         checked += 1;
         if want != got {

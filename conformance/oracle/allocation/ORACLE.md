@@ -39,13 +39,12 @@ pod-level allocation, `HasPendingResizes`.
   U+2028/9; Rust did not. Fixed in `events.rs` (`go_json_html_escape`) with
   regression test `resize_message_html_escapes_like_go_json_marshal`.
 
-## Known divergences (`known-divergences.json`, 0 cases)
-None. The earlier push-order ties were dropped: upstream `sortPendingResizes`
-uses `slices.SortFunc` (not stable), so the order of pods that compare equal is
-unspecified, and its comparator returns -1 for a non-increasing first pod
-without checking the second (not a strict weak order). Rust breaks ties by UID
-(PR #4735); that is a deliberate, valid refinement and is not pinned here. The
-`order` cases use distinct total-order keys only.
+## Ordering of equal pods
+Upstream `sortPendingResizes` uses `slices.SortFunc` (not stable), so the order of pods
+that compare equal is unspecified, and its comparator returns -1 for a
+non-increasing first pod without checking the second (not a strict weak order).
+Rust breaks ties by UID (PR #4735), a deliberate, valid refinement. The `order`
+cases use distinct total-order keys only.
 
 ## Not covered
 - `InPlacePodVerticalScaling=false`: the gate is GA and locked on in 1.35.

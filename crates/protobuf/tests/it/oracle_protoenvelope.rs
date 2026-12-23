@@ -4,8 +4,7 @@
 //! into a `*runtime.Unknown` and `Serializer.Encode` of one. Go is not needed
 //! to run this; the expectations are committed.
 //!
-//! A mismatch not listed in `known-divergences.json` (with the exact Rust
-//! output) fails, and so does a listed one that no longer differs.
+//! Any mismatch fails.
 
 use kubernetes_rs_protobuf::decode_extra_value_for_oracle;
 use kubernetes_rs_protobuf::envelope::{decode_unknown, encode_unknown, Unknown};
@@ -121,21 +120,11 @@ fn envelope_matches_upstream() {
         }
     }
 
-    let pinned: BTreeMap<String, (String, String)> = load("known-divergences.json")
-        .iter()
-        .map(|d| (s(d, "id"), (s(d, "upstream"), s(d, "rust"))))
-        .collect();
     if std::env::var("ORACLE_DUMP").is_ok() {
         for (id, (u, r)) in &got {
             eprintln!("{id}\n  upstream: {u}\n  rust:     {r}");
         }
     }
-    let unpinned: Vec<_> = got
-        .iter()
-        .filter(|(k, v)| pinned.get(*k) != Some(v))
-        .collect();
-    assert!(unpinned.is_empty(), "unpinned divergences: {unpinned:#?}");
-    let stale: Vec<_> = pinned.keys().filter(|k| !got.contains_key(*k)).collect();
-    assert!(stale.is_empty(), "stale pinned divergences: {stale:?}");
+    assert!(got.is_empty(), "mismatches: {got:#?}");
     assert!(cases.len() >= 500, "corpus shrank");
 }

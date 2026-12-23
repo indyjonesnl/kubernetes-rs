@@ -14,8 +14,7 @@ resources, subresources, resourceNames, nonResourceURLs), subject kinds x
 binding kinds x callers, dangling references, quoting, and 150 seeded random
 rule/request pairs.
 
-Regenerate: `conformance/oracle/regen.sh rbac`. `ORACLE_DUMP=/tmp/d.json`
-(blank `known-divergences.json` first) lists mismatches.
+Regenerate: `conformance/oracle/regen.sh rbac`. `ORACLE_DUMP=/tmp/d.json` lists mismatches.
 
 Fixed with this oracle (test-first; unit tests in
 `crates/common/tests/it/rbac_rule_allows.rs`): `rule_allows` is now a port of

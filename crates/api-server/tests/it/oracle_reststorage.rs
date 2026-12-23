@@ -671,14 +671,11 @@ async fn run_case(c: &Value) -> Value {
 async fn reststorage_matches_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
-    let known = known.as_object().cloned().unwrap_or_default();
     let cases = cases["cases"].as_array().unwrap();
     let expected = expected.as_array().unwrap();
     assert_eq!(cases.len(), expected.len(), "expected.json is stale");
 
     let mut failures: Vec<Value> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
     for (c, x) in cases.iter().zip(expected) {
         assert_eq!(x["name"], c["name"], "expected.json is stale");
         let got = run_case(c).await;
@@ -690,16 +687,8 @@ async fn reststorage_matches_upstream() {
                 continue;
             }
             let key = format!("{}#{i}", c["name"].as_str().unwrap());
-            if let Some(k) = known.get(&key) {
-                assert_eq!(r, &k["rust"], "known divergence {key} changed");
-                seen.insert(key);
-            } else {
-                failures.push(json!({"id": key, "upstream": u, "rust": r}));
-            }
+            failures.push(json!({"id": key, "upstream": u, "rust": r}));
         }
-    }
-    for k in known.keys() {
-        assert!(seen.contains(k), "stale known divergence: {k}");
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();

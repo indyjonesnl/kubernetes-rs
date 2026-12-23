@@ -20,8 +20,7 @@ and empty-header config errors, header clearing, anonymous path conditions,
 union ordering and aggregate error text (dedup, fail-on-error), the
 authenticated-group adder, and 60 seeded random combinations.
 
-Regenerate: `conformance/oracle/regen.sh authnreq`. `ORACLE_DUMP=/tmp/d.json`
-(blank `known-divergences.json` first) lists mismatches.
+Regenerate: `conformance/oracle/regen.sh authnreq`. `ORACLE_DUMP=/tmp/d.json` lists mismatches.
 
 Fixed with this oracle: an extra-header key whose `%XX` escapes decode to
 invalid UTF-8 fell back to the raw escaped key; `url.PathUnescape` keeps the

@@ -56,7 +56,7 @@ case's namespaces). 351 more cases (seed 20261202): required and preferred
 mismatchLabelKeys, existing pods' terms (symmetry, hard weight, ignore
 preferred), invalid selectors; topology spread with hard and soft constraints,
 minDomains, node inclusion policies, label keys, default constraints (List and
-System); image locality with shared, tiny and huge images. 0 pinned divergences.
+System); image locality with shared, tiny and huge images. 0 divergences.
 
 Default selectors for PodTopologySpread scoring (`helper.DefaultSelector`,
 System and List defaulting; 48 cases, seed-free): Services (match, nil / empty

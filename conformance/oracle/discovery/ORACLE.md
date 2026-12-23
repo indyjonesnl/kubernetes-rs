@@ -29,11 +29,6 @@ fixture because it is where the test server listens. Only a valid `host:port`
 (IPv4, bracketed IPv6 or hostname) is normalised to the placeholder; an empty or
 free-text Rust value stays visible as a mismatch.
 
-## Known divergences
-`known-divergences.json` pins every difference with the exact upstream and
-Rust output and a tagged reason. Each tag has a follow-up issue (see the PR).
-The test fails if a pinned entry changes or stops diverging.
-
 ## Not covered by this oracle
 - Accept negotiation, ETag, 304, `Vary`, 406 (PRs #4975, #4950), `/swagger.json`
   (#4924), OIDC discovery (#4878), OpenAPI documents.

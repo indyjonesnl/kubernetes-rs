@@ -386,9 +386,6 @@ fn strings(v: &Value) -> Vec<String> {
 async fn validation_matches_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
-    let known = known.as_object().cloned().unwrap_or_default();
-    let mut seen = std::collections::HashSet::new();
     let mut failures = Vec::new();
     let cases = cases.as_array().unwrap();
     let expected = expected.as_array().unwrap();
@@ -420,16 +417,8 @@ async fn validation_matches_upstream() {
         }
         for (part, u, rv) in parts {
             let key = format!("{id}#{part}");
-            if let Some(k) = known.get(&key) {
-                assert_eq!(&rv, &k["rust"], "known divergence {key} changed");
-                seen.insert(key);
-            } else {
-                failures.push(json!({"id": key, "upstream": u, "rust": rv}));
-            }
+            failures.push(json!({"id": key, "upstream": u, "rust": rv}));
         }
-    }
-    for k in known.keys() {
-        assert!(seen.contains(k), "stale known divergence: {k}");
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();

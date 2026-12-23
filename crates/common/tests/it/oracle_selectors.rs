@@ -1,5 +1,5 @@
 //! Differential test against upstream `k8s.io/apimachinery` label and field
-//! selectors. Inputs, expected outputs and known divergences live in
+//! selectors. Inputs and expected outputs live in
 //! `conformance/oracle/selectors/` (see its ORACLE.md); expected.json is
 //! produced by real Go via `conformance/oracle/regen.sh selectors`.
 //!
@@ -112,7 +112,6 @@ fn upstream_view(e: &Value) -> Value {
 fn selectors_match_upstream_oracle() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
     let label_sets = cases["labelSets"].as_array().unwrap().clone();
     let field_sets = cases["fieldSets"].as_array().unwrap().clone();
     let exp = expected.as_array().unwrap();
@@ -152,38 +151,16 @@ fn selectors_match_upstream_oracle() {
         return;
     }
 
-    let known: HashMap<String, &Value> = known
-        .as_array()
-        .unwrap()
+    let failures: Vec<String> = mismatches
         .iter()
-        .map(|k| (k["id"].as_str().unwrap().to_string(), k))
-        .collect();
-    let mut failures = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for m in &mismatches {
-        let id = m["id"].as_str().unwrap();
-        match known.get(id) {
-            // Narrow exception: Rust must still produce exactly the pinned output.
-            Some(k) if k["rust"] == m["rust"] => {
-                seen.insert(id.to_string());
-            }
-            Some(k) => failures.push(format!(
-                "{id}: known divergence ({}) changed\n  upstream {}\n  rust     {}\n  pinned   {}",
-                k["reason"], m["upstream"], m["rust"], k["rust"]
-            )),
-            None => failures.push(format!(
+        .map(|m| {
+            let id = m["id"].as_str().unwrap();
+            format!(
                 "{id}\n  upstream {}\n  rust     {}",
                 m["upstream"], m["rust"]
-            )),
-        }
-    }
-    for id in known.keys() {
-        if !seen.contains(id) && !failures.iter().any(|f| f.starts_with(id)) {
-            failures.push(format!(
-                "{id}: now matches upstream, remove it from known-divergences.json"
-            ));
-        }
-    }
+            )
+        })
+        .collect();
     assert!(
         failures.is_empty(),
         "{} unexpected divergence(s):\n{}",

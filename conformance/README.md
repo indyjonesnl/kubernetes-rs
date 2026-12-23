@@ -22,28 +22,9 @@ Consumed by `crates/kubelet/tests/it/root_unit/kubelet_config_oracle.rs`, which
 needs no Go. To add a subsystem (topology manager, ...), add a fixture dir and
 extend the oracle the same way.
 
-## Pinned exceptions
+## Known gaps
 
-`kubelet_config_oracle.rs` keeps two lists, `KNOWN_DECODE_GAPS` and
-`KNOWN_DIVERGENCES`. An entry must still fail; when a fix lands the test tells
-you to delete it. Do not add a permanent exception.
+`kubelet_config_oracle.rs` keeps one list, `KNOWN_DECODE_GAPS`. An entry must still
+fail; when a fix lands the test tells you to delete it. Do not add entries.
+There is no list for differing output: fix the Rust.
 
-Per-config `featureGates` follow upstream: validation and gate-dependent
-defaulting run on `DeepCopy()` + `SetFromMap` of the process gates
-(`LocalGates`). Upstream panics while defaulting on a bad `featureGates` map;
-the oracle records that as `decodeError` and Rust must return the same error
-text from validation.
-
-The oracle compares every decoded field added so far plus Go's own encoding
-(`encoded`, v1beta1 encoder): fields without a default must serialize exactly
-as Go does (`omitempty` drops empty strings, lists and maps).
-
-`kubelet-config/UPSTREAM` pins the branch and exact commit. The script refuses
-to run against any other commit; move the pin on purpose with
-`UPDATE_PIN=1 bash conformance/regen-kubelet-config.sh`. It works in a unique
-temp dir under `cmd/` that it alone removes.
-
-Go map iteration is random: keep at most one error per `limits` map in a
-fixture, or the expected order is not reproducible.
-
-Standing rule: every substantial subsystem port ships with oracle fixtures.

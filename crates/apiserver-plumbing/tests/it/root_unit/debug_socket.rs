@@ -20,6 +20,7 @@ mod tests {
     fn echo_setter() -> StringFlagSetter {
         Arc::new(|v| {
             parse_uint32(v)?;
+            let v = String::from_utf8_lossy(v);
             Ok(format!("successfully set klog.logging.verbosity to {v}"))
         })
     }
@@ -153,6 +154,11 @@ mod tests {
 
     #[test]
     fn parse_uint32_is_pure() {
+        // `string(body)` keeps the raw bytes, so `%q` shows each invalid one.
+        assert_eq!(
+            parse_uint32(b"4\xff\x07".as_slice()).unwrap_err(),
+            r#"strconv.ParseUint: parsing "4\xff\a": invalid syntax"#
+        );
         assert_eq!(parse_uint32("0").unwrap(), 0);
         assert_eq!(parse_uint32("12345").unwrap(), 12345);
         assert!(parse_uint32("").is_err());

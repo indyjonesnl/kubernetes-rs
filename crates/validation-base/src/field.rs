@@ -491,3 +491,18 @@ pub fn go_quote(s: &str) -> String {
     out.push('"');
     out
 }
+
+/// `strconv.Quote` of a Go string held as bytes: each byte that is not part of
+/// a valid UTF-8 sequence is written as `\xNN`.
+pub fn go_quote_bytes(b: &[u8]) -> String {
+    let mut out = String::from("\"");
+    for chunk in b.utf8_chunks() {
+        let quoted = go_quote(chunk.valid());
+        out.push_str(&quoted[1..quoted.len() - 1]);
+        for byte in chunk.invalid() {
+            out.push_str(&format!("\\x{byte:02x}"));
+        }
+    }
+    out.push('"');
+    out
+}

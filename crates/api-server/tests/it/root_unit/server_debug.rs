@@ -44,6 +44,7 @@ mod tests {
     fn echo_setter() -> StringFlagSetter {
         Arc::new(|v| {
             parse_uint32(v)?;
+            let v = String::from_utf8_lossy(v);
             Ok(format!("successfully set klog.logging.verbosity to {v}"))
         })
     }

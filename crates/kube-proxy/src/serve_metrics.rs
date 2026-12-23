@@ -639,8 +639,9 @@ mod tests {
     // setter (mirrors kubelet's root_unit/server_debug.rs echo-setter seam).
     #[tokio::test]
     async fn debug_flags_set_via_echo_setter() {
-        let setter: super::profiling::StringFlagSetter = std::sync::Arc::new(|v: &str| {
+        let setter: super::profiling::StringFlagSetter = std::sync::Arc::new(|v: &[u8]| {
             super::profiling::parse_uint32(v)?;
+            let v = String::from_utf8_lossy(v);
             Ok(format!("successfully set klog.logging.verbosity to {v}"))
         });
         let app = super::profiling::install_debug_handlers(Router::new(), setter);
@@ -666,7 +667,7 @@ mod tests {
     #[tokio::test]
     async fn debug_flags_set_failure_is_400() {
         let setter: super::profiling::StringFlagSetter =
-            std::sync::Arc::new(|_v: &str| Err("logging is not initialised".to_string()));
+            std::sync::Arc::new(|_v: &[u8]| Err("logging is not initialised".to_string()));
         let app = super::profiling::install_debug_handlers(Router::new(), setter);
         let (status, body) = put(app, "/debug/flags/v", "3").await;
         assert_eq!(status, 400, "{body}");

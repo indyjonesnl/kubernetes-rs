@@ -19,6 +19,7 @@ use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
+use kubernetes_rs_validation_base::field::go_quote_bytes;
 use std::sync::Arc;
 
 /// `/debug/pprof/` subtree base (profiling.go:30-38).
@@ -27,25 +28,40 @@ pub const PPROF_BASE_PATH: &str = "/debug/pprof/";
 pub const DEBUG_FLAG_PATH: &str = "/debug/flags/v";
 
 /// `StringFlagSetterFunc` (flags.go:109-135): setter for a string flag.
-pub type StringFlagSetter = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+pub type StringFlagSetter = Arc<dyn Fn(&[u8]) -> Result<String, String> + Send + Sync>;
 
 /// `strconv.ParseUint(val, 10, 32)` including its error message strings
 /// (`logs.go:190-194`).
-pub fn parse_uint32(val: &str) -> Result<u32, String> {
-    let syntax = || format!("strconv.ParseUint: parsing {val:?}: invalid syntax");
-    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+pub fn parse_uint32<V: AsRef<[u8]> + ?Sized>(val: &V) -> Result<u32, String> {
+    let val = val.as_ref();
+    let syntax = || {
+        format!(
+            "strconv.ParseUint: parsing {}: invalid syntax",
+            go_quote_bytes(val)
+        )
+    };
+    if val.is_empty() || !val.iter().all(u8::is_ascii_digit) {
         return Err(syntax());
     }
-    val.parse::<u32>()
-        .map_err(|_| format!("strconv.ParseUint: parsing {val:?}: value out of range"))
+    // All ASCII digits, so the conversion cannot fail.
+    let digits = std::str::from_utf8(val).map_err(|_| syntax())?;
+    digits.parse::<u32>().map_err(|_| {
+        format!(
+            "strconv.ParseUint: parsing {}: value out of range",
+            go_quote_bytes(val)
+        )
+    })
 }
 
 /// `logs.GlogSetter` (`component-base/logs/logs.go:187-208`): parse the body,
 /// apply it to the tracing filter, and report the change.
-pub fn glog_setter(val: &str) -> Result<String, String> {
+pub fn glog_setter<V: AsRef<[u8]> + ?Sized>(val: &V) -> Result<String, String> {
     let v = parse_uint32(val)?;
     kubernetes_rs_common::tracing::set_verbosity(v).map_err(|e| e.to_string())?;
-    Ok(format!("successfully set klog.logging.verbosity to {val}"))
+    Ok(format!(
+        "successfully set klog.logging.verbosity to {}",
+        String::from_utf8_lossy(val.as_ref())
+    ))
 }
 
 /// `writePlainText` (flags.go:137-142): `Content-Type: text/plain` + nosniff,
@@ -67,7 +83,8 @@ async fn string_flag_put(setter: StringFlagSetter, method: Method, body: Bytes) 
     if method != Method::PUT {
         return write_plain_text(StatusCode::NOT_ACCEPTABLE, "unsupported http method");
     }
-    match setter(&String::from_utf8_lossy(&body)) {
+    // `string(body)` keeps the raw bytes (flags.go:120).
+    match setter(&body) {
         Ok(response) => write_plain_text(StatusCode::OK, &response),
         Err(e) => write_plain_text(StatusCode::BAD_REQUEST, &e),
     }

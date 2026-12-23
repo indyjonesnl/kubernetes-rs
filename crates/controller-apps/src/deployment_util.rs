@@ -7,10 +7,6 @@
 //! estimators `GetReplicaSetProportion` / `getReplicaSetFraction` (:481-531),
 //! with `intstr.GetScaledValueFromIntOrPercent`
 //! (`apimachinery/pkg/util/intstr/intstr.go`).
-//!
-//! Note `DeploymentController::compute_rolling_update_counts` rounds both
-//! fenceposts up; upstream rounds `maxSurge` up and `maxUnavailable` down
-//! ([`resolve_fenceposts`]).
 
 use chrono::Utc;
 use kubernetes_rs_common::resources::deployment::{DeploymentCondition, DeploymentStatus};
@@ -402,9 +398,23 @@ fn append_revision_history(annotations: &mut HashMap<String, String>, old: Strin
 
 /// `MaxSurge`: zero unless rolling.
 pub(crate) fn max_surge(deployment: &Deployment) -> i32 {
+    rolling_fenceposts(deployment).0
+}
+
+/// `MaxUnavailable`: zero unless rolling, and never more than the replicas.
+pub(crate) fn max_unavailable(deployment: &Deployment) -> i32 {
+    let desired = deployment.spec.replicas.unwrap_or(1);
+    if desired == 0 {
+        return 0;
+    }
+    rolling_fenceposts(deployment).1.min(desired)
+}
+
+/// `ResolveFenceposts` of a rolling Deployment, `(0, 0)` otherwise.
+fn rolling_fenceposts(deployment: &Deployment) -> (i32, i32) {
     let strategy = deployment.spec.strategy.as_ref();
     if strategy.is_some_and(|s| s.strategy_type != "RollingUpdate") {
-        return 0;
+        return (0, 0);
     }
     let rolling = strategy.and_then(|s| s.rolling_update.as_ref());
     let quarter = IntOrString::String("25%".to_string());
@@ -421,5 +431,6 @@ pub(crate) fn max_surge(deployment: &Deployment) -> i32 {
         ),
         deployment.spec.replicas.unwrap_or(1),
     )
-    .map_or(0, |(surge, _)| surge)
+    // Validation rejects what cannot be resolved.
+    .unwrap_or((0, 0))
 }

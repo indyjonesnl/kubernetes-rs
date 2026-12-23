@@ -6,14 +6,13 @@ use crate::controller_ref_manager::{
 use crate::deployment_sync::is_scaling_event;
 use crate::deployment_util::{
     deployment_complete, deployment_progressing, deployment_timed_out, get_deployment_condition,
-    has_progress_deadline, new_deployment_condition, remove_deployment_condition,
-    replica_set_condition, resolve_fenceposts, set_deployment_condition,
+    has_progress_deadline, max_surge, max_unavailable, new_deployment_condition,
+    remove_deployment_condition, replica_set_condition, set_deployment_condition,
     set_new_replica_set_annotations, FAILED_RS_CREATE_REASON, FOUND_NEW_RS_REASON,
     NEW_REPLICA_SET_REASON, NEW_RS_AVAILABLE_REASON, PAUSED_DEPLOY_REASON,
     REPLICA_SET_UPDATED_REASON, RESUMED_DEPLOY_REASON, TIMED_OUT_REASON,
 };
 use futures::StreamExt;
-use kubernetes_rs_common::resources::policy::IntOrString;
 use kubernetes_rs_common::types::label_selector_as_selector;
 use kubernetes_rs_common::{
     resources::{Deployment, DeploymentStatus, Pod, PodTemplateSpec, ReplicaSet, ReplicaSetSpec},
@@ -90,29 +89,6 @@ fn generate_replica_set_name(deployment_name: &str, hash: &str) -> String {
         end -= 1;
     }
     format!("{}-{hash}", &deployment_name[..end])
-}
-
-/// Parse a value that can be either an absolute integer or a percentage string (e.g. "25%" or "1").
-/// For percentages, the result is ceil(pct/100 * total). Defaults to 1 if unparseable.
-pub fn parse_int_or_percent(s: &str, total: i32) -> i32 {
-    if s.ends_with('%') {
-        let pct: f64 = s.trim_end_matches('%').parse().unwrap_or(25.0);
-        ((pct / 100.0) * total as f64).ceil() as i32
-    } else {
-        s.parse().unwrap_or(1)
-    }
-}
-
-/// Compute the max surge and max unavailable counts for a rolling update.
-/// Returns (max_surge, max_unavailable).
-pub fn compute_rolling_update_counts(
-    desired: i32,
-    max_surge: &str,
-    max_unavailable: &str,
-) -> (i32, i32) {
-    let surge = parse_int_or_percent(max_surge, desired);
-    let unavailable = parse_int_or_percent(max_unavailable, desired);
-    (surge, unavailable)
 }
 
 /// Workers draining this controller's queue: upstream `ConcurrentDeploymentSyncs` default,
@@ -607,31 +583,8 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .map(|s| s.strategy_type == "RollingUpdate")
             .unwrap_or(true); // Default strategy is RollingUpdate
 
-        // Get rolling update parameters
-        let (max_surge_str, max_unavailable_str) = deployment
-            .spec
-            .strategy
-            .as_ref()
-            .and_then(|s| s.rolling_update.as_ref())
-            .map(|ru| {
-                let surge = ru
-                    .max_surge
-                    .as_ref()
-                    // `IntOrString: Display` is upstream's `String()`.
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "25%".to_string());
-                let unavail = ru
-                    .max_unavailable
-                    .as_ref()
-                    // `IntOrString: Display` is upstream's `String()`.
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "25%".to_string());
-                (surge, unavail)
-            })
-            .unwrap_or(("25%".to_string(), "25%".to_string()));
-
-        let (max_surge, max_unavailable) =
-            compute_rolling_update_counts(desired_replicas, &max_surge_str, &max_unavailable_str);
+        let max_surge = max_surge(deployment);
+        let max_unavailable = max_unavailable(deployment);
 
         // Calculate total old RS replicas
         let old_rs_total: i32 = owned_replicasets
@@ -1530,30 +1483,8 @@ impl<S: Storage + 'static> DeploymentController<S> {
             conditions: old.conditions,
         };
 
-        // `MaxUnavailable` (deployment_util.go): zero unless rolling.
         let desired = deployment.spec.replicas.unwrap_or(1);
-        let strategy = deployment.spec.strategy.as_ref();
-        let max_unavailable =
-            if desired == 0 || strategy.is_some_and(|s| s.strategy_type != "RollingUpdate") {
-                0
-            } else {
-                let rolling = strategy.and_then(|s| s.rolling_update.as_ref());
-                let quarter = IntOrString::String("25%".to_string());
-                resolve_fenceposts(
-                    Some(
-                        rolling
-                            .and_then(|r| r.max_surge.as_ref())
-                            .unwrap_or(&quarter),
-                    ),
-                    Some(
-                        rolling
-                            .and_then(|r| r.max_unavailable.as_ref())
-                            .unwrap_or(&quarter),
-                    ),
-                    desired,
-                )
-                .map_or(0, |(_, unavailable)| unavailable.min(desired))
-            };
+        let max_unavailable = max_unavailable(deployment);
         let condition = if available >= desired - max_unavailable {
             new_deployment_condition(
                 "Available",

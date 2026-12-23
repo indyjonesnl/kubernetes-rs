@@ -17,6 +17,7 @@ mod cp_file_spec;
 mod create_generator_flags;
 mod create_service_clusterip;
 mod create_subcommand_flags;
+mod delete_file;
 mod describe_core_a;
 mod describe_events_tests;
 mod describe_network;

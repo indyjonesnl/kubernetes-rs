@@ -36,5 +36,40 @@ done
 grep -q 'mkdir -p /tmp/node-conformance/containers' .github/workflows/node-conformance.yml \
     && grep -q 'path: /tmp/node-conformance/containers/' .github/workflows/node-conformance.yml \
     || { echo "FAIL: container log upload path does not match the collect directory"; fail=1; }
+# The kubelet must share its runtime's network namespace (#1691), as in
+# compose.sqlite.yml. With separate namespaces containerd's streaming server
+# (exec/attach) and the pod network are unreachable from the kubelet (run
+# 51366196025: 10 failed specs).
+kubelet_block="$(awk '/^  kubelet:/{on=1; next} /^  [a-z-]+:/{on=0} on && !/^ *#/' compose.node-conformance.yml)"
+grep -qF 'network_mode: "service:containerd"' <<<"$kubelet_block" \
+    || { echo "FAIL: compose.node-conformance.yml kubelet does not join containerd's netns"; fail=1; }
+grep -qE '^    (networks|ports):' <<<"$kubelet_block" \
+    && { echo "FAIL: compose.node-conformance.yml kubelet declares its own networks/ports"; fail=1; }
+grep -qF 'CONTAINERD_STREAM_HOST=localhost' <<<"$kubelet_block" \
+    || { echo "FAIL: compose.node-conformance.yml kubelet does not stream over loopback"; fail=1; }
+# When the kubelet shares its runtime's namespace, "containerd" resolves to the
+# kubelet itself. A pod CIDR route via our own address shadows the cni0 route, so
+# the entrypoint must not add it; from another namespace it still must.
+stub="$(mktemp -d)"
+trap 'rm -rf "$stub"' EXIT
+printf '#!/bin/sh\necho "10.9.0.5 containerd"\n' >"$stub/getent"
+cat >"$stub/ip" <<'STUB'
+#!/bin/sh
+case "$*" in
+    *"addr show"*) echo "2: eth0    inet ${STUB_OWN_IP}/16 scope global eth0" ;;
+    "route replace"*) echo "$*" >>"$STUB_LOG" ;;
+esac
+STUB
+chmod +x "$stub/getent" "$stub/ip"
+routes_added() {
+    : >"$stub/log"
+    PATH="$stub:$PATH" STUB_OWN_IP="$1" STUB_LOG="$stub/log" KUBERNETES_RS_CERT_DIR="$stub/none" \
+        bash deploy/kubelet/entrypoint.sh >/dev/null 2>&1 || true
+    cat "$stub/log"
+}
+[ -z "$(routes_added 10.9.0.5)" ] \
+    || { echo "FAIL: kubelet entrypoint routes the pod CIDR via its own address"; fail=1; }
+[ "$(routes_added 10.9.0.6)" = "route replace 10.244.0.0/16 via 10.9.0.5" ] \
+    || { echo "FAIL: kubelet entrypoint no longer routes the pod CIDR via a separate containerd"; fail=1; }
 [ "$fail" -eq 0 ] && echo "PASS: node-conformance stack guards"
 exit "$fail"

@@ -67,6 +67,7 @@ on:
       - 'scripts/tests/test-ghcr-overlays.sh'
       - 'scripts/tests/test-node-conformance-stack-guards.sh'
       - 'compose.node-conformance.yml'
+      - 'deploy/kubelet/entrypoint.sh'
       - 'compose.upstream.yml'
       - 'compose.etcd.override.yml'
       - 'scripts/tests/test-addon-images.sh'
@@ -108,6 +109,7 @@ on:
       - 'compose.ghcr.node-conformance.yml'
       - 'compose.sqlite.yml'
       - 'compose.node-conformance.yml'
+      - 'deploy/kubelet/entrypoint.sh'
       # Root-level '<name>.Dockerfile' — this used to list 'Dockerfile.<name>',
       # which matched nothing after the rename, so the Dockerfile guards below
       # silently stopped firing on Dockerfile-only PRs. The glob keeps every

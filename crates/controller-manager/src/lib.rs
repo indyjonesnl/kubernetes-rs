@@ -12,6 +12,8 @@ pub mod flags_node_lifecycle;
 pub mod flags_sync_period_volume;
 pub mod healthz;
 pub use controllers::*;
+/// `--controllers` validation, for every binary that takes the flag.
+pub use kubernetes_rs_controller_core::known_controllers::validate_controllers_flag;
 
 use controllers::{
     apiservice::APIServiceAvailabilityController,
@@ -135,6 +137,12 @@ pub async fn supervise_controller<F, Fut>(
 
 /// Configuration for the controller-manager component.
 pub struct ControllerManagerConfig {
+    /// `--controllers` (`controller-manager/options/generic.go:65`); empty means
+    /// `*`. Every controller with a kube-controller-manager name is gated on it.
+    pub controllers: Vec<String>,
+    /// `--enable-garbage-collector`
+    /// (`options/garbagecollectorcontroller.go:37`), default true.
+    pub enable_garbage_collector: bool,
     pub sync_interval: u64,
     /// The `--mirroring-*` flags of the EndpointSlice mirroring controller.
     pub endpointslice_mirroring: controllers::endpointslicemirroring::Options,
@@ -344,125 +352,169 @@ where
     S: Storage + Send + Sync + 'static,
     F: Fn(&'static str) -> Arc<S>,
 {
-    // Build (and validate) the CSR controller before ANY controller task is
-    // spawned: upstream `BuildControllers` constructs every controller first and
-    // only then `RunControllers` starts any, so a constructor error (e.g. an
-    // unreadable signer CA, certificates.go:75-78) aborts before anything runs
-    // (cmd/kube-controller-manager/app/controllermanager.go:255-269, :564-648).
-    // `storage_for` is still called exactly once for this controller.
-    let mut csr_controller = config
-        .csr_signing
-        .build_controller(storage_for("CertificateSigningRequest"))?;
-    if let Some(reviewer) = config.csr_sar_reviewer.clone() {
-        csr_controller = csr_controller.with_sar_reviewer(reviewer);
-    }
-
     let interval = config.sync_interval;
     let hpa_metrics_cfg = config.metrics_config.unwrap_or_default();
     let mut handles = Vec::new();
 
+    // `IsControllerEnabled` (controllermanager.go). The library's enabling
+    // booleans take a controller out of `ControllersDisabledByDefault`.
+    let selector = controller_selector::ControllerSelector::new(&config.controllers)
+        .enable_by_flag(&[
+            (
+                "bootstrap-signer-controller",
+                config.bootstrap_signer_controller,
+            ),
+            ("token-cleaner-controller", config.token_cleaner_controller),
+            (
+                "selinux-warning-controller",
+                config.selinux_warning_controller,
+            ),
+        ]);
+    // A disabled controller gets no client.
+    let client =
+        |name: &'static str, display: &str| selector.is_enabled(display).then(|| storage_for(name));
+    // The two CSR roles are separate upstream controllers (certificates.go:40-125);
+    // with both off nothing is constructed.
+    //
+    // It is built (and validated) before ANY controller task is spawned:
+    // upstream `BuildControllers` constructs every controller first and only
+    // then `RunControllers` starts any, so a constructor error (e.g. an
+    // unreadable signer CA, certificates.go:75-78) aborts before anything runs
+    // (cmd/kube-controller-manager/app/controllermanager.go:255-269, :564-648).
+    let mut csr_signing = config.csr_signing.clone();
+    csr_signing.signing_enabled &= selector.csr_signing_enabled();
+    csr_signing.approving_enabled &= selector.csr_approving_enabled();
+    let csr_controller = if csr_signing.signing_enabled || csr_signing.approving_enabled {
+        let mut c = csr_signing.build_controller(storage_for("CertificateSigningRequest"))?;
+        if let Some(reviewer) = config.csr_sar_reviewer.clone() {
+            c = c.with_sar_reviewer(reviewer);
+        }
+        Some(c)
+    } else {
+        info!("CertificateSigningRequest controller is disabled by --controllers");
+        None
+    };
+    // cmd/kube-controller-manager/app/storageversionmigrator.go:60-62.
+    cli::check_storage_version_migrator_requirements(
+        controllers::storage_version_migrator::feature_enabled()
+            && selector.is_enabled("Storage version migrator"),
+        config.enable_garbage_collector,
+    )?;
+
     // No leader election in all-in-one mode — single instance
     // Spawn all controllers
-    let s = storage_for("Deployment");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(DeploymentController::new(s, interval));
-        if let Err(e) = c.run().await {
-            error!("Deployment controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("Deployment", "Deployment controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(DeploymentController::new(s, interval));
+            if let Err(e) = c.run().await {
+                error!("Deployment controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("ReplicationController");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(ReplicationControllerController::new(s, interval));
-        if let Err(e) = c.run().await {
-            error!("ReplicationController controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("ReplicationController", "ReplicationController controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(ReplicationControllerController::new(s, interval));
+            if let Err(e) = c.run().await {
+                error!("ReplicationController controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("ReplicaSet");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(ReplicaSetController::new(s, interval));
-        if let Err(e) = c.run().await {
-            error!("ReplicaSet controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("ReplicaSet", "ReplicaSet controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(ReplicaSetController::new(s, interval));
+            if let Err(e) = c.run().await {
+                error!("ReplicaSet controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("StatefulSet");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(StatefulSetController::new(s));
-        if let Err(e) = c.run().await {
-            error!("StatefulSet controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("StatefulSet", "StatefulSet controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(StatefulSetController::new(s));
+            if let Err(e) = c.run().await {
+                error!("StatefulSet controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("DaemonSet");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(DaemonSetController::new(s));
-        if let Err(e) = c.run().await {
-            error!("DaemonSet controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("DaemonSet", "DaemonSet controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(DaemonSetController::new(s));
+            if let Err(e) = c.run().await {
+                error!("DaemonSet controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("Job");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(JobController::new(s));
-        if let Err(e) = c.run().await {
-            error!("Job controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("Job", "Job controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(JobController::new(s));
+            if let Err(e) = c.run().await {
+                error!("Job controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("CronJob");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(CronJobController::new(s));
-        if let Err(e) = c.run().await {
-            error!("CronJob controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("CronJob", "CronJob controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(CronJobController::new(s));
+            if let Err(e) = c.run().await {
+                error!("CronJob controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("PVBinder");
-    let pv_recycler = config.pv_recycler.clone();
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(PVBinderController::new(s).with_recycler_config(pv_recycler));
-        if let Err(e) = c.run().await {
-            error!("PV/PVC Binder controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("PVBinder", "PV/PVC Binder controller") {
+        let pv_recycler = config.pv_recycler.clone();
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(PVBinderController::new(s).with_recycler_config(pv_recycler));
+            if let Err(e) = c.run().await {
+                error!("PV/PVC Binder controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("PvcProtection");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(PvcProtectionController::new(s));
-        if let Err(e) = c.run().await {
-            error!("PVC protection controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("PvcProtection", "PVC protection controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(PvcProtectionController::new(s));
+            if let Err(e) = c.run().await {
+                error!("PVC protection controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("EphemeralVolume");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(EphemeralVolumeController::new(s));
-        if let Err(e) = c.run().await {
-            error!("Ephemeral volume controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("EphemeralVolume", "Ephemeral volume controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(EphemeralVolumeController::new(s));
+            if let Err(e) = c.run().await {
+                error!("Ephemeral volume controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("PvProtection");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(PvProtectionController::new(s));
-        if let Err(e) = c.run().await {
-            error!("PV protection controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("PvProtection", "PV protection controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(PvProtectionController::new(s));
+            if let Err(e) = c.run().await {
+                error!("PV protection controller error: {}", e);
+            }
+        }));
+    }
 
     // `vacprotection.NewVACProtectionController` (cmd/kube-controller-manager/
     // app/core.go `newVolumeAttributesClassProtectionControllerDescriptor`): without it
     // a VolumeAttributesClass keeps `kubernetes.io/vac-protection` forever and
     // its DELETE never completes (#4367). cli.rs already starts it.
-    let s = storage_for("VacProtection");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(VacProtectionController::new(s));
-        if let Err(e) = c.run().await {
-            error!("VAC protection controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("VacProtection", "VAC protection controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(VacProtectionController::new(s));
+            if let Err(e) = c.run().await {
+                error!("VAC protection controller error: {}", e);
+            }
+        }));
+    }
 
     let s = storage_for("DynamicProvisioner");
     handles.push(tokio::spawn(async move {
@@ -498,7 +550,7 @@ where
         }));
     }
 
-    if config.attach_detach_controller {
+    if config.attach_detach_controller && selector.is_enabled("AttachDetach controller") {
         let s = storage_for("AttachDetach");
         let c = Arc::new(controllers::attach_detach::AttachDetachController::new(s));
         handles.push(tokio::spawn(async move {
@@ -509,8 +561,7 @@ where
     }
 
     // `newBootstrapSignerController` (bootstrap.go:30-53), disabled by default.
-    if config.bootstrap_signer_controller {
-        let s = storage_for("BootstrapSigner");
+    if let Some(s) = client("BootstrapSigner", "BootstrapSigner controller") {
         let c = Arc::new(controllers::bootstrap_signer::Signer::new(s));
         handles.push(tokio::spawn(async move {
             if let Err(e) = c.run().await {
@@ -520,8 +571,7 @@ where
     }
 
     // `newTokenCleanerController` (bootstrap.go:55-80), disabled by default.
-    if config.token_cleaner_controller {
-        let s = storage_for("TokenCleaner");
+    if let Some(s) = client("TokenCleaner", "TokenCleaner controller") {
         let c = Arc::new(controllers::bootstrap_token_cleaner::TokenCleaner::new(s));
         handles.push(tokio::spawn(async move {
             if let Err(e) = c.run().await {
@@ -531,7 +581,9 @@ where
     }
 
     // `newSELinuxWarningControllerDescriptor` (core.go:1107), disabled by default.
-    if config.selinux_warning_controller && controllers::selinux_warning::feature_gates_enabled() {
+    if controllers::selinux_warning::feature_gates_enabled()
+        && selector.is_enabled("SELinuxWarning controller")
+    {
         let s = storage_for("SELinuxWarning");
         let c = Arc::new(controllers::selinux_warning::SELinuxWarningController::new(
             s,
@@ -543,13 +595,14 @@ where
         }));
     }
 
-    let s = storage_for("VolumeExpansion");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(VolumeExpansionController::new(s));
-        if let Err(e) = c.run().await {
-            error!("Volume Expansion controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("VolumeExpansion", "Volume Expansion controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(VolumeExpansionController::new(s));
+            if let Err(e) = c.run().await {
+                error!("Volume Expansion controller error: {}", e);
+            }
+        }));
+    }
 
     let s = storage_for("StorageClass");
     handles.push(tokio::spawn(async move {
@@ -559,57 +612,68 @@ where
         }
     }));
 
-    let s = storage_for("Endpoints");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(EndpointsController::new(s));
-        if let Err(e) = c.run().await {
-            error!("Endpoints controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("Endpoints", "Endpoints controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(EndpointsController::new(s));
+            if let Err(e) = c.run().await {
+                error!("Endpoints controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("EndpointSlice");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(EndpointSliceController::new(s));
-        if let Err(e) = c.run().await {
-            error!("EndpointSlice controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("EndpointSlice", "EndpointSlice controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(EndpointSliceController::new(s));
+            if let Err(e) = c.run().await {
+                error!("EndpointSlice controller error: {}", e);
+            }
+        }));
+    }
 
     // `newEndpointSliceMirroringControllerDescriptor`
     // (cmd/kube-controller-manager/app/discovery.go).
-    let s = storage_for("EndpointSliceMirroring");
-    let options = config.endpointslice_mirroring;
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(EndpointSliceMirroringController::with_options(s, options));
-        if let Err(e) = c.run().await {
-            error!("EndpointSliceMirroring controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client(
+        "EndpointSliceMirroring",
+        "EndpointSliceMirroring controller",
+    ) {
+        let options = config.endpointslice_mirroring;
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(EndpointSliceMirroringController::with_options(s, options));
+            if let Err(e) = c.run().await {
+                error!("EndpointSliceMirroring controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("ResourceQuota");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(ResourceQuotaController::new(s));
-        if let Err(e) = c.run().await {
-            error!("ResourceQuota controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("ResourceQuota", "ResourceQuota controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(ResourceQuotaController::new(s));
+            if let Err(e) = c.run().await {
+                error!("ResourceQuota controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("GarbageCollector");
-    handles.push(tokio::spawn(async move {
-        let c = GarbageCollector::new(s);
-        c.run().await;
-    }));
-
-    let s = storage_for("HorizontalPodAutoscaler");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(HorizontalPodAutoscalerController::with_config(
-            s,
-            hpa_metrics_cfg,
-        ));
-        if let Err(e) = c.run().await {
-            error!("HPA controller error: {}", e);
+    if config.enable_garbage_collector {
+        if let Some(s) = client("GarbageCollector", "Garbage Collector") {
+            handles.push(tokio::spawn(async move {
+                let c = GarbageCollector::new(s);
+                c.run().await;
+            }));
         }
-    }));
+    }
+
+    if let Some(s) = client("HorizontalPodAutoscaler", "HPA controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(HorizontalPodAutoscalerController::with_config(
+                s,
+                hpa_metrics_cfg,
+            ));
+            if let Err(e) = c.run().await {
+                error!("HPA controller error: {}", e);
+            }
+        }));
+    }
 
     let s = storage_for("VerticalPodAutoscaler");
     handles.push(tokio::spawn(async move {
@@ -617,29 +681,32 @@ where
         c.run().await;
     }));
 
-    let s = storage_for("TTLController");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(TtlController::new(s));
-        if let Err(e) = c.run().await {
-            error!("TTL controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("TTLController", "TTL controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(TtlController::new(s));
+            if let Err(e) = c.run().await {
+                error!("TTL controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("TTL");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(TTLAfterFinishedController::new(s));
-        if let Err(e) = c.run().await {
-            error!("TTL after finished controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("TTL", "TTL after finished controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(TTLAfterFinishedController::new(s));
+            if let Err(e) = c.run().await {
+                error!("TTL after finished controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("PodDisruptionBudget");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(PodDisruptionBudgetController::new(s));
-        if let Err(e) = c.run().await {
-            error!("PodDisruptionBudget controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("PodDisruptionBudget", "PodDisruptionBudget controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(PodDisruptionBudgetController::new(s));
+            if let Err(e) = c.run().await {
+                error!("PodDisruptionBudget controller error: {}", e);
+            }
+        }));
+    }
 
     let s = storage_for("StalePodDisruption");
     handles.push(tokio::spawn(async move {
@@ -666,32 +733,33 @@ where
     }));
 
     // Same construction as the storage-direct binary (certificates.go:40-125).
-    if config.csr_signing.signing_enabled || config.csr_signing.approving_enabled {
+    if let Some(csr_controller) = csr_controller {
         handles.push(tokio::spawn(async move {
             let c = Arc::new(csr_controller);
             if let Err(e) = c.run().await {
                 error!("CertificateSigningRequest controller error: {}", e);
             }
         }));
-    } else {
-        info!("CertificateSigningRequest controller is disabled by --controllers");
     }
 
     // `newPodGarbageCollectorController`
     // (cmd/kube-controller-manager/app/core.go:564-576).
-    let s = storage_for("PodGarbageCollector");
-    let threshold = config.terminated_pod_gc_threshold;
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(controllers::podgc::PodGcController::new(s, threshold));
-        if let Err(e) = c.run().await {
-            error!("PodGC controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("PodGarbageCollector", "PodGC controller") {
+        let threshold = config.terminated_pod_gc_threshold;
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(controllers::podgc::PodGcController::new(s, threshold));
+            if let Err(e) = c.run().await {
+                error!("PodGC controller error: {}", e);
+            }
+        }));
+    }
 
     // `newDeviceTaintEvictionController` (cmd/kube-controller-manager/app/
     // core.go:251-284), registered only with `DynamicResourceAllocation` and
     // `DRADeviceTaints` enabled (`requiredFeatureGates`).
-    if controllers::device_taint_eviction::feature_enabled() {
+    if controllers::device_taint_eviction::feature_enabled()
+        && selector.is_enabled("DeviceTaintEviction controller")
+    {
         let s = storage_for("DeviceTaintEviction");
         handles.push(tokio::spawn(async move {
             let c =
@@ -709,7 +777,9 @@ where
     // storageversionmigrator.go:33-110), registered only with the
     // `StorageVersionMigrator` gate on. Runs `SVMController` and
     // `ResourceVersionController` together (`concurrentRun`).
-    if controllers::storage_version_migrator::feature_enabled() {
+    if controllers::storage_version_migrator::feature_enabled()
+        && selector.is_enabled("Storage version migrator")
+    {
         let s = storage_for("StorageVersionMigrator");
         handles.push(tokio::spawn(async move {
             if let Err(e) = controllers::storage_version_migrator::run_controllers(s).await {
@@ -720,7 +790,9 @@ where
 
     // `newResourceClaimController` (cmd/kube-controller-manager/app/core.go:463-499),
     // registered only with `DynamicResourceAllocation` enabled (`requiredFeatureGates`).
-    if controllers::resourceclaim::feature_enabled() {
+    if controllers::resourceclaim::feature_enabled()
+        && selector.is_enabled("ResourceClaim controller")
+    {
         let s = storage_for("ResourceClaim");
         handles.push(tokio::spawn(async move {
             let c = Arc::new(controllers::resourceclaim::ResourceClaimController::new(
@@ -735,20 +807,22 @@ where
 
     // `newCertificateSigningRequestCleanerController`
     // (cmd/kube-controller-manager/app/certificates.go:217-230).
-    let s = storage_for("CertificateSigningRequestCleaner");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(controllers::csr_cleaner::CsrCleanerController::new(s));
-        if let Err(e) = c.run().await {
-            error!("CSR cleaner controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("CertificateSigningRequestCleaner", "CSR cleaner controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(controllers::csr_cleaner::CsrCleanerController::new(s));
+            if let Err(e) = c.run().await {
+                error!("CSR cleaner controller error: {}", e);
+            }
+        }));
+    }
 
     // `newKubeAPIServerSignerClusterTrustBundledPublisherController`
     // (cmd/kube-controller-manager/app/certificates.go:289-353), gated on
     // the ClusterTrustBundle feature gate; skipped without a root CA.
     if kubernetes_rs_common::feature_gates::enabled(
         kubernetes_rs_common::feature_gates::Feature::ClusterTrustBundle,
-    ) {
+    ) && selector.is_enabled("ClusterTrustBundle publisher")
+    {
         let s = storage_for("ClusterTrustBundlePublisher");
         match controllers::clustertrustbundle_publisher::ClusterTrustBundlePublisher::for_kube_apiserver_serving(
             s,
@@ -772,7 +846,8 @@ where
     // `PodCertificateRequest` feature gate.
     if kubernetes_rs_common::feature_gates::enabled(
         kubernetes_rs_common::feature_gates::Feature::PodCertificateRequest,
-    ) {
+    ) && selector.is_enabled("PodCertificateRequest cleaner controller")
+    {
         let s = storage_for("PodCertificateRequestCleaner");
         handles.push(tokio::spawn(async move {
             let c = Arc::new(controllers::pcr_cleaner::PcrCleanerController::new(s));
@@ -785,25 +860,31 @@ where
     // `newValidatingAdmissionPolicyStatusController`
     // (cmd/kube-controller-manager/app/validatingadmissionpolicystatus.go:41-77):
     // no feature gate, enabled by default.
-    let s = storage_for("ValidatingAdmissionPolicyStatus");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(controllers::vap_status::VapStatusController::new(s));
-        if let Err(e) = c.run().await {
-            error!("ValidatingAdmissionPolicy status controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client(
+        "ValidatingAdmissionPolicyStatus",
+        "ValidatingAdmissionPolicy status controller",
+    ) {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(controllers::vap_status::VapStatusController::new(s));
+            if let Err(e) = c.run().await {
+                error!("ValidatingAdmissionPolicy status controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for(NAMESPACE_CONTROLLER_CLIENT);
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(NamespaceController::new(s));
-        if let Err(e) = c.run().await {
-            error!("Namespace controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client(NAMESPACE_CONTROLLER_CLIENT, "Namespace controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(NamespaceController::new(s));
+            if let Err(e) = c.run().await {
+                error!("Namespace controller error: {}", e);
+            }
+        }));
+    }
 
     // newRootCACertificatePublisherController
     // (cmd/kube-controller-manager/app/certificates.go:263).
-    if let Some(root_ca) = config.ca_cert_pem.clone().filter(|c| !c.is_empty()) {
+    let root_ca = config.ca_cert_pem.clone().filter(|c| !c.is_empty());
+    if let Some(root_ca) = root_ca.filter(|_| selector.is_enabled("Root CA cert publisher")) {
         let s = storage_for("RootCACertPublisher");
         handles.push(tokio::spawn(async move {
             let c =
@@ -814,64 +895,71 @@ where
         }));
     }
 
-    let s = storage_for("TaintEviction");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(controllers::taint_eviction::TaintEvictionController::new(s));
-        if let Err(e) = c.run().await {
-            error!("TaintEviction controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("TaintEviction", "TaintEviction controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(controllers::taint_eviction::TaintEvictionController::new(s));
+            if let Err(e) = c.run().await {
+                error!("TaintEviction controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("ClusterRoleAggregation");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(ClusterRoleAggregationController::new(s));
-        if let Err(e) = c.run().await {
-            error!("ClusterRoleAggregator controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("ClusterRoleAggregation", "ClusterRoleAggregator controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(ClusterRoleAggregationController::new(s));
+            if let Err(e) = c.run().await {
+                error!("ClusterRoleAggregator controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("ServiceAccount");
-    let sa_ca = config.ca_cert_pem.clone();
-    let sa_key_file = config.service_account_private_key_file.clone();
-    handles.push(tokio::spawn(async move {
-        let mut c = ServiceAccountController::new(s).with_ca_cert(sa_ca);
-        if let Some(p) = sa_key_file {
-            match controllers::serviceaccount::load_signing_key_file(&p) {
-                Ok(k) => c = c.with_signing_key(k),
-                Err(e) => {
-                    error!("ServiceAccount controller: {e:#}");
-                    return;
+    if let Some(s) = client("ServiceAccount", "ServiceAccount controller") {
+        let sa_ca = config.ca_cert_pem.clone();
+        let sa_key_file = config.service_account_private_key_file.clone();
+        handles.push(tokio::spawn(async move {
+            let mut c = ServiceAccountController::new(s).with_ca_cert(sa_ca);
+            if let Some(p) = sa_key_file {
+                match controllers::serviceaccount::load_signing_key_file(&p) {
+                    Ok(k) => c = c.with_signing_key(k),
+                    Err(e) => {
+                        error!("ServiceAccount controller: {e:#}");
+                        return;
+                    }
                 }
             }
-        }
-        let c = Arc::new(c);
-        if let Err(e) = c.run().await {
-            error!("ServiceAccount controller error: {}", e);
-        }
-    }));
+            let c = Arc::new(c);
+            if let Err(e) = c.run().await {
+                error!("ServiceAccount controller error: {}", e);
+            }
+        }));
+    }
 
     // `newLegacyServiceAccountTokenCleanerController`
     // (cmd/kube-controller-manager/app/core.go:933-963).
-    let s = storage_for("LegacyServiceAccountTokenCleaner");
-    let clean_up_period = config.legacy_sa_token_clean_up_period;
-    handles.push(tokio::spawn(async move {
-        let options =
+    if let Some(s) = client(
+        "LegacyServiceAccountTokenCleaner",
+        "LegacyServiceAccountTokenCleaner controller",
+    ) {
+        let clean_up_period = config.legacy_sa_token_clean_up_period;
+        handles.push(tokio::spawn(async move {
+            let options =
             controllers::legacy_serviceaccount_token_cleaner::LegacySATokenCleanerOptions {
                 clean_up_period,
                 sync_interval:
                     controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEANER_SYNC_INTERVAL,
             };
-        match controllers::legacy_serviceaccount_token_cleaner::LegacySATokenCleaner::new(
-            s, options,
-        ) {
-            Ok(c) => {
-                if let Err(e) = Arc::new(c).run().await {
-                    error!("LegacyServiceAccountTokenCleaner controller error: {}", e);
+            match controllers::legacy_serviceaccount_token_cleaner::LegacySATokenCleaner::new(
+                s, options,
+            ) {
+                Ok(c) => {
+                    if let Err(e) = Arc::new(c).run().await {
+                        error!("LegacyServiceAccountTokenCleaner controller error: {}", e);
+                    }
                 }
+                Err(e) => error!("failed to init the legacy service account token cleaner: {e}"),
             }
-            Err(e) => error!("failed to init the legacy service account token cleaner: {e}"),
-        }
-    }));
+        }));
+    }
 
     let s = storage_for("Service");
     let service_range = config.service_cluster_ip_range.clone();
@@ -888,15 +976,17 @@ where
         }
     }));
 
-    let s = storage_for("Node");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(NodeController::new(s));
-        if let Err(e) = c.run().await {
-            error!("Node controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("Node", "Node controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(NodeController::new(s));
+            if let Err(e) = c.run().await {
+                error!("Node controller error: {}", e);
+            }
+        }));
+    }
 
-    if let Some(ipam) = config.node_ipam.clone() {
+    let ipam = config.node_ipam.clone();
+    if let Some(ipam) = ipam.filter(|_| selector.is_enabled("Node IPAM controller")) {
         let s = storage_for("NodeIPAM");
         handles.push(tokio::spawn(async move {
             if let Err(e) = controllers::node_ipam::run_node_ipam(s, ipam).await {
@@ -921,17 +1011,20 @@ where
         }
     }));
 
-    let s = storage_for("ServiceCIDR");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(ServiceCIDRController::new(s));
-        if let Err(e) = c.run().await {
-            error!("ServiceCIDR controller error: {}", e);
-        }
-    }));
+    if let Some(s) = client("ServiceCIDR", "ServiceCIDR controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(ServiceCIDRController::new(s));
+            if let Err(e) = c.run().await {
+                error!("ServiceCIDR controller error: {}", e);
+            }
+        }));
+    }
 
     // Upstream `storage-version-garbage-collector-controller` requires both
     // APIServerIdentity and StorageVersionAPI (core.go descriptor).
-    if controllers::storageversiongc::gates_enabled() {
+    if controllers::storageversiongc::gates_enabled()
+        && selector.is_enabled("StorageVersionGC controller")
+    {
         let s = storage_for("StorageVersionGC");
         handles.push(tokio::spawn(async move {
             let c = Arc::new(StorageVersionGCController::new(s));

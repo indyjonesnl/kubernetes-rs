@@ -1044,6 +1044,8 @@ pub fn api_mode_config(
     insecure: bool,
 ) -> Result<crate::ControllerManagerConfig> {
     Ok(crate::ControllerManagerConfig {
+        controllers: args.controllers.clone(),
+        enable_garbage_collector: args.garbage_collector_enabled(),
         csr_sar_reviewer: None,
         csr_signing: csr_signing_config(args, &controller_selector_for(args)),
         sync_interval: args.sync_interval,

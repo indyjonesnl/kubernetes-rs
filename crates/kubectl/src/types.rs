@@ -105,8 +105,14 @@ pub enum CreateCommands {
         #[arg(long)]
         from_literal: Vec<String>,
         /// Files to read (key=filepath or filepath)
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         from_file: Vec<String>,
+        /// Files of key=value lines
+        #[arg(long, value_delimiter = ',')]
+        from_env_file: Vec<String>,
+        /// Append a hash of the data to the name
+        #[arg(long)]
+        append_hash: bool,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
@@ -313,6 +319,9 @@ pub enum CreateCommands {
         /// Hard resource limits (e.g., pods=10,services=5)
         #[arg(long)]
         hard: Option<String>,
+        /// Scopes that must all match each object the quota tracks
+        #[arg(long)]
+        scopes: Option<String>,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
@@ -367,11 +376,17 @@ pub enum SecretCommands {
         #[arg(long)]
         from_literal: Vec<String>,
         /// Files to read (key=filepath or filepath)
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         from_file: Vec<String>,
         /// Secret type
         #[arg(long = "type")]
         secret_type: Option<String>,
+        /// Files of key=value lines
+        #[arg(long, value_delimiter = ',')]
+        from_env_file: Vec<String>,
+        /// Append a hash of the data to the name
+        #[arg(long)]
+        append_hash: bool,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
@@ -395,6 +410,12 @@ pub enum SecretCommands {
         /// Docker registry email
         #[arg(long)]
         docker_email: Option<String>,
+        /// Files to read instead of the credentials (key=filepath or filepath)
+        #[arg(long, value_delimiter = ',')]
+        from_file: Vec<String>,
+        /// Append a hash of the data to the name
+        #[arg(long)]
+        append_hash: bool,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
@@ -412,6 +433,9 @@ pub enum SecretCommands {
         /// Path to private key
         #[arg(long)]
         key: String,
+        /// Append a hash of the data to the name
+        #[arg(long)]
+        append_hash: bool,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
@@ -428,7 +452,7 @@ pub enum ServiceCommands {
         /// Name of the Service
         name: String,
         /// Port mappings (port:targetPort)
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         tcp: Vec<String>,
         /// Namespace
         #[arg(short = 'n', long)]
@@ -442,8 +466,11 @@ pub enum ServiceCommands {
         /// Name of the Service
         name: String,
         /// Port mappings (port:targetPort)
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         tcp: Vec<String>,
+        /// Port on each node, 0 to have one allocated
+        #[arg(long, default_value_t = 0)]
+        node_port: i32,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
@@ -456,7 +483,7 @@ pub enum ServiceCommands {
         /// Name of the Service
         name: String,
         /// Port mappings (port:targetPort)
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         tcp: Vec<String>,
         /// Namespace
         #[arg(short = 'n', long)]

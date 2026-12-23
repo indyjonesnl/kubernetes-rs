@@ -1,15 +1,17 @@
 use crate::commands::create_common::{
     get_dry_run_strategy, get_validation_directive, CreateSubcommandOptions, DryRunStrategy,
 };
+pub use crate::commands::create_sources::parse_file_source;
+use crate::commands::create_sources::{self, go_marshal, DataSources};
 use crate::discovery::RestMapper;
 use crate::types::{CreateCommands, CreateFlags, SecretCommands, ServiceCommands};
 use anyhow::{Context, Result};
 use base64::Engine;
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_validation_base::metav1::is_valid_port_name;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
 
 // ── Subcommand dispatch ─────────────────────────────────────────────────────
 
@@ -88,10 +90,21 @@ pub async fn execute_subcommand(
             name,
             from_literal,
             from_file,
+            from_env_file,
+            append_hash,
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let body = build_configmap(name, ns, from_literal, from_file)?;
+            validate_env_file(from_env_file, from_literal, from_file)?;
+            let mut body = build_configmap(name, ns, from_literal, from_file)?;
+            if !from_env_file.is_empty() {
+                let mut sources = DataSources::new(false);
+                sources.add_env_files(from_env_file)?;
+                sources.set_on(&mut body);
+            }
+            if *append_hash {
+                create_sources::append_hash(&mut body, None);
+            }
             finish(client, flags, ns, &body).await?;
         }
         CreateCommands::CronJob {
@@ -276,10 +289,14 @@ pub async fn execute_subcommand(
             flags,
             name,
             hard,
+            scopes,
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let body = build_quota(name, ns, hard.as_deref())?;
+            let mut body = build_quota(name, ns, hard.as_deref())?;
+            if let Some(scopes) = scopes.as_deref().filter(|s| !s.is_empty()) {
+                body["spec"]["scopes"] = json!(parse_scopes(scopes)?);
+            }
             finish(client, flags, ns, &body).await?;
         }
     }
@@ -298,11 +315,23 @@ async fn execute_secret_subcommand(
             from_literal,
             from_file,
             secret_type,
+            from_env_file,
+            append_hash,
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let body =
+            validate_env_file(from_env_file, from_literal, from_file)?;
+            let mut body =
                 build_secret_generic(name, ns, from_literal, from_file, secret_type.as_deref())?;
+            if !from_env_file.is_empty() {
+                let mut sources = DataSources::new(true);
+                sources.add_env_files(from_env_file)?;
+                sources.set_on(&mut body);
+            }
+            if *append_hash {
+                let hashed_type = secret_type.as_deref().unwrap_or_default();
+                create_sources::append_hash(&mut body, Some(hashed_type));
+            }
             finish(client, flags, ns, &body).await?;
         }
         SecretCommands::DockerRegistry {
@@ -312,17 +341,26 @@ async fn execute_secret_subcommand(
             docker_username,
             docker_password,
             docker_email,
+            from_file,
+            append_hash,
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let body = build_secret_docker_registry(
-                name,
-                ns,
-                docker_server,
-                docker_username.as_deref(),
-                docker_password.as_deref(),
-                docker_email.as_deref(),
-            )?;
+            let mut body = if from_file.is_empty() {
+                build_secret_docker_registry(
+                    name,
+                    ns,
+                    docker_server,
+                    docker_username.as_deref(),
+                    docker_password.as_deref(),
+                    docker_email.as_deref(),
+                )?
+            } else {
+                build_secret_docker_registry_from_files(name, ns, from_file)?
+            };
+            if *append_hash {
+                create_sources::append_hash(&mut body, Some(DOCKER_CONFIG_JSON_TYPE));
+            }
             finish(client, flags, ns, &body).await?;
         }
         SecretCommands::Tls {
@@ -330,10 +368,14 @@ async fn execute_secret_subcommand(
             name,
             cert,
             key,
+            append_hash,
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let body = build_secret_tls(name, ns, cert, key)?;
+            let mut body = build_secret_tls(name, ns, cert, key)?;
+            if *append_hash {
+                create_sources::append_hash(&mut body, Some("kubernetes.io/tls"));
+            }
             finish(client, flags, ns, &body).await?;
         }
     }
@@ -402,30 +444,20 @@ pub fn build_configmap(
     from_literal: &[String],
     from_file: &[String],
 ) -> Result<Value> {
-    let mut data = serde_json::Map::new();
+    let mut sources = DataSources::new(false);
+    sources.add_files(from_file)?;
+    sources.add_literals(from_literal)?;
 
-    for literal in from_literal {
-        let (key, value) = parse_key_value(literal)
-            .with_context(|| format!("Invalid --from-literal: {}", literal))?;
-        data.insert(key, json!(value));
-    }
-
-    for file_src in from_file {
-        let (key, path) = parse_file_source(file_src)?;
-        let content =
-            fs::read_to_string(&path).with_context(|| format!("Failed to read file: {}", path))?;
-        data.insert(key, json!(content));
-    }
-
-    Ok(json!({
+    let mut config_map = json!({
         "apiVersion": "v1",
         "kind": "ConfigMap",
         "metadata": {
             "name": name,
             "namespace": namespace,
         },
-        "data": data,
-    }))
+    });
+    sources.set_on(&mut config_map);
+    Ok(config_map)
 }
 
 pub fn build_cronjob(
@@ -804,34 +836,34 @@ pub fn build_secret_generic(
     from_file: &[String],
     secret_type: Option<&str>,
 ) -> Result<Value> {
-    let mut data = serde_json::Map::new();
+    let mut sources = DataSources::new(true);
+    sources.add_literals(from_literal)?;
+    sources.add_files(from_file)?;
 
-    for literal in from_literal {
-        let (key, value) = parse_key_value(literal)
-            .with_context(|| format!("Invalid --from-literal: {}", literal))?;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(value.as_bytes());
-        data.insert(key, json!(encoded));
-    }
-
-    for file_src in from_file {
-        let (key, path) = parse_file_source(file_src)?;
-        let content = fs::read(&path).with_context(|| format!("Failed to read file: {}", path))?;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&content);
-        data.insert(key, json!(encoded));
-    }
-
-    let stype = secret_type.unwrap_or("Opaque");
-
-    Ok(json!({
+    let mut secret = json!({
         "apiVersion": "v1",
         "kind": "Secret",
         "metadata": {
             "name": name,
             "namespace": namespace,
         },
-        "type": stype,
-        "data": data,
-    }))
+        "type": secret_type.unwrap_or("Opaque"),
+    });
+    sources.set_on(&mut secret);
+    Ok(secret)
+}
+
+const DOCKER_CONFIG_JSON_TYPE: &str = "kubernetes.io/dockerconfigjson";
+const DOCKER_CONFIG_JSON_KEY: &str = ".dockerconfigjson";
+
+/// `DockerConfigEntry` (create_secret_docker.go), in Go's field order.
+#[derive(serde::Serialize)]
+struct DockerConfigEntry<'a> {
+    username: &'a str,
+    password: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    email: &'a str,
+    auth: String,
 }
 
 pub fn build_secret_docker_registry(
@@ -845,30 +877,27 @@ pub fn build_secret_docker_registry(
     let username = username.unwrap_or("");
     let password = password.unwrap_or("");
 
-    if username.is_empty() || password.is_empty() {
-        anyhow::bail!("--docker-username and --docker-password are required");
+    if username.is_empty() || password.is_empty() || server.is_empty() {
+        anyhow::bail!(DOCKER_CREDENTIALS_REQUIRED);
     }
 
-    let auth = base64::engine::general_purpose::STANDARD
-        .encode(format!("{}:{}", username, password).as_bytes());
-
-    let mut docker_entry = json!({
-        "username": username,
-        "password": password,
-        "auth": auth,
-    });
-    if let Some(e) = email {
-        docker_entry["email"] = json!(e);
-    }
-
-    let docker_config = json!({
-        "auths": {
-            server: docker_entry,
-        }
-    });
-
-    let config_bytes = serde_json::to_vec(&docker_config)?;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&config_bytes);
+    let entry = DockerConfigEntry {
+        username,
+        password,
+        email: email.unwrap_or(""),
+        auth: base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}")),
+    };
+    // `json.Marshal(DockerConfigJSON{..})`, HTML escapes included: the bytes
+    // are what `--append-hash` hashes.
+    let config = format!(
+        "{{\"auths\":{{{}:{}}}}}",
+        go_marshal(&json!(server)),
+        serde_json::to_string(&entry)?
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('&', "\\u0026")
+    );
+    let encoded = base64::engine::general_purpose::STANDARD.encode(config);
 
     Ok(json!({
         "apiVersion": "v1",
@@ -877,11 +906,39 @@ pub fn build_secret_docker_registry(
             "name": name,
             "namespace": namespace,
         },
-        "type": "kubernetes.io/dockerconfigjson",
+        "type": DOCKER_CONFIG_JSON_TYPE,
         "data": {
-            ".dockerconfigjson": encoded,
+            DOCKER_CONFIG_JSON_KEY: encoded,
         }
     }))
+}
+
+const DOCKER_CREDENTIALS_REQUIRED: &str = "either --from-file or the combination of --docker-username, --docker-password and --docker-server is required";
+
+/// `--from-file` of `create secret docker-registry`: a source without a key is
+/// stored as `.dockerconfigjson` (create_secret_docker.go `Complete`).
+fn build_secret_docker_registry_from_files(
+    name: &str,
+    namespace: &str,
+    from_file: &[String],
+) -> Result<Value> {
+    let from_file: Vec<String> = from_file
+        .iter()
+        .map(|source| {
+            if source.contains('=') {
+                source.clone()
+            } else {
+                format!("{DOCKER_CONFIG_JSON_KEY}={source}")
+            }
+        })
+        .collect();
+    build_secret_generic(
+        name,
+        namespace,
+        &[],
+        &from_file,
+        Some(DOCKER_CONFIG_JSON_TYPE),
+    )
 }
 
 pub fn build_secret_tls(
@@ -982,6 +1039,7 @@ async fn execute_service_subcommand(
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
+            require_tcp(tcp)?;
             let body = build_service(name, ns, "ClusterIP", tcp, None)?;
             finish(client, flags, ns, &body).await?;
         }
@@ -989,10 +1047,17 @@ async fn execute_service_subcommand(
             flags,
             name,
             tcp,
+            node_port,
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let body = build_service(name, ns, "NodePort", tcp, None)?;
+            require_tcp(tcp)?;
+            let mut body = build_service(name, ns, "NodePort", tcp, None)?;
+            if *node_port != 0 {
+                for port in body["spec"]["ports"].as_array_mut().into_iter().flatten() {
+                    port["nodePort"] = json!(node_port);
+                }
+            }
             finish(client, flags, ns, &body).await?;
         }
         ServiceCommands::LoadBalancer {
@@ -1002,6 +1067,7 @@ async fn execute_service_subcommand(
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
+            require_tcp(tcp)?;
             let body = build_service(name, ns, "LoadBalancer", tcp, None)?;
             finish(client, flags, ns, &body).await?;
         }
@@ -1080,17 +1146,9 @@ pub fn build_service(
 ) -> Result<Value> {
     let mut ports: Vec<Value> = Vec::new();
     for tcp_spec in tcp {
-        let parts: Vec<&str> = tcp_spec.split(':').collect();
-        if parts.len() != 2 {
-            anyhow::bail!("--tcp must be in format port:targetPort, got: {}", tcp_spec);
-        }
-        let port: i32 = parts[0]
-            .parse()
-            .with_context(|| format!("Invalid port number: {}", parts[0]))?;
-        let target_port: i32 = parts[1]
-            .parse()
-            .with_context(|| format!("Invalid targetPort number: {}", parts[1]))?;
+        let (port, target_port) = parse_ports(tcp_spec)?;
         ports.push(json!({
+            "name": tcp_spec.replace(':', "-"),
             "port": port,
             "targetPort": target_port,
             "protocol": "TCP",
@@ -1281,27 +1339,56 @@ pub fn parse_resource_group(input: &str) -> (String, String) {
     (full_resource, group)
 }
 
-pub fn parse_key_value(s: &str) -> Result<(String, String)> {
-    let parts: Vec<&str> = s.splitn(2, '=').collect();
-    if parts.len() != 2 {
-        anyhow::bail!("Expected key=value, got: {}", s);
+/// `parsePorts` (create_service.go): `port[:targetPort]`, the target a number
+/// or a port name.
+fn parse_ports(spec: &str) -> Result<(u16, Value)> {
+    let mut parts = spec.split(':');
+    let port = parts.next().unwrap_or_default();
+    let port: u16 = port
+        .parse()
+        .with_context(|| format!("Invalid port number: {port}"))?;
+    let Some(target) = parts.next() else {
+        return Ok((port, json!(port)));
+    };
+    match target.parse::<i64>() {
+        Ok(number) if (1..=65535).contains(&number) => Ok((port, json!(number))),
+        Ok(_) => anyhow::bail!("must be between 1 and 65535, inclusive"),
+        Err(_) => {
+            let errs = is_valid_port_name(target);
+            if !errs.is_empty() {
+                anyhow::bail!(errs.join(","));
+            }
+            Ok((port, json!(target)))
+        }
     }
-    Ok((parts[0].to_string(), parts[1].to_string()))
 }
 
-pub fn parse_file_source(s: &str) -> Result<(String, String)> {
-    if s.contains('=') {
-        let parts: Vec<&str> = s.splitn(2, '=').collect();
-        Ok((parts[0].to_string(), parts[1].to_string()))
-    } else {
-        let path = Path::new(s);
-        let key = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(s)
-            .to_string();
-        Ok((key, s.to_string()))
+/// `ServiceOptions.Validate`.
+fn require_tcp(tcp: &[String]) -> Result<()> {
+    if tcp.is_empty() {
+        anyhow::bail!("at least one tcp port specifier must be provided");
     }
+    Ok(())
+}
+
+/// `parseScopes` (create_quota.go:250): the server checks the values.
+fn parse_scopes(spec: &str) -> Result<Vec<&str>> {
+    spec.split(',')
+        .map(|scope| {
+            if scope.is_empty() {
+                anyhow::bail!("invalid resource quota scope \"\"");
+            }
+            Ok(scope)
+        })
+        .collect()
+}
+
+/// `Validate` of the configmap and secret generators.
+fn validate_env_file(env: &[String], literals: &[String], files: &[String]) -> Result<()> {
+    if !env.is_empty() && !(literals.is_empty() && files.is_empty()) {
+        anyhow::bail!("from-env-file cannot be combined with from-file or from-literal");
+    }
+    Ok(())
 }
 
 pub fn parse_label_selector(selector: &str) -> Value {

@@ -303,18 +303,6 @@ mod tests {
 
     // Additional helpers that are private but callable from tests module
     #[test]
-    fn test_parse_key_value_valid() {
-        let (k, v) = parse_key_value("foo=bar").unwrap();
-        assert_eq!(k, "foo");
-        assert_eq!(v, "bar");
-    }
-
-    #[test]
-    fn test_parse_key_value_invalid() {
-        assert!(parse_key_value("noequalssign").is_err());
-    }
-
-    #[test]
     fn test_parse_file_source_with_key() {
         let (k, p) = parse_file_source("mykey=/path/to/file").unwrap();
         assert_eq!(k, "mykey");

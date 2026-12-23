@@ -60,4 +60,5 @@ dhat = { version = "0.3", optional = true }
 mimalloc = { version = "0.1", optional = true }
 
 [dev-dependencies]
+kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }
 serial_test = { workspace = true }

@@ -417,18 +417,9 @@ impl UpstreamCompatArgs {
         Ok(())
     }
 
-    /// `ServerRunOptions.Validate` (server_run_options.go:212) and `ApplyTo`
-    /// (`:155`) for `--min-request-timeout`.
+    /// [`apply_min_request_timeout`] for this command line.
     pub fn apply_min_request_timeout(&self) -> Result<()> {
-        let Some(secs) = self.min_request_timeout else {
-            return Ok(());
-        };
-        let secs = u64::try_from(secs)
-            .map_err(|_| anyhow::anyhow!("--min-request-timeout can not be negative value"))?;
-        kubernetes_rs_apiserver_handlers_core::watch::set_min_request_timeout(
-            std::time::Duration::from_secs(secs),
-        );
-        Ok(())
+        apply_min_request_timeout(self.min_request_timeout)
     }
 
     /// Whether any `--oidc-*` flag was given (`OIDC.FlagsSet`).
@@ -907,6 +898,20 @@ pub fn parse_watch_cache_sizes(
         out.insert(tokens[0].to_string(), size);
     }
     Ok(out)
+}
+
+/// `ServerRunOptions.Validate` (server_run_options.go:212) and `ApplyTo`
+/// (`:155`) for `--min-request-timeout`, shared with the all-in-one binary.
+pub fn apply_min_request_timeout(secs: Option<i64>) -> Result<()> {
+    let Some(secs) = secs else {
+        return Ok(());
+    };
+    let secs = u64::try_from(secs)
+        .map_err(|_| anyhow::anyhow!("--min-request-timeout can not be negative value"))?;
+    kubernetes_rs_apiserver_handlers_core::watch::set_min_request_timeout(
+        std::time::Duration::from_secs(secs),
+    );
+    Ok(())
 }
 
 #[cfg(test)]

@@ -200,6 +200,13 @@ struct Args {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     allow_privileged: Option<bool>,
 
+    /// The embedded kube-apiserver's `--min-request-timeout`
+    /// (server_run_options.go:378, default 1800 seconds): a watch with no
+    /// `timeoutSeconds` is served for a random duration between this and twice
+    /// this.
+    #[arg(long, allow_negative_numbers = true)]
+    min_request_timeout: Option<i64>,
+
     /// Controller sync interval in seconds
     #[arg(long, default_value = "5")]
     sync_interval: u64,
@@ -532,6 +539,12 @@ fn apply_allow_privileged(args: &Args) {
     kubernetes_rs_common::capabilities::setup(args.allow_privileged.unwrap_or(false));
 }
 
+/// `ServerRunOptions.Validate` and `ApplyTo` for `--min-request-timeout`
+/// (server_run_options.go:212, :155), for the embedded api-server.
+fn apply_min_request_timeout(args: &Args) -> Result<()> {
+    kubernetes_rs_api_server::upstream_flags::apply_min_request_timeout(args.min_request_timeout)
+}
+
 async fn async_main() -> Result<()> {
     // `fs.Changed` for the legacy authorization flags needs the raw matches.
     let matches = <Args as clap::CommandFactory>::command().get_matches();
@@ -544,6 +557,7 @@ async fn async_main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("invalid admission flags: {e}"))?;
     apply_feature_gates(&args)?;
     apply_allow_privileged(&args);
+    apply_min_request_timeout(&args)?;
     // Gates first: the StorageCapacityScoring default for VolumeBinding args reads them.
     let sched_config = scheduler_config_from_args(&args)?;
     // Built before `args` is partially moved below.
@@ -1076,6 +1090,33 @@ mod allow_privileged_tests {
             assert_eq!(capabilities::get().allow_privileged, want, "{argv:?}");
         }
         capabilities::reset_for_test();
+    }
+}
+
+#[cfg(test)]
+mod min_request_timeout_tests {
+    use super::*;
+    use kubernetes_rs_apiserver_handlers_core::watch::{set_min_request_timeout, watch_timeout};
+    use std::time::Duration;
+
+    #[test]
+    #[serial_test::serial]
+    fn min_request_timeout_flag_reaches_the_watch_handler() {
+        let parse = |flag| Args::try_parse_from(["kubernetes-rs", flag]).unwrap();
+
+        apply_min_request_timeout(&parse("--min-request-timeout=7")).unwrap();
+        let got = watch_timeout(None);
+        set_min_request_timeout(Duration::from_secs(1800));
+        assert!(
+            (Duration::from_secs(7)..Duration::from_secs(14)).contains(&got),
+            "{got:?}"
+        );
+
+        let err = apply_min_request_timeout(&parse("--min-request-timeout=-1")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "--min-request-timeout can not be negative value"
+        );
     }
 }
 

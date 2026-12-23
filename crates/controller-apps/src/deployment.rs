@@ -1,8 +1,10 @@
+use crate::controller_history::safe_encode_string;
 use chrono::Utc;
 use futures::StreamExt;
 use kubernetes_rs_common::{
     resources::{
-        Deployment, DeploymentCondition, DeploymentStatus, Pod, ReplicaSet, ReplicaSetSpec,
+        Deployment, DeploymentCondition, DeploymentStatus, Pod, PodTemplateSpec, ReplicaSet,
+        ReplicaSetSpec,
     },
     types::{ObjectMeta, TypeMeta},
 };
@@ -10,6 +12,65 @@ use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::{sync::Arc, time::Duration};
 use tracing::{debug, error, info, warn};
+
+/// `ReplicaSetsByCreationTimestamp` (controller_utils.go:1232-1237).
+fn sort_by_creation_timestamp(sets: &mut [ReplicaSet]) {
+    sets.sort_by(|a, b| {
+        a.metadata
+            .creation_timestamp
+            .cmp(&b.metadata.creation_timestamp)
+            .then_with(|| a.metadata.name.cmp(&b.metadata.name))
+    });
+}
+
+/// `controller.ComputeHash` (pkg/controller/controller_utils.go:1395-1407):
+/// FNV-32a of the template, then `collisionCount` as 8 little-endian bytes,
+/// rendered with `rand.SafeEncodeString`.
+///
+/// Upstream hashes a `spew` dump of the Go struct (`DeepHashObject`); this
+/// hashes the template's JSON with sorted keys, so the value differs for the
+/// same template. ReplicaSets are matched by template, not by hash.
+fn compute_hash(template: &PodTemplateSpec, collision_count: Option<i32>) -> String {
+    // Through `Value` so that map keys are sorted.
+    let value = serde_json::to_value(template).unwrap_or_default();
+    let mut data = serde_json::to_vec(&value).unwrap_or_default();
+    if let Some(count) = collision_count {
+        data.extend_from_slice(&u64::from(count as u32).to_le_bytes());
+    }
+    let hash = data.iter().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)
+    });
+    safe_encode_string(&hash.to_string())
+}
+
+/// `SetDefaults_Container` (pkg/apis/core/v1/defaults.go): `Always` for the
+/// `latest` tag (also the implied one), else `IfNotPresent`.
+fn default_pull_policy(image: &str) -> &'static str {
+    let (name, digest) = match image.split_once('@') {
+        Some((name, _)) => (name, true),
+        None => (image, false),
+    };
+    match name
+        .rsplit('/')
+        .next()
+        .and_then(|last| last.split_once(':'))
+    {
+        Some((_, "latest")) => "Always",
+        None if !digest => "Always",
+        _ => "IfNotPresent",
+    }
+}
+
+/// `generateReplicaSetName` (deployment/sync.go:559-569).
+fn generate_replica_set_name(deployment_name: &str, hash: &str) -> String {
+    const DNS1123_SUBDOMAIN_MAX_LENGTH: usize = 253;
+    let max = DNS1123_SUBDOMAIN_MAX_LENGTH.saturating_sub(1 + hash.len());
+    let mut end = deployment_name.len().min(max);
+    while !deployment_name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}-{hash}", &deployment_name[..end])
+}
 
 /// Parse a value that can be either an absolute integer or a percentage string (e.g. "25%" or "1").
 /// For percentages, the result is ceil(pct/100 * total). Defaults to 1 if unparseable.
@@ -371,10 +432,11 @@ impl<S: Storage + 'static> DeploymentController<S> {
 
         // Re-fetch after adoption
         let all_replicasets: Vec<ReplicaSet> = self.storage.list(&rs_prefix).await?;
-        let owned_replicasets: Vec<ReplicaSet> = all_replicasets
+        let mut owned_replicasets: Vec<ReplicaSet> = all_replicasets
             .into_iter()
             .filter(|rs| self.is_owned_by_deployment(rs, deployment))
             .collect();
+        sort_by_creation_timestamp(&mut owned_replicasets);
 
         // K8s deployment revision handling (sync.go:146-190):
         // 1. Find "new" RS (matches current template) and "old" RSes (don't match)
@@ -382,86 +444,55 @@ impl<S: Storage + 'static> DeploymentController<S> {
         // 3. Set new RS annotation to newRevision
         // 4. Set deployment annotation to newRevision
         {
-            let template_hash = Self::compute_pod_template_hash(deployment);
+            // New vs old is decided by the template (`FindNewReplicaSet`,
+            // deployment_util.go), never by the hash: a collision or another
+            // implementation's hash gives the same template another label.
+            let revision_of = |rs: &ReplicaSet| {
+                rs.metadata
+                    .annotations
+                    .as_ref()
+                    .and_then(|a| a.get("deployment.kubernetes.io/revision"))
+                    .and_then(|v| v.parse::<i64>().ok())
+            };
+            // `FindNewReplicaSet` picks one, the oldest match; any other
+            // match is an old ReplicaSet.
+            let new_rs = owned_replicasets
+                .iter()
+                .find(|rs| self.replicaset_matches_template(rs, deployment));
             let max_old_revision = owned_replicasets
                 .iter()
-                .filter(|rs| {
-                    // "Old" RSes: those that DON'T match the current template
-                    let rs_hash = rs
-                        .metadata
-                        .labels
-                        .as_ref()
-                        .and_then(|l| l.get("pod-template-hash"))
-                        .map(|s| s.as_str())
-                        .unwrap_or("");
-                    rs_hash != template_hash
-                })
-                .filter_map(|rs| {
-                    rs.metadata
-                        .annotations
-                        .as_ref()
-                        .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                        .and_then(|v| v.parse::<i64>().ok())
-                })
+                .filter(|rs| new_rs.is_none_or(|new| new.metadata.name != rs.metadata.name))
+                .filter_map(revision_of)
                 .max()
                 .unwrap_or(0);
 
             // Also consider the new RS's current revision (it might already be higher)
-            let new_rs_revision = owned_replicasets
-                .iter()
-                .filter(|rs| {
-                    let rs_hash = rs
-                        .metadata
-                        .labels
-                        .as_ref()
-                        .and_then(|l| l.get("pod-template-hash"))
-                        .map(|s| s.as_str())
-                        .unwrap_or("");
-                    rs_hash == template_hash
-                })
-                .filter_map(|rs| {
-                    rs.metadata
-                        .annotations
-                        .as_ref()
-                        .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                        .and_then(|v| v.parse::<i64>().ok())
-                })
-                .max()
-                .unwrap_or(0);
+            let new_rs_revision = new_rs.and_then(revision_of).unwrap_or(0);
 
             let new_revision = std::cmp::max(max_old_revision + 1, new_rs_revision);
             let revision_str = std::cmp::max(new_revision, 1).to_string();
 
             // Update new RS annotation if needed
-            for rs in &owned_replicasets {
-                let rs_hash = rs
+            if let Some(rs) = new_rs {
+                let current_rs_rev = rs
                     .metadata
-                    .labels
+                    .annotations
                     .as_ref()
-                    .and_then(|l| l.get("pod-template-hash"))
-                    .map(|s| s.as_str())
-                    .unwrap_or("");
-                if rs_hash == template_hash {
-                    let current_rs_rev = rs
+                    .and_then(|a| a.get("deployment.kubernetes.io/revision"))
+                    .cloned()
+                    .unwrap_or_default();
+                if current_rs_rev != revision_str {
+                    let mut updated_rs = rs.clone();
+                    updated_rs
                         .metadata
                         .annotations
-                        .as_ref()
-                        .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                        .cloned()
-                        .unwrap_or_default();
-                    if current_rs_rev != revision_str {
-                        let mut updated_rs = rs.clone();
-                        updated_rs
-                            .metadata
-                            .annotations
-                            .get_or_insert_with(std::collections::HashMap::new)
-                            .insert(
-                                "deployment.kubernetes.io/revision".to_string(),
-                                revision_str.clone(),
-                            );
-                        let rs_key = build_key("replicasets", Some(namespace), &rs.metadata.name);
-                        let _ = self.storage.update(&rs_key, &updated_rs).await;
-                    }
+                        .get_or_insert_with(std::collections::HashMap::new)
+                        .insert(
+                            "deployment.kubernetes.io/revision".to_string(),
+                            revision_str.clone(),
+                        );
+                    let rs_key = build_key("replicasets", Some(namespace), &rs.metadata.name);
+                    let _ = self.storage.update(&rs_key, &updated_rs).await;
                 }
             }
 
@@ -1139,8 +1170,19 @@ impl<S: Storage + 'static> DeploymentController<S> {
                                     {
                                         cobj.remove("terminationMessagePolicy");
                                     }
-                                    // ImagePullPolicy depends on tag — just remove it
-                                    cobj.remove("imagePullPolicy");
+                                    // An unset pull policy means its default;
+                                    // an explicit other one is a difference.
+                                    if cobj
+                                        .get("imagePullPolicy")
+                                        .is_none_or(|p| p.is_null() || p == &serde_json::json!(""))
+                                    {
+                                        let image = cobj
+                                            .get("image")
+                                            .and_then(|i| i.as_str())
+                                            .unwrap_or("");
+                                        let policy = default_pull_policy(image);
+                                        cobj.insert("imagePullPolicy".to_string(), policy.into());
+                                    }
                                     // Remove empty resources
                                     if let Some(r) = cobj.get("resources") {
                                         if r == &serde_json::json!({}) {
@@ -1179,20 +1221,6 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .await
     }
 
-    /// Generate a deterministic pod-template-hash from the pod template spec.
-    /// Uses SHA-256 via serde_json::Value normalization (sorts HashMap keys).
-    fn compute_pod_template_hash(deployment: &Deployment) -> String {
-        use sha2::{Digest, Sha256};
-        // Convert to Value first to normalize HashMap key ordering
-        let value = serde_json::to_value(&deployment.spec.template).unwrap_or_default();
-        let template_json = serde_json::to_string(&value).unwrap_or_default();
-        let hash = Sha256::digest(template_json.as_bytes());
-        format!(
-            "{:08x}",
-            u32::from_be_bytes(hash[..4].try_into().unwrap_or([0u8; 4]))
-        )
-    }
-
     async fn create_replicaset_with_replicas(
         &self,
         deployment: &Deployment,
@@ -1205,10 +1233,9 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .unwrap_or("default");
 
         // Generate pod-template-hash from pod template
-        let pod_template_hash = Self::compute_pod_template_hash(deployment);
-
-        // Generate ReplicaSet name using the pod-template-hash
-        let rs_name = format!("{}-{}", deployment.metadata.name, pod_template_hash);
+        let collision_count = deployment.status.as_ref().and_then(|s| s.collision_count);
+        let pod_template_hash = compute_hash(&deployment.spec.template, collision_count);
+        let rs_name = generate_replica_set_name(&deployment.metadata.name, &pod_template_hash);
 
         let mut metadata = ObjectMeta::new(&rs_name);
         metadata.namespace = Some(namespace.to_string());
@@ -1282,6 +1309,12 @@ impl<S: Storage + 'static> DeploymentController<S> {
         {
             let dep_key = build_key("deployments", Some(namespace), &deployment.metadata.name);
             let new_rev = new_revision.clone();
+            // The version this sync may write over: its own earlier write if
+            // there was one, else the object it read.
+            let seen = self.take_own_write(&dep_key).map_or_else(
+                || deployment.metadata.resource_version.clone(),
+                |own| own.metadata.resource_version,
+            );
             for _ in 0..3 {
                 match self.storage.get::<Deployment>(&dep_key).await {
                     Ok(mut dep) => {
@@ -1292,9 +1325,15 @@ impl<S: Storage + 'static> DeploymentController<S> {
                                 "deployment.kubernetes.io/revision".to_string(),
                                 new_rev.clone(),
                             );
+                        // Only a write over the object this sync read may
+                        // stand in for it later; otherwise the sync is stale
+                        // and its status writes must conflict.
+                        let unchanged = dep.metadata.resource_version == seen;
                         match self.storage.update(&dep_key, &dep).await {
                             Ok(written) => {
-                                self.remember_own_write(&dep_key, written);
+                                if unchanged {
+                                    self.remember_own_write(&dep_key, written);
+                                }
                                 break;
                             }
                             Err(e) => {
@@ -1359,18 +1398,55 @@ impl<S: Storage + 'static> DeploymentController<S> {
             }
             Err(e) => {
                 // `case errors.IsAlreadyExists(err):` — deployment/sync.go:235.
-                if kubernetes_rs_controller_support::controller_helpers::is_already_exists(&e) {
-                    debug!(
-                        "ReplicaSet {}/{} already exists, skipping creation",
-                        namespace, rs_name
-                    );
-                } else {
+                if !kubernetes_rs_controller_support::controller_helpers::is_already_exists(&e) {
                     return Err(e);
                 }
+                self.resolve_name_collision(deployment, &key, e).await?;
             }
         }
 
         Ok(())
+    }
+
+    /// The name of the new ReplicaSet is taken (sync.go:235-268). It is ours
+    /// if this Deployment controls it and the template is the same; otherwise
+    /// the hashes collided: bump `status.collisionCount` and return the create
+    /// error so the sync is retried under another name.
+    async fn resolve_name_collision(
+        &self,
+        deployment: &Deployment,
+        rs_key: &str,
+        create_err: kubernetes_rs_common::Error,
+    ) -> kubernetes_rs_common::Result<()> {
+        let existing: ReplicaSet = self.storage.get(rs_key).await?;
+        let controlled = existing
+            .metadata
+            .owner_references
+            .iter()
+            .flatten()
+            .any(|r| r.controller == Some(true) && r.uid == deployment.metadata.uid);
+        if controlled && self.replicaset_matches_template(&existing, deployment) {
+            return Ok(());
+        }
+
+        let namespace = deployment.metadata.namespace.as_deref();
+        let key = build_key("deployments", namespace, &deployment.metadata.name);
+        // Upstream bumps the count on the object this sync read and writes
+        // that, so a Deployment changed since is a Conflict (sync.go:257-264).
+        let mut updated = self
+            .take_own_write(&key)
+            .unwrap_or_else(|| deployment.clone());
+        let status = updated.status.get_or_insert_with(Default::default);
+        let bumped = status.collision_count.unwrap_or(0) + 1;
+        status.collision_count = Some(bumped);
+        match self.storage.update_status_cas(&key, &updated).await {
+            Ok(_) => info!(
+                "Found a hash collision for deployment {} - bumped collisionCount to {}",
+                deployment.metadata.name, bumped
+            ),
+            Err(e) => debug!("could not bump collisionCount: {e}"),
+        }
+        Err(create_err)
     }
 
     /// Set the desired-replicas and max-replicas annotations on a ReplicaSet.
@@ -1664,10 +1740,11 @@ impl<S: Storage + 'static> DeploymentController<S> {
         let rs_prefix = build_prefix("replicasets", Some(namespace));
         let all_replicasets: Vec<ReplicaSet> = self.storage.list(&rs_prefix).await?;
 
-        let owned_replicasets: Vec<ReplicaSet> = all_replicasets
+        let mut owned_replicasets: Vec<ReplicaSet> = all_replicasets
             .into_iter()
             .filter(|rs| self.is_owned_by_deployment(rs, deployment))
             .collect();
+        sort_by_creation_timestamp(&mut owned_replicasets);
 
         // Aggregate status from all ReplicaSets.
         // If a ReplicaSet has no status yet (controller hasn't run), fall back to
@@ -1676,6 +1753,11 @@ impl<S: Storage + 'static> DeploymentController<S> {
         let mut ready_replicas = 0;
         let mut available_replicas = 0;
         let mut updated_replicas = 0;
+
+        let new_rs_name = owned_replicasets
+            .iter()
+            .find(|rs| self.replicaset_matches_template(rs, deployment))
+            .map(|rs| rs.metadata.name.clone());
 
         for rs in &owned_replicasets {
             // Always count pods directly for the most accurate status.
@@ -1693,7 +1775,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 available_replicas += pod_available;
             }
 
-            if self.replicaset_matches_template(rs, deployment) {
+            if new_rs_name.as_ref() == Some(&rs.metadata.name) {
                 if let Some(status) = &rs.status {
                     updated_replicas += std::cmp::max(status.replicas, pod_total);
                 } else {
@@ -1842,7 +1924,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
             unavailable_replicas: Some(unavailable),
             updated_replicas: Some(updated_replicas),
             conditions: Some(conditions),
-            collision_count: None,
+            collision_count: deployment.status.as_ref().and_then(|s| s.collision_count),
             observed_generation: deployment.metadata.generation,
             terminating_replicas: None,
         };

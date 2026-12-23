@@ -3,7 +3,10 @@
 //! `QPS *= 20`, `Burst *= 100`); every other controller keeps the skeleton's.
 
 use kubernetes_rs_client::http::ApiClient;
-use kubernetes_rs_controller_manager::controller_client;
+use kubernetes_rs_controller_manager::{
+    api_mode_client, controller_client, CERTIFICATE_CONTROLLER_CLIENT,
+};
+use std::sync::Arc;
 
 fn skeleton() -> ApiClient {
     ApiClient::new("http://127.0.0.1:1", true, None)
@@ -37,4 +40,16 @@ fn namespace_client_has_its_own_limiter() {
 fn an_unthrottled_skeleton_stays_unthrottled() {
     let s = ApiClient::new("http://127.0.0.1:1", true, None).unwrap();
     assert!(controller_client(&s, "Namespace").qps() <= 0.0);
+}
+
+/// The CSR controller's operations and SubjectAccessReviews share one client
+/// (certificates.go:195).
+#[test]
+fn csr_controller_storage_uses_the_certificate_controller_client() {
+    let s = skeleton();
+    let certificate = controller_client(&s, CERTIFICATE_CONTROLLER_CLIENT);
+    let csr = api_mode_client(&s, &certificate, "CertificateSigningRequest");
+    assert!(Arc::ptr_eq(&csr, &certificate));
+    let other = api_mode_client(&s, &certificate, "CertificateSigningRequestCleaner");
+    assert!(!other.shares_limiter_with(&certificate));
 }

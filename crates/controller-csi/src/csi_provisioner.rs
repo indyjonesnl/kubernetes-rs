@@ -3264,7 +3264,6 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
         let queue = WorkQueue::with_config(WorkQueueConfig {
             base_delay: self.retry_interval_start,
             max_delay: self.retry_interval_max,
-            ..WorkQueueConfig::default()
         });
         for _ in 0..WORKERS {
             tokio::spawn(Arc::clone(&self).volume_worker(queue.clone()));
@@ -3371,7 +3370,6 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
         let queue = WorkQueue::with_config(WorkQueueConfig {
             base_delay: self.retry_interval_start,
             max_delay: self.retry_interval_max,
-            ..WorkQueueConfig::default()
         });
         for _ in 0..WORKERS {
             tokio::spawn(Arc::clone(&self).worker(queue.clone()));

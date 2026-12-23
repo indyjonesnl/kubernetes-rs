@@ -105,22 +105,6 @@ mod tests {
         assert!(r.is_none(), "should have been done");
     }
 
-    /// A key re-added while processing whose cooldown is still running when the
-    /// queue shuts down is not something a drain can wait for (nothing promotes
-    /// `delayed` after shutdown, as upstream's waitingLoop `Add` is ignored
-    /// once shut down): the drain finishes when `processing` empties.
-    #[tokio::test]
-    async fn shut_down_with_drain_ignores_a_cooling_down_key() {
-        let q = WorkQueue::new();
-        q.add("foo".into()).await;
-        let gotten = q.get().await.unwrap();
-        q.add("foo".into()).await;
-        q.done(&gotten).await; // within the cooldown: delayed
-        tokio::time::timeout(Duration::from_secs(5), q.shut_down_with_drain())
-            .await
-            .expect("drain hung on a cooling-down key");
-    }
-
     /// Several drain callers are all released once processing empties.
     #[tokio::test]
     async fn shut_down_with_drain_releases_every_caller() {
@@ -158,41 +142,6 @@ mod tests {
             .expect("drain did not return");
     }
 
-    /// A key that finished processing leaves no `last_dequeued` entry
-    /// (queue.go `Done` :289-305 cleans per-key state).
-    #[tokio::test]
-    async fn workqueue_last_dequeued_is_cleared_by_done() {
-        let q = WorkQueue::new();
-        for i in 0..50 {
-            q.add(format!("k{i}")).await;
-        }
-        for _ in 0..50 {
-            let k = q.get().await.unwrap();
-            assert!(q.inner.lock().await.last_dequeued.contains_key(&k));
-            q.done(&k).await;
-        }
-        assert_eq!(q.inner.lock().await.last_dequeued.len(), 0);
-    }
-
-    /// `TestReinsert`: a key re-added while processing is re-queued by
-    /// `done`, and the entry is again cleaned once that run completes.
-    #[tokio::test]
-    async fn workqueue_last_dequeued_reinsert_still_requeues() {
-        let q = WorkQueue::new();
-        q.add("a".into()).await;
-        let k = q.get().await.unwrap();
-        q.add("a".into()).await; // dirtied while processing
-        q.done(&k).await;
-        // re-queued (possibly delayed by the reprocess interval)
-        let again = tokio::time::timeout(Duration::from_secs(2), q.get())
-            .await
-            .expect("re-queued key must come back")
-            .unwrap();
-        assert_eq!(again, "a");
-        q.done(&again).await;
-        assert_eq!(q.inner.lock().await.last_dequeued.len(), 0);
-    }
-
     #[tokio::test]
     async fn test_add_and_get() {
         let q = WorkQueue::new();
@@ -224,31 +173,7 @@ mod tests {
         // Not in queue yet (still processing)
         assert_eq!(q.len().await, 0);
 
-        // done() delays re-queue by MIN_REPROCESS_INTERVAL to prevent
-        // self-write feedback loops. The key goes into the delayed map
-        // rather than immediately into the queue.
-        q.done(&key).await;
-
-        // Wait for MIN_REPROCESS_INTERVAL to elapse so the key becomes available
-        tokio::time::sleep(Duration::from_millis(1100)).await;
-
-        // Should be able to get it after the cooldown
-        let key2 = q.get().await.unwrap();
-        assert_eq!(key2, "key1");
-        q.done(&key2).await;
-    }
-
-    /// With `min_reprocess_interval = 0` a key re-dirtied while processing is
-    /// re-queued by `done()` at once, as client-go's `Done` (queue.go:289-305).
-    #[tokio::test]
-    async fn test_zero_min_reprocess_interval_requeues_immediately() {
-        let q = WorkQueue::with_config(WorkQueueConfig {
-            min_reprocess_interval: Duration::ZERO,
-            ..WorkQueueConfig::default()
-        });
-        q.add("key1".into()).await;
-        let key = q.get().await.unwrap();
-        q.add("key1".into()).await;
+        // `Done` queues it again at once (queue.go:289-297).
         q.done(&key).await;
         assert_eq!(q.len().await, 1);
     }
@@ -300,19 +225,6 @@ mod tests {
         q.done("key1").await;
         // Then returns None
         assert_eq!(q.get().await, None);
-    }
-
-    #[tokio::test]
-    async fn test_backoff_duration() {
-        let base = Duration::from_millis(5);
-        let max = Duration::from_secs(1000);
-        assert_eq!(backoff_duration(0, base, max), Duration::ZERO);
-        assert_eq!(backoff_duration(1, base, max), Duration::from_millis(5));
-        assert_eq!(backoff_duration(2, base, max), Duration::from_millis(10));
-        assert_eq!(backoff_duration(3, base, max), Duration::from_millis(20));
-        assert_eq!(backoff_duration(4, base, max), Duration::from_millis(40));
-        assert_eq!(backoff_duration(10, base, max), Duration::from_millis(2560));
-        assert_eq!(backoff_duration(20, base, max), Duration::from_secs(1000)); // capped
     }
 
     /// delaying_queue.go `insert`: "if the entry already exists, update the
@@ -410,7 +322,6 @@ mod tests {
         let q = WorkQueue::with_config(WorkQueueConfig {
             base_delay: Duration::from_millis(10),
             max_delay: Duration::from_millis(100),
-            ..WorkQueueConfig::default()
         });
 
         q.add("key1".into()).await;

@@ -135,7 +135,6 @@ impl<S: Storage + 'static> EndpointSliceMirroringController<S> {
                 WorkQueueConfig {
                     base_delay: DEFAULT_SYNC_BACK_OFF,
                     max_delay: MAX_SYNC_BACK_OFF,
-                    min_reprocess_interval: Duration::ZERO,
                 },
             ),
             indexer: Default::default(),

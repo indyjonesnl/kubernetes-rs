@@ -23,6 +23,9 @@
 //! queue (`nopqueue.go`).
 
 use futures::future::BoxFuture;
+use kubernetes_rs_storage::ratelimiter::{
+    default_controller_rate_limiter, MaxOfRateLimiter, RateLimiter,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::sync::Mutex;
@@ -69,43 +72,11 @@ impl<T: Send + 'static> WorkItemQueue<T> for NopQueue {
     fn shut_down(&self) {}
 }
 
-/// `ItemExponentialFailureRateLimiter` base delay in
-/// `DefaultTypedControllerRateLimiter`.
-const BASE_DELAY: Duration = Duration::from_millis(5);
-/// `ItemExponentialFailureRateLimiter` max delay.
-const MAX_DELAY: Duration = Duration::from_secs(1000);
-/// `BucketRateLimiter`: `rate.NewLimiter(rate.Limit(10), 100)`.
-const BUCKET_QPS: f64 = 10.0;
-const BUCKET_BURST: f64 = 100.0;
-
-struct Bucket {
-    tokens: f64,
-    last: Instant,
-}
-
-impl Bucket {
-    /// `rate.Limiter.Reserve().Delay()`: take one token, report how long the
-    /// caller has to wait for it.
-    fn reserve(&mut self, now: Instant) -> Duration {
-        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
-        self.tokens = (self.tokens + elapsed * BUCKET_QPS).min(BUCKET_BURST);
-        self.last = now;
-        self.tokens -= 1.0;
-        if self.tokens >= 0.0 {
-            Duration::ZERO
-        } else {
-            Duration::from_secs_f64(-self.tokens / BUCKET_QPS)
-        }
-    }
-}
-
 struct Inner<T> {
     queue: VecDeque<T>,
     dirty: HashSet<T>,
     processing: HashSet<T>,
     waiting: HashMap<T, Instant>,
-    failures: HashMap<T, u32>,
-    bucket: Bucket,
     shutting_down: bool,
 }
 
@@ -122,18 +93,6 @@ impl<T: Clone + Eq + Hash> Inner<T> {
         self.queue.push_back(item);
         true
     }
-
-    /// `MaxOfRateLimiter.When`: the larger of the per-item exponential
-    /// back-off and the shared bucket's delay. Both limiters always advance.
-    fn when(&mut self, item: &T) -> Duration {
-        let exp = self.failures.entry(item.clone()).or_insert(0);
-        let backoff = BASE_DELAY
-            .checked_mul(2u32.saturating_pow(*exp))
-            .map_or(MAX_DELAY, |d| d.min(MAX_DELAY));
-        *exp += 1;
-        let bucket = self.bucket.reserve(Instant::now());
-        backoff.max(bucket)
-    }
 }
 
 /// The real queue: `NewTypedRateLimitingQueueWithConfig(
@@ -141,9 +100,11 @@ impl<T: Clone + Eq + Hash> Inner<T> {
 pub struct RateLimitingQueue<T> {
     inner: Mutex<Inner<T>>,
     notify: Notify,
+    /// `DefaultTypedControllerRateLimiter` (default_rate_limiters.go:44).
+    limiter: MaxOfRateLimiter<T>,
 }
 
-impl<T: Clone + Eq + Hash + Send + 'static> RateLimitingQueue<T> {
+impl<T: Clone + Eq + Hash + Send + Sync + 'static> RateLimitingQueue<T> {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Inner {
@@ -151,14 +112,10 @@ impl<T: Clone + Eq + Hash + Send + 'static> RateLimitingQueue<T> {
                 dirty: HashSet::new(),
                 processing: HashSet::new(),
                 waiting: HashMap::new(),
-                failures: HashMap::new(),
-                bucket: Bucket {
-                    tokens: BUCKET_BURST,
-                    last: Instant::now(),
-                },
                 shutting_down: false,
             }),
             notify: Notify::new(),
+            limiter: default_controller_rate_limiter(),
         }
     }
 
@@ -173,7 +130,7 @@ impl<T: Clone + Eq + Hash + Send + 'static> RateLimitingQueue<T> {
     }
 }
 
-impl<T: Clone + Eq + Hash + Send + 'static> Default for RateLimitingQueue<T> {
+impl<T: Clone + Eq + Hash + Send + Sync + 'static> Default for RateLimitingQueue<T> {
     fn default() -> Self {
         Self::new()
     }
@@ -212,22 +169,16 @@ impl<T: Clone + Eq + Hash + Send + Sync + 'static> WorkItemQueue<T> for RateLimi
     }
 
     fn add_rate_limited(&self, item: T) {
-        let delay = self.inner.lock().unwrap().when(&item);
+        let delay = self.limiter.when(&item);
         self.add_after(item, delay);
     }
 
     fn forget(&self, item: &T) {
-        self.inner.lock().unwrap().failures.remove(item);
+        self.limiter.forget(item);
     }
 
     fn num_requeues(&self, item: &T) -> usize {
-        self.inner
-            .lock()
-            .unwrap()
-            .failures
-            .get(item)
-            .copied()
-            .unwrap_or(0) as usize
+        self.limiter.num_requeues(item)
     }
 
     fn get(&self) -> BoxFuture<'_, Option<T>> {

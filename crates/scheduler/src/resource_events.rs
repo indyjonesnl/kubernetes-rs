@@ -248,11 +248,12 @@ fn spawn_api_feed<T: Watched>(
         // `HasSynced`: the reflector's initial list is in the store (the
         // informer delivers it to the handler as adds; see the note above).
         reflector.wait_for_cache_sync().await;
+        handler.resync(reflector.store().items());
         synced.store(true, Ordering::SeqCst);
         loop {
             match sub.recv().await {
-                // The reflector's initial list does not emit, so a modify of a
-                // key never seen is surfaced as the add the informer reported.
+                // A key the handler has not seen is surfaced as the add the
+                // informer reported.
                 Ok(StoreEvent::Added(o) | StoreEvent::Modified { new: o, .. }) => {
                     handler.on_upsert(o)
                 }

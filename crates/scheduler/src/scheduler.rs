@@ -850,7 +850,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 // the scheduling queue; PrioritySort is the only queue-sort plugin.
                 // The DynamicResources hints read claims through this lister, which the
                 // ResourceClaim feed keeps current.
-                let claim_cache = crate::queue::dra_hints::ResourceClaimCache::default();
+                let claim_cache = crate::queue::dra_hints::ResourceClaimCache::new(Arc::clone(
+                    &self.claim_tracker,
+                ));
                 let queueing_hint_map =
                     hints::build_queueing_hint_map_per_profile(self.profiles.profiles(), &claim_cache);
                 // `unionedGVKs` (scheduler.go:635-647) decides which resource
@@ -948,6 +950,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 // `sched.WaitForHandlersSync(ctx)` then
                 // `close(handlerSyncReadyCh)` (server.go:284-289).
                 crate::resource_events::wait_for_handlers_sync(&handlers).await;
+                if gvk_map.contains_key(&crate::queue::EventResource::ResourceClaim) {
+                    self.claim_tracker.mark_synced();
+                }
                 self.handlers_synced
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 info!("Handlers synced");
@@ -4497,6 +4502,42 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
             .list_resource_claims()
             .await
             .map_err(|e| e.to_string())
+    }
+
+    async fn list_all_allocated_devices(
+        &self,
+    ) -> Result<
+        std::collections::HashSet<crate::dra_constraints::DeviceId>,
+        crate::fwk::AllocatedDevicesError,
+    > {
+        // Scheduling starts after `WaitForCacheSync`; a cycle driven without
+        // `start_informers` has no claim feed and lists instead.
+        if self.claims.has_synced() {
+            return self
+                .claims
+                .list_all_allocated_devices()
+                .map_err(crate::fwk::AllocatedDevicesError::Concurrent);
+        }
+        let in_flight = self.claims.pending_claims();
+        let claims = self
+            .resource_claims()
+            .await
+            .map_err(crate::fwk::AllocatedDevicesError::List)?;
+        Ok(crate::dra_allocated::list_all_allocated_devices(
+            &claims, &in_flight,
+        ))
+    }
+
+    fn assume_claim_after_api_call(&self, claim: &kubernetes_rs_common::resources::ResourceClaim) {
+        // This can fail, but only for reasons that are okay (concurrent
+        // delete or update).
+        if let Err(e) = self.claims.assume_claim_after_api_call(claim) {
+            tracing::debug!(error = %e, "Claim not stored in assume cache");
+        }
+    }
+
+    fn assumed_claim_restore(&self, namespace: &str, name: &str) {
+        self.claims.assumed_claim_restore(namespace, name);
     }
 
     async fn resource_slices(

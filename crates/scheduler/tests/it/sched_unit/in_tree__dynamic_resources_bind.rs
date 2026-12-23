@@ -18,6 +18,7 @@ struct Claims {
     /// Results of the next writes; a write without one succeeds.
     script: Mutex<VecDeque<ClaimWriteError>>,
     writes: Mutex<usize>,
+    assumed: Mutex<Vec<ResourceClaim>>,
 }
 
 impl Claims {
@@ -26,6 +27,7 @@ impl Claims {
             claim: Mutex::new(claim),
             script: Default::default(),
             writes: Mutex::new(0),
+            assumed: Default::default(),
         }
     }
     fn failing(self, errs: Vec<ClaimWriteError>) -> Self {
@@ -48,6 +50,9 @@ impl Claims {
 
 #[async_trait]
 impl Handle for Claims {
+    fn assume_claim_after_api_call(&self, claim: &ResourceClaim) {
+        self.assumed.lock().unwrap().push(claim.clone());
+    }
     async fn resource_claim(&self, _ns: &str, _name: &str) -> Result<ResourceClaim, String> {
         Ok(self.claim.lock().unwrap().clone())
     }
@@ -123,6 +128,9 @@ async fn pre_bind_records_the_pod_in_reserved_for() {
     assert!(s.is_success(), "{s:?}");
     assert_eq!(h.reserved_for(), ["other", "p1"]);
     assert_eq!(h.writes(), 1);
+    // The claim the apiserver returned is assumed
+    // (dynamicresources.go:1157-1173).
+    assert_eq!(h.assumed.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -12,7 +12,9 @@
 //! snapshot already. Consumable capacity (shared IDs, capacities) is not
 //! ported here.
 
+use crate::volume_assume::{Assumable, AssumeCache, AssumeError};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use kubernetes_rs_common::resources::dra::ResourceClaim;
@@ -163,19 +165,94 @@ fn has_allocation(claim: &ResourceClaim) -> bool {
         .is_some_and(|s| s.allocation.is_some())
 }
 
-/// The allocation-relevant part of `claimTracker` (`dra_manager.go:125-262`):
-/// the in-flight allocations (claims the scheduler allocated whose status
-/// update in PreBind has not been done yet) next to the event-maintained
-/// `AllocatedDevices`.
+impl Assumable for ResourceClaim {
+    const DESCRIPTION: &'static str = "v1.ResourceClaim";
+    fn cache_key(&self) -> String {
+        claim_key(
+            self.metadata.namespace.as_deref().unwrap_or(""),
+            &self.metadata.name,
+        )
+    }
+    fn resource_version(&self) -> &str {
+        self.metadata.resource_version.as_deref().unwrap_or("")
+    }
+}
+
+fn claim_key(namespace: &str, name: &str) -> String {
+    format!("{namespace}/{name}")
+}
+
+/// `claimTracker` (`dra_manager.go:125-262`): the claim assume cache, the
+/// in-flight allocations (claims the scheduler allocated whose status update
+/// in PreBind has not been done yet) and the `AllocatedDevices` the cache's
+/// events maintain (`NewDRAManager`, `dra_manager.go:70-72`).
 #[derive(Default)]
 pub struct ClaimTracker {
     in_flight_allocations: Mutex<HashMap<String, ResourceClaim>>,
+    cache: Mutex<AssumeCache<ResourceClaim>>,
+    synced: AtomicBool,
     pub allocated_devices: AllocatedDevices,
 }
 
 impl ClaimTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    // Changes the cache and hands the handlers' event, derived from the
+    // latest object before and after, to `AllocatedDevices`
+    // (`pushEvent`, assume_cache.go:341-360). The lock is held meanwhile, so
+    // the events arrive in order.
+    fn mutate<R>(&self, key: &str, f: impl FnOnce(&mut AssumeCache<ResourceClaim>) -> R) -> R {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let old = cache.get(key).ok().cloned();
+        let result = f(&mut cache);
+        match (old, cache.get(key).ok()) {
+            (None, Some(new)) => self.allocated_devices.on_add(new),
+            (Some(old), Some(new)) => self.allocated_devices.on_update(&old, new),
+            (Some(old), None) => self.allocated_devices.on_delete(&old),
+            (None, None) => {}
+        }
+        result
+    }
+
+    /// An informer add or update.
+    pub fn add_claim(&self, claim: &ResourceClaim) {
+        self.mutate(&claim.cache_key(), |c| c.add(claim));
+    }
+
+    /// An informer delete.
+    pub fn delete_claim(&self, claim: &ResourceClaim) {
+        let key = claim.cache_key();
+        self.mutate(&key, |c| c.delete(&key));
+    }
+
+    /// `Get`: the latest (possibly assumed) claim.
+    pub fn claim(&self, namespace: &str, name: &str) -> Option<ResourceClaim> {
+        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.get(&claim_key(namespace, name)).ok().cloned()
+    }
+
+    /// `AssumeClaimAfterAPICall`: `claim` is what the apiserver returned.
+    pub fn assume_claim_after_api_call(&self, claim: &ResourceClaim) -> Result<(), AssumeError> {
+        self.mutate(&claim.cache_key(), |c| c.assume(claim))
+    }
+
+    /// `AssumedClaimRestore`.
+    pub fn assumed_claim_restore(&self, namespace: &str, name: &str) {
+        let key = claim_key(namespace, name);
+        self.mutate(&key, |c| c.restore(&key));
+    }
+
+    /// The claim informer has delivered its initial list
+    /// (`WaitForCacheSync`).
+    pub fn mark_synced(&self) {
+        self.synced.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`ClaimTracker::list_all_allocated_devices`] sees the cluster.
+    pub fn has_synced(&self) -> bool {
+        self.synced.load(Ordering::SeqCst)
     }
 
     /// `ClaimHasPendingAllocation`.

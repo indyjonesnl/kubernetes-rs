@@ -179,6 +179,10 @@ pub struct KubeletConfiguration {
     )]
     pub node_status_report_frequency: Option<std::time::Duration>,
 
+    /// `nodeLeaseDurationSeconds`: how long the node Lease holds (40s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_lease_duration_seconds: Option<i32>,
+
     /// `nodeStatusMaxImages`: cap on `node.status.images` (default 50, -1 = no cap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_status_max_images: Option<i32>,
@@ -1142,6 +1146,7 @@ impl Default for KubeletConfiguration {
             streaming_connection_idle_timeout: None,
             node_status_update_frequency: None,
             node_status_report_frequency: None,
+            node_lease_duration_seconds: None,
             node_status_max_images: None,
             image_minimum_gc_age: None,
             image_maximum_gc_age: None,
@@ -1338,6 +1343,14 @@ impl KubeletConfiguration {
     /// `nodeStatusUpdateFrequency` with the upstream default applied (10s).
     pub fn effective_node_status_update_frequency(&self) -> std::time::Duration {
         nonzero_or(self.node_status_update_frequency, 10)
+    }
+
+    /// `nodeLeaseDurationSeconds` with the v1beta1 default (40), which also
+    /// replaces 0 (defaults.go:150-152).
+    pub fn effective_node_lease_duration_seconds(&self) -> i32 {
+        self.node_lease_duration_seconds
+            .filter(|s| *s != 0)
+            .unwrap_or(40)
     }
 
     /// `nodeStatusMaxImages` with the v1beta1 default (50).
@@ -1638,6 +1651,13 @@ impl KubeletConfiguration {
             Err(e) => return vec![e],
         };
         errs.extend(local_gates.validate());
+        // validation.go:66-68.
+        if self.effective_node_lease_duration_seconds() <= 0 {
+            errs.push(
+                "invalid configuration: nodeLeaseDurationSeconds must be greater than 0"
+                    .to_string(),
+            );
+        }
         // Validate paths exist if specified
         if let Some(root_dir) = &self.root_dir {
             let path = PathBuf::from(root_dir);

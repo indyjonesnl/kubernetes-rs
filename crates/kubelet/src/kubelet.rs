@@ -357,6 +357,26 @@ pub fn known_pod_state(
     }
 }
 
+/// How often the node Lease is renewed: `nodeLeaseRenewIntervalFraction`
+/// (0.25) of its duration (pkg/kubelet/kubelet.go:1078-1079).
+pub fn node_lease_renew_interval(duration_seconds: i32) -> Duration {
+    Duration::from_secs_f64(f64::from(duration_seconds.max(1)) * 0.25)
+}
+
+/// The renewal half of `controller.newLease`
+/// (component-helpers/apimachinery/lease/controller.go:269-297): the duration
+/// is rewritten too, the configuration may have changed since creation.
+pub fn renew_node_lease(
+    lease: &mut kubernetes_rs_common::resources::Lease,
+    duration_seconds: i32,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    if let Some(spec) = lease.spec.as_mut() {
+        spec.lease_duration_seconds = Some(duration_seconds);
+        spec.renew_time = Some(now);
+    }
+}
+
 /// Whether a pod still in the API no longer wants its volumes mounted: its
 /// phase is terminal and no container is still running. Upstream's populator
 /// drops a pod's volumes from the desired state once
@@ -713,6 +733,8 @@ pub struct Kubelet {
     /// often an UNCHANGED node status is still written. Upstream
     /// `Kubelet.nodeStatusReportFrequency` (pkg/kubelet/kubelet.go:624).
     pub node_status_report_frequency: Duration,
+    /// `KubeletConfiguration.nodeLeaseDurationSeconds` (default 40).
+    pub node_lease_duration_seconds: i32,
     /// `ImageGCPolicy` built from `imageMinimumGCAge`, `imageMaximumGCAge` and
     /// `imageGC{High,Low}ThresholdPercent` (kubelet.go:509-515). `None` keeps
     /// image GC off (tests / callers that do not configure it).
@@ -1505,6 +1527,7 @@ impl Kubelet {
             static_pod_file_delivered: Default::default(),
             worker_uids: Default::default(),
             node_status_report_frequency: Duration::from_secs(300),
+            node_lease_duration_seconds: 40,
             image_gc_policy: None,
             container_gc_policy: Default::default(),
             container_log_config: None,
@@ -1597,6 +1620,13 @@ impl Kubelet {
         self.node_status_update_frequency = d
             .filter(|d| !d.is_zero())
             .unwrap_or(Duration::from_secs(10));
+        self
+    }
+
+    /// `KubeletConfiguration.nodeLeaseDurationSeconds`, already validated.
+    #[must_use]
+    pub fn with_node_lease_duration_seconds(mut self, seconds: i32) -> Self {
+        self.node_lease_duration_seconds = seconds;
         self
     }
 
@@ -2640,10 +2670,12 @@ impl Kubelet {
         {
             let lease_storage = self.heartbeat_storage.clone();
             let lease_node_name = self.node_name.clone();
+            let lease_duration = self.node_lease_duration_seconds;
             tokio::spawn(async move {
                 let lease_key = format!("/registry/leases/kube-node-lease/{}", lease_node_name);
                 let node_key = build_key("nodes", None, &lease_node_name);
-                let mut lease_timer = tokio::time::interval(Duration::from_secs(10));
+                let mut lease_timer =
+                    tokio::time::interval(node_lease_renew_interval(lease_duration));
 
                 // Ensure kube-node-lease namespace exists
                 let ns_key = "/registry/namespaces/kube-node-lease";
@@ -2730,9 +2762,7 @@ impl Kubelet {
                         .await
                     {
                         Ok(mut lease) => {
-                            if let Some(ref mut spec) = lease.spec {
-                                spec.renew_time = Some(now);
-                            }
+                            renew_node_lease(&mut lease, lease_duration, now);
                             // Backfill ownerReferences if the existing lease was
                             // written by an earlier kubelet that didn't set them.
                             // Upstream kubelet's setOwnerFunc has the same
@@ -2766,7 +2796,7 @@ impl Kubelet {
                             .with_spec(
                                 kubernetes_rs_common::resources::LeaseSpec {
                                     holder_identity: Some(lease_node_name.clone()),
-                                    lease_duration_seconds: Some(40),
+                                    lease_duration_seconds: Some(lease_duration),
                                     acquire_time: Some(now),
                                     renew_time: Some(now),
                                     lease_transitions: Some(0),

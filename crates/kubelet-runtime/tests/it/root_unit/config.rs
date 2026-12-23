@@ -920,3 +920,32 @@ mod tests {
         );
     }
 }
+
+/// defaults.go:150-152 and validation.go:66-68.
+mod node_lease_duration {
+    use kubernetes_rs_kubelet_runtime::config::KubeletConfiguration;
+
+    fn parse(extra: &str) -> KubeletConfiguration {
+        serde_yaml::from_str(&format!(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n{extra}"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn defaults_to_40_and_reads_the_configured_value() {
+        assert_eq!(parse("").effective_node_lease_duration_seconds(), 40);
+        let zero = parse("nodeLeaseDurationSeconds: 0\n");
+        assert_eq!(zero.effective_node_lease_duration_seconds(), 40);
+        let set = parse("nodeLeaseDurationSeconds: 20\n");
+        assert_eq!(set.effective_node_lease_duration_seconds(), 20);
+    }
+
+    #[test]
+    fn a_negative_duration_is_invalid() {
+        let errors = parse("nodeLeaseDurationSeconds: -1\n").validation_errors();
+        assert!(errors.contains(
+            &"invalid configuration: nodeLeaseDurationSeconds must be greater than 0".to_string()
+        ));
+    }
+}

@@ -29,6 +29,7 @@ mod get_generic_list;
 mod get_ignore_not_found;
 mod get_label_columns;
 mod get_managed_fields;
+mod get_watch_printers;
 mod info_commands_tests;
 mod kc_unit;
 mod label_wiring;

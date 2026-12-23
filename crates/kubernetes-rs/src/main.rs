@@ -764,6 +764,9 @@ async fn async_main() -> Result<()> {
         .map_err(|e| e.exit())
         .unwrap();
     args.authorization.mark_legacy_flags_set(&matches);
+    // Before anything is built (cmd/kube-apiserver/app/server.go:72): a signal
+    // that arrives during startup goes through the graceful termination.
+    let shutdown_ctx = kubernetes_rs_common::signal::setup_signal_context();
     args.tls = true;
     args.admission
         .validate_and_install()
@@ -1110,7 +1113,6 @@ async fn async_main() -> Result<()> {
     info!("All components started");
 
     // The API server task blocks on its listener — wait for it or ctrl-c
-    let shutdown_ctx = kubernetes_rs_common::signal::setup_signal_context();
     serve_until_shutdown(api_handle, shutdown_ctx.cancelled(), api_stop).await?;
 
     Ok(())

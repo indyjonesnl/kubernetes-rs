@@ -1,12 +1,12 @@
 //! Differential test against upstream built-in admission plugins and the
-//! webhook predicates. Inputs, expected outputs and known divergences live in
+//! webhook predicates. Inputs and expected outputs live in
 //! `conformance/oracle/admission/` (see its ORACLE.md); expected.json is
 //! produced by real Go via `conformance/oracle/regen.sh admission`.
 //!
 //! Set `ORACLE_DUMP=<path>` to write every mismatch (id, upstream, rust) as
 //! JSON instead of failing, to triage new divergences.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
@@ -280,7 +280,6 @@ fn prune_names(cs: &Value) -> Value {
 fn admission_matches_upstream_oracle() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
     let cases = cases.as_array().unwrap();
     let exp = expected.as_object().unwrap();
     assert_eq!(
@@ -308,38 +307,16 @@ fn admission_matches_upstream_oracle() {
         return;
     }
 
-    let known: HashMap<String, &Value> = known
-        .as_array()
-        .unwrap()
+    let failures: Vec<String> = mismatches
         .iter()
-        .map(|k| (k["id"].as_str().unwrap().to_string(), k))
-        .collect();
-    let mut failures = Vec::new();
-    let mut seen = HashSet::new();
-    for m in &mismatches {
-        let id = m["id"].as_str().unwrap();
-        match known.get(id) {
-            // Narrow exception: Rust must still produce exactly the pinned output.
-            Some(k) if k["rust"] == m["rust"] => {
-                seen.insert(id.to_string());
-            }
-            Some(k) => failures.push(format!(
-                "{id}: known divergence ({}) changed\n  upstream {}\n  rust     {}\n  pinned   {}",
-                k["reason"], m["upstream"], m["rust"], k["rust"]
-            )),
-            None => failures.push(format!(
+        .map(|m| {
+            let id = m["id"].as_str().unwrap();
+            format!(
                 "{id}\n  upstream {}\n  rust     {}",
                 m["upstream"], m["rust"]
-            )),
-        }
-    }
-    for id in known.keys() {
-        if !seen.contains(id) && !failures.iter().any(|f| f.starts_with(id)) {
-            failures.push(format!(
-                "{id}: now matches upstream, remove it from known-divergences.json"
-            ));
-        }
-    }
+            )
+        })
+        .collect();
     assert!(
         failures.is_empty(),
         "{} unexpected divergence(s):\n{}",

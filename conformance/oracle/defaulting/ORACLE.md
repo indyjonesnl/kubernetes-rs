@@ -51,5 +51,3 @@ ResourceQuota status ResourceLists are rounded by the generated chain).
   Empty `concurrencyPolicy` was not defaulted. `podFailurePolicy` pattern
   `status` now defaults to `True`.
 
-## Known divergences
-None (`known-divergences.json` is empty).

@@ -1,6 +1,6 @@
 //! Differential test against upstream `apimachinery/pkg/api/errors`
-//! constructors and `responsewriters.ErrorToAPIStatus`. Inputs, expected
-//! output and known divergences live in `conformance/oracle/api-errors/`
+//! constructors and `responsewriters.ErrorToAPIStatus`. Inputs and expected
+//! output live in `conformance/oracle/api-errors/`
 //! (see ORACLE.md); regenerate with `conformance/oracle/regen.sh api-errors`.
 //!
 //! Per case the whole `metav1.Status`, `ReasonForError` and the client-side
@@ -227,10 +227,7 @@ fn predicates(raw: &Value, wrapped: bool) -> (Value, Value) {
 fn api_errors_match_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
-    let known = known.as_object().cloned().unwrap_or_default();
     let mut failures = Vec::new();
-    let mut seen = std::collections::HashSet::new();
     for (c, x) in cases
         .as_array()
         .unwrap()
@@ -279,18 +276,7 @@ fn api_errors_match_upstream() {
         if up_delay != delay {
             diff.push(json!({"id": id, "kind": "delay", "upstream": up_delay, "rust": delay}));
         }
-        for d in diff {
-            let key = format!("{id}#{}", d["kind"].as_str().unwrap());
-            if let Some(k) = known.get(&key) {
-                assert_eq!(&d["rust"], &k["rust"], "known divergence {key} changed");
-                seen.insert(key);
-            } else {
-                failures.push(d);
-            }
-        }
-    }
-    for k in known.keys().filter(|k| !k.starts_with("live/")) {
-        assert!(seen.contains(k), "stale known divergence: {k}");
+        failures.extend(diff);
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();
@@ -355,10 +341,7 @@ async fn responses_carry_the_upstream_status() {
 /// The helpers handlers and stores actually call today
 /// (`registry::rest::{not_found, conflict, internal_error}` and the RBAC
 /// `new_forbidden`), rendered through `IntoResponse`, against the upstream
-/// constructor of the same name. They flatten the identity into a message
-/// that `IntoResponse` re-parses, so the group is lost, names are not `%q`
-/// quoted and `NewInternalError` has no cause. Each divergence is pinned in
-/// `known-divergences.json` under `live/<id>` with the exact Rust body.
+/// constructor of the same name. Each body must equal upstream's.
 #[tokio::test]
 async fn live_helpers_match_upstream() {
     use axum::response::IntoResponse;
@@ -366,10 +349,7 @@ async fn live_helpers_match_upstream() {
     use kubernetes_rs_api_server::registry::rest::{conflict, internal_error, GroupResource};
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
-    let known = known.as_object().cloned().unwrap_or_default();
     let mut failures = Vec::new();
-    let mut seen = std::collections::HashSet::new();
     for (c, x) in cases
         .as_array()
         .unwrap()
@@ -397,15 +377,7 @@ async fn live_helpers_match_upstream() {
             continue;
         }
         let key = format!("live/{}", c["id"].as_str().unwrap());
-        if let Some(k) = known.get(&key) {
-            assert_eq!(&rust, &k["rust"], "known divergence {key} changed");
-            seen.insert(key);
-        } else {
-            failures.push(json!({"id": key, "upstream": up, "rust": rust}));
-        }
-    }
-    for k in known.keys().filter(|k| k.starts_with("live/")) {
-        assert!(seen.contains(k), "stale known divergence: {k}");
+        failures.push(json!({"id": key, "upstream": up, "rust": rust}));
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP_LIVE") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();

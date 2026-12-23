@@ -15,8 +15,7 @@ Status the error becomes. Results compare exactly; Status compares
 code/reason/details, then message.
 
 Regenerate: `conformance/oracle/regen.sh patch` (clean `release-1.35` in
-`../kubernetes`). `ORACLE_DUMP=/tmp/d.json` (blank `known-divergences.json`
-first) lists mismatches.
+`../kubernetes`). `ORACLE_DUMP=/tmp/d.json` lists mismatches.
 
 Not covered (tracked in the #4791 follow-up): server-side apply
 (`applyPatcher`, structured-merge-diff `FieldManager`), `fieldValidation`

@@ -7,9 +7,8 @@
 //! The result object is compared exactly (key order aside). Statuses compare
 //! code, reason and `details`; the free-text `message` of a decode failure is
 //! Go's `encoding/json` wording and is compared only when both sides agree on
-//! everything else (a differing message is its own pinned part).
-//! `ORACLE_DUMP=<path>` writes every mismatch (with `known-divergences.json`
-//! blanked) instead of failing.
+//! everything else (a differing message is its own compared part).
+//! `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
 
 use axum::response::IntoResponse;
 use kubernetes_rs_api_server::endpoints::handlers::patch::{decode_patch_document, patch_error};
@@ -87,9 +86,6 @@ fn shape(s: &Value) -> Value {
 async fn patch_matches_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
-    let known = known.as_object().cloned().unwrap_or_default();
-    let mut seen = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
     let cases = cases.as_array().unwrap();
     let expected = expected.as_array().unwrap();
@@ -131,16 +127,8 @@ async fn patch_matches_upstream() {
         }
         for (part, u, rv) in parts {
             let key = format!("{id}#{part}");
-            if let Some(k) = known.get(&key) {
-                assert_eq!(&rv, &k["rust"], "known divergence {key} changed");
-                seen.insert(key);
-            } else {
-                failures.push(json!({"id": key, "upstream": u, "rust": rv}));
-            }
+            failures.push(json!({"id": key, "upstream": u, "rust": rv}));
         }
-    }
-    for k in known.keys() {
-        assert!(seen.contains(k), "stale known divergence: {k}");
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();

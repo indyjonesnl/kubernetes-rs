@@ -6,8 +6,7 @@
 //! `RunFilterPlugins` / `RunScorePlugins` do (a Skip skips the coupled
 //! Filter / Score). Upstream feature gates are the release-1.35 defaults.
 //!
-//! `ORACLE_DUMP=<path>` writes every mismatch (blank `known-divergences.json`
-//! first) instead of failing.
+//! `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
 
 use async_trait::async_trait;
 use kubernetes_rs_common::resources::{Node, NodeAffinity, Pod};
@@ -398,9 +397,6 @@ fn parts(v: &Value) -> Vec<(String, Value)> {
 fn scheduler_plugins_match_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
-    let known = known.as_object().cloned().unwrap_or_default();
-    let mut seen = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
     for (c, x) in cases
         .as_array()
@@ -418,16 +414,8 @@ fn scheduler_plugins_match_upstream() {
                 continue;
             }
             let key = format!("{id}#{k}");
-            if let Some(kn) = known.get(&key) {
-                assert_eq!(r, &kn["rust"], "known divergence {key} changed");
-                seen.insert(key);
-            } else {
-                failures.push(json!({"id": key, "upstream": u, "rust": r}));
-            }
+            failures.push(json!({"id": key, "upstream": u, "rust": r}));
         }
-    }
-    for k in known.keys() {
-        assert!(seen.contains(k), "stale known divergence: {k}");
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();

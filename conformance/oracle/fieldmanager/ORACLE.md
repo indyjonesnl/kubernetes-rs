@@ -46,8 +46,8 @@ straddle a second.
 - Pruning (`typed/remove.go:112-176`) drops a container the removal emptied; Rust left
   `data: {}` after the last key was dropped.
 
-## Known divergences (none, `known-divergences.json` is empty)
-Every case matches the upstream output. Closed here: the list merge order of
+## Fixed with this oracle
+Closed here: the list merge order of
 `typed/merge.go visitListItems` (the merged list follows the applied order for the
 shared items), and the schemaless / preserve-unknown-fields cases
 (`NewDeducedTypeConverter`: an undeclared child is a member of the set with its

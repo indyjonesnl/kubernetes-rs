@@ -154,6 +154,14 @@ The lesson is rule 3 stated precisely: **a constant is not a mechanism.** When
 you look up a value, also look up who constructs the thing that holds it, and
 how many of them exist.
 
+### Oracle tests have no allow-list
+
+The differential tests under `conformance/oracle/` require the Rust output to equal
+upstream. Never add an allow-list, mask fields, skip or drop cases, or weaken a
+comparison to get green: fix the Rust. A deliberate fix of a real upstream bug
+needs an explicit assertion in the test that cites the upstream file and line, so
+the reviewer sees it.
+
 ### Debugging: read upstream before reading logs
 
 When behaviour is wrong and upstream implements that behaviour, the answer is

@@ -268,7 +268,7 @@ for i in range(20):
         message=R.choice(["", "Node didn't have enough capacity: cpu, requested: 9000, capacity: 8000",
                           'quote " and <html> & unicode é']))
 
-# --- 6. divergence probes (hand-written, see known-divergences.json) ---------------------
+# --- 6. divergence probes (hand-written) ---------------------
 def probe(id_, uids, push):
     pods = []
     for u in uids:

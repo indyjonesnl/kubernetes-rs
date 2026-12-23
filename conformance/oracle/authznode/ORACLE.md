@@ -21,7 +21,7 @@ rules/non-resource URLs. The rich pod references every object kind the graph
 walks (env, envFrom, init containers, projected, CSI/RBD secret refs, PVC,
 ephemeral, resource claims and claim statuses, SA token projection).
 
-Result: 0 divergences, 0 pinned. A mutation (a node may no longer `delete`
+Result: 0 divergences. A mutation (a node may no longer `delete`
 pods) fails 12 cases.
 
 Event sequences (1680 cases, #4836): `steps` replays informer add/update/delete

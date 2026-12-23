@@ -42,9 +42,6 @@ Objects: the whole flat field set (keys and values).
 - events.k8s.io `regarding.*` / `reportingController` map onto the core
   event's `involvedObject.*` / `reportingComponent`.
 
-## Known divergences
-None (`known-divergences.json` is empty).
-
 ## Not covered
 - `ClusterTrustBundle` and `PodCertificateRequest`: their `getAttrs` are
   unexported in `storage` packages, so the oracle cannot call them. Their

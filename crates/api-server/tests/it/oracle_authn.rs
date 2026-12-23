@@ -5,8 +5,7 @@
 //! `TokenManager::authenticate_token_observed` followed by the middleware's
 //! `validate_service_account_token` over a seeded `MemoryStorage`.
 //! Compared: authenticated, error text, user name/uid/extra, audiences.
-//! `ORACLE_DUMP=<path>` writes every mismatch (blank `known-divergences.json`
-//! first) instead of failing.
+//! `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
 
 use kubernetes_rs_common::auth::{ServiceAccountOptions, TokenManager, UserInfo};
 use kubernetes_rs_common::resources::{Node, Pod, Secret, ServiceAccount};
@@ -181,10 +180,7 @@ async fn rust(keys: &Value, tmp: &std::path::Path, c: &Value, token: &str) -> Va
 async fn service_account_authn_matches_upstream() {
     let input = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
-    let known = known.as_object().cloned().unwrap_or_default();
     let tmp = tempfile::tempdir().unwrap();
-    let mut seen = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
     for (c, x) in input["cases"]
         .as_array()
@@ -232,16 +228,8 @@ async fn service_account_authn_matches_upstream() {
         }
         for (part, u, rv) in parts {
             let key = format!("{id}#{part}");
-            if let Some(k) = known.get(&key) {
-                assert_eq!(&rv, &k["rust"], "known divergence {key} changed");
-                seen.insert(key);
-            } else {
-                failures.push(json!({"id": key, "upstream": u, "rust": rv}));
-            }
+            failures.push(json!({"id": key, "upstream": u, "rust": rv}));
         }
-    }
-    for k in known.keys().filter(|k| !k.contains("#tokenreview-")) {
-        assert!(seen.contains(k), "stale known divergence: {k}");
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();
@@ -263,9 +251,6 @@ async fn token_review_matches_upstream() {
     let input = read("cases.json");
     let expected = read("expected.json");
     let tmp = tempfile::tempdir().unwrap();
-    let known = read("known-divergences.json");
-    let known = known.as_object().cloned().unwrap_or_default();
-    let mut seen = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
     for (c, x) in input["cases"]
         .as_array()
@@ -280,14 +265,7 @@ async fn token_review_matches_upstream() {
             Err(e) => {
                 let key = format!("{id}#tokenreview-setup");
                 let rust = json!(format!("setup: {e}"));
-                match known.get(&key) {
-                    Some(k) => {
-                        assert_eq!(&rust, &k["rust"], "known divergence {key} changed");
-                        seen.insert(key);
-                    }
-                    None => failures
-                        .push(json!({"id": key, "upstream": x["tokenReview"], "rust": rust})),
-                }
+                failures.push(json!({"id": key, "upstream": x["tokenReview"], "rust": rust}));
                 continue;
             }
         };
@@ -310,7 +288,7 @@ async fn token_review_matches_upstream() {
             Ok((st, _)) => {
                 if let Some(api) = up["apiError"].as_str() {
                     parts.push(("api-error", json!(api), json!("no error")));
-                    continue_push(&mut failures, &known, &mut seen, id, parts);
+                    continue_push(&mut failures, id, parts);
                     continue;
                 }
                 let ua = up["authenticated"].as_bool().unwrap_or(false);
@@ -362,10 +340,7 @@ async fn token_review_matches_upstream() {
                 }
             }
         }
-        continue_push(&mut failures, &known, &mut seen, id, parts);
-    }
-    for k in known.keys().filter(|k| k.contains("#tokenreview-")) {
-        assert!(seen.contains(k), "stale known divergence: {k}");
+        continue_push(&mut failures, id, parts);
     }
     assert!(
         failures.is_empty(),
@@ -375,20 +350,9 @@ async fn token_review_matches_upstream() {
     );
 }
 
-fn continue_push(
-    failures: &mut Vec<Value>,
-    known: &serde_json::Map<String, Value>,
-    seen: &mut std::collections::BTreeSet<String>,
-    id: &str,
-    parts: Vec<(&str, Value, Value)>,
-) {
+fn continue_push(failures: &mut Vec<Value>, id: &str, parts: Vec<(&str, Value, Value)>) {
     for (part, u, r) in parts {
         let key = format!("{id}#tokenreview-{part}");
-        if let Some(k) = known.get(&key) {
-            assert_eq!(&r, &k["rust"], "known divergence {key} changed");
-            seen.insert(key);
-        } else {
-            failures.push(json!({"id": key, "upstream": u, "rust": r}));
-        }
+        failures.push(json!({"id": key, "upstream": u, "rust": r}));
     }
 }

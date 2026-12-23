@@ -34,14 +34,6 @@ Fixed here:
 - The 22 upstream constructors Rust lacked are ported in `api_errors.rs`
   (they matched on first run).
 
-Pinned (`known-divergences.json`, 245 `live/*` entries): the live helpers
-`rest::not_found`, `rest::conflict`, `rest::internal_error` and
-`policybased::new_forbidden` build a flat message that `IntoResponse` re-parses,
-so a non-core group lands in `details.kind` with no `details.group`, names are
-not `%q`-quoted, `Forbidden` has no details and `InternalError` no cause. Not
-fixed in this PR: ~85 sites and tests match the legacy `Error::NotFound(_)` /
-`Conflict` variants, so migrating them is its own change (tracked in an issue).
-
 ## Not covered
 Which constructor a given endpoint picks for a given request (needs HTTP-level
 fixtures, recorded from a real 1.35 API server), content negotiation of the error

@@ -59,9 +59,6 @@ Fixed:
   `handlers/aggregator.rs::availability_discovery_request`; the probe tests that
   pinned the old text were updated.
 
-## Known divergences (`known-divergences.json`)
-None.
-
 ## Not covered
 - `handler_proxy.go` `proxyHandler` (local vs remote vs 503 `service unavailable`,
   transport-building error, missing user, `ResolveEndpoint` failure -> 503): the

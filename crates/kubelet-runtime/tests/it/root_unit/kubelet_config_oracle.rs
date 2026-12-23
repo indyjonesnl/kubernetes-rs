@@ -15,11 +15,6 @@ const KNOWN_DECODE_GAPS: &[(&str, &str)] = &[(
     "durations are std::time::Duration (unsigned); upstream metav1.Duration is signed",
 )];
 
-/// Fixtures that decode but still differ from upstream, with the *exact*
-/// Rust-side validation errors we produce today. Empty: no known divergences.
-/// An entry must keep differing from upstream, so a fix forces its removal.
-const KNOWN_DIVERGENCES: &[(&str, &str, &[&str])] = &[];
-
 /// Fields with no upstream default: the Go-encoded value is exactly the input,
 /// so Rust's serialization must match it, including omitempty on empty values.
 const ENCODED_FIELDS: &[&str] = &[
@@ -145,20 +140,6 @@ fn kubelet_config_matches_upstream_oracle() {
                 actual_defaults(&config),
                 expected["defaults"]
             ));
-        }
-        if let Some((_, reason, pinned)) = KNOWN_DIVERGENCES.iter().find(|(n, _, _)| n == name) {
-            let pinned: Vec<String> = pinned.iter().map(|e| e.to_string()).collect();
-            if errs != pinned {
-                failures.push(format!(
-                    "{name}: known divergence ({reason}) changed\n  got    {errs:?}\n  pinned {pinned:?}"
-                ));
-            }
-            if errs == want_errs {
-                failures.push(format!(
-                    "{name} now matches upstream: remove it from KNOWN_DIVERGENCES"
-                ));
-            }
-            continue;
         }
         if errs.is_empty() != expected["accepted"].as_bool().unwrap() {
             failures.push(format!("{name}: accepted mismatch, got errors {errs:?}"));

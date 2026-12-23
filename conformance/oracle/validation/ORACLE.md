@@ -11,14 +11,12 @@ Rust: `crates/api-server/tests/it/oracle_validation.rs` runs deserialize,
 `before_update`, then `with_group_kind` into a Status.
 
 Regenerate: `conformance/oracle/regen.sh validation` (needs `../kubernetes` at
-a clean `release-1.35`). Debug: `ORACLE_DUMP=/tmp/d.json` (blank
-`known-divergences.json` first) writes every mismatch.
+a clean `release-1.35`). Debug: `ORACLE_DUMP=/tmp/d.json` writes every mismatch.
 
 Random values (UUIDs, `generateName` suffixes, label-set order) are masked.
 Comparison drops null/false/empty values, so explicit-empty vs omitted is not
 distinguished (#4786).
 
-`known-divergences.json` pins the exact Rust output of every remaining
-mismatch (see #4789 follow-ups); a fix makes the pin fail, so delete it then.
+Any mismatch fails: fix the Rust.
 Fixed in this PR: core `validateKubeFinalizerName` on every kind's metadata.
 Related: [[oracle-defaulting]] [[oracle-api-errors]].

@@ -33,9 +33,6 @@ matched by nesting the flat field set into JSON (`metadata.name` ->
   `status.successful` which reads `Status.Succeeded`). Replaced by
   `selectable_value` with those typed defaults; JSON `null` is now absent.
 
-## Known divergences
-None (`known-divergences.json` is empty).
-
 ## Not covered by this oracle
 The mapping from a resource to its selectable field set and the "field label
 not supported" rejection are covered by the `selectable-fields` oracle; this

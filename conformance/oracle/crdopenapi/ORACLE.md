@@ -28,8 +28,7 @@ parameters of the metav1 options structs (from `../kubernetes` source, like
 CRD's own (copied from Go's output, re-run after `regen.sh`).
 
 ## Status
-Schemas, paths, parameters and definitions: all comparisons match, no pinned
-divergences. Mutation checks: dropping the nullable `required` filter and the
+Schemas, paths, parameters and definitions: all comparisons match. Mutation checks: dropping the nullable `required` filter and the
 embedded-resource `kind` required entry (schema layer); swapping the parameter
 hash's JSON key order and a verb phrase in the operation description (paths: 32
 mismatches).

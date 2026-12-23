@@ -64,9 +64,6 @@ namespace scoping errors, client-supplied resourceVersion on create, and
   Resource: gvk.Kind}, ...)`): `Operation cannot be fulfilled on ConfigMap "a"`.
   Rust printed the plural resource. Ported in `before_delete` (`rest.rs`).
 
-## Known divergences (pinned, `known-divergences.json`)
-None.
-
 ## Not covered by this oracle
 - `List`, `Watch`, `WatchList`, continue tokens (#4968), `Get`/`List`
   resourceVersion semantics served by the watch cache (no cacher in the harness),

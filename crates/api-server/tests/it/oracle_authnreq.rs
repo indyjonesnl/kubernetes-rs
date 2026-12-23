@@ -4,8 +4,7 @@
 //! `group.NewAuthenticatedGroupAdder`). Each case is a chain of authenticator
 //! specs run over a header set and URL path; compared: construction error,
 //! ok/error, user, uid, groups, extra and the headers left on the request.
-//! `ORACLE_DUMP=<path>` writes every mismatch (blank `known-divergences.json`
-//! first) instead of failing.
+//! `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
 
 use async_trait::async_trait;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
@@ -150,9 +149,7 @@ async fn rust(c: &Value) -> Value {
 async fn request_authenticators_match_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
     let mut failures: Vec<Value> = vec![];
-    let mut seen = std::collections::HashSet::new();
     for (c, x) in cases
         .as_array()
         .unwrap()
@@ -197,16 +194,8 @@ async fn request_authenticators_match_upstream() {
         }
         for (part, u, rv) in parts {
             let key = format!("{id}#{part}");
-            if let Some(k) = known.get(&key) {
-                assert_eq!(&rv, &k["rust"], "known divergence {key} changed");
-                seen.insert(key);
-            } else {
-                failures.push(json!({"id": key, "upstream": u, "rust": rv}));
-            }
+            failures.push(json!({"id": key, "upstream": u, "rust": rv}));
         }
-    }
-    for k in known.as_object().unwrap().keys() {
-        assert!(seen.contains(k), "stale known divergence: {k}");
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();

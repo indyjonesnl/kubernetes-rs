@@ -6,8 +6,7 @@
 //! converts the very same bytes. Compared: ok, error, user, uid, groups,
 //! credential-id and the allowed-common-names verdict. Certificates Go itself
 //! refuses to parse must not authenticate in Rust either.
-//! `ORACLE_DUMP=<path>` writes every mismatch (blank `known-divergences.json`
-//! first) instead of failing.
+//! `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
 
 use base64::Engine;
 use kubernetes_rs_middleware::secure_serving::authn::{
@@ -28,9 +27,7 @@ fn read(name: &str) -> Value {
 fn x509_authn_matches_upstream() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
     let mut failures: Vec<Value> = vec![];
-    let mut seen = std::collections::BTreeSet::new();
 
     for (case, exp) in cases
         .as_array()
@@ -116,16 +113,8 @@ fn x509_authn_matches_upstream() {
         }
         for (part, u, r) in parts {
             let key = format!("{id}#{part}");
-            if let Some(k) = known.get(&key) {
-                assert_eq!(&r, &k["rust"], "known divergence {key} changed");
-                seen.insert(key);
-            } else {
-                failures.push(json!({"id": key, "upstream": u, "rust": r}));
-            }
+            failures.push(json!({"id": key, "upstream": u, "rust": r}));
         }
-    }
-    for k in known.as_object().unwrap().keys() {
-        assert!(seen.contains(k), "stale known divergence: {k}");
     }
     if let Ok(p) = std::env::var("ORACLE_DUMP") {
         std::fs::write(p, serde_json::to_string_pretty(&failures).unwrap()).unwrap();

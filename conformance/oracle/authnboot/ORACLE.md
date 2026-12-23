@@ -15,7 +15,7 @@ usage flag values, expiration forms (past, future, empty, garbage, offsets,
 fractions, date-only), 23 `auth-extra-groups` values (ordering, dedup, length
 limits, invalid names) and 60 seeded random combinations.
 
-Result: 0 pinned divergences; the existing port already matched. Mutation
+Result: 0 divergences; the existing port already matched. Mutation
 check: loosening the group-length limit and the expiry comparison makes the
 test fail (2 divergences), so the corpus does constrain both.
 

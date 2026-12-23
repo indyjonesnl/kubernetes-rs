@@ -1,6 +1,6 @@
 //! Differential test against the real upstream field manager
 //! (`k8s.io/apimachinery/pkg/util/managedfields`, structured-merge-diff
-//! underneath). Inputs, expected outputs and known divergences live in
+//! underneath). Inputs and expected outputs live in
 //! `conformance/oracle/fieldmanager/` (see its ORACLE.md); `expected.json` is
 //! produced by real Go via `conformance/oracle/regen.sh fieldmanager`.
 //!
@@ -20,7 +20,7 @@
 //! Set `ORACLE_DUMP=<path>` to write every mismatch (case, steps, upstream,
 //! rust) as JSON instead of failing, to triage new divergences.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -339,23 +339,13 @@ fn now_second() -> u64 {
 fn fieldmanager_matches_upstream_oracle() {
     let cases = read("cases.json");
     let expected = read("expected.json");
-    let known = read("known-divergences.json");
     let cases = cases.as_array().unwrap();
     let exp = expected.as_array().unwrap();
     assert_eq!(cases.len(), exp.len());
     assert!(cases.len() >= 100, "corpus too small: {}", cases.len());
 
-    // case name -> { step index -> pinned rust step output }
-    let known: HashMap<String, &Value> = known
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|k| (k["id"].as_str().unwrap().to_string(), k))
-        .collect();
-
     let mut dump = Vec::new();
     let mut failures = Vec::new();
-    let mut seen = std::collections::HashSet::new();
     for (case, e) in cases.iter().zip(exp) {
         let name = case["name"].as_str().unwrap();
         // cases.json and expected.json are an integrity-checked pair.
@@ -391,23 +381,10 @@ fn fieldmanager_matches_upstream_oracle() {
         }
         let diff = json!(diff);
         dump.push(json!({"id": name, "upstream": upstream_diff, "rust": diff}));
-        match known.get(name) {
-            // Narrow exception: Rust must still produce exactly the pinned output.
-            Some(k) if k["rust"] == diff => {
-                seen.insert(name.to_string());
-            }
-            Some(k) => {
-                seen.insert(name.to_string());
-                failures.push(format!(
-                    "{name}: known divergence ({}) changed\n  upstream {upstream_diff:?}\n  rust     {diff}\n  pinned   {}",
-                    k["reason"], k["rust"]
-                ));
-            }
-            None => failures.push(format!(
-                "{name}\n  upstream {}\n  rust     {diff}",
-                json!(upstream_diff)
-            )),
-        }
+        failures.push(format!(
+            "{name}\n  upstream {}\n  rust     {diff}",
+            json!(upstream_diff)
+        ));
     }
 
     if let Ok(path) = std::env::var("ORACLE_DUMP") {
@@ -415,13 +392,6 @@ fn fieldmanager_matches_upstream_oracle() {
         return;
     }
 
-    for id in known.keys() {
-        if !seen.contains(id) {
-            failures.push(format!(
-                "{id}: now matches upstream, remove it from known-divergences.json"
-            ));
-        }
-    }
     assert!(
         failures.is_empty(),
         "{} unexpected divergence(s):\n{}",

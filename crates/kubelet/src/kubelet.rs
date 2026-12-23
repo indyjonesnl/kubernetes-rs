@@ -1697,15 +1697,23 @@ impl Kubelet {
             return Ok(self);
         }
         use crate::image_gc::ImageGcRuntime;
-        let images = match crate::image_gc_cri::CriImageGcRuntime::new(self.runtime.cri_client())
-            .list_images()
-            .await
-        {
-            Ok(images) => images,
-            Err(e) => {
-                warn!("failed to list images for the image pull manager: {e}");
-                Vec::new()
+        // Only needed to recover pull intents; a full image list at every
+        // start costs memory and time.
+        let images = if crate::image_manager::image_pull_manager_core::has_image_pull_intents(
+            &self.eviction_root_dir,
+        ) {
+            match crate::image_gc_cri::CriImageGcRuntime::new(self.runtime.cri_client())
+                .list_images()
+                .await
+            {
+                Ok(images) => images,
+                Err(e) => {
+                    warn!("failed to list images for the image pull manager: {e}");
+                    Vec::new()
+                }
             }
+        } else {
+            Vec::new()
         };
         let allowlist = config
             .preloaded_images_verification_allowlist

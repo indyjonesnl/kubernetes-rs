@@ -17,6 +17,7 @@ use kubernetes_rs_middleware::healthz::{
     install_handler, install_livez_handler, install_readyz_handler,
 };
 use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
+use kubernetes_rs_storage::api_storage::ApiStorage;
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -392,10 +393,6 @@ pub fn load_component_config(
 /// (`leaderelection.Changed(...)`); unset flags leave the file's value alone.
 /// `/configz` (server.go:179-185, `cz.Set(cc.ComponentConfig)`) and the elector
 /// (`makeLeaderElectionConfig`, options.go:347) both consume this one config.
-///
-/// Deviation, pre-existing: without `--config` the native flag defaults apply
-/// (leader election off unless `--enable-leader-election`/`--leader-elect`)
-/// instead of upstream's `LeaderElect=true` default.
 pub fn effective_component_config(
     args: &Args,
     matches: &clap::ArgMatches,
@@ -413,7 +410,8 @@ pub fn effective_component_config(
             )
     };
     let l = &mut cfg.leader_election;
-    if args.leader_elect.is_some() || set("enable_leader_election") {
+    // Not `set`: without a file, `leaderElect` keeps its default of true.
+    if args.leader_elect.is_some() || args.enable_leader_election {
         l.leader_elect = Some(le.enabled);
     }
     if args.leader_elect_lease_duration.is_some() || set("leader_election_lease_duration") {
@@ -566,7 +564,7 @@ pub async fn run_cli() -> Result<()> {
         .map_err(|e| anyhow::anyhow!(e))?;
 
     let component_config = effective_component_config(&args, &matches, &flag_le)?;
-    let (le, le_namespace, le_name) = leader_election_from_config(&component_config)?;
+    let (le, _, _) = leader_election_from_config(&component_config)?;
     if let Some(out) = args.write_config_to.as_deref() {
         use crate::component_config::write_config;
         write_config(out, &component_config).map_err(|e| anyhow::anyhow!(e))?;
@@ -596,8 +594,8 @@ pub async fn run_cli() -> Result<()> {
         kubernetes_rs_common::build_info::version_line()
     );
 
-    // API mode (in-cluster static pod): no storage backend, no leader election
-    // (single instance by design). Reads come from informers; writes go through
+    // API mode (in-cluster static pod): no storage backend; the leader-election
+    // Lease goes through the api-server too. Reads come from informers; writes go through
     // the binding subresource + status + events. Resolve the api-server URL and
     // CA from --kubeconfig (preferred) or the explicit flags.
     if args.api_server_url.is_some() || args.kubeconfig.is_some() {
@@ -671,84 +669,160 @@ pub async fn run_cli() -> Result<()> {
     )
     .await?;
 
-    // Leader election
-    if le.enabled {
-        let identity = args
-            .leader_election_identity
-            .unwrap_or_else(|| format!("scheduler-{}", Uuid::new_v4()));
-        if args.leader_election_lock_key.is_some() {
-            warn!("--leader-election-lock-key is ignored: the lock is a coordination.k8s.io Lease");
+    let elector = le
+        .enabled
+        .then(|| {
+            new_leader_elector(
+                storage.clone(),
+                &ctx,
+                &component_config,
+                args.leader_election_identity.clone(),
+            )
+        })
+        .transpose()?;
+    if args.leader_election_lock_key.is_some() {
+        warn!("--leader-election-lock-key is ignored: the lock is a coordination.k8s.io Lease");
+    }
+    let scheduler = Arc::new(
+        Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
+            .with_extenders(extenders)
+            .with_handlers_synced(handlers_synced),
+    );
+    run_scheduling(
+        scheduler,
+        elector,
+        watchdog,
+        &ctx,
+        profiles.delay_cache_until_active,
+    )
+    .await
+}
+
+/// `resourcelock.New` (client-go
+/// tools/leaderelection/resourcelock/interface.go:113-126): only `leases` is
+/// left.
+pub fn check_resource_lock(lock: &str) -> Result<()> {
+    match lock {
+        "leases" => Ok(()),
+        "endpoints" => anyhow::bail!("endpoints lock is removed, migrate to leases"),
+        "configmaps" => anyhow::bail!("configmaps lock is removed, migrate to leases"),
+        "endpointsleases" => {
+            anyhow::bail!("endpointsleases lock is removed, migrate to leases")
         }
+        "configmapsleases" => {
+            anyhow::bail!("configmapsleases lock is removed, migrated to leases")
+        }
+        other => anyhow::bail!("Invalid lock-type {other}"),
+    }
+}
 
-        info!(identity = %identity, "Leader election enabled - starting in follower mode");
+/// "Use the scheduler name in the first profile to record leader election."
+/// (cmd/kube-scheduler/app/options/options.go, `Config`).
+pub fn leader_election_event_source(
+    cfg: &crate::component_config::KubeSchedulerConfiguration,
+) -> String {
+    match cfg.profiles.first() {
+        Some(profile) => profile["schedulerName"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        None => profile::DEFAULT_SCHEDULER_NAME.to_string(),
+    }
+}
 
-        // cmd/kube-scheduler/app/server.go:310-322 OnStoppedLeading: exit 0 if
-        // asked to terminate, otherwise "Leaderelection lost" and exit 1.
-        let stopped_ctx = ctx.clone();
-        let elector = Arc::new(kubernetes_rs_common::leaderelection::LeaderElector::new(
-            kubernetes_rs_common::leaderelection::ElectionConfig {
-                lock: Arc::new(
-                    kubernetes_rs_storage::lease_lock::LeaseLock::new(
-                        storage.clone(),
-                        le_namespace.clone(),
-                        le_name.clone(),
-                        identity.clone(),
-                    )
-                    // LockConfig.EventRecorder (options.go makeLeaderElectionConfig).
-                    .with_event_recorder(
-                        kubernetes_rs_storage::EventRecorder::new(storage.clone()),
-                        "default-scheduler",
-                    ),
+/// `makeLeaderElectionConfig` (cmd/kube-scheduler/app/options/options.go:347-375):
+/// the elector over a `Lease` reached through `lock_storage`.
+fn new_leader_elector<L>(
+    lock_storage: Arc<L>,
+    ctx: &kubernetes_rs_common::signal::ShutdownContext,
+    cfg: &crate::component_config::KubeSchedulerConfiguration,
+    identity: Option<String>,
+) -> Result<Arc<kubernetes_rs_common::leaderelection::LeaderElector>>
+where
+    L: kubernetes_rs_storage::Storage + Send + Sync + 'static,
+{
+    check_resource_lock(&cfg.leader_election.resource_lock)?;
+    let (le, namespace, name) = leader_election_from_config(cfg)?;
+    let identity = identity.unwrap_or_else(|| format!("scheduler-{}", Uuid::new_v4()));
+    info!(identity = %identity, "Leader election enabled - starting in follower mode");
+
+    // cmd/kube-scheduler/app/server.go:310-322 OnStoppedLeading: exit 0 if
+    // asked to terminate, otherwise "Leaderelection lost" and exit 1.
+    let stopped_ctx = ctx.clone();
+    let elector = Arc::new(kubernetes_rs_common::leaderelection::LeaderElector::new(
+        kubernetes_rs_common::leaderelection::ElectionConfig {
+            lock: Arc::new(
+                kubernetes_rs_storage::lease_lock::LeaseLock::new(
+                    lock_storage.clone(),
+                    namespace,
+                    name,
+                    identity,
+                )
+                // LockConfig.EventRecorder (options.go makeLeaderElectionConfig).
+                .with_event_recorder(
+                    kubernetes_rs_storage::EventRecorder::new(lock_storage),
+                    &leader_election_event_source(cfg),
                 ),
-                lease_duration: le.lease_duration,
-                renew_deadline: le.renew_deadline,
-                retry_period: le.retry_period,
-                // ReleaseOnCancel: true (cmd/kube-scheduler/app/options/options.go:375).
-                release_on_cancel: true,
-                // The fixed constant, not the lease name (options.go:374).
-                name: "kube-scheduler".to_string(),
-                callbacks: kubernetes_rs_common::leaderelection::LeaderCallbacks {
-                    on_started_leading: Arc::new(|_| {}),
-                    on_stopped_leading: Arc::new(move || {
-                        if stopped_ctx.is_cancelled() {
-                            info!("Requested to terminate, exiting");
-                            kubernetes_rs_logging::flush_and_exit(
-                                kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
-                                0,
-                            );
-                        }
-                        tracing::error!("Leaderelection lost");
+            ),
+            lease_duration: le.lease_duration,
+            renew_deadline: le.renew_deadline,
+            retry_period: le.retry_period,
+            // ReleaseOnCancel: true (cmd/kube-scheduler/app/options/options.go:375).
+            release_on_cancel: true,
+            // The fixed constant, not the lease name (options.go:374).
+            name: "kube-scheduler".to_string(),
+            callbacks: kubernetes_rs_common::leaderelection::LeaderCallbacks {
+                on_started_leading: Arc::new(|_| {}),
+                on_stopped_leading: Arc::new(move || {
+                    if stopped_ctx.is_cancelled() {
+                        info!("Requested to terminate, exiting");
                         kubernetes_rs_logging::flush_and_exit(
                             kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
-                            1,
+                            0,
                         );
-                    }),
-                    on_new_leader: None,
-                },
-                watch_dog: None,
+                    }
+                    tracing::error!("Leaderelection lost");
+                    kubernetes_rs_logging::flush_and_exit(
+                        kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
+                        1,
+                    );
+                }),
+                on_new_leader: None,
             },
-        )?);
-        // `leaderElector.Run(ctx)`; on cancel it releases the lock before
-        // returning, then OnStoppedLeading exits 0.
+            watch_dog: None,
+        },
+    )?);
+    Ok(elector)
+}
+
+/// The rest of `Run` (cmd/kube-scheduler/app/server.go:286-345): start the
+/// informers and schedule, while leading when `elector` is set.
+async fn run_scheduling<S>(
+    scheduler: Arc<Scheduler<S>>,
+    elector: Option<Arc<kubernetes_rs_common::leaderelection::LeaderElector>>,
+    watchdog: Option<Arc<LeaderElectionWatchdog>>,
+    ctx: &kubernetes_rs_common::signal::ShutdownContext,
+    delay: bool,
+) -> Result<()>
+where
+    S: kubernetes_rs_storage::Storage + Send + Sync + 'static,
+{
+    if let Some(elector) = elector {
         // Wire the watchdog to the elector once it exists (adapted to the
         // adaptor being created before the elector; healthzadaptor.go:55-59).
         if let Some(w) = &watchdog {
             w.set_elector(elector.clone());
         }
+        // `leaderElector.Run(ctx)`; on cancel it releases the lock before
+        // returning, then OnStoppedLeading exits 0.
         let election = {
             let (elector, ctx) = (elector.clone(), ctx.clone());
             tokio::spawn(async move { elector.run(ctx).await })
         };
 
-        let scheduler = Arc::new(
-            Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
-                .with_extenders(extenders.clone())
-                .with_handlers_synced(handlers_synced.clone()),
-        );
         // server.go:292-294: unless `DelayCacheUntilActive`, the informers
         // start and sync before leader election.
-        let delay = profiles.delay_cache_until_active;
-        if !start_informers_or_cancel(&scheduler, &ctx, Phase::BeforeElection, delay, true).await {
+        if !start_informers_or_cancel(&scheduler, ctx, Phase::BeforeElection, delay, true).await {
             let _ = election.await;
             return Ok(());
         }
@@ -766,7 +840,7 @@ pub async fn run_cli() -> Result<()> {
             info!("Scheduler starting (leader acquired)");
             // OnStartedLeading (server.go:303-307): with `DelayCacheUntilActive`
             // the informers start only now (idempotent across re-acquisition).
-            if !start_informers_or_cancel(&scheduler, &ctx, Phase::OnStartedLeading, delay, true)
+            if !start_informers_or_cancel(&scheduler, ctx, Phase::OnStartedLeading, delay, true)
                 .await
             {
                 let _ = election.await;
@@ -798,14 +872,8 @@ pub async fn run_cli() -> Result<()> {
         }
     } else {
         warn!("Leader election disabled - running in single-instance mode");
-        let scheduler = Arc::new(
-            Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
-                .with_extenders(extenders.clone())
-                .with_handlers_synced(handlers_synced.clone()),
-        );
         // No leader election: start immediately (server.go:292-294).
-        let delay = profiles.delay_cache_until_active;
-        if !start_informers_or_cancel(&scheduler, &ctx, Phase::BeforeElection, delay, false).await {
+        if !start_informers_or_cancel(&scheduler, ctx, Phase::BeforeElection, delay, false).await {
             return Ok(());
         }
         tokio::select! {
@@ -842,7 +910,7 @@ where
 /// Run the scheduler as an api-server client (in-cluster static pod). Resolves
 /// the api-server URL + CA from `--kubeconfig` (preferred) or the explicit
 /// `--api-server-url` flag, builds the [`ApiBackend`] (client + informers +
-/// event recorder) and runs the single-instance scheduling loop.
+/// event recorder) and runs the scheduling loop, leader-elected unless disabled.
 pub async fn run_api_mode(
     args: Args,
     component_config: &crate::component_config::KubeSchedulerConfiguration,
@@ -873,7 +941,15 @@ pub async fn run_api_mode(
     });
 
     let handlers_synced = Arc::new(AtomicBool::new(false));
-    let healthz = build_healthz(None, shutdown_initiated, handlers_synced.clone());
+    let (le, _, _) = leader_election_from_config(component_config)?;
+    let watchdog = le
+        .enabled
+        .then(|| Arc::new(LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT)));
+    let healthz = build_healthz(
+        watchdog.clone(),
+        shutdown_initiated,
+        handlers_synced.clone(),
+    );
     serve_secure(
         &args,
         component_config,
@@ -943,22 +1019,40 @@ pub async fn run_api_mode(
             .with_extenders(extenders)
             .with_handlers_synced(handlers_synced.clone()),
     );
-    info!("Scheduler starting (API mode, single instance, no leader election)");
-    // API mode has no leader election: start immediately (server.go:292-294).
-    if !start_informers_or_cancel(
-        &scheduler,
+    // `makeLeaderElectionConfig` builds its own client from the kubeConfig
+    // and `NewFromKubeconfig` adds the `leader-election` user agent
+    // (client-go tools/leaderelection/resourcelock/interface.go).
+    let elector = if le.enabled {
+        let (lock_client, _) = build_scheduler_clients(
+            &base_url,
+            insecure,
+            ca_pem,
+            client_cert,
+            client_key,
+            f64::from(cc.qps),
+            f64::from(cc.burst),
+        )?;
+        let lock_client = Arc::into_inner(lock_client)
+            .ok_or_else(|| anyhow::anyhow!("leader election client is shared"))?
+            .with_added_user_agent("leader-election")
+            // "Setting it to max(time.Second, RenewDeadline/2)" (:140-151).
+            .with_request_timeout((le.renew_deadline / 2).max(std::time::Duration::from_secs(1)))?;
+        Some(new_leader_elector(
+            Arc::new(ApiStorage::new(Arc::new(lock_client))),
+            &ctx,
+            component_config,
+            args.leader_election_identity.clone(),
+        )?)
+    } else {
+        None
+    };
+    info!("Scheduler starting (API mode)");
+    run_scheduling(
+        scheduler,
+        elector,
+        watchdog,
         &ctx,
-        Phase::BeforeElection,
         profiles.delay_cache_until_active,
-        false,
     )
     .await
-    {
-        return Ok(());
-    }
-    tokio::select! {
-        r = scheduler.run() => r?,
-        _ = ctx.cancelled() => info!("Requested to terminate, exiting"),
-    }
-    Ok(())
 }

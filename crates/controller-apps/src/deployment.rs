@@ -3,8 +3,12 @@ use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, ControllerKind, ControllerRefManager,
     StoragePatchControl,
 };
+use crate::deployment_util::{
+    new_deployment_condition, resolve_fenceposts, set_deployment_condition,
+};
 use chrono::Utc;
 use futures::StreamExt;
+use kubernetes_rs_common::resources::policy::IntOrString;
 use kubernetes_rs_common::types::label_selector_as_selector;
 use kubernetes_rs_common::{
     resources::{
@@ -431,17 +435,6 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .as_deref()
             .unwrap_or("default");
 
-        // K8s deployment controller skips reconciliation for deleted deployments.
-        // The GC handles cascade/orphan deletion via finalizers.
-        // K8s ref: pkg/controller/deployment/deployment_controller.go — syncDeployment
-        if deployment.metadata.deletion_timestamp.is_some() {
-            debug!(
-                "Deployment {}/{} is being deleted, skipping reconciliation",
-                namespace, deployment.metadata.name
-            );
-            return Ok(());
-        }
-
         debug!(
             "Reconciling deployment: {}/{}",
             namespace, deployment.metadata.name
@@ -512,7 +505,8 @@ impl<S: Storage + 'static> DeploymentController<S> {
                             revision_str.clone(),
                         );
                     let rs_key = build_key("replicasets", Some(namespace), &rs.metadata.name);
-                    let _ = self.storage.update(&rs_key, &updated_rs).await;
+                    // `getNewReplicaSet` returns a failed write (sync.go).
+                    self.storage.update(&rs_key, &updated_rs).await?;
                 }
             }
 
@@ -524,7 +518,11 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 .and_then(|a| a.get("deployment.kubernetes.io/revision"))
                 .cloned()
                 .unwrap_or_default();
-            if current_dep_rev != revision_str {
+            // `getNewReplicaSet` sets the Deployment's revision from the new
+            // ReplicaSet; a Deployment being deleted never creates one.
+            if current_dep_rev != revision_str
+                && (new_rs.is_some() || deployment.metadata.deletion_timestamp.is_none())
+            {
                 let mut updated = deployment.clone();
                 updated
                     .metadata
@@ -535,9 +533,8 @@ impl<S: Storage + 'static> DeploymentController<S> {
                         revision_str,
                     );
                 let key = build_key("deployments", Some(namespace), &deployment.metadata.name);
-                if let Ok(written) = self.storage.update(&key, &updated).await {
-                    self.remember_own_write(&key, written);
-                }
+                let written = self.storage.update(&key, &updated).await?;
+                self.remember_own_write(&key, written);
             }
         }
 
@@ -547,6 +544,13 @@ impl<S: Storage + 'static> DeploymentController<S> {
             namespace,
             deployment.metadata.name
         );
+
+        // `syncDeployment` (pkg/controller/deployment/deployment_controller.go):
+        // a Deployment being deleted gets `syncStatusOnly` (sync.go), after its
+        // ReplicaSets are claimed and their revision synced.
+        if deployment.metadata.deletion_timestamp.is_some() {
+            return self.sync_status_only(deployment, &owned_replicasets).await;
+        }
 
         // Paused deployments freeze all rollout activity: no new ReplicaSet
         // creation, no scaling of existing RSes (up or down). Status is still
@@ -1744,6 +1748,118 @@ impl<S: Storage + 'static> DeploymentController<S> {
                     .unwrap_or(false)
             })
             .count() as i32
+    }
+
+    /// `syncStatusOnly` -> `syncDeploymentStatus` -> `calculateStatus`
+    /// (pkg/controller/deployment/sync.go): the counts come from the
+    /// ReplicaSets' own specs and statuses, existing conditions are kept and
+    /// only `Available` is set.
+    async fn sync_status_only(
+        &self,
+        deployment: &Deployment,
+        replicasets: &[ReplicaSet],
+    ) -> kubernetes_rs_common::Result<()> {
+        let status_of = |rs: &ReplicaSet| rs.status.clone().unwrap_or_default();
+        let new_rs = replicasets
+            .iter()
+            .find(|rs| self.replicaset_matches_template(rs, deployment));
+        let old = deployment.status.clone().unwrap_or_default();
+
+        let available: i32 = replicasets
+            .iter()
+            .map(|rs| status_of(rs).available_replicas)
+            .sum();
+        let desired_total: i32 = replicasets.iter().map(|rs| rs.spec.replicas).sum();
+        // `GetTerminatingReplicaCountForReplicaSets`: unknown when a synced
+        // ReplicaSet does not report it.
+        let terminating_replicas = kubernetes_rs_common::feature_gates::enabled(
+            kubernetes_rs_common::feature_gates::Feature::DeploymentReplicaSetTerminatingReplicas,
+        )
+        .then(|| {
+            replicasets
+                .iter()
+                .map(status_of)
+                .filter(|s| {
+                    s.observed_generation.unwrap_or(0) != 0 || s.terminating_replicas.is_some()
+                })
+                .map(|s| s.terminating_replicas)
+                .sum::<Option<i32>>()
+        })
+        .flatten();
+
+        let mut status = DeploymentStatus {
+            observed_generation: deployment.metadata.generation,
+            replicas: Some(replicasets.iter().map(|rs| status_of(rs).replicas).sum()),
+            updated_replicas: Some(new_rs.map_or(0, |rs| status_of(rs).replicas)),
+            ready_replicas: Some(
+                replicasets
+                    .iter()
+                    .map(|rs| status_of(rs).ready_replicas)
+                    .sum(),
+            ),
+            available_replicas: Some(available),
+            unavailable_replicas: Some((desired_total - available).max(0)),
+            collision_count: old.collision_count,
+            terminating_replicas,
+            conditions: old.conditions,
+        };
+
+        // `MaxUnavailable` (deployment_util.go): zero unless rolling.
+        let desired = deployment.spec.replicas.unwrap_or(1);
+        let strategy = deployment.spec.strategy.as_ref();
+        let max_unavailable =
+            if desired == 0 || strategy.is_some_and(|s| s.strategy_type != "RollingUpdate") {
+                0
+            } else {
+                let rolling = strategy.and_then(|s| s.rolling_update.as_ref());
+                let quarter = IntOrString::String("25%".to_string());
+                resolve_fenceposts(
+                    Some(
+                        rolling
+                            .and_then(|r| r.max_surge.as_ref())
+                            .unwrap_or(&quarter),
+                    ),
+                    Some(
+                        rolling
+                            .and_then(|r| r.max_unavailable.as_ref())
+                            .unwrap_or(&quarter),
+                    ),
+                    desired,
+                )
+                .map_or(0, |(_, unavailable)| unavailable.min(desired))
+            };
+        let condition = if available >= desired - max_unavailable {
+            new_deployment_condition(
+                "Available",
+                "True",
+                "MinimumReplicasAvailable",
+                "Deployment has minimum availability.",
+            )
+        } else {
+            new_deployment_condition(
+                "Available",
+                "False",
+                "MinimumReplicasUnavailable",
+                "Deployment does not have minimum availability.",
+            )
+        };
+        set_deployment_condition(&mut status, condition);
+
+        if deployment.status.as_ref() == Some(&status) {
+            return Ok(());
+        }
+        let key = build_key(
+            "deployments",
+            deployment.metadata.namespace.as_deref().or(Some("default")),
+            &deployment.metadata.name,
+        );
+        // The object this sync read, or what it wrote since (#2160).
+        let mut updated = self
+            .take_own_write(&key)
+            .unwrap_or_else(|| deployment.clone());
+        updated.status = Some(status);
+        self.storage.update_status_cas(&key, &updated).await?;
+        Ok(())
     }
 
     pub async fn update_deployment_status(

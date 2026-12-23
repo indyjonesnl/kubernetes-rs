@@ -38,7 +38,7 @@ mod tests {
         Overhead { pod_fixed: Some(m) }
     }
 
-    // ---- overhead.podFixed -------------------------------------------------
+    // ---- overhead ----------------------------------------------------------
 
     #[test]
     fn overhead_valid_standard_resources() {
@@ -63,7 +63,7 @@ mod tests {
         let errs = validate_runtime_class(&rc);
         assert!(
             errs.iter()
-                .any(|e| e.field == "overhead.podFixed[example.com/gpu]"
+                .any(|e| e.field == "overhead.limits[example.com/gpu]"
                     && e.detail == "must be an integer"),
             "expected integer error, got {errs:?}"
         );
@@ -75,7 +75,7 @@ mod tests {
         let rc = RuntimeClass::new("rc", "runc").with_overhead(overhead_with(&[("widgets", "1")]));
         let errs = validate_runtime_class(&rc);
         assert!(
-            errs.iter().any(|e| e.field == "overhead.podFixed[widgets]"
+            errs.iter().any(|e| e.field == "overhead.limits[widgets]"
                 && e.detail == "must be a standard resource type or fully qualified"),
             "expected standard-resource error, got {errs:?}"
         );
@@ -86,7 +86,7 @@ mod tests {
         let rc = RuntimeClass::new("rc", "runc").with_overhead(overhead_with(&[("memory", "-1")]));
         let errs = validate_runtime_class(&rc);
         assert!(
-            errs.iter().any(|e| e.field == "overhead.podFixed[memory]"
+            errs.iter().any(|e| e.field == "overhead.limits[memory]"
                 && e.detail == "must be greater than or equal to 0"),
             "expected non-negative error, got {errs:?}"
         );
@@ -99,7 +99,7 @@ mod tests {
         let errs = validate_runtime_class(&rc);
         assert!(
             errs.iter()
-                .any(|e| e.field == "overhead.podFixed[cpu]" && e.error_type == ErrorType::Invalid),
+                .any(|e| e.field == "overhead.limits[cpu]" && e.error_type == ErrorType::Invalid),
             "expected parse error, got {errs:?}"
         );
     }
@@ -111,7 +111,7 @@ mod tests {
             .with_overhead(overhead_with(&[("hugepages-2Mi", "2Mi")]));
         let errs = validate_runtime_class(&rc);
         assert!(
-            errs.iter().any(|e| e.field == "overhead.podFixed"
+            errs.iter().any(|e| e.field == "overhead"
                 && e.error_type == ErrorType::Forbidden
                 && e.detail == "HugePages require cpu or memory"),
             "expected hugepages-forbidden error, got {errs:?}"

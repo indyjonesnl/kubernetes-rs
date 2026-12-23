@@ -1,7 +1,7 @@
 //! RuntimeClass validation — port of upstream Kubernetes
 //! `pkg/apis/node/validation/validation.go::ValidateRuntimeClass` (release-1.35).
 //!
-//! Covers `handler` (must be a DNS-1123 label), `overhead.podFixed` (full
+//! Covers `handler` (must be a DNS-1123 label), `overhead` (full
 //! container-resource-requirements checks: valid container resource names,
 //! non-negative + integer-divisible quantities, and the "HugePages require cpu
 //! or memory" rule), and `scheduling` (nodeSelector labels + tolerations,
@@ -132,29 +132,28 @@ fn validate_overhead(overhead: &Overhead, fld_path: &Path) -> ErrorList {
     let Some(pod_fixed) = &overhead.pod_fixed else {
         return Vec::new();
     };
-    // Upstream node validation passes `PodValidationOptions{}`
-    // (pkg/apis/node/validation/validation.go:55-58): hugepage values must be
-    // divisible. The "HugePages require cpu or memory" error stays at the
-    // podFixed path, unchanged from the existing RuntimeClass behaviour.
-    let pf_path = fld_path.child("podFixed");
+    // Upstream passes `fldPath` = `overhead` and `PodValidationOptions{}`
+    // (pkg/apis/node/validation/validation.go:55-58), so errors are keyed
+    // `overhead.limits[..]`, the same as Pod `spec.overhead`, and hugepage
+    // values must be divisible.
     validate_overhead_limits(
         pod_fixed,
-        &pf_path,
-        &pf_path,
+        &fld_path.child("limits"),
+        fld_path,
         &crate::pod_options::PodValidationOptions::default(),
     )
 }
 
 /// The limits branch of `ValidateContainerResourceRequirements`
 /// (validation.go:7821) for a requirements struct holding only `Limits`.
-/// `pf_path` is the path of the `limits` map (`limPath`); `fld_path` is the
+/// `lim_path` is the path of the `limits` map (`limPath`); `fld_path` is the
 /// requirements root (`fldPath`) where "HugePages require cpu or memory" is
 /// reported (validation.go:7889). Shared by
-/// RuntimeClass `overhead.podFixed` and Pod `spec.overhead`
+/// RuntimeClass `overhead` and Pod `spec.overhead`
 /// (`validateOverhead`, validation.go:369).
 pub(crate) fn validate_overhead_limits(
     pod_fixed: &std::collections::HashMap<String, String>,
-    pf_path: &Path,
+    lim_path: &Path,
     fld_path: &Path,
     opts: &crate::pod_options::PodValidationOptions,
 ) -> ErrorList {
@@ -164,7 +163,7 @@ pub(crate) fn validate_overhead_limits(
     let mut contains_huge_pages = false;
 
     for (name, value) in pod_fixed {
-        let kpath = pf_path.key(name);
+        let kpath = lim_path.key(name);
 
         // Validate resource name (container-resource rules).
         errs.extend(validate_container_resource_name(name, &kpath));

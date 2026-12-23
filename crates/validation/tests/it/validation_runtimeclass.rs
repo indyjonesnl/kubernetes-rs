@@ -61,7 +61,7 @@ fn negative_overhead_rejected() {
     r.overhead = Some(Overhead {
         pod_fixed: Some(pf),
     });
-    assert!(has(&validate_runtime_class(&r), "overhead.podFixed"));
+    assert!(has(&validate_runtime_class(&r), "overhead.limits"));
 }
 
 #[test]
@@ -72,7 +72,7 @@ fn unparseable_overhead_rejected() {
     r.overhead = Some(Overhead {
         pod_fixed: Some(pf),
     });
-    assert!(has(&validate_runtime_class(&r), "overhead.podFixed"));
+    assert!(has(&validate_runtime_class(&r), "overhead.limits"));
 }
 
 #[test]
@@ -116,6 +116,6 @@ fn indivisible_hugepage_overhead_rejected() {
     });
     assert!(has(
         &validate_runtime_class(&r),
-        "overhead.podFixed[hugepages-2Mi]"
+        "overhead.limits[hugepages-2Mi]"
     ));
 }

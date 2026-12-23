@@ -12,8 +12,8 @@
 //!
 //! Provider keys come from OIDC discovery (`<issuer>/.well-known/
 //! openid-configuration` -> `jwks_uri`), like go-oidc's `NewProvider` +
-//! `RemoteKeySet`, fetched lazily and re-fetched when a token names an
-//! unknown `kid`.
+//! `RemoteKeySet`, fetched lazily and re-fetched when the cached keys do not
+//! verify a token and have expired by the provider's cache headers.
 //!
 //! ES512 (ECDSA P-521 with SHA-512, in `AllValidSigningAlgorithms`) is
 //! verified here with aws-lc-rs because jsonwebtoken 9 has neither the
@@ -21,6 +21,7 @@
 //! the `JwkSet` and served through [`KeySource::p521_keys`].
 
 use async_trait::async_trait;
+use axum::http::{header, HeaderMap};
 use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
@@ -29,8 +30,8 @@ use kubernetes_rs_middleware::secure_serving::authn::{AuthResult, Response, Toke
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use std::time::{Duration, SystemTime};
+use tokio::sync::{Mutex, OnceCell};
 
 /// `AllValidSigningAlgorithms` (oidc.go:242-257).
 pub const ALL_VALID_SIGNING_ALGORITHMS: [&str; 9] = [
@@ -218,7 +219,8 @@ fn parse_algorithm(s: &str) -> Result<Algorithm, String> {
 /// Where the provider's signing keys come from (go-oidc `KeySet`).
 #[async_trait]
 pub trait KeySource: Send + Sync {
-    /// The current key set. `refresh` forces a re-fetch (unknown `kid`).
+    /// The current key set. `refresh` says the cached keys did not verify a
+    /// token: the source syncs with the provider if it may.
     async fn keys(&self, refresh: bool) -> Result<JwkSet, String>;
 
     /// The raw JWKs of curve P-521 (ES512), which jsonwebtoken's `Jwk` cannot
@@ -242,7 +244,19 @@ impl KeySource for StaticKeys {
 pub struct DiscoveryKeys {
     issuer: String,
     client: reqwest::Client,
-    cache: Mutex<Option<(Keys, Instant)>>,
+    /// `NewProvider` discovers once; only the keys are synced afterwards.
+    jwks_uri: OnceCell<String>,
+    state: std::sync::Mutex<KeyState>,
+}
+
+/// The guarded fields of go-oidc's `remoteKeySet` (jwks.go).
+#[derive(Default)]
+struct KeyState {
+    keys: Keys,
+    /// `None` until the first sync: expired.
+    expiry: Option<SystemTime>,
+    /// Suppresses parallel syncs; every caller waits for the one result.
+    inflight: Option<Arc<OnceCell<Result<Keys, String>>>>,
 }
 
 /// A fetched JWKS split into what jsonwebtoken can verify and the P-521 keys.
@@ -250,6 +264,15 @@ pub struct DiscoveryKeys {
 struct Keys {
     set: JwkSet,
     p521: Vec<Value>,
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        Keys {
+            set: JwkSet { keys: vec![] },
+            p521: vec![],
+        }
+    }
 }
 
 /// Split a JWKS document: P-521 keys are kept raw, every other key that
@@ -269,9 +292,57 @@ fn split_jwks(doc: &Value) -> Keys {
     Keys { set, p521 }
 }
 
-/// Minimum spacing between forced re-fetches, so unknown-`kid` tokens cannot
-/// turn the api-server into a request amplifier against the issuer.
-const MIN_REFRESH: Duration = Duration::from_secs(5);
+/// go-oidc `keysExpiryDelta` (jwks.go:18-23): keys that expire within this
+/// are refetched.
+const KEYS_EXPIRY_DELTA: Duration = Duration::from_secs(30);
+
+/// go-oidc `updateKeys` (jwks.go:216-233): until when the fetched keys are
+/// fresh, by `cachecontrol.CachableResponse`'s expiration
+/// (pquerna/cachecontrol cacheobject/object.go `ExpirationObject`, a shared
+/// cache): `s-maxage`, `max-age`, `Expires`, then a tenth of the age since
+/// `Last-Modified` up to a day. Without any, or on unparsable headers, the
+/// keys "expire immediately".
+fn keys_expiry(headers: &HeaderMap, now: SystemTime) -> SystemTime {
+    fresh_until(headers, now).map_or(now, |e| e.max(now))
+}
+
+fn fresh_until(headers: &HeaderMap, now: SystemTime) -> Option<SystemTime> {
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let mut max_age = None;
+    let mut s_maxage = None;
+    for directive in text(header::CACHE_CONTROL).unwrap_or("").split(',') {
+        let (name, value) = directive.split_once('=').unwrap_or((directive, ""));
+        let slot = match name.trim().to_ascii_lowercase().as_str() {
+            "max-age" => &mut max_age,
+            "s-maxage" => &mut s_maxage,
+            _ => continue,
+        };
+        // A bad delta fails the whole parse.
+        let seconds: u32 = value.trim().trim_matches('"').parse().ok()?;
+        *slot = Some(Duration::from_secs(seconds.into()));
+    }
+    let date = match text(header::DATE) {
+        Some(v) => Some(httpdate::parse_http_date(v).ok()?),
+        None => None,
+    };
+    let last_modified = match text(header::LAST_MODIFIED) {
+        Some(v) => Some(httpdate::parse_http_date(v).ok()?),
+        None => None,
+    };
+    if let Some(age) = s_maxage.or(max_age) {
+        return now.checked_add(age);
+    }
+    // `Expires: 0` and the like mean "no Expires".
+    if let Some(expires) = text(header::EXPIRES).and_then(|v| httpdate::parse_http_date(v).ok()) {
+        return now.checked_add(
+            expires
+                .duration_since(date.unwrap_or(now))
+                .unwrap_or_default(),
+        );
+    }
+    let age = now.duration_since(last_modified?).ok()?;
+    now.checked_add((age / 10).min(Duration::from_secs(24 * 60 * 60)))
+}
 
 /// The issuer HTTP client: 30s timeout and the issuer CA bundle.
 fn http_client(ca_pem: Option<&[u8]>) -> Result<reqwest::Client, String> {
@@ -291,11 +362,12 @@ impl DiscoveryKeys {
         Ok(Self {
             issuer: issuer.to_string(),
             client: http_client(ca_pem)?,
-            cache: Mutex::new(None),
+            jwks_uri: OnceCell::new(),
+            state: Default::default(),
         })
     }
 
-    async fn fetch(&self) -> Result<Keys, String> {
+    async fn discover(&self) -> Result<String, String> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             self.issuer.trim_end_matches('/')
@@ -318,32 +390,66 @@ impl DiscoveryKeys {
                 doc["issuer"].as_str().unwrap_or("")
             ));
         }
-        let jwks_uri = doc["jwks_uri"]
+        doc["jwks_uri"]
             .as_str()
-            .ok_or("oidc: discovery document has no jwks_uri")?;
-        let doc = self
+            .map(str::to_string)
+            .ok_or_else(|| "oidc: discovery document has no jwks_uri".to_string())
+    }
+
+    /// `updateKeys` (jwks.go:188-235).
+    async fn update_keys(&self) -> Result<(Keys, SystemTime), String> {
+        let jwks_uri = self.jwks_uri.get_or_try_init(|| self.discover()).await?;
+        let resp = self
             .client
             .get(jwks_uri)
             .send()
             .await
             .and_then(|r| r.error_for_status())
-            .map_err(|e| format!("oidc: get keys {jwks_uri}: {e}"))?
+            .map_err(|e| format!("oidc: get keys {jwks_uri}: {e}"))?;
+        let expiry = keys_expiry(resp.headers(), SystemTime::now());
+        let doc = resp
             .json::<Value>()
             .await
             .map_err(|e| format!("oidc: failed to decode keys: {e}"))?;
-        Ok(split_jwks(&doc))
+        Ok((split_jwks(&doc), expiry))
     }
 
+    fn state(&self) -> std::sync::MutexGuard<'_, KeyState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `keysFromRemote` (jwks.go:142-186): join the inflight sync, or start one.
+    async fn keys_from_remote(&self) -> Result<Keys, String> {
+        let inflight = self.state().inflight.get_or_insert_default().clone();
+        inflight
+            .get_or_init(|| async {
+                let result = self.update_keys().await;
+                let mut state = self.state();
+                state.inflight = None;
+                result.map(|(keys, expiry)| {
+                    state.keys = keys.clone();
+                    state.expiry = Some(expiry);
+                    keys
+                })
+            })
+            .await
+            .clone()
+    }
+
+    /// `remoteKeySet.verify` (jwks.go:104-140): cached keys are used whatever
+    /// their age ("this optimizes for when the provider is unavailable"); once
+    /// they fail, they are synced only if they expire within the delta.
     async fn cached(&self, refresh: bool) -> Result<Keys, String> {
-        let mut cache = self.cache.lock().await;
-        if let Some((keys, at)) = cache.as_ref() {
-            if !refresh || at.elapsed() < MIN_REFRESH {
-                return Ok(keys.clone());
+        {
+            let state = self.state();
+            let fresh = state
+                .expiry
+                .is_some_and(|e| SystemTime::now() + KEYS_EXPIRY_DELTA <= e);
+            if !refresh || fresh {
+                return Ok(state.keys.clone());
             }
         }
-        let keys = self.fetch().await?;
-        *cache = Some((keys.clone(), Instant::now()));
-        Ok(keys)
+        self.keys_from_remote().await
     }
 }
 
@@ -729,27 +835,6 @@ impl OidcAuthenticator {
                 self.opts.signing_algs, header.alg
             ));
         }
-        let mut set = keys_src.keys(false).await?;
-        let find = |set: &JwkSet| {
-            match &header.kid {
-                Some(kid) => set.find(kid).cloned(),
-                // a token without `kid` can only be matched when there is one key
-                None if set.keys.len() == 1 => set.keys.first().cloned(),
-                None => None,
-            }
-        };
-        let mut jwk = find(&set);
-        if jwk.is_none() {
-            set = keys_src.keys(true).await?;
-            jwk = find(&set);
-        }
-        let jwk = jwk.ok_or_else(|| {
-            format!(
-                "failed to verify signature: no matching key for kid {:?}",
-                header.kid.as_deref().unwrap_or("")
-            )
-        })?;
-        let key = DecodingKey::from_jwk(&jwk).map_err(|e| format!("{e}"))?;
         let mut v = Validation::new(header.alg);
         // go-oidc verifies issuer, audience (any of the token's), expiry (no
         // leeway) and the signature, then `nbf` with a one minute leeway
@@ -766,8 +851,30 @@ impl OidcAuthenticator {
         v.leeway = 0;
         v.validate_nbf = false;
         v.set_required_spec_claims(&["exp", "iss", "aud"]);
-        let claims = jsonwebtoken::decode::<Value>(token, &key, &v)
-            .map(|d| d.claims)
+        // `remoteKeySet.verify`: every key with `keyID == "" || key.KeyID ==
+        // keyID` is tried; `None` when none verifies the signature.
+        let kid = header.kid.as_deref().filter(|k| !k.is_empty());
+        let attempt = |set: &JwkSet| {
+            set.keys
+                .iter()
+                .filter(|k| kid.is_none_or(|kid| k.common.key_id.as_deref() == Some(kid)))
+                .find_map(|jwk| {
+                    let key = DecodingKey::from_jwk(jwk).ok()?;
+                    match jsonwebtoken::decode::<Value>(token, &key, &v) {
+                        Ok(d) => Some(Ok(d.claims)),
+                        Err(e) if is_claims_error(e.kind()) => Some(Err(e)),
+                        Err(_) => None,
+                    }
+                })
+        };
+        let mut verified = attempt(&keys_src.keys(false).await?);
+        if verified.is_none() {
+            verified = attempt(&keys_src.keys(true).await?);
+        }
+        let claims = verified
+            .ok_or_else(|| {
+                "failed to verify signature: failed to verify id token signature".to_string()
+            })?
             .map_err(|e| match e.kind() {
                 jsonwebtoken::errors::ErrorKind::InvalidAudience => {
                     format!("oidc: expected audience in {:?}", self.opts.audiences)
@@ -780,6 +887,21 @@ impl OidcAuthenticator {
         check_not_before(&claims, now)?;
         Ok(claims)
     }
+}
+
+/// Whether jsonwebtoken failed after the signature verified.
+fn is_claims_error(kind: &jsonwebtoken::errors::ErrorKind) -> bool {
+    use jsonwebtoken::errors::ErrorKind;
+    matches!(
+        kind,
+        ErrorKind::ExpiredSignature
+            | ErrorKind::ImmatureSignature
+            | ErrorKind::InvalidAudience
+            | ErrorKind::InvalidIssuer
+            | ErrorKind::InvalidSubject
+            | ErrorKind::MissingRequiredClaim(_)
+            | ErrorKind::Json(_)
+    )
 }
 
 /// go-oidc `idTokenVerifier.Verify` (verify.go:288-294): "If nbf claim is

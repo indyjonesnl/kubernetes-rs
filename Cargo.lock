@@ -3144,6 +3144,7 @@ dependencies = [
  "chrono",
  "clap",
  "futures",
+ "httpdate",
  "hyper-util",
  "indexmap 2.14.0",
  "jsonwebtoken",

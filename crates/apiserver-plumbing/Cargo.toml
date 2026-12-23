@@ -33,6 +33,7 @@ tracing.workspace = true
 clap.workspace = true
 axum = { workspace = true, features = ["ws"] }
 tower.workspace = true
+httpdate = "1"
 hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
 chrono.workspace = true
 futures.workspace = true

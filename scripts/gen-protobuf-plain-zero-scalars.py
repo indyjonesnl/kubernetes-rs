@@ -128,6 +128,36 @@ def scan(path, table, seen, ptr=None, always=None):
         table[cur][name] = plain if prev is None else (prev and plain)
 
 
+def qualified_pointer_rows(src, prows, files):
+    """Rows keyed `<group>.k8s.io/<version>.<Message>` for names that collide.
+
+    The bare-name rows keep a field only when every same-named struct declares a
+    pointer, which loses e.g. discovery/v1 `EndpointPort.Name *string` to
+    core/v1's plain `Name string`. Those fields get a group-qualified row, the
+    key the decoder registers such a message under.
+    """
+    bare = dict(prows)
+    out = {}
+    beta = glob.glob(os.path.join(src, "k8s.io/api/*/v1beta1/types.go"))
+    for p in files + beta:
+        parts = os.path.relpath(p, src).split(os.sep)
+        if parts[1] != "api" or parts[2] == "core":
+            continue
+        ptr = {}
+        scan(p, {}, {}, ptr)
+        for msg, fields in ptr.items():
+            lost = {
+                f for f, ok in fields.items() if ok and f not in bare.get(msg, [])
+            }
+            # A v1beta1 struct matters only for a collision the GA types have.
+            if p in beta:
+                lost &= {f for k, v in out.items() if k.endswith("." + msg) for f in v}
+            if lost:
+                key = "%s.k8s.io/%s.%s" % (parts[2], parts[3], msg)
+                out[key] = sorted(lost)
+    return list(out.items())
+
+
 def generate(src):
     table = {}
     ptr = {}
@@ -150,6 +180,7 @@ def generate(src):
         fields = sorted(f for f, ok in ptr[msg].items() if ok)
         if fields:
             prows.append((msg, fields))
+    prows = sorted(prows + qualified_pointer_rows(src, prows, files))
     arows = []
     for msg in sorted(always):
         fields = sorted(f for f, ok in always[msg].items() if ok)
@@ -175,6 +206,7 @@ def generate(src):
     out.append("")
     out.append("/// Pointer-to-string (`*string`, `*StringAlias`) fields upstream, by message")
     out.append("/// name, sorted by name. An explicit empty value is real for these (#2952).")
+    out.append("/// A `<group>/<version>.<Message>` row covers a name shared with a plain string.")
     out.append("#[rustfmt::skip]")
     out.append("pub const POINTER_STRINGS: &[(&str, &[&str])] = &[")
     for msg, fields in prows:

@@ -46,10 +46,14 @@ use plain_zero_scalars::{ALWAYS_WRITTEN_SCALARS, PLAIN_ZERO_SCALARS, POINTER_STR
 /// wire is a real explicit "" (#2952). A plain `string` is written
 /// unconditionally and dropped by JSON omitempty, so empty means absent.
 fn is_pointer_string(msg_type: &str, field: &str) -> bool {
-    let msg_type = bare_message_name(msg_type);
-    POINTER_STRINGS
-        .binary_search_by(|(m, _)| (*m).cmp(msg_type))
-        .is_ok_and(|i| POINTER_STRINGS[i].1.contains(&field))
+    let listed = |name: &str| {
+        POINTER_STRINGS
+            .binary_search_by(|(m, _)| (*m).cmp(name))
+            .is_ok_and(|i| POINTER_STRINGS[i].1.contains(&field))
+    };
+    // The group-qualified row covers a name that is a pointer only in this
+    // group (discovery/v1 vs core/v1 `EndpointPort.name`).
+    listed(msg_type) || listed(bare_message_name(msg_type))
 }
 
 /// The message name of a registry key: a group-qualified key

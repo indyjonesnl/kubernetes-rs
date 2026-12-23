@@ -75,3 +75,29 @@ fn sibling_plain_string_empty_stays_absent() {
     let v = decode("PodSpec", &[0x9a, 0x01, 0x00]);
     assert!(v.get("schedulerName").is_none(), "got {v}");
 }
+
+#[test]
+fn discovery_endpoint_port_explicit_empty_name_is_kept() {
+    // discovery/v1 EndpointPort.Name is *string, core/v1's is a plain string.
+    // name(1) = "": kube-proxy ignores a port whose name is nil
+    // (pkg/proxy/endpointslicecache.go), so the Service gets no endpoints.
+    for msg in [
+        "discovery.k8s.io/v1.EndpointPort",
+        "discovery.k8s.io/v1beta1.EndpointPort",
+    ] {
+        let v = decode(msg, &[0x0a, 0x00]);
+        assert_eq!(
+            v.get("name"),
+            Some(&Value::String(String::new())),
+            "{msg}: got {v}"
+        );
+        let wire = PROTO_REGISTRY.encode_message(msg, &v).expect("encodes");
+        assert_eq!(wire, vec![0x0a, 0x00], "{msg}: must be written back");
+    }
+}
+
+#[test]
+fn core_endpoint_port_empty_name_stays_absent() {
+    let v = decode("EndpointPort", &[0x0a, 0x00]);
+    assert!(v.get("name").is_none(), "got {v}");
+}

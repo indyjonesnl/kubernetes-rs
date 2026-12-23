@@ -101,8 +101,9 @@ pub static RUN_POD_SANDBOX_ERRORS: LazyLock<IntCounterVec> = LazyLock::new(|| {
     .expect("valid run podsandbox errors counter")
 });
 
-/// `legacyregistry.MustRegister` of the three collectors
-/// (`metrics.go:1228-1230`). Registry-specific: registering the same
+/// `legacyregistry.MustRegister` of the five collectors: the runtime
+/// operation ones (`metrics.go:1228-1230`) and the run_podsandbox ones
+/// (`metrics.go:1264-1265`). Registry-specific: registering the same
 /// registry twice returns `AlreadyReg`, as `MustRegister` would panic; the
 /// kubelet guards its single call with its own `Once`.
 pub fn register(registry: &Registry) -> prometheus::Result<()> {
@@ -210,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn registers_the_three_metric_families_with_upstream_names() {
+    fn registers_the_metric_families_with_upstream_names() {
         let registry = Registry::new();
         register(&registry).unwrap();
         RUNTIME_OPERATIONS.with_label_values(&["name_check"]).inc();
@@ -220,6 +221,12 @@ mod tests {
         RUNTIME_OPERATIONS_DURATION
             .with_label_values(&["name_check"])
             .observe(0.01);
+        RUN_POD_SANDBOX_DURATION
+            .with_label_values(&["name_check"])
+            .observe(0.01);
+        RUN_POD_SANDBOX_ERRORS
+            .with_label_values(&["name_check"])
+            .inc();
         let names: Vec<String> = registry
             .gather()
             .iter()
@@ -229,6 +236,8 @@ mod tests {
             "kubelet_runtime_operations_total",
             "kubelet_runtime_operations_duration_seconds",
             "kubelet_runtime_operations_errors_total",
+            "kubelet_run_podsandbox_duration_seconds",
+            "kubelet_run_podsandbox_errors_total",
         ] {
             assert!(names.iter().any(|n| n == want), "missing {want}: {names:?}");
         }

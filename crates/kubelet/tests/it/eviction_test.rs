@@ -630,10 +630,10 @@ async fn sync_pod_over_limit_by_etc_hosts(isolation: bool) -> Option<String> {
         .create("/registry/pods/default/p", &pod)
         .await
         .unwrap();
-    let log_dir = volumes.join("pod-logs/default_p_u");
-    std::fs::create_dir_all(&log_dir).unwrap();
+    let pod_dir = volumes.join("pods/u");
+    std::fs::create_dir_all(&pod_dir).unwrap();
     std::fs::write(
-        log_dir.join("etc-hosts"),
+        pod_dir.join("etc-hosts"),
         "127.0.0.1\tlocalhost\n".repeat(400),
     )
     .unwrap();

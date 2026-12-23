@@ -4017,7 +4017,17 @@ impl Kubelet {
         });
     }
 
-    pub async fn sync_pod(&self, pod: &Pod) -> Result<()> {
+    /// The future is boxed, as are those of the other large calls: held by
+    /// value they made each pod worker's task 256 KB and overflowed a 2 MiB
+    /// tokio stack (#5781). Rust-specific: goroutine stacks grow.
+    pub fn sync_pod<'a>(
+        &'a self,
+        pod: &'a Pod,
+    ) -> impl std::future::Future<Output = Result<()>> + 'a {
+        Box::pin(self.sync_pod_unboxed(pod))
+    }
+
+    async fn sync_pod_unboxed(&self, pod: &Pod) -> Result<()> {
         let pod_name = &pod.metadata.name;
         let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
         let pod_uid = &pod.metadata.uid;
@@ -6318,7 +6328,21 @@ impl Kubelet {
     ///
     /// K8s ref: `pkg/kubelet/kuberuntime/kuberuntime_manager.go`
     /// (computePodActions + doBackOff) and `client-go/util/flowcontrol.Backoff`.
-    async fn reconcile_container_restarts(&self, namespace: &str, pod_name: &str, pod: &Pod) {
+    fn reconcile_container_restarts<'a>(
+        &'a self,
+        namespace: &'a str,
+        pod_name: &'a str,
+        pod: &'a Pod,
+    ) -> impl std::future::Future<Output = ()> + 'a {
+        Box::pin(self.reconcile_container_restarts_unboxed(namespace, pod_name, pod))
+    }
+
+    async fn reconcile_container_restarts_unboxed(
+        &self,
+        namespace: &str,
+        pod_name: &str,
+        pod: &Pod,
+    ) {
         // Never restart containers of a terminating pod: its containers are being
         // shut down on purpose, and restarting a sidecar mid-drain would keep the
         // pod alive past its grace period and prevent it from being finalized.

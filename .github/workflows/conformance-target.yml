@@ -110,7 +110,7 @@ on:
 
 env:
   DOCKER_HOST: unix:///var/run/docker.sock
-  HYDROPHONE_VERSION: v0.7.0
+  HYDROPHONE_VERSION: v0.8.0
 
 jobs:
   target:

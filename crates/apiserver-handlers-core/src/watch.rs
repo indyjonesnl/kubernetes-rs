@@ -325,7 +325,16 @@ async fn open_watch_stream(
         .and_then(|rv| rv.parse::<i64>().ok())
         .filter(|&rv| rv > 0 && rv <= current_rev + 1000);
 
+    // `UndecoratedStorage`: without a watch cache every watch is its own
+    // storage watch (`etcd3.store.Watch`).
+    let resource = authorized_resource(&scope.resource, &scope.group);
+    let cached = state.watch_cache.uses_watch_cache(&scope.group, resource);
+
     let Some(since_rev) = replay_revision else {
+        if !cached {
+            let stream = state.watch_cache.storage.watch_from_now(prefix).await?;
+            return Ok(Ok(stream));
+        }
         let rx = state.watch_cache.subscribe_scoped(prefix, scope).await;
         return Ok(Ok(
             kubernetes_rs_apiserver_core::watch_cache::broadcast_to_stream(rx),
@@ -352,8 +361,17 @@ async fn open_watch_stream(
             .map(Err);
     }
 
-    // ALWAYS through the shared per-prefix watch cache, never a per-client
-    // storage watch. Upstream serves every watch from the cacher (ONE storage
+    if !cached {
+        let stream = state
+            .watch_cache
+            .storage
+            .watch_since(prefix, since_rev + 1)
+            .await?;
+        return Ok(Ok(stream));
+    }
+
+    // Through the shared per-prefix watch cache, not a per-client storage
+    // watch. Upstream serves every watch from the cacher (ONE storage
     // watch per resource, fanned out in memory). Per-client
     // `watch_from_revision` streams to the rhino/SQLite backend proved able to
     // stall silently under write bursts, blinding one informer at a time with

@@ -750,7 +750,8 @@ pub async fn run_cli() -> Result<()> {
     request_timeout::set_request_timeout(args.request_timeout);
     apply_feature_gates(&args)?;
     args.upstream.apply_runtime_config()?;
-    args.upstream.apply_watch_cache()?;
+    // An invalid `--watch-cache-sizes` stops startup before storage is set up.
+    args.upstream.watch_cache_options()?;
     args.upstream.apply_min_request_timeout()?;
     // `TracingOptions.ApplyTo` (options/tracing.go:67): an unreadable or invalid
     // `--tracing-config-file` stops startup.
@@ -1227,6 +1228,9 @@ pub async fn run_cli() -> Result<()> {
             .with_cors(args.upstream.cors().map_err(anyhow::Error::msg)?)
             .with_hsts(args.upstream.hsts().map_err(anyhow::Error::msg)?),
     );
+    state
+        .watch_cache
+        .configure(args.upstream.watch_cache_options()?);
 
     // The ClusterIP and NodePort repair loops; startup waits for their
     // first passes. The ClusterIP repair also creates the IPAddress of

@@ -395,6 +395,26 @@ type PodSnapshot = HashMap<String, HashMap<String, Pod>>;
 /// (cmd/kube-controller-manager/app/options/endpointslicecontroller.go:28-45).
 const CONCURRENT_SERVICE_ENDPOINT_SYNCS: usize = 5;
 
+/// `EndpointSliceControllerConfiguration`; the defaults are
+/// pkg/controller/endpointslice/config/v1alpha1/defaults.go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    /// `--concurrent-service-endpoint-syncs`.
+    pub concurrent_syncs: usize,
+    /// `--endpointslice-updates-batch-period`: the delay of syncs triggered
+    /// by pod and EndpointSlice changes.
+    pub batch_period: std::time::Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            concurrent_syncs: CONCURRENT_SERVICE_ENDPOINT_SYNCS,
+            batch_period: std::time::Duration::ZERO,
+        }
+    }
+}
+
 pub struct EndpointSliceController<S: Storage> {
     pub storage: Arc<S>,
     /// Snapshot of every pod, shared by all service workers and kept current
@@ -419,6 +439,7 @@ pub struct EndpointSliceController<S: Storage> {
     /// `c.triggerTimeTracker` (`endpointslice_controller.go:158,238`): computes
     /// the `endpoints.kubernetes.io/last-change-trigger-time` annotation.
     pub trigger_time_tracker: TriggerTimeTracker,
+    options: Options,
 }
 
 /// `v1.EndpointsLastChangeTriggerTime`.
@@ -460,6 +481,10 @@ const POD_QUEUE_MAX_RETRIES: u32 = 15;
 
 impl<S: Storage + 'static> EndpointSliceController<S> {
     pub fn new(storage: Arc<S>) -> Self {
+        Self::with_options(storage, Options::default())
+    }
+
+    pub fn with_options(storage: Arc<S>, options: Options) -> Self {
         let (pod_queue_tx, pod_queue_rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
             storage,
@@ -469,6 +494,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             pod_queue_rx: Arc::new(tokio::sync::Mutex::new(pod_queue_rx)),
             slice_tracker: EndpointSliceTracker::new(),
             trigger_time_tracker: TriggerTimeTracker::new(),
+            options,
         }
     }
 
@@ -570,7 +596,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         // (endpointslice/config/v1alpha1/defaults.go:35). WorkQueue never
         // hands one key to two workers (see `WorkQueue::get`). A single worker
         // let the 5s resync walk N services serially (#1869).
-        for _ in 0..CONCURRENT_SERVICE_ENDPOINT_SYNCS {
+        for _ in 0..self.options.concurrent_syncs {
             let worker_queue = queue.clone();
             let worker_self = Arc::clone(&self);
             tokio::spawn(async move {
@@ -699,8 +725,14 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                                     &mut known_slices,
                                     &ev,
                                 ) {
+                                    // `queueServiceForEndpointSlice`
+                                    // (endpointslice_controller.go:603-609).
                                     queue
-                                        .add_after(key, ENDPOINT_SLICE_CHANGE_MIN_SYNC_DELAY)
+                                        .add_after(
+                                            key,
+                                            ENDPOINT_SLICE_CHANGE_MIN_SYNC_DELAY
+                                                .max(self.options.batch_period),
+                                        )
                                         .await;
                                 }
                             }
@@ -773,9 +805,15 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             .list::<Service>(&build_prefix("services", Some(&key.namespace)))
             .await?;
         for svc_key in get_services_to_update(&services, key) {
-            // `AddAfter(service, c.endpointUpdatesBatchPeriod)`: the period
-            // defaults to 0 (kube-controller-manager config), i.e. `Add`.
-            service_queue.add(svc_key).await;
+            // `AddAfter(service, c.endpointUpdatesBatchPeriod)`
+            // (endpointslice_controller.go:503); a zero period is `Add`.
+            if self.options.batch_period.is_zero() {
+                service_queue.add(svc_key).await;
+            } else {
+                service_queue
+                    .add_after(svc_key, self.options.batch_period)
+                    .await;
+            }
         }
         Ok(())
     }
@@ -873,7 +911,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                 .await
                 .unwrap_or_default();
 
-            for chunk in ns_services.chunks(CONCURRENT_SERVICE_ENDPOINT_SYNCS) {
+            for chunk in ns_services.chunks(self.options.concurrent_syncs) {
                 let results = futures::future::join_all(
                     chunk
                         .iter()

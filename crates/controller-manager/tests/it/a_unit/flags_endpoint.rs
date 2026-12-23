@@ -72,14 +72,40 @@ fn non_default_values_are_reported() {
         "--endpoint-updates-batch-period=500ms",
         "--max-endpoints-per-slice=50",
     ]);
-    assert_eq!(
-        f.given(),
-        vec![
-            "--endpoint-updates-batch-period",
-            "--max-endpoints-per-slice"
-        ]
-    );
+    assert_eq!(f.given(), vec!["--max-endpoints-per-slice"]);
     assert!(f.validate().is_empty());
+}
+
+// ApplyTo (options/endpointcontroller.go, endpointslicecontroller.go).
+#[test]
+fn values_reach_the_controller_options() {
+    let f = parse(&[
+        "--concurrent-endpoint-syncs=7",
+        "--endpoint-updates-batch-period=500ms",
+        "--concurrent-service-endpoint-syncs=9",
+        "--endpointslice-updates-batch-period=2s",
+    ]);
+    let endpoints = f.endpoints_options();
+    assert_eq!(endpoints.concurrent_syncs, 7);
+    assert_eq!(endpoints.batch_period.as_millis(), 500);
+    let slices = f.endpointslice_options();
+    assert_eq!(slices.concurrent_syncs, 9);
+    assert_eq!(slices.batch_period.as_secs(), 2);
+    assert!(f.given().is_empty());
+}
+
+// EndpointControllerOptions.Validate() accepts any worker count; Run's
+// `for i := 0; i < workers; i++` starts none for zero or less.
+#[test]
+fn non_positive_endpoint_syncs_start_no_workers() {
+    for flag in [
+        "--concurrent-endpoint-syncs=0",
+        "--concurrent-endpoint-syncs=-1",
+    ] {
+        let f = parse(&[flag]);
+        assert!(f.validate().is_empty());
+        assert_eq!(f.endpoints_options().concurrent_syncs, 0);
+    }
 }
 
 // pflag DurationVar uses time.ParseDuration, which accepts negatives; none of the
@@ -99,7 +125,9 @@ fn negative_batch_periods_accepted() {
         -60_000_000_000
     );
     assert!(f.validate().is_empty());
-    // The mirroring period is honoured, so it is not reported as ignored.
-    assert_eq!(f.given().len(), 2);
+    // The periods are honoured, so none is reported as ignored.
+    assert!(f.given().is_empty());
+    assert!(f.endpoints_options().batch_period.is_zero());
+    assert!(f.endpointslice_options().batch_period.is_zero());
     assert!(f.mirroring_options().batch_period.is_zero());
 }

@@ -151,6 +151,11 @@ pub struct ControllerManagerConfig {
     pub sync_interval: u64,
     /// The node-lifecycle controller's grace and monitor periods.
     pub node_lifecycle: flags_node_lifecycle::NodeLifecycleFlags,
+    /// The `--concurrent-endpoint-syncs` and
+    /// `--endpoint-updates-batch-period` flags of the Endpoints controller.
+    pub endpoints: controllers::endpoints::Options,
+    /// The EndpointSlice controller's sync concurrency and batch period flags.
+    pub endpointslice: controllers::endpointslice::Options,
     /// The `--mirroring-*` flags of the EndpointSlice mirroring controller.
     pub endpointslice_mirroring: controllers::endpointslicemirroring::Options,
     /// Recycler plugin config of the PV binder, from the `--pv-recycler-*`
@@ -663,8 +668,9 @@ where
     }));
 
     if let Some(s) = client("Endpoints", "Endpoints controller") {
+        let options = config.endpoints;
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(EndpointsController::new(s));
+            let c = Arc::new(EndpointsController::with_options(s, options));
             if let Err(e) = c.run().await {
                 error!("Endpoints controller error: {}", e);
             }
@@ -672,8 +678,9 @@ where
     }
 
     if let Some(s) = client("EndpointSlice", "EndpointSlice controller") {
+        let options = config.endpointslice;
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(EndpointSliceController::new(s));
+            let c = Arc::new(EndpointSliceController::with_options(s, options));
             if let Err(e) = c.run().await {
                 error!("EndpointSlice controller error: {}", e);
             }

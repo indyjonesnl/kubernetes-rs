@@ -1075,6 +1075,8 @@ pub fn api_mode_config(
         node_lifecycle: args.node_lifecycle_flags.clone(),
         csr_signing: csr_signing_config(args, &controller_selector_for(args)),
         sync_interval: args.sync_interval,
+        endpoints: args.endpoint_flags.endpoints_options(),
+        endpointslice: args.endpoint_flags.endpointslice_options(),
         endpointslice_mirroring: args.endpoint_flags.mirroring_options(),
         pv_recycler: recycler_config!(args, crate::controllers::pv_recycler)?,
         pv_dynamic_provisioning: args.sync_period_volume_flags.enable_dynamic_provisioning,
@@ -1972,7 +1974,10 @@ pub async fn run_cli() -> Result<()> {
     });
 
     // Start Endpoints controller (watch-based)
-    let endpoints_controller = Arc::new(EndpointsController::new(storage.clone()));
+    let endpoints_controller = Arc::new(EndpointsController::with_options(
+        storage.clone(),
+        args.endpoint_flags.endpoints_options(),
+    ));
     spawn_controller!("Endpoints controller", leader_elector, {
         let controller = endpoints_controller.clone();
         async move {
@@ -1983,7 +1988,10 @@ pub async fn run_cli() -> Result<()> {
     });
 
     // Start EndpointSlice controller (watch-based)
-    let endpointslice_controller = Arc::new(EndpointSliceController::new(storage.clone()));
+    let endpointslice_controller = Arc::new(EndpointSliceController::with_options(
+        storage.clone(),
+        args.endpoint_flags.endpointslice_options(),
+    ));
     spawn_controller!("EndpointSlice controller", leader_elector, {
         let controller = endpointslice_controller.clone();
         async move {

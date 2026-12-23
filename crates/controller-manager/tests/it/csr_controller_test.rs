@@ -583,6 +583,8 @@ mod sar_approval {
             kubernetes_rs_controller_manager::ControllerManagerConfig {
                 node_lifecycle: Default::default(),
                 sync_interval: 3600,
+                endpoints: Default::default(),
+                endpointslice: Default::default(),
                 endpointslice_mirroring: Default::default(),
                 pv_recycler: Default::default(),
                 pv_dynamic_provisioning: true,
@@ -632,6 +634,8 @@ mod sar_approval {
         kubernetes_rs_controller_manager::ControllerManagerConfig {
             node_lifecycle: Default::default(),
             sync_interval: 3600,
+            endpoints: Default::default(),
+            endpointslice: Default::default(),
             endpointslice_mirroring: Default::default(),
             pv_recycler: Default::default(),
             pv_dynamic_provisioning: true,

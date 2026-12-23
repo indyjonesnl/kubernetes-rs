@@ -18,43 +18,7 @@ use kubernetes_rs_resources::ConfigMap;
 /// may not exceed 1 MiB.
 pub const MAX_SECRET_SIZE: usize = 1024 * 1024;
 
-/// Port of upstream `IsConfigMapKey`
-/// (`staging/src/k8s.io/apimachinery/pkg/util/validation/validation.go`):
-/// ≤253 chars (`DNS1123SubdomainMaxLength`), matching `[-._a-zA-Z0-9]+`, and
-/// not a chdir-prefix key (`.`, `..`, or anything starting with `..`). Returns
-/// the upstream-style messages in upstream order. Shared with Secret data-key
-/// validation (the same `IsConfigMapKey` rule applies there).
-pub fn config_map_key_errors(key: &str) -> Vec<String> {
-    let mut errs = Vec::new();
-    if key.len() > 253 {
-        errs.push(crate::metav1::max_len_error(253));
-    }
-    if key.is_empty()
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
-    {
-        // `RegexError(configMapKeyErrMsg, configMapKeyFmt, "key.name",
-        // "KEY_NAME", "key-name")` (validation.go:405-417).
-        errs.push(crate::metav1::regex_error(
-            "a valid config key must consist of alphanumeric characters, '-', '_' or '.'",
-            "[-._a-zA-Z0-9]+",
-            &["key.name", "KEY_NAME", "key-name"],
-        ));
-    }
-    // Upstream `hasChDirPrefix`: distinct messages for `.`, `..`, and a `..`
-    // prefix. The bare `.`/`..` cases and the leading-`..` case are mutually
-    // exclusive (`starts_with("..")` only fires for strings longer than two
-    // dots once `..` itself is handled).
-    if key == "." {
-        errs.push("must not be '.'".to_string());
-    } else if key == ".." {
-        errs.push("must not be '..'".to_string());
-    } else if key.starts_with("..") {
-        errs.push("must not start with '..'".to_string());
-    }
-    errs
-}
+pub use kubernetes_rs_validation_base::metav1::config_map_key_errors;
 
 /// Validate a `ConfigMap`. Port of upstream `ValidateConfigMap`
 /// (`pkg/apis/core/validation/validation.go:7758-7787`).

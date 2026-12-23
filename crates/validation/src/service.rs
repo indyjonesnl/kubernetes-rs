@@ -16,6 +16,7 @@
 //! strings upstream; here they are enums with an `Unknown(String)` variant so
 //! any string decodes and the `NotSupported` checks below report it (#2469).
 
+use kubernetes_rs_validation_base::metav1::is_valid_port_name;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
@@ -219,32 +220,6 @@ pub(crate) fn validate_endpoint_ip(ip_address: &str, fld: &Path) -> ErrorList {
 /// `validation.IsValidPortNum`.
 fn is_valid_port_num(port: i64) -> Option<&'static str> {
     (!(1..=65535).contains(&port)).then_some("must be between 1 and 65535, inclusive")
-}
-
-/// `validation.IsValidPortName` (apimachinery util/validation/validation.go).
-fn is_valid_port_name(port: &str) -> Vec<String> {
-    let mut errs = Vec::new();
-    if port.len() > 15 {
-        errs.push("must be no more than 15 characters".to_string());
-    }
-    if !port
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    {
-        errs.push(
-            "must contain only alpha-numeric characters (a-z, 0-9), and hyphens (-)".to_string(),
-        );
-    }
-    if !port.bytes().any(|b| b.is_ascii_lowercase()) {
-        errs.push("must contain at least one letter (a-z)".to_string());
-    }
-    if port.contains("--") {
-        errs.push("must not contain consecutive hyphens".to_string());
-    }
-    if !port.is_empty() && (port.starts_with('-') || port.ends_with('-')) {
-        errs.push("must not begin or end with a hyphen".to_string());
-    }
-    errs
 }
 
 /// `ValidatePortNumOrName` (validation.go).

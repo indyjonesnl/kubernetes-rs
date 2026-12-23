@@ -4520,8 +4520,8 @@ impl CriContainerRuntime {
     /// * the runtime is then read again: a container still running after a
     ///   "successful" kill is a CRI violation and an error
     ///   (`detected running containers after a successful KillPod`);
-    /// * only then are the sandboxes removed (upstream leaves that to GC; this
-    ///   kubelet has no GC pass for them), after the statuses were captured,
+    /// * only then are the sandboxes removed (upstream leaves that to GC; a
+    ///   deleted pod's are removed here), after the statuses were captured,
     ///   since removal deletes the containers the statuses come from.
     ///
     /// Returns the runtime-derived statuses (`stoppedPodStatus`), or `None`
@@ -4538,9 +4538,45 @@ impl CriContainerRuntime {
         if sandboxes.is_empty() {
             return Ok(None);
         }
-
-        let mut containers: Vec<v1::Container> = Vec::new();
+        let statuses = self
+            .kill_pod_sandboxes(pod, &sandboxes, grace_period_seconds)
+            .await?;
         for sandbox in &sandboxes {
+            cri.remove_pod_sandbox(&sandbox.id).await?;
+        }
+        Ok(Some(statuses))
+    }
+
+    /// `killPod` of a pod that finished on its own (`SyncTerminatingPod`,
+    /// kubelet.go:2225): kill what still runs and stop the sandboxes. Nothing
+    /// is removed: "the sandbox will be removed in GarbageCollect"
+    /// (kuberuntime_manager.go:1933), so the dead containers and their logs
+    /// stay. A pod with no ready sandbox and no running container has been
+    /// killed already and is left alone (the caller comes back every resync).
+    pub async fn kill_finished_pod(&self, pod: &Pod, grace_period_seconds: i64) -> Result<()> {
+        let mut cri = self.cri.clone();
+        let sandboxes = cri
+            .list_pod_sandbox(Some(sandbox_filter_by_uid(&self.pod_uid(pod), None)))
+            .await?;
+        let ready = v1::PodSandboxState::SandboxReady as i32;
+        if sandboxes.iter().any(|s| s.state == ready) || self.is_pod_running(pod).await? {
+            self.kill_pod_sandboxes(pod, &sandboxes, grace_period_seconds)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The kill itself: every running container of `sandboxes`, then the
+    /// sandboxes, then the statuses the runtime is left with.
+    async fn kill_pod_sandboxes(
+        &self,
+        pod: &Pod,
+        sandboxes: &[v1::PodSandbox],
+        grace_period_seconds: i64,
+    ) -> Result<TerminatedPodStatuses> {
+        let mut cri = self.cri.clone();
+        let mut containers: Vec<v1::Container> = Vec::new();
+        for sandbox in sandboxes {
             // Only running containers are killed: upstream builds the pod to
             // kill from `getKubeletContainers(ctx, false)` (CONTAINER_RUNNING;
             // `ConvertPodStatusToRunningPod`), and a runtime may reject a stop
@@ -4574,7 +4610,7 @@ impl CriContainerRuntime {
         )
         .await;
         let mut errors: Vec<String> = results.into_iter().filter_map(|r| r.err()).collect();
-        for sandbox in &sandboxes {
+        for sandbox in sandboxes {
             if let Err(e) = cri.stop_pod_sandbox(&sandbox.id).await {
                 if !is_cri_not_found(&e) {
                     errors.push(format!("failed to stop sandbox {}: {e}", sandbox.id));
@@ -4612,10 +4648,7 @@ impl CriContainerRuntime {
             });
         }
 
-        for sandbox in &sandboxes {
-            cri.remove_pod_sandbox(&sandbox.id).await?;
-        }
-        Ok(Some(statuses))
+        Ok(statuses)
     }
 
     /// `killContainer` (kuberuntime_container.go:844-909) for one container of

@@ -21,6 +21,7 @@ mod apis_yaml_negotiation_test;
 mod apiservice_delete_finalizers_test;
 mod apiservices_routing_test;
 mod apps_update_spec_validation_test;
+mod audit_init_test;
 mod audit_review_request_object_test;
 mod authorization_allow_reason_test;
 mod authz_attribute_equality_test;

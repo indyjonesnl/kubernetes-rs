@@ -1846,7 +1846,11 @@ pub fn build_router_with_lifecycle(
                 )
                     .into_response()
             },
-        ));
+        ))
+        // `WithAuditInit` (server/config.go:1095), the outermost filter: every
+        // request has an audit ID and every response, a panic's included,
+        // echoes it.
+        .layer(axum::middleware::from_fn(crate::audit::with_audit_init));
 
     // go-restful routes `/path` and `/path/` to the same handler (its router
     // matches on the cleaned path), so `/apis/apps/v1/` is `/apis/apps/v1`. Axum

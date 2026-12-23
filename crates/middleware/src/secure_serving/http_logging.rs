@@ -33,7 +33,8 @@
 //!   attached as an [`HttpLogRecord`] response extension.
 //! * `audit-ID` is read from the [`AuditID`] request extension, the request's
 //!   `Audit-ID` header, or else the `Audit-ID` response header, so the panic
-//!   path logs a server-generated ID empty.
+//!   path logs an ID generated inside this filter empty (the api-server's
+//!   `WithAuditInit` sets the extension outside it).
 //! * The `addedInfo` / `addedKeyValuePairs` enrichment and the
 //!   `LogOf`/`Unlogged`/`AddInfof`/`AddKeyValue`/`SetStacktracePredicate`
 //!   helpers are not ported (no filter in this chain consumes them).

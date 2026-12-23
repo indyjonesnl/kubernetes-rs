@@ -47,13 +47,16 @@ impl Default for PersistentVolumeRecyclerConfiguration {
     }
 }
 
-/// The recycler part of `volume.VolumeConfig` (`pkg/volume/plugins.go`):
-/// `RecyclerMinimumTimeout`, `RecyclerTimeoutIncrement`, `RecyclerPodTemplate`.
+/// The recycler and provisioner part of `volume.VolumeConfig`
+/// (`pkg/volume/plugins.go`): `RecyclerMinimumTimeout`,
+/// `RecyclerTimeoutIncrement`, `RecyclerPodTemplate`, `ProvisioningEnabled`.
 #[derive(Debug, Clone)]
 pub struct VolumeConfig {
     pub recycler_minimum_timeout: i64,
     pub recycler_timeout_increment: i64,
     pub recycler_pod_template: Pod,
+    /// `--enable-hostpath-provisioner`; read by the hostPath plugin only.
+    pub provisioning_enabled: bool,
 }
 
 impl VolumeConfig {
@@ -63,6 +66,7 @@ impl VolumeConfig {
             recycler_minimum_timeout: c.minimum_timeout_host_path.into(),
             recycler_timeout_increment: c.increment_timeout_host_path.into(),
             recycler_pod_template: new_persistent_volume_recycler_pod_template(),
+            provisioning_enabled: false,
         }
     }
 
@@ -72,6 +76,7 @@ impl VolumeConfig {
             recycler_minimum_timeout: c.minimum_timeout_nfs.into(),
             recycler_timeout_increment: c.increment_timeout_nfs.into(),
             recycler_pod_template: new_persistent_volume_recycler_pod_template(),
+            provisioning_enabled: false,
         }
     }
 }
@@ -95,6 +100,13 @@ impl Default for RecyclerConfig {
 }
 
 impl RecyclerConfig {
+    /// `hostPathConfig.ProvisioningEnabled = config.EnableHostPathProvisioning`
+    /// (`cmd/kube-controller-manager/app/plugins.go:105`).
+    pub fn with_host_path_provisioning(mut self, enabled: bool) -> Self {
+        self.host_path.provisioning_enabled = enabled;
+        self
+    }
+
     /// The recycler half of `ProbeProvisionableRecyclableVolumePlugins`
     /// (`plugins.go:100-120`): hostPath first, then NFS; either template file
     /// failing to load aborts (`return nil, err`).
@@ -105,6 +117,7 @@ impl RecyclerConfig {
             recycler_minimum_timeout: config.minimum_timeout_host_path.into(),
             recycler_timeout_increment: config.increment_timeout_host_path.into(),
             recycler_pod_template: new_persistent_volume_recycler_pod_template(),
+            provisioning_enabled: false,
         };
         attempt_to_load_recycler(&config.pod_template_file_path_host_path, &mut host_path)
             .inspect_err(|e| {
@@ -118,6 +131,7 @@ impl RecyclerConfig {
             recycler_minimum_timeout: config.minimum_timeout_nfs.into(),
             recycler_timeout_increment: config.increment_timeout_nfs.into(),
             recycler_pod_template: new_persistent_volume_recycler_pod_template(),
+            provisioning_enabled: false,
         };
         attempt_to_load_recycler(&config.pod_template_file_path_nfs, &mut nfs).inspect_err(
             |e| {

@@ -8,6 +8,7 @@ description = "PV controllers: persistent-volume binder, recycler and volume exp
 
 [dependencies]
 kubernetes-rs-controller-core = { path = "../controller-core" }
+kubernetes-rs-kubelet-core = { path = "../kubelet-core" }
 anyhow.workspace = true
 async-trait = { workspace = true }
 chrono.workspace = true

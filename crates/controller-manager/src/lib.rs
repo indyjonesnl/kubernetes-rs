@@ -154,6 +154,8 @@ pub struct ControllerManagerConfig {
     /// Recycler plugin config of the PV binder, from the `--pv-recycler-*`
     /// flags (`ProbeProvisionableRecyclableVolumePlugins`, `plugins.go:100-120`).
     pub pv_recycler: controllers::pv_recycler::RecyclerConfig,
+    /// `--enable-dynamic-provisioning`.
+    pub pv_dynamic_provisioning: bool,
     /// Metrics client config for the HPA controller. When `None`,
     /// `HttpMetricsConfig::default()` is used (api-server:6443 + /etc/kubernetes/pki).
     pub metrics_config: Option<HttpMetricsConfig>,
@@ -509,8 +511,13 @@ where
 
     if let Some(s) = client("PVBinder", "PV/PVC Binder controller") {
         let pv_recycler = config.pv_recycler.clone();
+        let pv_dynamic_provisioning = config.pv_dynamic_provisioning;
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(PVBinderController::new(s).with_recycler_config(pv_recycler));
+            let c = Arc::new(
+                PVBinderController::new(s)
+                    .with_recycler_config(pv_recycler)
+                    .with_dynamic_provisioning(pv_dynamic_provisioning),
+            );
             if let Err(e) = c.run().await {
                 error!("PV/PVC Binder controller error: {}", e);
             }

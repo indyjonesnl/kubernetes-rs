@@ -82,6 +82,27 @@ fn current_label() -> String {
     String::from_utf8_lossy(data).into_owned()
 }
 
+/// `kubeletconfig.KubeletContainersSharedSELinuxLabel`
+/// (`pkg/kubelet/kubeletconfig/defaults.go:31`).
+pub const KUBELET_CONTAINERS_SHARED_SELINUX_LABEL: &str = "system_u:object_r:container_file_t:s0";
+
+/// `selinux.SetFileLabel` (`selinux_linux.go` `setFileLabel`): `setxattr` of
+/// `security.selinux`, retried on `EINTR`.
+pub fn set_file_label(path: &str, label: &str) -> std::io::Result<()> {
+    loop {
+        match rustix::fs::setxattr(
+            path,
+            "security.selinux",
+            label.as_bytes(),
+            rustix::fs::XattrFlags::empty(),
+        ) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
 /// `selinux.GetEnabled()` (`selinux_linux.go:224-226`), cached for the life of
 /// the process like upstream's `enabledSet`.
 pub fn get_enabled() -> bool {

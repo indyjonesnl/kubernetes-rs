@@ -1,3 +1,4 @@
+use crate::controllers::pv_binder::HOST_PATH_PLUGIN_NAME;
 use anyhow::{Context, Result};
 use kubernetes_rs_common::csi_migration::{update_migration_annotations, PluginManager};
 use kubernetes_rs_common::resources::service_account::ObjectReference;
@@ -334,6 +335,11 @@ impl<S: Storage + 'static> DynamicProvisionerController<S> {
             return self
                 .provision_claim_external(pvc, &storage_class.provisioner)
                 .await;
+        }
+        // The in-tree hostPath plugin provisions from the PV controller's
+        // claim sync (`PVBinderController`).
+        if storage_class.provisioner == HOST_PATH_PLUGIN_NAME {
+            return Ok(());
         }
         // `provisionClaim` (pv_controller.go:1583-1591), with the error of
         // `FindProvisionablePluginByName` (pkg/volume/plugins.go:686).

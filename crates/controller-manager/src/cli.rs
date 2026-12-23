@@ -74,6 +74,9 @@ macro_rules! recycler_config {
                 .clone(),
             increment_timeout_host_path: args.pv_recycler_timeout_increment_hostpath,
         })
+        .map(|c| {
+            c.with_host_path_provisioning(args.sync_period_volume_flags.enable_hostpath_provisioner)
+        })
         .map_err(|e| {
             anyhow::anyhow!(
                 "failed to probe volume plugins when starting persistentvolume controller: {e}"
@@ -581,7 +584,7 @@ pub struct Args {
 
     /// Sync-period and volume-provisioning flags (`options/namespacecontroller.go` et al.).
     #[command(flatten)]
-    sync_period_volume_flags: crate::flags_sync_period_volume::SyncPeriodVolumeFlags,
+    pub sync_period_volume_flags: crate::flags_sync_period_volume::SyncPeriodVolumeFlags,
 
     /// Upstream `--profiling` (`controller-manager/options/debugging.go:46`).
     /// Accepted for argv compatibility; no pprof handlers are served.
@@ -1057,6 +1060,7 @@ pub fn api_mode_config(
         sync_interval: args.sync_interval,
         endpointslice_mirroring: args.endpoint_flags.mirroring_options(),
         pv_recycler: recycler_config!(args, crate::controllers::pv_recycler)?,
+        pv_dynamic_provisioning: args.sync_period_volume_flags.enable_dynamic_provisioning,
         // `--csi-attacher` is still not parsed here (see `spawn_controller!` in
         // `run_cli`, which API mode never reaches); the opt-in controllers below
         // are plain booleans the library spawns itself, so a flag given with
@@ -1579,7 +1583,8 @@ pub async fn run_cli() -> Result<()> {
     // Start PV/PVC Binder controller
     let pv_binder_controller = Arc::new(
         PVBinderController::new(storage.clone())
-            .with_recycler_config(recycler_config!(&args, controllers::pv_recycler)?),
+            .with_recycler_config(recycler_config!(&args, controllers::pv_recycler)?)
+            .with_dynamic_provisioning(args.sync_period_volume_flags.enable_dynamic_provisioning),
     );
     spawn_controller!("PV/PVC Binder controller", leader_elector, {
         let controller = pv_binder_controller.clone();

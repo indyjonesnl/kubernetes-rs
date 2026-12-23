@@ -2,8 +2,9 @@
 //!
 //! Ported from cmd/kube-controller-manager/app/options/{namespacecontroller,resourcequotacontroller,persistentvolumebindercontroller}.go
 //! with defaults from the matching `config/v1alpha1/defaults.go`.
-//! The controllers still run with built-in values; a non-default value is
-//! reported as accepted-but-ignored.
+//! `--enable-hostpath-provisioner` reaches the PV controller's hostPath plugin.
+//! For the other flags the controllers still run with built-in values; a
+//! non-default value is reported as accepted-but-ignored.
 
 use clap::Args;
 
@@ -74,12 +75,6 @@ impl SyncPeriodVolumeFlags {
         }
         if self.pvclaimbinder_sync_period != d.pvclaimbinder_sync_period {
             out.push("--pvclaimbinder-sync-period");
-        }
-        if self.enable_hostpath_provisioner != d.enable_hostpath_provisioner {
-            out.push("--enable-hostpath-provisioner");
-        }
-        if self.enable_dynamic_provisioning != d.enable_dynamic_provisioning {
-            out.push("--enable-dynamic-provisioning");
         }
         if self.flex_volume_plugin_dir != d.flex_volume_plugin_dir {
             out.push("--flex-volume-plugin-dir");

@@ -176,6 +176,54 @@ mod tests {
         assert_eq!(a.api_server_url.as_deref(), Some("https://10.0.0.1:6443"));
     }
 
+    // RecommendedDefaultLeaderElectionConfiguration
+    // (component-base/config/v1alpha1/defaults.go): `LeaderElect` is true.
+    #[test]
+    fn leader_election_defaults_to_on() {
+        for (argv, expected) in [
+            (&[][..], true),
+            (&["--leader-elect=false"][..], false),
+            (&["--enable-leader-election"][..], true),
+        ] {
+            let (a, m) = parse_with_matches(argv);
+            let le = a.leader_election_settings().unwrap();
+            let cfg = effective_component_config(&a, &m, &le).unwrap();
+            assert_eq!(cfg.leader_election.leader_elect, Some(expected), "{argv:?}");
+            assert_eq!(
+                leader_election_from_config(&cfg).unwrap().0.enabled,
+                expected
+            );
+        }
+    }
+
+    // resourcelock.New: every lock type but `leases` is rejected.
+    #[test]
+    fn unsupported_resource_locks_are_rejected() {
+        check_resource_lock("leases").unwrap();
+        assert_eq!(
+            check_resource_lock("endpoints").unwrap_err().to_string(),
+            "endpoints lock is removed, migrate to leases"
+        );
+        assert_eq!(
+            check_resource_lock("bogus").unwrap_err().to_string(),
+            "Invalid lock-type bogus"
+        );
+    }
+
+    // options.go Config: the first profile's scheduler name records the election.
+    #[test]
+    fn leader_election_events_use_the_first_profile_name() {
+        use kubernetes_rs_scheduler::component_config::KubeSchedulerConfiguration;
+        let cfg = KubeSchedulerConfiguration::from_yaml(
+            "profiles:\n- schedulerName: first\n- schedulerName: second\n",
+        )
+        .unwrap();
+        assert_eq!(leader_election_event_source(&cfg), "first");
+        let (a, _) = parse_with_matches(&[]);
+        let cfg = load_component_config(&a).unwrap();
+        assert_eq!(leader_election_event_source(&cfg), "default-scheduler");
+    }
+
     // server.go:179-185: /configz reports the effective config, i.e. the flag
     // overrides that the elector actually uses.
     #[test]

@@ -997,7 +997,7 @@ impl RequestAuthenticator for X509Authenticator {
             .verifier()
             .verify_client_cert(&leaf_der, &intermediates, UnixTime::now())
             .map_err(|e| AuthnError(format!("x509: {e}")))?;
-        Ok(user_from_client_cert_der(chain))
+        user_from_client_cert_der(chain).map_err(AuthnError)
     }
 }
 

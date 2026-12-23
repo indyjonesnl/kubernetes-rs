@@ -56,6 +56,7 @@ rcgen = { workspace = true } # generate client certs with custom CN/O for x509-a
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 tower = { workspace = true }
 tempfile = "3"
+serial_test = { workspace = true } # feature gates are process-wide
 reqwest = { workspace = true }
 hyper = { workspace = true, features = ["client", "http2"] } # HTTP/2 client for the GOAWAY end-to-end tests
 tokio-rustls = { workspace = true }

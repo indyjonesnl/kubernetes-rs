@@ -148,7 +148,9 @@ fn the_user_conversion_helper_does_not_observe() {
     let _g = LOCK.blocking_lock();
     let p = pki();
     let b4 = bucket(LE_4D);
-    let user = user_from_client_cert_der(&[client_cert(&p, THREE_DAYS)]).unwrap();
+    let user = user_from_client_cert_der(&[client_cert(&p, THREE_DAYS)])
+        .unwrap()
+        .unwrap();
     assert_eq!(user.username, "test-subject");
     assert_eq!(bucket(LE_4D), b4);
 }

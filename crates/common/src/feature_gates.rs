@@ -361,6 +361,11 @@ pub enum Feature {
     /// Off, `ValidateListOptions` forbids `sendInitialEvents` and
     /// `SetListOptionsDefaults` defaults nothing.
     WatchList,
+
+    /// Upstream gate `AllowParsingUserUIDFromCertAuth` (1.33 Beta, on;
+    /// `staging/src/k8s.io/apiserver/pkg/features/kube_features.go`). Read by
+    /// the x509 authenticator's `parseUIDFromCert` (x509.go:305-330).
+    AllowParsingUserUIDFromCertAuth,
 }
 
 impl Feature {
@@ -449,6 +454,7 @@ impl Feature {
             Feature::CoordinatedLeaderElection => 79,
             Feature::TokenRequestServiceAccountUIDValidation => 80,
             Feature::WatchList => 81,
+            Feature::AllowParsingUserUIDFromCertAuth => 82,
         }
     }
 
@@ -516,7 +522,8 @@ impl Feature {
             | Feature::KubeletEnsureSecretPulledImages
             | Feature::CoordinatedLeaderElection
             | Feature::TokenRequestServiceAccountUIDValidation
-            | Feature::WatchList => PreRelease::Beta,
+            | Feature::WatchList
+            | Feature::AllowParsingUserUIDFromCertAuth => PreRelease::Beta,
             Feature::NodeDeclaredFeatures
             | Feature::DRADeviceTaints
             | Feature::DRAPartitionableDevices
@@ -736,6 +743,8 @@ impl Feature {
             Feature::TokenRequestServiceAccountUIDValidation => true,
             // apiserver kube_features.go:503-509 (1.34 Beta, on)
             Feature::WatchList => true,
+            // apiserver kube_features.go (1.33 Beta, on)
+            Feature::AllowParsingUserUIDFromCertAuth => true,
         }
     }
 }
@@ -834,6 +843,7 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::CoordinatedLeaderElection,
     Feature::TokenRequestServiceAccountUIDValidation,
     Feature::WatchList,
+    Feature::AllowParsingUserUIDFromCertAuth,
 ];
 
 /// Total number of feature gates. Derived from [`ALL_FEATURES`].
@@ -930,6 +940,7 @@ static STATES: [AtomicBool; NUM_FEATURES] = [
     AtomicBool::new(Feature::CoordinatedLeaderElection.default_enabled()),
     AtomicBool::new(Feature::TokenRequestServiceAccountUIDValidation.default_enabled()),
     AtomicBool::new(Feature::WatchList.default_enabled()),
+    AtomicBool::new(Feature::AllowParsingUserUIDFromCertAuth.default_enabled()),
 ];
 
 /// Returns whether `feature` is currently enabled in this process.

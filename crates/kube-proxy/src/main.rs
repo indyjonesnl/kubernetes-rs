@@ -11,6 +11,7 @@ use kubernetes_rs_kube_proxy::{
     iptables::{DEFAULT_CLUSTER_CIDR, DEFAULT_NODEPORT_RANGE},
     KubeProxyConfig,
 };
+use kubernetes_rs_storage::api_storage::ApiStorage;
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
 use std::sync::Arc;
 use tracing::info;
@@ -595,7 +596,7 @@ async fn main() -> Result<()> {
     // platformSetup runs while the ProxyServer is constructed (server.go:248)
     // and OOMScoreAdj is applied afterwards in ProxyServer.Run (server.go:537-542),
     // so a setup failure exits before the adjustment.
-    kubernetes_rs_kube_proxy::platform::platform_setup(&conntrack)?;
+    let read_only_sysfs = kubernetes_rs_kube_proxy::platform::platform_setup(&conntrack)?;
     if let Some(v) = oom_score_adj {
         kubernetes_rs_kube_proxy::platform::apply_oom_score_adj(v);
     }
@@ -676,6 +677,12 @@ async fn main() -> Result<()> {
             f64::from(args.kube_api_qps),
             f64::from(args.kube_api_burst),
         )?;
+        if read_only_sysfs {
+            kubernetes_rs_kube_proxy::platform::record_read_only_sysfs(
+                Arc::new(ApiStorage::new(Arc::clone(&client))),
+                &config.node_name,
+            );
+        }
         return kubernetes_rs_kube_proxy::run_with_api_and_diagnostics(client, config, diagnostics)
             .await;
     }
@@ -702,6 +709,12 @@ async fn main() -> Result<()> {
         }
     };
     let storage = Arc::new(StorageBackend::new(storage_config).await?);
+    if read_only_sysfs {
+        kubernetes_rs_kube_proxy::platform::record_read_only_sysfs(
+            Arc::clone(&storage),
+            &config.node_name,
+        );
+    }
 
     kubernetes_rs_kube_proxy::run_with_diagnostics(storage, config, diagnostics).await
 }

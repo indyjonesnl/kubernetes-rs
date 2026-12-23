@@ -41,6 +41,7 @@ pub mod request_scope;
 pub mod response;
 pub mod served_rest_mapper;
 pub mod shared_informer_factory;
+pub mod token_webhook;
 pub mod watch_cache;
 
 pub use kubernetes_rs_apiserver_registry as registry;

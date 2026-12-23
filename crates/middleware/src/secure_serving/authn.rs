@@ -1394,38 +1394,16 @@ impl TokenAuthenticator for WebhookTokenAuthenticator {
     }
 }
 
-/// `newWebhookTokenAuthenticator` (pkg/kubeapiserver/authenticator/config.go:402-416):
-/// load the webhook kubeconfig (`webhookutil.LoadKubeconfig`), build
-/// `webhook.New(config, version, ...)` and wrap it in
-/// `tokencache.New(auth, false, cacheTTL, cacheTTL)`. `implicit_auds` is
-/// `config.APIAudiences`.
-pub fn new_webhook_token_authenticator(
-    config_file: &str,
+/// `webhook.New(config, version, implicitAuds, ...)` over `review`, wrapped in
+/// `tokencache.New(auth, false, cacheTTL, cacheTTL)`
+/// (`newWebhookTokenAuthenticator`, pkg/kubeapiserver/authenticator/config.go:402-416).
+pub fn cached_webhook_token_authenticator(
+    review: Arc<dyn ReviewClient>,
     version: &str,
     cache_ttl: Duration,
     retry_backoff: Backoff,
     implicit_auds: Vec<String>,
 ) -> Result<Arc<dyn TokenAuthenticator>, String> {
-    let cfg = kubernetes_rs_client::kubeconfig::KubeConfig::load_from_file_resolved(config_file)
-        .map_err(|e| format!("{e:#}"))?;
-    let server = cfg.get_server().map_err(|e| format!("{e:#}"))?;
-    let client = kubernetes_rs_client::http::ApiClient::with_tls(
-        &server,
-        cfg.should_skip_tls_verify().unwrap_or(false),
-        cfg.get_ca_cert_pem().map_err(|e| format!("{e:#}"))?,
-        cfg.get_client_cert_pem()
-            .map_err(|e| format!("{e:#}"))?
-            .map(String::into_bytes),
-        cfg.get_client_key_pem()
-            .map_err(|e| format!("{e:#}"))?
-            .map(String::into_bytes),
-        None,
-    )
-    .and_then(|c| c.with_kubeconfig_credentials(&cfg))
-    .map_err(|e| format!("{e:#}"))?;
-    let review: Arc<dyn ReviewClient> =
-        Arc::new(super::webhook::ApiClientReviewClient(Arc::new(client)));
-    // `webhook.New(..., config.APIAudiences)` (config.go:404-410).
     let auth = Arc::new(
         WebhookTokenAuthenticator::new_generic(review, version, retry_backoff)?
             .with_implicit_audiences(implicit_auds),

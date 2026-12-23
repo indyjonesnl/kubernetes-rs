@@ -59,6 +59,7 @@ x509-parser.workspace = true
 sha2 = "0.10"
 
 [dev-dependencies]
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] } # start_paused tests
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 prost.workspace = true

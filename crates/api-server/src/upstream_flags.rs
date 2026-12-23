@@ -591,17 +591,16 @@ impl UpstreamCompatArgs {
         if self.authentication_token_webhook_config_file.is_empty() {
             return Ok(());
         }
-        let auth =
-            kubernetes_rs_middleware::secure_serving::authn::new_webhook_token_authenticator(
-                &self.authentication_token_webhook_config_file,
-                &self.authentication_token_webhook_version,
-                self.authentication_token_webhook_cache_ttl,
-                // DefaultAuthWebhookRetryBackoff (authentication.go:46-53)
-                kubernetes_rs_middleware::secure_serving::webhook::Backoff::default_auth_webhook(),
-                // `config.APIAudiences` (config.go:404-410), the webhook's `implicitAuds`.
-                api_audiences.to_vec(),
-            )
-            .map_err(|e| anyhow::anyhow!("invalid authentication config: {e}"))?;
+        let auth = kubernetes_rs_apiserver_core::token_webhook::new_webhook_token_authenticator(
+            &self.authentication_token_webhook_config_file,
+            &self.authentication_token_webhook_version,
+            self.authentication_token_webhook_cache_ttl,
+            // DefaultAuthWebhookRetryBackoff (authentication.go:46-53)
+            kubernetes_rs_middleware::secure_serving::webhook::Backoff::default_auth_webhook(),
+            // `config.APIAudiences` (config.go:404-410), the webhook's `implicitAuds`.
+            api_audiences.to_vec(),
+        )
+        .map_err(|e| anyhow::anyhow!("invalid authentication config: {e}"))?;
         kubernetes_rs_middleware::set_webhook_token_authenticator(auth);
         Ok(())
     }

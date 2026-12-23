@@ -1,10 +1,13 @@
-//! The x509 deprecation counters of the authorization and audit webhook client
+//! The x509 deprecation counters of the generic webhook clients
 //! (`NewGenericWebhook`, `apiserver/pkg/util/webhook/webhook.go:89-92`), over
 //! upstream's test certificates (`util/webhook/certs_test.go`).
 
 use base64::Engine;
 use kubernetes_rs_apiserver_core::authorization_webhook::{WebhookClientConfig, WebhookHttp};
+use kubernetes_rs_apiserver_core::token_webhook::new_webhook_token_authenticator;
+use kubernetes_rs_middleware::secure_serving::webhook::Backoff;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const CA: &str = include_str!("../../../apiserver-plumbing/src/testdata/x509metrics/ca.pem");
@@ -63,10 +66,9 @@ async fn serve(chain: &[&str]) -> u16 {
     port
 }
 
-fn client(port: u16, cluster: &str) -> (WebhookHttp, WebhookClientConfig) {
-    let dir = std::env::temp_dir().join(format!("x509-kubeconfig-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("kubeconfig");
+/// A webhook kubeconfig for the server on `port`.
+fn kubeconfig(port: u16, cluster: &str) -> String {
+    let path = std::env::temp_dir().join(format!("x509-kubeconfig-{}", uuid::Uuid::new_v4()));
     std::fs::write(
         &path,
         format!(
@@ -74,8 +76,11 @@ fn client(port: u16, cluster: &str) -> (WebhookHttp, WebhookClientConfig) {
         ),
     )
     .unwrap();
-    let config = WebhookClientConfig::load(&path).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn client(port: u16, cluster: &str) -> (WebhookHttp, WebhookClientConfig) {
+    let config = WebhookClientConfig::load(kubeconfig(port, cluster).as_ref()).unwrap();
     (WebhookHttp::for_config(&config).unwrap(), config)
 }
 
@@ -115,4 +120,23 @@ async fn deprecated_serving_certificates_are_counted() {
     );
     http.post_json(&config, &body).await.unwrap();
     assert_eq!((counter(MISSING_SAN), counter(INSECURE_SHA1)), (2, 3));
+
+    // The token review webhook is a `NewGenericWebhook` too
+    // (`tokenReviewInterfaceFromConfig`).
+    for (chain, want) in [
+        (&[SERVER_NO_SAN][..], (3, 3)),
+        (&[SERVER_SHA1, CA_INTER][..], (3, 4)),
+    ] {
+        let port = serve(chain).await;
+        let auth = new_webhook_token_authenticator(
+            &kubeconfig(port, &ca),
+            "v1",
+            Duration::ZERO,
+            Backoff::default_auth_webhook(),
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(auth.authenticate_token("t").await.is_err());
+        assert_eq!((counter(MISSING_SAN), counter(INSECURE_SHA1)), want);
+    }
 }

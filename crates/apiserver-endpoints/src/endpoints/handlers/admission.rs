@@ -365,6 +365,34 @@ impl Admission<'_> {
         .await
     }
 
+    /// `admitNode` (noderestriction/admission.go:501-566). `obj` is absent on
+    /// DELETE; the request name is the stored object's when there is one.
+    fn admit_node_restriction(
+        &self,
+        obj: Option<&dyn AdmissionObject>,
+        old: Option<&dyn AdmissionObject>,
+    ) -> Result<()> {
+        type Node = kubernetes_rs_common::resources::Node;
+        let name = old
+            .or(obj)
+            .map(|o| o.meta().name.clone())
+            .unwrap_or_default();
+        let node: Option<Node> = obj.map(recast_obj).transpose()?;
+        let old: Option<Node> = old.map(recast_obj).transpose()?;
+        kubernetes_rs_apiserver_core::node_restriction::admit_node(
+            &kubernetes_rs_middleware::AuthContext {
+                user: self.user.clone(),
+            },
+            &name,
+            node.as_ref(),
+            old.as_ref(),
+        )
+        .map_err(|e| match e {
+            Error::Forbidden(m) => self.forbidden(&name, m),
+            other => other,
+        })
+    }
+
     /// The in-tree mutating plugins, each run through [`Self::plugin`]. For a
     /// Pod they are NodeRestriction, LimitRanger, ServiceAccount, Priority,
     /// DefaultTolerationSeconds, RuntimeClass and PodTopologyLabels;
@@ -406,9 +434,9 @@ impl Admission<'_> {
         })
         .await?;
 
-        // NodeRestriction.Admit (admission.go:228-229): a node's request on
-        // any operation or subresource of a PodCertificateRequest, and its
-        // pod create.
+        // NodeRestriction.Admit (admission.go:183-250): a node's request on
+        // any operation or subresource of a PodCertificateRequest, its pod
+        // create, and its writes of Node objects.
         self.plugin("NodeRestriction", op, ADMIT, async {
             if let Some(pod) = pod.as_ref() {
                 if create && namespace.is_some() {
@@ -421,6 +449,8 @@ impl Admission<'_> {
                     )
                     .await?;
                 }
+            } else if self.is_core("nodes") {
+                self.admit_node_restriction(Some(&*obj), old)?;
             } else if self.resource.group == "certificates.k8s.io"
                 && self.resource.resource == "podcertificaterequests"
             {
@@ -1685,8 +1715,8 @@ impl Admission<'_> {
     async fn admit_delete_chain(&self, old: &dyn AdmissionObject) -> Result<()> {
         use kubernetes_rs_admission_webhook::admission_metrics::STEP_ADMIT as ADMIT;
         let op = Operation::Delete;
-        // NodeRestriction.Admit on a pod DELETE (admission.go:257-270); it
-        // is an Admit-only plugin.
+        // NodeRestriction.Admit on a pod DELETE (admission.go:257-270) or a
+        // Node one (:501-506); it is an Admit-only plugin.
         self.plugin("NodeRestriction", &op, ADMIT, async {
             if self.is_core("pods") {
                 let pod: Pod = recast_obj(old)?;
@@ -1696,6 +1726,8 @@ impl Admission<'_> {
                     },
                     &pod,
                 )?;
+            } else if self.is_core("nodes") {
+                self.admit_node_restriction(None, Some(old))?;
             }
             Ok(())
         })

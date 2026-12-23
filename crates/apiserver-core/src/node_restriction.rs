@@ -1,4 +1,4 @@
-//! Port of upstream's **NodeRestriction** admission plugin, for pods.
+//! Port of upstream's **NodeRestriction** admission plugin, for pods and Nodes.
 //!
 //! Upstream splits the mirror-pod rules across two components, and both halves
 //! are needed for a kubelet to manage the mirror pod of a static pod:
@@ -27,6 +27,8 @@
 //! so static-pod lifecycle was broken (#1906). This module is the missing half;
 //! the authorizer grant is restored alongside it.
 
+use std::collections::BTreeSet;
+
 use kubernetes_rs_common::authz::{Authorizer, Decision, RequestAttributes};
 use kubernetes_rs_common::csi_translation::CsiTranslator;
 use kubernetes_rs_common::resources::csi::CSIDriver;
@@ -45,6 +47,28 @@ pub const MIRROR_POD_ANNOTATION_KEY: &str = "kubernetes.io/config.mirror";
 const NODE_USERNAME_PREFIX: &str = "system:node:";
 const NODES_GROUP: &str = "system:nodes";
 
+/// `v1.LabelNamespaceNodeRestriction`
+/// (`staging/src/k8s.io/api/core/v1/well_known_labels.go`).
+const LABEL_NAMESPACE_NODE_RESTRICTION: &str = "node-restriction.kubernetes.io";
+
+/// `kubeletLabels` (`kubelet/pkg/apis/well_known_labels.go:35-48`).
+const KUBELET_LABELS: &[&str] = &[
+    "kubernetes.io/hostname",
+    "topology.kubernetes.io/zone",
+    "topology.kubernetes.io/region",
+    "failure-domain.beta.kubernetes.io/zone",
+    "failure-domain.beta.kubernetes.io/region",
+    "beta.kubernetes.io/instance-type",
+    "node.kubernetes.io/instance-type",
+    "kubernetes.io/os",
+    "kubernetes.io/arch",
+    "beta.kubernetes.io/os",
+    "beta.kubernetes.io/arch",
+];
+
+/// `kubeletLabelNamespaces` (`well_known_labels.go:50-53`).
+const KUBELET_LABEL_NAMESPACES: &[&str] = &["kubelet.kubernetes.io", "node.kubernetes.io"];
+
 /// `DefaultNodeIdentifier.NodeIdentity` (`pkg/auth/nodeidentifier/default.go:42-60`):
 /// the username must carry the `system:node:` prefix **and** the user must be in
 /// the `system:nodes` group. A username alone is not an identity — anyone able
@@ -58,6 +82,155 @@ pub fn node_identity(auth: &AuthContext) -> Option<String> {
         return None;
     }
     Some(name.to_string())
+}
+
+/// The node the plugin restricts this request to, `None` for a non-node.
+/// `Plugin.Admit` (`admission.go:171-183`): a user with the node prefix and
+/// group but no node name after it is refused outright ("disallow requests we
+/// cannot match to a particular node").
+fn restricted_node(auth: &AuthContext) -> Result<Option<String>> {
+    if auth.user.username == NODE_USERNAME_PREFIX
+        && auth.user.groups.iter().any(|g| g == NODES_GROUP)
+    {
+        return Err(Error::Forbidden(format!(
+            "could not determine node from user {:?}",
+            auth.user.username
+        )));
+    }
+    Ok(node_identity(auth))
+}
+
+/// `admitNode` (`admission.go:501-566`): a node may only write its own Node
+/// object, and may not use that to widen what is scheduled onto it or what it
+/// may read. `name` is the request's object name; `obj` is the incoming object
+/// (absent on DELETE) and `old` the stored one (absent unless UPDATE).
+pub fn admit_node(
+    auth: &AuthContext,
+    name: &str,
+    obj: Option<&Node>,
+    old: Option<&Node>,
+) -> Result<()> {
+    let Some(node_name) = restricted_node(auth)? else {
+        return Ok(());
+    };
+    if name != node_name {
+        return Err(Error::Forbidden(format!(
+            "node {node_name:?} is not allowed to modify node {name:?}"
+        )));
+    }
+    let Some(node) = obj else {
+        return Ok(());
+    };
+    let config_source = |n: &Node| n.spec.as_ref().and_then(|s| s.config_source.clone());
+    match old {
+        None => {
+            // We scope node access to things listed in the Node.Spec, so
+            // allowing this would allow a view escalation.
+            if config_source(node).is_some() {
+                return Err(Error::Forbidden(format!(
+                    "node {node_name:?} is not allowed to create pods with a non-nil configSource"
+                )));
+            }
+            let forbidden = forbidden_labels(modified_labels(node, None));
+            if !forbidden.is_empty() {
+                return Err(Error::Forbidden(format!(
+                    "node {node_name:?} is not allowed to set the following labels: {}",
+                    forbidden.join(", ")
+                )));
+            }
+        }
+        Some(old) => {
+            // Only a non-nil new value is checked: old kubelets might drop
+            // the field during a status update.
+            let new_source = config_source(node);
+            if new_source.is_some()
+                && serde_json::to_value(new_source)? != serde_json::to_value(config_source(old))?
+            {
+                return Err(Error::Forbidden(format!(
+                    "node {node_name:?} is not allowed to update configSource to a new non-nil configSource"
+                )));
+            }
+            // `apiequality.Semantic.DeepEqual` equates nil and empty slices.
+            let taints = |n: &Node| {
+                n.spec
+                    .as_ref()
+                    .and_then(|s| s.taints.clone())
+                    .unwrap_or_default()
+            };
+            if serde_json::to_value(taints(node))? != serde_json::to_value(taints(old))? {
+                return Err(Error::Forbidden(format!(
+                    "node {node_name:?} is not allowed to modify taints"
+                )));
+            }
+            let owners = |n: &Node| n.metadata.owner_references.clone().unwrap_or_default();
+            if serde_json::to_value(owners(node))? != serde_json::to_value(owners(old))? {
+                return Err(Error::Forbidden(format!(
+                    "node {node_name:?} is not allowed to modify ownerReferences"
+                )));
+            }
+            let forbidden = forbidden_labels(modified_labels(node, Some(old)));
+            if !forbidden.is_empty() {
+                return Err(Error::Forbidden(format!(
+                    "is not allowed to modify labels: {}",
+                    forbidden.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `getModifiedLabels` (`admission.go:568-583`), sorted as `sets.List` is.
+fn modified_labels(new: &Node, old: Option<&Node>) -> BTreeSet<String> {
+    let new = new.metadata.labels.as_ref();
+    let old = old.and_then(|n| n.metadata.labels.as_ref());
+    let new_keys = new.into_iter().flat_map(|m| m.keys());
+    let old_keys = old.into_iter().flat_map(|m| m.keys());
+    new_keys
+        .chain(old_keys)
+        .filter(|k| new.and_then(|m| m.get(*k)) != old.and_then(|m| m.get(*k)))
+        .cloned()
+        .collect()
+}
+
+/// `getForbiddenLabels` (`admission.go:602-621`).
+fn forbidden_labels(modified: BTreeSet<String>) -> Vec<String> {
+    modified
+        .into_iter()
+        .filter(|label| {
+            let namespace = label_namespace(label);
+            // kubelets may not set node-restriction labels, nor unknown
+            // kubernetes.io / k8s.io ones.
+            in_domain(namespace, LABEL_NAMESPACE_NODE_RESTRICTION)
+                || (is_kubernetes_label(namespace) && !is_kubelet_label(label))
+        })
+        .collect()
+}
+
+/// `getLabelNamespace` (`admission.go:594-599`).
+fn label_namespace(key: &str) -> &str {
+    key.split_once('/').map_or("", |(namespace, _)| namespace)
+}
+
+/// `namespace == domain || strings.HasSuffix(namespace, "."+domain)`.
+fn in_domain(namespace: &str, domain: &str) -> bool {
+    namespace
+        .strip_suffix(domain)
+        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+}
+
+/// `isKubernetesLabel` (`admission.go:583-592`).
+fn is_kubernetes_label(namespace: &str) -> bool {
+    in_domain(namespace, "kubernetes.io") || in_domain(namespace, "k8s.io")
+}
+
+/// `kubeletapis.IsKubeletLabel`
+/// (`staging/src/k8s.io/kubelet/pkg/apis/well_known_labels.go:35-81`).
+fn is_kubelet_label(key: &str) -> bool {
+    KUBELET_LABELS.contains(&key)
+        || KUBELET_LABEL_NAMESPACES
+            .iter()
+            .any(|allowed| in_domain(label_namespace(key), allowed))
 }
 
 fn spec_node_name(pod: &Pod) -> &str {
@@ -74,7 +247,7 @@ pub async fn admit_pod_create<S>(storage: &S, auth: &AuthContext, pod: &Pod) -> 
 where
     S: kubernetes_rs_storage::Storage,
 {
-    let Some(node_name) = node_identity(auth) else {
+    let Some(node_name) = restricted_node(auth)? else {
         return Ok(());
     };
 
@@ -168,7 +341,7 @@ where
 /// Note it is the *stored* pod that decides, and that mirror-ness is not part
 /// of the delete rule — a node may delete any pod bound to it.
 pub fn admit_pod_delete(auth: &AuthContext, existing: &Pod) -> Result<()> {
-    let Some(node_name) = node_identity(auth) else {
+    let Some(node_name) = restricted_node(auth)? else {
         return Ok(());
     };
     if spec_node_name(existing) != node_name {
@@ -201,7 +374,7 @@ pub async fn admit_pod_certificate_request<S>(
 where
     S: kubernetes_rs_storage::Storage,
 {
-    let Some(node_name) = node_identity(auth) else {
+    let Some(node_name) = restricted_node(auth)? else {
         return Ok(());
     };
 
@@ -363,7 +536,7 @@ pub async fn admit_service_account_token<S>(
 where
     S: kubernetes_rs_storage::Storage,
 {
-    let Some(node_name) = node_identity(auth) else {
+    let Some(node_name) = restricted_node(auth)? else {
         return Ok(());
     };
 

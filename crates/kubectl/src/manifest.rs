@@ -9,6 +9,19 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+/// The text of a manifest source (a file path, or `-` for stdin).
+pub fn read_source(source: &str) -> Result<String> {
+    if source == "-" {
+        let mut buf = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
+            .context("failed to read manifest from stdin")?;
+        Ok(buf)
+    } else {
+        std::fs::read_to_string(source)
+            .with_context(|| format!("failed to read manifest file {source}"))
+    }
+}
+
 /// Read a manifest source (a file path, or `-` for stdin) and parse it into its
 /// YAML documents.
 ///
@@ -16,15 +29,7 @@ use serde::Deserialize;
 /// documents — including a trailing `---` with nothing after it — are skipped,
 /// matching the behaviour each command previously implemented inline.
 pub fn read_documents(source: &str) -> Result<Vec<serde_yaml::Value>> {
-    let contents = if source == "-" {
-        let mut buf = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-            .context("failed to read manifest from stdin")?;
-        buf
-    } else {
-        std::fs::read_to_string(source)
-            .with_context(|| format!("failed to read manifest file {source}"))?
-    };
+    let contents = read_source(source)?;
 
     let mut docs = Vec::new();
     for de in serde_yaml::Deserializer::from_str(&contents) {

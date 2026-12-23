@@ -550,29 +550,62 @@ enum Commands {
         subresource: Option<String>,
     },
 
-    /// Patch a resource
+    /// Update fields of a resource
     Patch {
-        /// Resource type
-        resource_type: String,
-
-        /// Resource name
-        name: String,
+        /// TYPE NAME, or TYPE/NAME
+        args: Vec<String>,
 
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
 
-        /// Patch content
+        /// The patch to be applied to the resource JSON file.
         #[arg(short = 'p', long)]
         patch: Option<String>,
 
-        /// Patch file
+        /// A file containing a patch to be applied to the resource.
         #[arg(long)]
         patch_file: Option<String>,
 
-        /// Patch type (json, merge, strategic)
-        #[arg(long, default_value = "strategic")]
+        /// The type of patch being provided; one of [json merge strategic]
+        #[arg(long = "type", default_value = "strategic")]
         patch_type: String,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long, default_value = "none", num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
+        dry_run: String,
+
+        /// Filename, directory, or URL to files identifying the resource to update
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
+
+        /// If true, patch will operate on the content of the file, not the server-side resource.
+        #[arg(long)]
+        local: bool,
+
+        /// Output format: json, yaml, name, jsonpath
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+
+        /// If true, keep the managedFields when printing objects in JSON or YAML format.
+        #[arg(long)]
+        show_managed_fields: bool,
+
+        /// Name of the manager used to track field ownership.
+        #[arg(long, default_value = "kubectl-patch")]
+        field_manager: String,
+
+        /// If specified, patch will operate on the subresource of the requested object.
+        #[arg(long)]
+        subresource: Option<String>,
     },
 
     /// Scale a resource
@@ -1967,23 +2000,41 @@ async fn main() -> Result<()> {
             .await?;
         }
         Commands::Patch {
-            resource_type,
-            name,
+            args,
             namespace,
             patch,
             patch_file,
             patch_type,
+            dry_run,
+            filename,
+            recursive,
+            kustomize,
+            local,
+            output,
+            show_managed_fields,
+            field_manager,
+            subresource,
         } => {
-            commands::patch::execute(
-                &client,
-                &resource_type,
-                &name,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                patch.as_deref(),
-                patch_file.as_deref(),
-                &patch_type,
-            )
-            .await?;
+            let a = commands::patch::PatchArgs {
+                args,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                enforce_namespace,
+                patch,
+                patch_file,
+                patch_type,
+                dry_run: commands::label::validate_dry_run(&dry_run)
+                    .map_err(anyhow::Error::msg)?
+                    .to_string(),
+                filenames: filename,
+                recursive,
+                kustomize,
+                local,
+                output,
+                show_managed_fields,
+                field_manager,
+                subresource: subresource.unwrap_or_default(),
+            };
+            commands::patch::execute(&client, &a, &mut std::io::stdout()).await?;
         }
         Commands::Scale {
             args,

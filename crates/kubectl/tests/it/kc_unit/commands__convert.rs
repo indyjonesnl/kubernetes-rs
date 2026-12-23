@@ -201,3 +201,31 @@ fn flatten_expands_lists_recursively() {
     let (r, _) = run(&one, "", false);
     assert_eq!(r.unwrap()["kind"], "HorizontalPodAutoscaler");
 }
+
+// A typed list is a list through its `Items` field (`meta.IsListType`), so one
+// with `items: null` or none flattens to nothing, and `Run` then fails
+// (convert.go:172 "no objects passed to convert").
+#[test]
+fn flatten_empty_typed_lists_yield_no_objects() {
+    for list in [
+        json!({"apiVersion": "v1", "kind": "PodList", "items": null}),
+        json!({"apiVersion": "v1", "kind": "PodList"}),
+        json!({"apiVersion": "v1", "kind": "List"}),
+    ] {
+        let flat = flatten(vec![list.clone()]);
+        assert!(flat.is_empty(), "{list}: {flat:?}");
+        let e = run(&flat, "", true).0.unwrap_err().to_string();
+        assert_eq!(e, "no objects passed to convert");
+        // The input check precedes the output version parse (convert.go:171-180).
+        let e = run(&flat, "a/b/c", true).0.unwrap_err().to_string();
+        assert_eq!(e, "no objects passed to convert");
+    }
+}
+
+// An unregistered kind decodes as unstructured, which is a list only if
+// `items` is an array (unstructured.go `IsList`).
+#[test]
+fn flatten_keeps_an_unregistered_list_kind_without_items() {
+    let custom = json!({"apiVersion": "example.com/v1", "kind": "FooList", "items": null});
+    assert_eq!(flatten(vec![custom.clone()]), [custom]);
+}

@@ -160,16 +160,26 @@ pub fn convert_object(obj: &Value, target: &str) -> Result<Value, ConvertError> 
 /// list (`PodList`) carry no `kind`; the object typer gives them the list's
 /// version and the list kind minus `List`.
 pub fn flatten(objs: Vec<Value>) -> Vec<Value> {
+    flatten_with(&Scheme::legacy(), objs)
+}
+
+fn flatten_with(scheme: &Scheme, objs: Vec<Value>) -> Vec<Value> {
     let mut out = Vec::new();
     for obj in objs {
         let list_kind = obj.get("kind").and_then(|k| k.as_str()).map(str::to_owned);
-        match (list_kind, obj.get("items").and_then(|i| i.as_array())) {
+        let items = match obj.get("items") {
+            Some(Value::Array(items)) => Some(items.clone()),
+            // A registered list type is a list through its `Items` field,
+            // so `null` or absent items is an empty list.
+            None | Some(Value::Null) if is_typed_list(scheme, &obj) => Some(Vec::new()),
+            _ => None,
+        };
+        match (list_kind, items) {
             (Some(lk), Some(items)) if lk.ends_with("List") => {
                 let item_kind = lk.strip_suffix("List").filter(|k| !k.is_empty());
                 let api_version = obj.get("apiVersion").cloned();
                 let mut flat = Vec::new();
-                for item in items {
-                    let mut item = item.clone();
+                for mut item in items {
                     if let (Some(m), Some(k)) = (item.as_object_mut(), item_kind) {
                         if !m.contains_key("kind") {
                             m.insert("kind".into(), json!(k));
@@ -180,12 +190,24 @@ pub fn flatten(objs: Vec<Value>) -> Vec<Value> {
                     }
                     flat.push(item);
                 }
-                out.extend(flatten(flat));
+                out.extend(flatten_with(scheme, flat));
             }
             _ => out.push(obj),
         }
     }
     out
+}
+
+/// Whether `obj` is the core `List` or the list of a kind the scheme knows.
+fn is_typed_list(scheme: &Scheme, obj: &Value) -> bool {
+    let Ok((gv, kind)) = gvk_of(obj) else {
+        return false;
+    };
+    match kind.strip_suffix("List") {
+        Some("") => gv.group.is_empty() && gv.version == "v1",
+        Some(item) => scheme.recognizes(&gv.group, &gv.version, item),
+        None => false,
+    }
 }
 
 /// `asVersionedObjects` (convert.go:234-280). Not-registered conversion
@@ -233,6 +255,7 @@ pub fn convert_all(
     force_list: bool,
     err_out: &mut dyn Write,
 ) -> Result<Value> {
+    // convert.go:171-173, before the output version is parsed.
     if objs.is_empty() {
         bail!("no objects passed to convert");
     }

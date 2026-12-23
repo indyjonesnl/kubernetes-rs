@@ -2967,6 +2967,7 @@ async fn event_recorder_posts_through_the_event_client_only() {
         ("Pod", "ns", "web", "uid-1"),
     )
     .await;
+    rec.flush().await;
     let ev = event_seen.lock().unwrap().clone();
     assert!(
         ev.iter()

@@ -10,24 +10,35 @@
 //! This module mirrors the storage recorder's **field set** and its
 //! **best-effort error policy** (emit failures are logged, never propagated — a
 //! failed event must never abort the scheduling/bind decision it describes).
-//! Every emission runs through `EventCorrelator` and is sent exactly as
-//! client-go's `recordToSink`/`recordEvent` (tools/record/event.go) does:
-//! the correlator's event is Created, or Patched when it was seen before, and
-//! the server state is fed back with `UpdateState`.
-//!
-//! Deviation: `recordToSink`'s retry loop (`maxTriesPerEvent`) is not ported;
-//! a failed write is logged and dropped. Tracked in a follow-up issue.
+//! `event` only queues (`recorderImpl.generateEvent` -> `Broadcaster`); one
+//! task per recorder drains the queue as `StartRecordingToSink` does, running
+//! each event through `EventCorrelator` and sending it with
+//! `recordToSink`/`recordEvent` (tools/record/event.go): the correlator's
+//! event is Created, or Patched when it was seen before, the server state is
+//! fed back with `UpdateState`, and a write that did not reach the server is
+//! retried.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use rand::Rng;
+use tokio::sync::{mpsc, oneshot};
 
 use kubernetes_rs_common::event_correlator::{
     CorrelatorEvent, CorrelatorEventSource, CorrelatorEventType, CorrelatorObjectReference,
-    EventCorrelateResult, EventCorrelator, RealClock,
+    EventCorrelator, RealClock,
 };
 use serde_json::{json, Value};
 
-use crate::api_status::{is_already_exists, is_not_found};
+use crate::api_status::{has_status_cause, is_already_exists, is_not_found, ApiStatusError};
 use crate::http::ApiClient;
+
+/// `maxTriesPerEvent` (tools/record/event.go).
+const MAX_TRIES_PER_EVENT: u32 = 12;
+/// `defaultSleepDuration`: the delay between two tries.
+const DEFAULT_SLEEP_DURATION: Duration = Duration::from_secs(10);
+/// `maxQueuedEvents`: events beyond this are dropped (`DropIfChannelFull`).
+const MAX_QUEUED_EVENTS: usize = 1000;
 
 /// An involved-object reference for [`build_event`]:
 /// `(kind, namespace, name, uid)`.
@@ -130,23 +141,24 @@ pub fn build_event_with_details(
 }
 
 /// Records Kubernetes events on behalf of an API-mode component by POSTing them
-/// to the api-server. Cheap to clone (shares the `Arc<ApiClient>`).
+/// to the api-server. Cheap to clone (clones share one queue and correlator).
 #[derive(Clone)]
 pub struct ClientEventRecorder {
     client: Arc<ApiClient>,
     /// `source.component` / `reportingComponent` — e.g. `default-scheduler`.
     component: String,
-    /// `EventCorrelator` shared by every clone of this recorder
-    /// (`recorderImpl` owns one `eventCorrelator` per `EventBroadcaster`,
-    /// tools/record/event.go `StartRecordingToSink`).
-    correlator: Arc<Mutex<EventCorrelator<RealClock>>>,
-    /// Serialises the whole correlate -> write -> `UpdateState` sequence.
-    /// Upstream runs it from the broadcaster's single event-watcher goroutine
-    /// (`StartRecordingToSink` -> `StartEventWatcher` -> `recordToSink`,
-    /// tools/record/event.go), so one event is fully recorded before the next
-    /// is correlated. Concurrent `event()` calls here must keep that order,
-    /// or a PATCH of count 2 can overtake the CREATE of count 1.
-    record_lock: Arc<tokio::sync::Mutex<()>>,
+    sleep_duration: Duration,
+    /// The broadcaster's `incoming` channel; its tasks start with the first
+    /// event.
+    queue: Arc<OnceLock<mpsc::Sender<Queued>>>,
+}
+
+enum Queued {
+    Event {
+        event: Box<CorrelatorEvent>,
+        body: Value,
+    },
+    Flush(oneshot::Sender<()>),
 }
 
 impl ClientEventRecorder {
@@ -154,18 +166,47 @@ impl ClientEventRecorder {
         Self {
             client,
             component: component.into(),
-            correlator: Arc::new(Mutex::new(EventCorrelator::new(RealClock))),
-            record_lock: Arc::new(tokio::sync::Mutex::new(())),
+            sleep_duration: DEFAULT_SLEEP_DURATION,
+            queue: Arc::default(),
         }
     }
 
-    /// `generateEvent` + `EventCorrelate` (tools/record/event.go,
-    /// tools/record/events_cache.go): build the event the way
-    /// `recorderImpl.makeEvent` does (unique `<object>.<hex unix-nanos>` name),
-    /// run it through the correlator and return its result. The correlator's
-    /// event (possibly the synthetic aggregate event, or the count-incremented
-    /// event with its merge patch) is what must be sent, not the input.
-    fn correlate(
+    /// `WithSleepDuration`. Set it before the first event.
+    pub fn with_sleep_duration(mut self, sleep_duration: Duration) -> Self {
+        self.sleep_duration = sleep_duration;
+        self
+    }
+
+    /// `NewLongQueueBroadcaster` + `StartRecordingToSink`: `incoming` feeds
+    /// [`distribute`], which feeds the sink's own queue; each holds
+    /// `maxQueuedEvents`.
+    fn queue(&self) -> &mpsc::Sender<Queued> {
+        self.queue.get_or_init(|| {
+            let (incoming, incoming_rx) = mpsc::channel(MAX_QUEUED_EVENTS);
+            let (tx, rx) = mpsc::channel(MAX_QUEUED_EVENTS);
+            tokio::spawn(distribute(incoming_rx, tx));
+            let sink = Sink {
+                client: Arc::clone(&self.client),
+                correlator: EventCorrelator::new(RealClock),
+                sleep_duration: self.sleep_duration,
+            };
+            tokio::spawn(sink.run(rx));
+            incoming
+        })
+    }
+
+    /// Wait until every event queued before this call has been recorded or
+    /// given up on.
+    pub async fn flush(&self) {
+        let (done, wait) = oneshot::channel();
+        if self.queue().send(Queued::Flush(done)).await.is_ok() {
+            let _ = wait.await;
+        }
+    }
+
+    /// `recorderImpl.makeEvent`: the event as the correlator takes it, with a
+    /// unique `<object>.<hex unix-nanos>` name.
+    fn make_event(
         &self,
         namespace: &str,
         reason: &str,
@@ -173,10 +214,10 @@ impl ClientEventRecorder {
         event_type: CorrelatorEventType,
         involved: Involved<'_>,
         reporting_instance: Option<&str>,
-    ) -> EventCorrelateResult {
+    ) -> CorrelatorEvent {
         let (kind, obj_ns, name, uid) = involved;
         let now = chrono::Utc::now();
-        let ev = CorrelatorEvent {
+        CorrelatorEvent {
             // recorderImpl.makeEvent: fmt.Sprintf("%v.%x", ref.Name, t.UnixNano())
             name: format!("{}.{:x}", name, now.timestamp_nanos_opt().unwrap_or(0)),
             namespace: namespace.to_string(),
@@ -202,16 +243,12 @@ impl ClientEventRecorder {
             count: 1,
             first_timestamp: now,
             last_timestamp: now,
-        };
-        self.correlator
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .event_correlate(&ev)
+        }
     }
 
-    /// Emit an event about `involved`. Best-effort: a POST failure is logged at
-    /// `warn` and swallowed — events must never abort the decision they
-    /// describe (same policy as the storage recorder).
+    /// Emit an event about `involved`: it is queued and recorded in the
+    /// background. A failure is logged and never propagated — events must never
+    /// abort the decision they describe.
     pub async fn event(
         &self,
         namespace: &str,
@@ -252,8 +289,7 @@ impl ClientEventRecorder {
                 return;
             }
         };
-        let _recording = self.record_lock.lock().await;
-        let result = self.correlate(
+        let event = self.make_event(
             namespace,
             reason,
             message,
@@ -261,17 +297,10 @@ impl ClientEventRecorder {
             involved,
             reporting_instance,
         );
-        // result.Skip: the spam filter dropped it.
-        if result.skip {
-            return;
-        }
-        let Some(correlated) = result.event else {
-            return;
-        };
-        let mut body = build_event_with_details(
+        let body = build_event_with_details(
             namespace,
             reason,
-            &correlated.message,
+            message,
             event_type,
             involved,
             &self.component,
@@ -279,40 +308,119 @@ impl ClientEventRecorder {
             reporting_instance,
             related,
         );
-        // Identity comes from the correlator (unique name, or the aggregate
-        // event's name), not from the deterministic `event_name`.
+        let queued = Queued::Event {
+            event: Box::new(event),
+            body,
+        };
+        // `Broadcaster.ActionOrDrop`: never wait for room in `incoming`.
+        if self.queue().try_send(queued).is_err() {
+            tracing::debug!("event queue full, dropping {reason} event in {namespace}");
+        }
+    }
+}
+
+/// `Broadcaster.loop` and `distribute` (apimachinery/pkg/watch/mux.go): moves
+/// events to the watcher's queue without waiting for room in it
+/// (`DropIfChannelFull`). A flush marker waits, as `blockQueue`'s function does.
+async fn distribute(mut incoming: mpsc::Receiver<Queued>, watcher: mpsc::Sender<Queued>) {
+    while let Some(queued) = incoming.recv().await {
+        match queued {
+            Queued::Event { .. } => {
+                if watcher.try_send(queued).is_err() {
+                    tracing::debug!("event watcher queue full, dropping event");
+                }
+            }
+            Queued::Flush(_) => {
+                let _ = watcher.send(queued).await;
+            }
+        }
+    }
+}
+
+/// The broadcaster's sink goroutine: owns the correlator.
+struct Sink {
+    client: Arc<ApiClient>,
+    correlator: EventCorrelator<RealClock>,
+    sleep_duration: Duration,
+}
+
+impl Sink {
+    async fn run(mut self, mut queue: mpsc::Receiver<Queued>) {
+        while let Some(queued) = queue.recv().await {
+            match queued {
+                Queued::Event { event, body } => self.record_to_sink(&event, body).await,
+                Queued::Flush(done) => {
+                    let _ = done.send(());
+                }
+            }
+        }
+    }
+
+    /// `recordToSink` (tools/record/event.go): correlate, then try to write up
+    /// to `maxTriesPerEvent` times.
+    async fn record_to_sink(&mut self, event: &CorrelatorEvent, mut body: Value) {
+        let result = self.correlator.event_correlate(event);
+        // result.Skip: the spam filter dropped it.
+        if result.skip {
+            return;
+        }
+        let Some(correlated) = result.event else {
+            return;
+        };
+        // Identity and text come from the correlator (unique name, or the
+        // aggregate event's).
         body["metadata"]["name"] = json!(correlated.name);
+        body["message"] = json!(correlated.message);
         body["count"] = json!(correlated.count);
         body["firstTimestamp"] = json!(correlated.first_timestamp.to_rfc3339());
         body["lastTimestamp"] = json!(correlated.last_timestamp.to_rfc3339());
-        let (_, _, name, _) = involved;
-        self.record_event(namespace, &body, &correlated, result.patch, name, reason)
-            .await;
+
+        let mut tries = 0;
+        while !self
+            .record_event(&body, &correlated, result.patch.as_deref())
+            .await
+        {
+            tries += 1;
+            if tries >= MAX_TRIES_PER_EVENT {
+                tracing::error!(
+                    "Unable to write event (retry limit exceeded!): {} {}/{}",
+                    correlated.reason,
+                    correlated.namespace,
+                    correlated.involved_object.name
+                );
+                return;
+            }
+            // Randomize the first sleep so that various clients won't all be
+            // synced up if the master goes down.
+            let delay = if tries == 1 {
+                self.sleep_duration.mul_f64(rand::rng().random::<f64>())
+            } else {
+                self.sleep_duration
+            };
+            tokio::time::sleep(delay).await;
+        }
     }
 
     /// `recordEvent` (tools/record/event.go): Patch when the correlator saw
     /// this event before (`Count > 1`), falling back to Create when the Event
     /// no longer exists (`IsKeyNotFoundError`); otherwise Create. The patch is
     /// sent as `types.StrategicMergePatchType` (`EventExpansion.PatchWithEventNamespace`,
-    /// kubernetes/typed/core/v1/event_expansion.go). On success
-    /// the correlator is told the server state (`UpdateState`). Best-effort: a
-    /// failure is logged and not retried (see the module docs).
+    /// kubernetes/typed/core/v1/event_expansion.go). On success the correlator
+    /// is told the server state (`UpdateState`). Returns true if the event was
+    /// recorded or discarded, false if it should be retried.
     async fn record_event(
-        &self,
-        namespace: &str,
+        &mut self,
         body: &Value,
         correlated: &CorrelatorEvent,
-        patch: Option<Vec<u8>>,
-        involved_name: &str,
-        reason: &str,
-    ) {
+        patch: Option<&[u8]>,
+    ) -> bool {
+        let namespace = &correlated.namespace;
+        let involved_name = &correlated.involved_object.name;
+        let reason = &correlated.reason;
         let collection = format!("/api/v1/namespaces/{}/events", namespace);
         let mut outcome: Option<anyhow::Result<Value>> = None;
         if correlated.count > 1 {
-            if let Some(patch) = patch
-                .as_deref()
-                .and_then(|p| serde_json::from_slice::<Value>(p).ok())
-            {
+            if let Some(patch) = patch.and_then(|p| serde_json::from_slice::<Value>(p).ok()) {
                 let object_path = format!("{collection}/{}", correlated.name);
                 match self
                     .client
@@ -358,30 +466,47 @@ impl ClientEventRecorder {
                     state.first_timestamp = t.with_timezone(&chrono::Utc);
                 }
                 // eventCorrelator.UpdateState(newEvent)
-                self.correlator
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .update_state(&state);
+                self.correlator.update_state(&state);
+                true
             }
-            // errors.IsAlreadyExists: "Server rejected event (will not retry!)" at V(5).
-            Err(e) if is_already_exists(&e) => {
+            // A `StatusError` is final: the server has answered.
+            Err(e) if is_already_exists(&e) || has_status_cause(&e, "NamespaceTerminating") => {
                 tracing::debug!(
-                    "event {reason} for {namespace}/{involved_name} already exists: {e:#}"
+                    "Server rejected event (will not retry!): {reason} for {namespace}/{involved_name}: {e:#}"
                 );
+                true
             }
+            Err(e) if is_final_error(&e) => {
+                tracing::error!(
+                    "Server rejected event (will not retry!): {reason} for {namespace}/{involved_name}: {e:#}"
+                );
+                true
+            }
+            // Transport errors and unexpected responses.
             Err(e) => {
                 tracing::warn!(
-                    "failed to record {reason} event for {namespace}/{involved_name}: {e:#}"
+                    "Unable to write event (may retry after sleeping): {reason} for {namespace}/{involved_name}: {e:#}"
                 );
+                false
             }
         }
     }
+}
+
+/// `*errors.StatusError` or `*restclient.RequestConstructionError`.
+fn is_final_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|c| {
+        c.downcast_ref::<ApiStatusError>().is_some()
+            || c.downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_builder)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::api_status::is_conflict;
+    use std::sync::Mutex;
 
     #[test]
     fn event_name_matches_storage_scheme() {
@@ -458,6 +583,7 @@ mod tests {
                 .await
         };
         tokio::join!(ev(rec.clone()), ev(rec.clone()));
+        rec.flush().await;
         let seen = log.lock().unwrap().clone();
         assert_eq!(
             seen,

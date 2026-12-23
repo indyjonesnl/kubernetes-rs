@@ -180,32 +180,28 @@ pub async fn execute(
     // as `ForwardPorts` listens on each pair (portforward.go:200-240).
     let forwards = parse_ports(ports)?;
 
-    let mut bound = Vec::new();
     let mut errout = std::io::stderr();
-    for (local_port, remote_port, listener) in
-        bind_forwards(&forwards, address, &mut errout, bind_one).await?
-    {
-        let url_path = format!(
-            "/api/v1/namespaces/{}/pods/{}/portforward?ports={}",
-            namespace, pod_name, remote_port
-        );
-        let ws_url = client.get_ws_url(&url_path)?;
-        bound.push((listener, local_port, ws_url, remote_port));
-    }
+    let bound = bind_forwards(&forwards, address, &mut errout, bind_one).await?;
 
     // Every listener serves independently; the command runs until they all
     // end (an accept failure ends only its own listener, as upstream
     // `waitForConnection`).
-    let mut set = tokio::task::JoinSet::new();
-    for (listener, local_port, ws_url, remote_port) in bound {
-        set.spawn(websocket::serve_port_forward_listener(
-            listener,
-            local_port,
-            ws_url,
-            remote_port,
-        ));
-    }
-    while set.join_next().await.is_some() {}
+    futures::future::join_all(bound.into_iter().map(
+        |(local_port, remote_port, listener)| async move {
+            let path = format!(
+                "/api/v1/namespaces/{namespace}/pods/{pod_name}/portforward?ports={remote_port}"
+            );
+            websocket::serve_port_forward_listener(
+                listener,
+                client,
+                local_port,
+                &path,
+                remote_port,
+            )
+            .await;
+        },
+    ))
+    .await;
     Ok(())
 }
 

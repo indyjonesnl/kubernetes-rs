@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use futures::{SinkExt, StreamExt};
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_kubectl::websocket::{
-    decode_error_stream, exec_stream, exec_stream_io, is_upgrade_failure, should_fall_back_to_spdy,
-    Heartbeat, RemoteCommandExit, STREAM_PROTOCOL_V5,
+    decode_error_stream, exec_stream, exec_stream_io, forward_connection, is_upgrade_failure,
+    should_fall_back_to_spdy, Heartbeat, RemoteCommandExit, PORT_FORWARD_PROTOCOL_V4,
+    STREAM_PROTOCOL_V5,
 };
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -47,6 +48,9 @@ enum Script {
     Stalled,
     /// Read (so pings are answered) and send nothing for 800ms, then the status.
     PongsOnly(&'static str),
+    /// Websocket port-forward of port 80: the port on both channels, then echo
+    /// the data channel; `Some` sends that text on the error channel instead.
+    PortForward(Option<&'static str>),
 }
 
 const SUCCESS: &str = r#"{"metadata":{},"status":"Success"}"#;
@@ -81,6 +85,7 @@ where
         }
         let protocol = match &selected {
             Script::Negotiate(p) => *p,
+            Script::PortForward(_) => Some(PORT_FORWARD_PROTOCOL_V4),
             _ => Some(STREAM_PROTOCOL_V5),
         };
         if let Some(p) = protocol {
@@ -151,6 +156,22 @@ where
             while ws.next().await.is_some() {}
         }
         Script::Refuse(..) | Script::Negotiate(_) => while ws.next().await.is_some() {},
+        Script::PortForward(error) => {
+            // `binary.LittleEndian.PutUint16(portBytes, 80)` on both channels.
+            ws.send(Message::Binary(vec![0, 80, 0])).await.unwrap();
+            ws.send(Message::Binary(vec![1, 80, 0])).await.unwrap();
+            if let Some(text) = error {
+                ws.send(frame(1, text)).await.unwrap();
+            }
+            while let Some(Ok(msg)) = ws.next().await {
+                if let Message::Binary(b) = msg {
+                    seen.lock().unwrap().frames.push(b.clone());
+                    if ws.send(Message::Binary(b)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -581,4 +602,53 @@ async fn cp_sessions_use_the_heartbeat() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("i/o timeout"), "{err:#}");
+}
+
+const PORT_FORWARD_PATH: &str = "/api/v1/namespaces/ns/pods/p/portforward?ports=80";
+
+/// A connected local socket pair: (the application's end, kubectl's end).
+async fn local_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = tokio::net::TcpStream::connect(addr).await.unwrap();
+    (app, listener.accept().await.unwrap().0)
+}
+
+/// Port-forward used `connect_async`: no TLS, and the token in the URL.
+#[tokio::test]
+async fn port_forward_runs_over_the_rest_clients_tls_and_headers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (url, ca, seen) = serve_tls(Script::PortForward(None)).await;
+    let client = client(&url, Some(ca));
+    let (mut app, accepted) = local_pair().await;
+    let forward = forward_connection(&client, accepted, PORT_FORWARD_PATH, 8080, 80);
+    let exchange = async {
+        app.write_all(b"ping").await.unwrap();
+        let mut got = [0u8; 4];
+        app.read_exact(&mut got).await.unwrap();
+        // The port messages are not forwarded as data.
+        assert_eq!(&got, b"ping");
+        drop(app);
+    };
+    let (forwarded, ()) = tokio::join!(forward, exchange);
+    forwarded.unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.uri, PORT_FORWARD_PATH);
+    assert_eq!(seen.authorization.as_deref(), Some("Bearer tok"));
+    assert_eq!(seen.protocols.as_deref(), Some(PORT_FORWARD_PROTOCOL_V4));
+    assert_eq!(seen.frames[0], b"\0ping");
+}
+
+#[tokio::test]
+async fn port_forward_reports_the_error_channel() {
+    let (url, _) = serve_plain(Script::PortForward(Some("connection refused"))).await;
+    let (_app, accepted) = local_pair().await;
+    let err = forward_connection(&client(&url, None), accepted, PORT_FORWARD_PATH, 8080, 80)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "an error occurred forwarding 8080 -> 80: connection refused"
+    );
 }

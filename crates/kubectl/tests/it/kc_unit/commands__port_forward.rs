@@ -383,14 +383,16 @@ mod tests {
     async fn test_accept_failure_ends_only_that_listener() {
         let healthy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let hp = healthy.local_addr().unwrap().port();
-        let url = "ws://127.0.0.1:1/x".to_string();
-        let failing = tokio::spawn(websocket::serve_port_forward_listener(
-            FailingAccept,
-            1,
-            url.clone(),
-            80,
-        ));
-        let ok = tokio::spawn(websocket::serve_port_forward_listener(healthy, hp, url, 81));
+        let client = std::sync::Arc::new(
+            kubernetes_rs_client::http::ApiClient::new("http://127.0.0.1:1", false, None).unwrap(),
+        );
+        let c = client.clone();
+        let failing = tokio::spawn(async move {
+            websocket::serve_port_forward_listener(FailingAccept, &c, 1, "/x", 80).await
+        });
+        let ok = tokio::spawn(async move {
+            websocket::serve_port_forward_listener(healthy, &client, hp, "/x", 81).await
+        });
         tokio::time::timeout(std::time::Duration::from_secs(5), failing)
             .await
             .unwrap()

@@ -1,6 +1,13 @@
 use crate::cri_runtime::runtime::ProbeFailure;
 use crate::cri_runtime::CriContainerRuntime;
 use crate::eviction::{get_node_stats, get_pod_stats, EvictionManager, EvictionSignal};
+use std::path::Path;
+
+use crate::eviction_notifier::{
+    cgroup_memory_stats, memory_cgroup_mount_point, memory_thresholds, root_memory_stats,
+    CgroupNotifierFactory, MemoryStats, MemorySummary, MemoryThresholdNotifier, ThresholdNotifier,
+    NOTIFIER_REFRESH_INTERVAL,
+};
 use crate::lifecycle::{phase_is_terminal, should_skip_phase_write};
 use anyhow::Result;
 use kubernetes_rs_common::{
@@ -496,6 +503,12 @@ pub fn sync_allocatable_with_capacity(
     *allocatable != before
 }
 
+/// `evictionMonitoringPeriod` (kubelet.go:194).
+const EVICTION_MONITORING_PERIOD: Duration = Duration::from_secs(10);
+/// `podCleanupTimeout` and `podCleanupPollFreq` (eviction_manager.go:49-50).
+const POD_CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
+const POD_CLEANUP_POLL_FREQ: Duration = Duration::from_secs(1);
+
 /// `pkg/kubelet/kuberuntime/kuberuntime_manager.go` `doBackOff` +
 /// `client-go/util/flowcontrol.Backoff`.
 #[derive(Clone)]
@@ -666,6 +679,12 @@ pub struct Kubelet {
     /// `Kubelet.nodeStatusUpdateFrequency` (pkg/kubelet/kubelet.go:624),
     /// consumed by `wait.JitterUntil(kl.syncNodeStatus, ...)` (:1852).
     pub node_status_update_frequency: Duration,
+    /// `KubeletConfiguration.kernelMemcgNotification` (default false).
+    kernel_memcg_notification: bool,
+    /// The eviction manager's `thresholdNotifiers` and
+    /// `thresholdsLastUpdated`.
+    threshold_notifiers: std::sync::OnceLock<Vec<Arc<MemoryThresholdNotifier>>>,
+    thresholds_last_updated: Mutex<Option<std::time::Instant>>,
     /// `KubeletConfiguration.fileCheckFrequency`: how often the static pod
     /// manifest dir is re-read. Upstream passes
     /// `kubeCfg.FileCheckFrequency.Duration` as the `period` of
@@ -1474,6 +1493,9 @@ impl Kubelet {
             pod_manifest_path: None,
             sandbox_changed: Default::default(),
             node_status_update_frequency: Duration::from_secs(10),
+            kernel_memcg_notification: false,
+            threshold_notifiers: Default::default(),
+            thresholds_last_updated: Default::default(),
             file_check_frequency: Duration::from_secs(20),
             http_check_frequency: Duration::from_secs(20),
             static_pod_url_source: None,
@@ -1576,6 +1598,110 @@ impl Kubelet {
             .filter(|d| !d.is_zero())
             .unwrap_or(Duration::from_secs(10));
         self
+    }
+
+    /// `KubeletConfiguration.kernelMemcgNotification` /
+    /// `--kernel-memcg-notification`.
+    #[must_use]
+    pub fn with_kernel_memcg_notification(mut self, enabled: bool) -> Self {
+        self.kernel_memcg_notification = enabled;
+        self
+    }
+
+    /// The notifier half of the eviction manager's `Start`
+    /// (eviction_manager.go:187-207): a crossed memcg threshold synchronizes
+    /// at once instead of at the next housekeeping pass.
+    fn start_threshold_notifiers(self: &Arc<Self>) {
+        if !self.kernel_memcg_notification {
+            return;
+        }
+        let thresholds = memory_thresholds(&self.eviction_manager.lock().unwrap().thresholds);
+        let crossed = Arc::new(tokio::sync::Notify::new());
+        let mut notifiers = Vec::new();
+        for threshold in thresholds {
+            let crossed = Arc::clone(&crossed);
+            let handler = Arc::new(move |message: String| {
+                info!("{message}");
+                crossed.notify_one();
+            });
+            match MemoryThresholdNotifier::new(
+                threshold,
+                &self.pods_cgroup_root(),
+                Arc::new(CgroupNotifierFactory),
+                handler,
+            ) {
+                Ok(notifier) => {
+                    let notifier = Arc::new(notifier);
+                    let started = Arc::clone(&notifier);
+                    tokio::spawn(async move { started.start().await });
+                    notifiers.push(notifier);
+                }
+                Err(err) => {
+                    info!(%err, "Eviction manager: failed to create memory threshold notifier")
+                }
+            }
+        }
+        let _ = self.threshold_notifiers.set(notifiers);
+        let kubelet = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                crossed.notified().await;
+                kubelet.synchronize_eviction().await;
+            }
+        });
+    }
+
+    /// `ContainerManager.GetPodCgroupRoot`, empty without `cgroupsPerQOS`.
+    fn pods_cgroup_root(&self) -> String {
+        self.runtime
+            .pod_cgroup_parent
+            .as_ref()
+            .and_then(|parent| parent.root())
+            .unwrap_or_default()
+    }
+
+    /// The memory of the "pods" system container, `None` without that cgroup.
+    fn pods_memory_stats(&self) -> Option<MemoryStats> {
+        let root = self.pods_cgroup_root();
+        if root.is_empty() {
+            return None;
+        }
+        let mount = std::fs::read_to_string("/proc/self/mountinfo")
+            .ok()
+            .and_then(|m| memory_cgroup_mount_point(&m))
+            .unwrap_or_else(|| "/sys/fs/cgroup".to_string());
+        let dir = format!("{mount}{root}");
+        Path::new(&dir)
+            .is_dir()
+            .then(|| cgroup_memory_stats(Path::new(&dir)))
+    }
+
+    /// Re-arm the notifiers every `notifierRefreshInterval`
+    /// (eviction_manager.go:298-306).
+    fn update_thresholds(&self, memory_capacity: u64) {
+        let Some(notifiers) = self.threshold_notifiers.get() else {
+            return;
+        };
+        {
+            let mut last = self.thresholds_last_updated.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() <= NOTIFIER_REFRESH_INTERVAL) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        let node_memory = std::fs::read_to_string("/proc/self/mountinfo")
+            .ok()
+            .and_then(|m| memory_cgroup_mount_point(&m))
+            .map(|dir| root_memory_stats(Path::new(&dir), memory_capacity));
+        let summary = MemorySummary {
+            node_memory,
+            pods_container_memory: self.pods_memory_stats(),
+        };
+        for notifier in notifiers {
+            if let Err(err) = notifier.update_threshold(&summary) {
+                warn!(%err, "Eviction manager: failed to update threshold");
+            }
+        }
     }
 
     /// Apply `KubeletConfiguration.fileCheckFrequency` (20s when unset/zero,
@@ -2655,6 +2781,24 @@ impl Kubelet {
             });
         }
 
+        self.start_threshold_notifiers();
+
+        // The eviction manager's control loop (eviction_manager.go:209-222),
+        // on its own schedule, not the node status one.
+        {
+            let kubelet = Arc::clone(self);
+            tokio::spawn(async move {
+                loop {
+                    let evicted = kubelet.synchronize_eviction().await;
+                    if evicted.is_empty() {
+                        tokio::time::sleep(EVICTION_MONITORING_PERIOD).await;
+                    } else {
+                        kubelet.wait_for_pods_cleanup(&evicted).await;
+                    }
+                }
+            });
+        }
+
         // `syncLoopMonitor`'s companion: `kl.syncNodeStatus` runs on its own
         // goroutine upstream (`go wait.JitterUntil(kl.syncNodeStatus, ...)`,
         // kubelet.go:1852), not inside `syncLoop`, so the heartbeat keeps
@@ -3285,22 +3429,16 @@ impl Kubelet {
         // against it (kubelet_node_status.go:483-531).
         let original_node = node.clone();
 
-        // Get current node resource statistics via upstream-parity statvfs.
-        let node_stats = self.observe_node_stats().await;
-
-        // Check if eviction is needed — scoped block ensures the MutexGuard
-        // is dropped before any subsequent .await points. When the eviction
-        // subsystem is disabled (empty thresholds), this is a no-op beyond
-        // clearing any stale pressure conditions.
+        // The pressure conditions report what the eviction manager's last
+        // `synchronize` observed (`IsUnderMemoryPressure` and friends).
         {
-            let mut eviction_manager = self.eviction_manager.lock().unwrap();
-            if eviction_manager.is_disabled() {
-                // Disabled: ensure conditions are False/cleared without churning logs.
-                eviction_manager.update_node_conditions(&mut node, &[])?;
-            } else {
-                let active_signals = eviction_manager.check_eviction_needed(&node_stats);
-                eviction_manager.update_node_conditions(&mut node, &active_signals)?;
-            }
+            let eviction_manager = self.eviction_manager.lock().unwrap();
+            let signals: Vec<EvictionSignal> = eviction_manager
+                .last_pressure_signals
+                .iter()
+                .copied()
+                .collect();
+            eviction_manager.update_node_conditions(&mut node, &signals)?;
         }
 
         // Ensure default node labels are always set (K8s kubelet updateDefaultLabels)
@@ -3475,18 +3613,35 @@ impl Kubelet {
             self.status_report_state.lock().unwrap().last_report = Some(std::time::Instant::now());
         }
 
-        // `synchronize` (eviction_manager.go:363-368): pods over their local
-        // storage limits go first, whatever the node's pressure; after such an
-        // eviction the node thresholds wait for the next pass.
+        Ok(())
+    }
+
+    /// `managerImpl.synchronize` (eviction_manager.go:248-446): one eviction
+    /// pass over one stats snapshot, which also re-arms the memcg thresholds.
+    /// Run by the control loop and by a crossed threshold.
+    pub async fn synchronize_eviction(&self) -> Vec<Pod> {
+        // Get current node resource statistics via upstream-parity statvfs.
+        let node_stats = self.observe_node_stats().await;
+        self.update_thresholds(node_stats.memory_total_bytes);
+        self.eviction_manager
+            .lock()
+            .unwrap()
+            .check_eviction_needed(&node_stats);
+
+        // (eviction_manager.go:363-368): pods over their local storage limits
+        // go first, whatever the node's pressure; after such an eviction the
+        // node thresholds wait for the next pass.
         let evicted = self
             .local_storage_eviction(node_stats.imagefs.is_some())
             .await
             .unwrap_or_else(|e| {
                 error!("Error handling local storage eviction: {}", e);
-                false
+                Vec::new()
             });
+        if !evicted.is_empty() {
+            return evicted;
+        }
 
-        // If eviction is needed, trigger pod eviction
         // Only thresholds met now evict; a condition held by the transition
         // period does not.
         let signals = self
@@ -3495,13 +3650,60 @@ impl Kubelet {
             .unwrap()
             .eviction_signals()
             .to_vec();
-        if !evicted && !signals.is_empty() {
-            if let Err(e) = self.handle_eviction(&signals).await {
+        if signals.is_empty() {
+            return Vec::new();
+        }
+        match self.handle_eviction(&signals).await {
+            Ok(pod) => pod.into_iter().collect(),
+            Err(e) => {
                 error!("Error handling eviction: {}", e);
+                Vec::new()
             }
         }
+    }
 
-        Ok(())
+    /// `managerImpl.waitForPodsCleanup` (eviction_manager.go:448-470): poll
+    /// every `podCleanupPollFreq` until every evicted pod is cleaned up, for at
+    /// most `podCleanupTimeout`.
+    pub async fn wait_for_pods_cleanup(&self, pods: &[Pod]) {
+        let cleaned = async {
+            loop {
+                tokio::time::sleep(POD_CLEANUP_POLL_FREQ).await;
+                let mut all = true;
+                for pod in pods {
+                    if !self.pod_cleaned_up(pod) {
+                        all = false;
+                        break;
+                    }
+                }
+                if all {
+                    return;
+                }
+            }
+        };
+        if tokio::time::timeout(POD_CLEANUP_TIMEOUT, cleaned)
+            .await
+            .is_err()
+        {
+            info!("Eviction manager: timed out waiting for pods to be cleaned up");
+        }
+    }
+
+    /// `PodIsFinished` (kubelet_pods.go:1131): `podWorkers.ShouldPodBeFinished`
+    /// (pod_workers.go:662-671). A pod without a worker status is finished
+    /// once all pods are synced.
+    fn pod_cleaned_up(&self, pod: &Pod) -> bool {
+        let state = known_pod_state(
+            &pod.metadata.uid,
+            &self.pod_states.lock().unwrap(),
+            &self.worker_uids.lock().unwrap(),
+            |key| self.pod_workers.lock().unwrap().contains_key(key),
+        );
+        match state {
+            Some(PodWorkerState::TerminatedPod) => true,
+            Some(PodWorkerState::SyncPod | PodWorkerState::TerminatingPod) => false,
+            None => self.pods_synced.load(Ordering::SeqCst),
+        }
     }
 
     async fn sync_loop(self: &Arc<Self>) -> Result<()> {
@@ -8110,6 +8312,11 @@ impl Kubelet {
     /// (`HasDedicatedImageFs`); otherwise `imagefs.*` reads the nodefs numbers.
     async fn observe_node_stats(&self) -> crate::eviction::NodeStats {
         let mut stats = get_node_stats(&self.eviction_root_dir);
+        // `makeSignalObservations` (helpers.go:859-868).
+        stats.allocatable_memory = self.pods_memory_stats().and_then(|m| {
+            let available = m.available_bytes?;
+            Some((available, available + m.working_set_bytes?))
+        });
         let Some(mgr) = self.image_gc_manager.get() else {
             return stats;
         };
@@ -8138,13 +8345,13 @@ impl Kubelet {
 
     /// `localStorageEviction` (pkg/kubelet/eviction/eviction_manager.go:508-532):
     /// evict every pod of this node over an emptyDir `sizeLimit` or an
-    /// ephemeral-storage limit. Returns whether one was evicted.
-    async fn local_storage_eviction(&self, dedicated_image_fs: bool) -> Result<bool> {
+    /// ephemeral-storage limit. Returns the evicted pods.
+    async fn local_storage_eviction(&self, dedicated_image_fs: bool) -> Result<Vec<Pod>> {
         if !self.local_storage_capacity_isolation {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let pods: Vec<Pod> = self.storage.list(&build_prefix("pods", None)).await?;
-        let mut evicted = false;
+        let mut evicted = Vec::new();
         for pod in pods.iter().filter(|p| {
             p.spec.as_ref().and_then(|s| s.node_name.as_ref()) == Some(&self.node_name)
                 && crate::eviction::is_local_storage_candidate(p)
@@ -8192,13 +8399,13 @@ impl Kubelet {
             }
             self.update_pod_status(pod, Phase::Failed, Some("Evicted"), Some(&message))
                 .await?;
-            evicted = true;
+            evicted.push(pod.clone());
         }
         Ok(evicted)
     }
 
     /// Handle pod eviction when node resources are exhausted
-    async fn handle_eviction(&self, signals: &[EvictionSignal]) -> Result<()> {
+    async fn handle_eviction(&self, signals: &[EvictionSignal]) -> Result<Option<Pod>> {
         info!("Handling eviction for signals: {:?}", signals);
 
         // `byEvictionPriority` + `getReclaimableThreshold`: memory first, then
@@ -8224,7 +8431,7 @@ impl Kubelet {
                     ?signal,
                     "Eviction manager: able to reduce resource pressure without evicting pods."
                 );
-                return Ok(());
+                return Ok(None);
             }
         }
 
@@ -8308,11 +8515,14 @@ impl Kubelet {
                     }
 
                     info!("Successfully evicted pod {}", pod_key);
+                    // "we kill at most a single pod during each eviction
+                    // interval" (eviction_manager.go:420-442).
+                    return Ok(Some(pod.clone()));
                 }
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 }
 

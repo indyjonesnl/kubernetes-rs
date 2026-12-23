@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::eviction::EvictionValue;
+use crate::eviction::{EvictionSignal, EvictionThreshold, EvictionValue};
 
 /// `notifierRefreshInterval`: also the epoll wait timeout, so a stopped
 /// notifier notices within this long.
@@ -306,6 +306,93 @@ pub struct MemoryThresholdNotifier {
     factory: Arc<dyn NotifierFactory>,
     handler: Arc<dyn Fn(String) + Send + Sync>,
     notifier: Mutex<Option<Arc<dyn CgroupNotifier>>>,
+}
+
+/// The memory thresholds `Start` creates notifiers for
+/// (eviction_manager.go:195-207). One upstream threshold carries one value;
+/// ours pairs hard and soft, so each yields its own.
+pub fn memory_thresholds(thresholds: &[EvictionThreshold]) -> Vec<MemoryThreshold> {
+    thresholds
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.signal,
+                EvictionSignal::MemoryAvailable | EvictionSignal::AllocatableMemoryAvailable
+            )
+        })
+        .flat_map(|t| {
+            let allocatable = t.signal == EvictionSignal::AllocatableMemoryAvailable;
+            [(true, &t.hard), (false, &t.soft)].map(|(hard, value)| (allocatable, hard, value))
+        })
+        .filter_map(|(allocatable, hard, value)| {
+            value.as_ref().map(|value| MemoryThreshold {
+                allocatable,
+                hard,
+                value: value.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Root cgroup memory as cadvisor reports it for `Node.Memory`
+/// (stats/helper.go `cadvisorInfoToMemoryStats`): the working set is usage
+/// less `total_inactive_file`, available is the machine's capacity less that.
+pub fn root_memory_stats(memory_cgroup: &Path, capacity: u64) -> MemoryStats {
+    let read = |file: &str| std::fs::read_to_string(memory_cgroup.join(file)).ok();
+    let usage = read(MEMORY_USAGE_ATTRIBUTE).and_then(|v| v.trim().parse::<u64>().ok());
+    let inactive = read("memory.stat").and_then(|stat| {
+        stat.lines()
+            .find_map(|l| l.strip_prefix("total_inactive_file "))
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    });
+    let working_set = usage
+        .zip(inactive)
+        .map(|(usage, inactive)| usage.saturating_sub(inactive));
+    MemoryStats {
+        usage_bytes: usage,
+        working_set_bytes: working_set,
+        available_bytes: working_set.map(|w| capacity.saturating_sub(w)),
+    }
+}
+
+/// The "pods" system container's memory (stats/helper.go
+/// `cadvisorInfoToMemoryStats`): `available` is the cgroup's limit less the
+/// working set, and unset when the limit is "unlimited" (`isMemoryUnlimited`).
+/// `cgroup` is a cgroup v1 memory or v2 directory.
+pub fn cgroup_memory_stats(cgroup: &Path) -> MemoryStats {
+    let read = |file: &str| std::fs::read_to_string(cgroup.join(file)).ok();
+    let number = |file: &str| read(file).and_then(|v| v.trim().parse::<u64>().ok());
+    let v2 = cgroup.join("memory.current").exists();
+    let (usage, limit, inactive_key) = if v2 {
+        // "max" does not parse: unlimited.
+        (
+            number("memory.current"),
+            number("memory.max"),
+            "inactive_file ",
+        )
+    } else {
+        (
+            number(MEMORY_USAGE_ATTRIBUTE),
+            number("memory.limit_in_bytes"),
+            "total_inactive_file ",
+        )
+    };
+    let inactive = read("memory.stat").and_then(|stat| {
+        stat.lines()
+            .find_map(|l| l.strip_prefix(inactive_key))
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    });
+    let working_set = usage
+        .zip(inactive)
+        .map(|(usage, inactive)| usage.saturating_sub(inactive));
+    MemoryStats {
+        usage_bytes: usage,
+        working_set_bytes: working_set,
+        available_bytes: limit
+            .filter(|limit| *limit <= 1 << 62)
+            .zip(working_set)
+            .map(|(limit, used)| limit.saturating_sub(used)),
+    }
 }
 
 /// `memory cgroup mount point` lookup: first cgroup v1 mount in

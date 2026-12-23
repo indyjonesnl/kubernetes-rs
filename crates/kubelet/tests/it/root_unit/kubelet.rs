@@ -4672,6 +4672,98 @@ mod kubelet_admit_tests {
         .unwrap()
     }
 
+    /// `waitForPodsCleanup` with `ShouldPodBeFinished`: a pod the workers do
+    /// not know is finished only once all pods are synced, whatever its stored
+    /// status says.
+    #[tokio::test(start_paused = true)]
+    async fn eviction_waits_for_evicted_pods_to_be_cleaned_up() {
+        use kubernetes_rs_kubelet::kubelet::PodWorkerState;
+        use kubernetes_rs_storage::Storage;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = kubelet(&dir, storage.clone()).await;
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{"name": "c", "image": "i"}]},
+            "status": {"phase": "Failed"}
+        }))
+        .unwrap();
+        storage
+            .create("/registry/pods/default/p", &pod)
+            .await
+            .unwrap();
+        let wait = || async {
+            let start = tokio::time::Instant::now();
+            k.wait_for_pods_cleanup(std::slice::from_ref(&pod)).await;
+            start.elapsed().as_secs()
+        };
+        assert_eq!(wait().await, 30);
+
+        k.pod_states
+            .lock()
+            .unwrap()
+            .insert("u".into(), PodWorkerState::TerminatedPod);
+        assert_eq!(wait().await, 1);
+
+        k.pod_states.lock().unwrap().clear();
+        k.set_pods_synced_for_test();
+        assert_eq!(wait().await, 1);
+    }
+
+    /// An unobserved `allocatableMemory.available` (no memory limit on the pods
+    /// cgroup) meets no threshold, absolute or percentage.
+    #[test]
+    fn unobserved_allocatable_memory_is_not_pressure() {
+        use kubernetes_rs_kubelet::eviction::{get_node_stats, EvictionManager};
+        for value in ["1Gi", "10%"] {
+            let thresholds = kubernetes_rs_kubelet::eviction::build_thresholds(
+                kubernetes_rs_kubelet::eviction::parse_eviction_flag(&format!(
+                    "allocatableMemory.available<{value}"
+                ))
+                .unwrap(),
+                Default::default(),
+                Default::default(),
+            );
+            let mut manager = EvictionManager::with_config(thresholds, std::time::Duration::ZERO);
+            let stats = get_node_stats(std::path::Path::new("/"));
+            assert!(stats.allocatable_memory.is_none());
+            assert!(manager.no_thresholds_met(&stats), "{value}");
+            assert!(manager.check_eviction_needed(&stats).is_empty(), "{value}");
+        }
+    }
+
+    /// `addAllocatableThresholds` and the "pods" container stats
+    /// (helpers.go:161-184, stats/helper.go `cadvisorInfoToMemoryStats`).
+    #[test]
+    fn allocatable_memory_threshold_and_pods_cgroup_stats() {
+        use kubernetes_rs_kubelet::eviction::{EvictionManager, EvictionSignal};
+        let allocatable = |m: &EvictionManager| {
+            m.thresholds
+                .iter()
+                .filter(|t| t.signal == EvictionSignal::AllocatableMemoryAvailable)
+                .count()
+        };
+        let enforced = EvictionManager::new().with_allocatable_thresholds(&["pods".into()]);
+        assert_eq!(allocatable(&enforced), 1);
+        let none = EvictionManager::new().with_allocatable_thresholds(&["none".into()]);
+        assert_eq!(allocatable(&none), 0);
+        let notified =
+            kubernetes_rs_kubelet::eviction_notifier::memory_thresholds(&enforced.thresholds);
+        assert_eq!(notified.iter().filter(|t| t.allocatable).count(), 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        let write = |f: &str, v: &str| std::fs::write(dir.path().join(f), v).unwrap();
+        write("memory.current", "700\n");
+        write("memory.stat", "inactive_file 200\n");
+        write("memory.max", "1000\n");
+        let stats = kubernetes_rs_kubelet::eviction_notifier::cgroup_memory_stats(dir.path());
+        assert_eq!(stats.available_bytes, Some(500));
+        write("memory.max", "max\n");
+        let stats = kubernetes_rs_kubelet::eviction_notifier::cgroup_memory_stats(dir.path());
+        assert_eq!(stats.available_bytes, None);
+    }
+
     async fn kubelet(dir: &tempfile::TempDir, storage: std::sync::Arc<StorageBackend>) -> Kubelet {
         super::tests::node_ip_kubelet(dir, storage, "node-a", &["10.1.1.1"], false).await
     }

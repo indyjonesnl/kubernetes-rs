@@ -264,6 +264,7 @@ mod tests {
             pid_available: 1,
             pid_total: 32768,
             imagefs: None,
+            allocatable_memory: None,
         };
         let active = mgr.check_eviction_needed(&stats);
         assert!(
@@ -284,6 +285,7 @@ mod tests {
             pid_available: 30000,
             pid_total: 32768,
             imagefs: None,
+            allocatable_memory: None,
         }
     }
 
@@ -298,6 +300,7 @@ mod tests {
             pid_available: 30000,
             pid_total: 32768,
             imagefs: None,
+            allocatable_memory: None,
         }
     }
 
@@ -725,6 +728,7 @@ mod tests {
             pid_available: 30000,
             pid_total: 32768,
             imagefs: None,
+            allocatable_memory: None,
         };
 
         let t0 = Instant::now();
@@ -747,6 +751,7 @@ mod tests {
             pid_available: 30000,
             pid_total: 32768,
             imagefs: None,
+            allocatable_memory: None,
         };
 
         let t0 = Instant::now();
@@ -1234,6 +1239,7 @@ mod local_storage_candidate_tests {
             pid_available: 100,
             pid_total: 100,
             imagefs: None,
+            allocatable_memory: None,
         }
     }
 

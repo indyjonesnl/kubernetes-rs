@@ -62,6 +62,9 @@ pub fn is_critical_pod(pod: &Pod) -> bool {
 pub enum EvictionSignal {
     /// Available memory below threshold
     MemoryAvailable,
+    /// Memory left to the pods cgroup below threshold
+    /// (`SignalAllocatableMemoryAvailable`, api/types.go:54)
+    AllocatableMemoryAvailable,
     /// Available disk space below threshold (nodefs)
     NodeFsAvailable,
     /// Available inodes below threshold (nodefs)
@@ -79,6 +82,7 @@ impl EvictionSignal {
     pub fn from_upstream_name(name: &str) -> Option<Self> {
         match name {
             "memory.available" => Some(Self::MemoryAvailable),
+            "allocatableMemory.available" => Some(Self::AllocatableMemoryAvailable),
             "nodefs.available" => Some(Self::NodeFsAvailable),
             "nodefs.inodesFree" => Some(Self::NodeFsInodesFree),
             "imagefs.available" => Some(Self::ImageFsAvailable),
@@ -176,6 +180,9 @@ pub struct NodeStats {
     /// the node filesystem's device (upstream `hasImageFs == false`: the
     /// `imagefs.*` signals then read the same numbers as `nodefs.*`).
     pub imagefs: Option<FsUsage>,
+    /// `(available, capacity)` of the pods cgroup (the "pods" system
+    /// container, helpers.go:859-868), `None` when it has no memory limit.
+    pub allocatable_memory: Option<(u64, u64)>,
 }
 
 /// One filesystem's observation (`signalObservation` available/capacity).
@@ -344,6 +351,36 @@ impl EvictionManager {
         self
     }
 
+    /// `addAllocatableThresholds` (helpers.go:161-184): when
+    /// `--enforce-node-allocatable` lists `pods`, the hard `memory.available`
+    /// threshold and its `MinReclaim` also apply to the pods cgroup. Call
+    /// after [`Self::with_minimum_reclaim`].
+    pub fn with_allocatable_thresholds(mut self, enforce_node_allocatable: &[String]) -> Self {
+        if !enforce_node_allocatable.iter().any(|k| k == "pods") {
+            return self;
+        }
+        let memory = self
+            .thresholds
+            .iter()
+            .find(|t| t.signal == EvictionSignal::MemoryAvailable && t.hard.is_some())
+            .cloned();
+        if let Some(mut threshold) = memory {
+            threshold.signal = EvictionSignal::AllocatableMemoryAvailable;
+            threshold.soft = None;
+            threshold.grace_period = None;
+            self.thresholds.push(threshold);
+            if let Some(value) = self
+                .minimum_reclaim
+                .get(&EvictionSignal::MemoryAvailable)
+                .cloned()
+            {
+                self.minimum_reclaim
+                    .insert(EvictionSignal::AllocatableMemoryAvailable, value);
+            }
+        }
+        self
+    }
+
     /// Set the `MinReclaim` values (`ParseThresholdConfig`, helpers.go).
     pub fn with_minimum_reclaim(
         mut self,
@@ -375,7 +412,9 @@ impl EvictionManager {
         let Some(reclaim) = reclaim else {
             return Self::compare_threshold(signal, value, stats);
         };
-        let (available, capacity) = Self::observation(signal, stats);
+        let Some((available, capacity)) = Self::observation(signal, stats) else {
+            return false;
+        };
         // `makeSignalObservations`: Go's `int64(*uint64)`, which wraps.
         let int64 = |v: u64| v as i64;
         let threshold = value.threshold_quantity(int64(capacity));
@@ -596,7 +635,7 @@ impl EvictionManager {
         // Return in stable order for downstream consumers / tests.
         let mut out: Vec<_> = active.into_iter().collect();
         out.sort_by_key(|s| match s {
-            EvictionSignal::MemoryAvailable => 0,
+            EvictionSignal::MemoryAvailable | EvictionSignal::AllocatableMemoryAvailable => 0,
             EvictionSignal::NodeFsAvailable => 1,
             EvictionSignal::NodeFsInodesFree => 2,
             EvictionSignal::ImageFsAvailable => 3,
@@ -619,7 +658,13 @@ impl EvictionManager {
     fn node_conditions(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         for (condition, signals) in [
-            ("MemoryPressure", &[EvictionSignal::MemoryAvailable][..]),
+            (
+                "MemoryPressure",
+                &[
+                    EvictionSignal::MemoryAvailable,
+                    EvictionSignal::AllocatableMemoryAvailable,
+                ][..],
+            ),
             (
                 "DiskPressure",
                 &[
@@ -683,9 +728,15 @@ impl EvictionManager {
     }
 
     /// The signal's `(available, capacity)` observation.
-    fn observation(signal: EvictionSignal, stats: &NodeStats) -> (u64, u64) {
+    /// `None` when the signal was not observed: `thresholdsMet` skips such a
+    /// threshold (helpers.go).
+    fn observation(signal: EvictionSignal, stats: &NodeStats) -> Option<(u64, u64)> {
+        if signal == EvictionSignal::AllocatableMemoryAvailable {
+            return stats.allocatable_memory;
+        }
         let current = match signal {
             EvictionSignal::MemoryAvailable => stats.memory_available_bytes,
+            EvictionSignal::AllocatableMemoryAvailable => unreachable!("returned above"),
             EvictionSignal::NodeFsAvailable => stats.nodefs_available_bytes,
             EvictionSignal::NodeFsInodesFree => stats.nodefs_inodes_free,
             EvictionSignal::ImageFsAvailable => stats
@@ -698,6 +749,7 @@ impl EvictionManager {
         };
         let total = match signal {
             EvictionSignal::MemoryAvailable => stats.memory_total_bytes,
+            EvictionSignal::AllocatableMemoryAvailable => unreachable!("returned above"),
             EvictionSignal::NodeFsAvailable => stats.nodefs_total_bytes,
             EvictionSignal::ImageFsAvailable => stats
                 .imagefs
@@ -709,7 +761,7 @@ impl EvictionManager {
             EvictionSignal::PidAvailable => stats.pid_total,
         };
 
-        (current, total)
+        Some((current, total))
     }
 
     /// Compare current value against threshold. Returns true iff the signal is exceeded
@@ -719,7 +771,9 @@ impl EvictionManager {
         threshold: &EvictionValue,
         stats: &NodeStats,
     ) -> bool {
-        let (current, total) = Self::observation(signal, stats);
+        let Some((current, total)) = Self::observation(signal, stats) else {
+            return false;
+        };
 
         // `thresholdsMet`: the available quantity `Cmp` the threshold quantity.
         // `makeSignalObservations`: Go's `int64(*uint64)`, which wraps.
@@ -772,7 +826,7 @@ impl EvictionManager {
                 return qos_cmp;
             }
             match signal {
-                EvictionSignal::MemoryAvailable => {
+                EvictionSignal::MemoryAvailable | EvictionSignal::AllocatableMemoryAvailable => {
                     b.1.memory_usage_bytes.cmp(&a.1.memory_usage_bytes)
                 }
                 EvictionSignal::NodeFsAvailable | EvictionSignal::NodeFsInodesFree => {
@@ -803,7 +857,8 @@ impl EvictionManager {
     ) -> Result<()> {
         let now = chrono::Utc::now();
 
-        let memory_pressure = active_signals.contains(&EvictionSignal::MemoryAvailable);
+        let memory_pressure = active_signals.contains(&EvictionSignal::MemoryAvailable)
+            || active_signals.contains(&EvictionSignal::AllocatableMemoryAvailable);
         let disk_pressure = active_signals.contains(&EvictionSignal::NodeFsAvailable)
             || active_signals.contains(&EvictionSignal::NodeFsInodesFree)
             || active_signals.contains(&EvictionSignal::ImageFsAvailable)
@@ -1370,6 +1425,7 @@ pub fn get_node_stats(root_dir: &Path) -> NodeStats {
         pid_available,
         pid_total,
         imagefs: None,
+        allocatable_memory: None,
     }
 }
 

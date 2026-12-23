@@ -6,7 +6,7 @@ use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kubernetes_rs_kubelet::eviction::EvictionValue;
+use kubernetes_rs_kubelet::eviction::{EvictionSignal, EvictionThreshold, EvictionValue};
 use kubernetes_rs_kubelet::eviction_notifier::*;
 use tokio::sync::mpsc;
 
@@ -280,4 +280,49 @@ fn new_cgroup_notifier_missing_path_errors_or_is_disabled() {
         n.start(tx);
         n.stop();
     }
+}
+
+/// eviction_manager.go:195-207: one notifier per memory.available value.
+#[test]
+fn memory_thresholds_split_hard_and_soft() {
+    let threshold = |signal, hard, soft| EvictionThreshold {
+        signal,
+        hard,
+        soft,
+        grace_period: None,
+    };
+    let got = memory_thresholds(&[
+        threshold(
+            EvictionSignal::MemoryAvailable,
+            Some(EvictionValue::Percentage(5.0)),
+            Some(EvictionValue::Percentage(10.0)),
+        ),
+        threshold(
+            EvictionSignal::NodeFsAvailable,
+            Some(EvictionValue::Percentage(5.0)),
+            None,
+        ),
+    ]);
+    let hard: Vec<bool> = got.iter().map(|t| t.hard).collect();
+    assert_eq!(hard, [true, false]);
+}
+
+/// stats/helper.go `cadvisorInfoToMemoryStats`.
+#[test]
+fn root_memory_stats_subtract_inactive_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("memory.usage_in_bytes"), "700\n").unwrap();
+    std::fs::write(
+        dir.path().join("memory.stat"),
+        "cache 9\ntotal_inactive_file 200\n",
+    )
+    .unwrap();
+    assert_eq!(
+        root_memory_stats(dir.path(), 1000),
+        MemoryStats {
+            usage_bytes: Some(700),
+            working_set_bytes: Some(500),
+            available_bytes: Some(500),
+        }
+    );
 }

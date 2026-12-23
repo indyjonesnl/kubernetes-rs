@@ -331,6 +331,12 @@ pub struct Args {
     #[arg(long, allow_hyphen_values = true)]
     pub eviction_max_pod_grace_period: Option<i32>,
 
+    /// Integrate with the kernel memcg notification for memory eviction
+    /// thresholds instead of only polling (upstream
+    /// `--kernel-memcg-notification`, options.go:477).
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub kernel_memcg_notification: Option<bool>,
+
     /// Directory of static pod manifests (upstream --pod-manifest-path /
     /// staticPodPath). Disabled when unset.
     #[arg(long, value_name = "DIR")]
@@ -381,6 +387,11 @@ pub fn build_eviction_manager(
         args.eviction_pressure_transition_period.as_deref(),
         config_file,
     )?;
+
+    let enforce_node_allocatable = config_file.map_or_else(
+        || vec!["pods".to_string()],
+        KubeletConfiguration::effective_enforce_node_allocatable,
+    );
 
     // Flag wins over the config file (kubeletConfigFlagPrecedence); unset is 0.
     let max_pod_grace = args
@@ -441,7 +452,8 @@ pub fn build_eviction_manager(
         return Ok(
             EvictionManager::with_config(defaults.thresholds, transition_period)
                 .with_max_pod_grace_period(max_pod_grace)
-                .with_minimum_reclaim(minimum_reclaim),
+                .with_minimum_reclaim(minimum_reclaim)
+                .with_allocatable_thresholds(&enforce_node_allocatable),
         );
     }
     let hard = hard.unwrap_or_default();
@@ -469,7 +481,8 @@ pub fn build_eviction_manager(
     );
     Ok(EvictionManager::with_config(thresholds, transition_period)
         .with_max_pod_grace_period(max_pod_grace)
-        .with_minimum_reclaim(minimum_reclaim))
+        .with_minimum_reclaim(minimum_reclaim)
+        .with_allocatable_thresholds(&enforce_node_allocatable))
 }
 
 /// The pod DNS and sysctl settings.
@@ -671,6 +684,14 @@ pub async fn run_cli() -> Result<()> {
     };
 
     // nodeStatusUpdateFrequency from the config file (None => upstream default 10s).
+    let kernel_memcg_notification = args
+        .kernel_memcg_notification
+        .or_else(|| {
+            config_file
+                .as_ref()
+                .and_then(|c| c.kernel_memcg_notification)
+        })
+        .unwrap_or(false);
     let node_status_update_frequency = config_file
         .as_ref()
         .and_then(|c| c.node_status_update_frequency);
@@ -1123,6 +1144,7 @@ pub async fn run_cli() -> Result<()> {
         .with_event_storage(event_storage.clone())
         .with_heartbeat_storage(heartbeat_storage.clone())
         .with_node_status_update_frequency(node_status_update_frequency)
+        .with_kernel_memcg_notification(kernel_memcg_notification)
         .with_file_check_frequency(file_check_frequency)
         .with_http_check_frequency(http_check_frequency)
         .with_static_pod_url(static_pod_url.as_deref(), &static_pod_url_header)?

@@ -261,14 +261,21 @@ mod eviction_config_file_tests {
 
     #[test]
     fn unset_eviction_hard_keeps_the_defaults() {
-        assert_eq!(build(&[], "").unwrap().len(), 5);
+        // Five signals, and `addAllocatableThresholds`' copy of memory.
+        assert_eq!(build(&[], "").unwrap().len(), 6);
     }
 
     /// Without `mergeDefaultEvictionSettings` the unnamed signals are off.
     #[test]
     fn eviction_hard_replaces_the_defaults() {
         let t = build(&[], "evictionHard:\n  memory.available: 500Mi\n").unwrap();
-        assert_eq!(signals(&t), vec![EvictionSignal::MemoryAvailable]);
+        assert_eq!(
+            signals(&t),
+            vec![
+                EvictionSignal::AllocatableMemoryAvailable,
+                EvictionSignal::MemoryAvailable
+            ]
+        );
         assert_eq!(t[0].hard, Some(EvictionValue::bytes(500 << 20)));
     }
 
@@ -284,7 +291,7 @@ mod eviction_config_file_tests {
             "mergeDefaultEvictionSettings: true\nevictionHard:\n  memory.available: 500Mi\n",
         )
         .unwrap();
-        assert_eq!(t.len(), 5);
+        assert_eq!(t.len(), 6);
         let memory = t
             .iter()
             .find(|t| t.signal == EvictionSignal::MemoryAvailable);

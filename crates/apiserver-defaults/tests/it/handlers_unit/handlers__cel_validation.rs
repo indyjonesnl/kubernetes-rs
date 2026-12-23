@@ -393,6 +393,62 @@ mod tests {
         assert!(err_text(e).contains("static message"));
     }
 
+    /// apiextensions-apiserver `pkg/apiserver/schema/cel/validation_test.go`
+    /// `TestOptionalOldSelfIsOptionalType`: with `optionalOldSelf`, `oldSelf` is
+    /// an `optional_type`, and using it directly fails at CRD compile.
+    #[test]
+    fn optional_old_self_is_optional_type() {
+        let string = json!({"type": "string"});
+        let cases = [
+            (
+                json!({"type": "integer"}),
+                "oldSelf + self > 5",
+                "no matching overload for '_+_' applied to '(optional_type(int), int)",
+            ),
+            (
+                string.clone(),
+                "oldSelf == \"foo\"",
+                "no matching overload for '_==_' applied to '(optional_type(string), string)",
+            ),
+            (
+                json!({"type": "array", "items": string}),
+                "oldSelf.all(x, x == x)",
+                "expression of type 'optional_type(list(string))' cannot be range of a comprehension",
+            ),
+            (
+                json!({"type": "array", "items": string}),
+                "oldSelf[0] == \"foo\"",
+                "found no matching overload for '_==_' applied to '(optional_type(string), string)",
+            ),
+            (
+                json!({"type": "array", "x-kubernetes-list-type": "map",
+                    "x-kubernetes-list-map-keys": ["key"],
+                    "items": {"type": "object", "required": ["key"],
+                        "properties": {"key": string, "value": string}}}),
+                "oldSelf.key == \"foo\"",
+                "does not support field selection",
+            ),
+        ];
+        let env = EnvSet::must_base_env_set(Version::major_minor(1, 35));
+        let pre = PreexistingExpressions::default();
+        for (mut schema, rule, want) in cases {
+            schema["x-kubernetes-validations"] = json!([{"rule": rule, "optionalOldSelf": true}]);
+            let schema: JSONSchemaProps = serde_json::from_value(schema).unwrap();
+            let errs = validate_crd_schema_rules(
+                &schema,
+                &Path::new("openAPIV3Schema"),
+                &env,
+                &pre,
+                false,
+            );
+            assert!(
+                errs.iter()
+                    .any(|e| e.detail.contains("compilation failed") && e.detail.contains(want)),
+                "{rule}: {errs:?}"
+            );
+        }
+    }
+
     /// `preexistingExpressions.RuleEnv` (validation.go:158-163): a new rule is
     /// compiled in `NewExpressions` at `DefaultCompatibilityVersion()`, so a
     /// library introduced after the min-compatibility version is undeclared.

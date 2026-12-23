@@ -515,6 +515,11 @@ pub fn optional(t: &mut Table) {
     g(t, "_[?_]", "optional(list(V)), int", "optional(V)");
     g(t, "_[?_]", "map(K, V), K", "optional(V)");
     g(t, "_[?_]", "optional(map(K, V)), K", "optional(V)");
+    // `optional_list_index_int`, `optional_map_index_value` (cel-go
+    // cel/library.go `optionalLib.CompileOptions`): an optional operand can
+    // be indexed, and the result stays optional.
+    g(t, "_[_]", "optional(list(V)), int", "optional(V)");
+    g(t, "_[_]", "optional(map(K, V)), K", "optional(V)");
 }
 
 /// Every library's declarations at their newest version: the environment of a

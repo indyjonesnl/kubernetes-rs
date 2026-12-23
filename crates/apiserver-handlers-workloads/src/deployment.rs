@@ -341,13 +341,19 @@ pub async fn list(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Deployment>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
+            Deployment,
+        >(
             state,
             auth_ctx,
             namespace,
             "deployments",
             "apps",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                deployment::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -373,6 +379,10 @@ pub async fn list(
     let mut deployments: Vec<Deployment> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec converts every object it decodes, list items included.
+    deployments
+        .iter_mut()
+        .for_each(deployment::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -429,12 +439,18 @@ pub async fn list_all_deployments(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Deployment>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            Deployment,
+        >(
             state,
             auth_ctx,
             "deployments",
             "apps",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                deployment::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -461,6 +477,10 @@ pub async fn list_all_deployments(
         &params,
     )
     .await?;
+    // The storage codec converts every object it decodes, list items included.
+    deployments
+        .iter_mut()
+        .for_each(deployment::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

@@ -252,13 +252,17 @@ pub async fn list(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Job>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<Job>(
             state,
             auth_ctx,
             namespace,
             "jobs",
             "batch",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                job::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -284,6 +288,8 @@ pub async fn list(
     let mut jobs: Vec<Job> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec converts every object it decodes, list items included.
+    jobs.iter_mut().for_each(job::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -318,12 +324,14 @@ pub async fn list_all_jobs(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Job>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<Job>(
             state,
             auth_ctx,
             "jobs",
             "batch",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(job::convert_to_internal),
+            None,
         )
         .await;
     }
@@ -350,6 +358,8 @@ pub async fn list_all_jobs(
         &params,
     )
     .await?;
+    // The storage codec converts every object it decodes, list items included.
+    jobs.iter_mut().for_each(job::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

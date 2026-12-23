@@ -191,13 +191,19 @@ pub async fn list_podtemplates(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<PodTemplate>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
+            PodTemplate,
+        >(
             state,
             auth_ctx,
             namespace,
             "podtemplates",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                podtemplate::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -223,6 +229,10 @@ pub async fn list_podtemplates(
     let mut podtemplates: Vec<PodTemplate> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec converts every object it decodes, list items included.
+    podtemplates
+        .iter_mut()
+        .for_each(podtemplate::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -305,12 +315,18 @@ pub async fn list_all_podtemplates(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<PodTemplate>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            PodTemplate,
+        >(
             state,
             auth_ctx,
             "podtemplates",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                podtemplate::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -334,6 +350,10 @@ pub async fn list_all_podtemplates(
     let mut podtemplates: Vec<PodTemplate> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec converts every object it decodes, list items included.
+    podtemplates
+        .iter_mut()
+        .for_each(podtemplate::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

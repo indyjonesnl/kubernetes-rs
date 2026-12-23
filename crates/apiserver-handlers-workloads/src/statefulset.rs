@@ -340,13 +340,19 @@ pub async fn list(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<StatefulSet>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
+            StatefulSet,
+        >(
             state,
             auth_ctx,
             namespace,
             "statefulsets",
             "apps",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                statefulset::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -372,6 +378,10 @@ pub async fn list(
     let mut statefulsets: Vec<StatefulSet> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec converts every object it decodes, list items included.
+    statefulsets
+        .iter_mut()
+        .for_each(statefulset::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -406,12 +416,18 @@ pub async fn list_all_statefulsets(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<StatefulSet>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            StatefulSet,
+        >(
             state,
             auth_ctx,
             "statefulsets",
             "apps",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                statefulset::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -440,6 +456,10 @@ pub async fn list_all_statefulsets(
             &params,
         )
         .await?;
+    // The storage codec converts every object it decodes, list items included.
+    statefulsets
+        .iter_mut()
+        .for_each(statefulset::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

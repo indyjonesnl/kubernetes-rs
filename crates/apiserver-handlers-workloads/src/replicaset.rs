@@ -341,13 +341,19 @@ pub async fn list(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<ReplicaSet>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
+            ReplicaSet,
+        >(
             state,
             auth_ctx,
             namespace,
             "replicasets",
             "apps",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                replicaset::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -373,6 +379,10 @@ pub async fn list(
     let mut replicasets: Vec<ReplicaSet> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec converts every object it decodes, list items included.
+    replicasets
+        .iter_mut()
+        .for_each(replicaset::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -420,12 +430,18 @@ pub async fn list_all_replicasets(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<ReplicaSet>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            ReplicaSet,
+        >(
             state,
             auth_ctx,
             "replicasets",
             "apps",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                replicaset::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -452,6 +468,10 @@ pub async fn list_all_replicasets(
         &params,
     )
     .await?;
+    // The storage codec converts every object it decodes, list items included.
+    replicasets
+        .iter_mut()
+        .for_each(replicaset::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

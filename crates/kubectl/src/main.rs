@@ -5,6 +5,7 @@
 #[global_allocator]
 static GLOBAL_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+use kubernetes_rs_kubectl::record::{parse_command_arguments, Recorder};
 use kubernetes_rs_kubectl::{commands, types};
 
 use anyhow::Result;
@@ -606,6 +607,11 @@ enum Commands {
         /// If specified, patch will operate on the subresource of the requested object.
         #[arg(long)]
         subresource: Option<String>,
+
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
     },
 
     /// Scale a resource
@@ -656,6 +662,11 @@ enum Commands {
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
+
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
     },
 
     /// Expose a resource as a new Kubernetes service
@@ -1528,6 +1539,20 @@ fn remote_command_exit(err: anyhow::Error) -> anyhow::Error {
     err
 }
 
+/// `RecordFlags.Complete` + `ToRecorder`; `record` is `None` when the flag was
+/// not given. pflag prints the `MarkDeprecated` notice whenever it is.
+fn recorder(record: Option<bool>) -> Recorder {
+    use clap::CommandFactory;
+    if record.is_some() {
+        eprintln!("Flag --record has been deprecated, --record will be removed in the future");
+    }
+    if record != Some(true) {
+        return Recorder::default();
+    }
+    let argv: Vec<String> = std::env::args().collect();
+    Recorder::change_cause(parse_command_arguments(&Cli::command(), &argv))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // cobra's hidden `__complete` / `__completeNoDesc` command
@@ -2030,8 +2055,10 @@ async fn main() -> Result<()> {
             show_managed_fields,
             field_manager,
             subresource,
+            record,
         } => {
             let a = commands::patch::PatchArgs {
+                recorder: recorder(record),
                 args,
                 namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
                 enforce_namespace,
@@ -2065,8 +2092,10 @@ async fn main() -> Result<()> {
             recursive,
             output,
             namespace,
+            record,
         } => {
             let a = commands::scale::ScaleArgs {
+                recorder: recorder(record),
                 filenames: filename,
                 recursive,
                 output,
@@ -2556,6 +2585,35 @@ mod proxy_flag_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn record_is_accepted_and_records_the_command_line() {
+        big_stack(|| {
+            let argv: Vec<String> = [
+                "kubectl",
+                "scale",
+                "deploy/web",
+                "--replicas=2",
+                "--record",
+                "-n",
+                "ns",
+            ]
+            .map(String::from)
+            .to_vec();
+            let cli = Cli::try_parse_from(&argv).unwrap();
+            assert!(matches!(
+                cli.command,
+                Commands::Scale {
+                    record: Some(true),
+                    ..
+                }
+            ));
+            assert_eq!(
+                parse_command_arguments(&Cli::command(), &argv),
+                "kubectl scale deploy/web --replicas=2 --record=true --namespace=ns"
+            );
+        });
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_kubectl::commands::patch::{execute, PatchArgs};
+use kubernetes_rs_kubectl::record::Recorder;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -300,4 +301,28 @@ async fn validation_messages() {
         assert_eq!(m.run(&a).await.unwrap_err().to_string(), want);
     }
     assert!(m.patches().is_empty());
+}
+
+/// `RunPatch` records the command with a second merge patch (patch.go:268).
+#[tokio::test]
+async fn record_sends_a_second_merge_patch() {
+    let mock = start().await;
+    let a = PatchArgs {
+        args: vec!["deploy/web".into()],
+        namespace: "ns".into(),
+        patch: Some(r#"{"spec":{"replicas":2}}"#.into()),
+        recorder: Recorder::change_cause("kubectl patch deploy/web --record=true"),
+        ..PatchArgs::default()
+    };
+    let out = mock.run(&a).await.unwrap();
+    assert_eq!(out, "deployment.apps/web patched\n");
+    let patches = mock.patches();
+    assert_eq!(patches.len(), 2);
+    assert_eq!(patches[1].2, "application/merge-patch+json");
+    assert_eq!(patches[1].1, patches[0].1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&patches[1].3).unwrap(),
+        json!({"metadata": {"annotations":
+            {"kubernetes.io/change-cause": "kubectl patch deploy/web --record=true"}}})
+    );
 }

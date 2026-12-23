@@ -172,6 +172,7 @@ async fn create_pod(state: &ApiServerState, p: Pod, sub: Option<&str>) -> Result
         resource: &gvr,
         subresource: sub,
         namespace: Some("default"),
+        name: "",
         user: &user,
         dry_run: false,
         forbid_create: false,

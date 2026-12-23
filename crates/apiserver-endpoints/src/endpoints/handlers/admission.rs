@@ -59,6 +59,11 @@ pub struct Admission<'a> {
     pub resource: &'a GroupVersionResource,
     pub subresource: Option<&'a str>,
     pub namespace: Option<&'a str>,
+    /// The request name, from the URL (`NewAttributesRecord`'s `name`): empty
+    /// on a create of a whole object (create.go:151-154 takes the object's)
+    /// and on DELETECOLLECTION (delete.go:327). Read it through
+    /// [`Admission::request_name`].
+    pub name: &'a str,
     pub user: &'a UserInfo,
     pub dry_run: bool,
     /// `forbidCreateAdmission` (customresource_handler.go:1523-1554) wraps the
@@ -216,6 +221,17 @@ fn assign<A: serde::Serialize>(obj: &mut dyn AdmissionObject, a: &A) -> Result<(
 }
 
 impl Admission<'_> {
+    /// `attr.GetName()`. A create of a whole object has no name in the URL and
+    /// takes the object's (create.go:151-154), or once generated, the one the
+    /// validating chain sees (`AdmissionToValidateObjectFunc`,
+    /// registry/rest/create.go:197-203).
+    fn request_name<'s>(&'s self, op: &Operation, obj: Option<&'s dyn AdmissionObject>) -> &'s str {
+        if !self.name.is_empty() || *op != Operation::Create {
+            return self.name;
+        }
+        obj.map(|o| o.meta().name.as_str()).unwrap_or_default()
+    }
+
     /// The resource the plugins match against: `<resource>/<subresource>` on
     /// a subresource, as the webhook rules spell it (rules.go:95-115).
     fn request_resource(&self) -> GroupVersionResource {
@@ -283,7 +299,14 @@ impl Admission<'_> {
     /// `admission.NewForbidden` (apiserver/pkg/admission/errors.go):
     /// `<resource> "<name>" is forbidden: <err>`, the resource being
     /// `a.GetResource().GroupResource()`.
+    /// `admission.NewForbidden`: the request name, else `name`, the object's
+    /// (`extractResourceName`, admission/errors.go:26-52).
     fn forbidden(&self, name: &str, err: impl std::fmt::Display) -> Error {
+        let name = if self.name.is_empty() {
+            name
+        } else {
+            self.name
+        };
         Error::Forbidden(format!(
             "{} \"{name}\" is forbidden: {err}",
             GroupResource::new(&self.resource.group, &self.resource.resource)
@@ -366,29 +389,27 @@ impl Admission<'_> {
     }
 
     /// `admitNode` (noderestriction/admission.go:501-566). `obj` is absent on
-    /// DELETE; the request name is the stored object's when there is one.
+    /// DELETE.
     fn admit_node_restriction(
         &self,
+        op: &Operation,
         obj: Option<&dyn AdmissionObject>,
         old: Option<&dyn AdmissionObject>,
     ) -> Result<()> {
         type Node = kubernetes_rs_common::resources::Node;
-        let name = old
-            .or(obj)
-            .map(|o| o.meta().name.clone())
-            .unwrap_or_default();
+        let name = self.request_name(op, obj);
         let node: Option<Node> = obj.map(recast_obj).transpose()?;
         let old: Option<Node> = old.map(recast_obj).transpose()?;
         kubernetes_rs_apiserver_core::node_restriction::admit_node(
             &kubernetes_rs_middleware::AuthContext {
                 user: self.user.clone(),
             },
-            &name,
+            name,
             node.as_ref(),
             old.as_ref(),
         )
         .map_err(|e| match e {
-            Error::Forbidden(m) => self.forbidden(&name, m),
+            Error::Forbidden(m) => self.forbidden(name, m),
             other => other,
         })
     }
@@ -408,7 +429,7 @@ impl Admission<'_> {
         };
         let storage = &*self.state.storage;
         let namespace = self.namespace.unwrap_or("");
-        let name = obj.meta().name.as_str();
+        let name = self.request_name(op, Some(obj));
         // `admission.Operation` as upstream prints it.
         let operation = &format!("{op:?}").to_uppercase();
         let result = match (self.resource.resource.as_str(), self.subresource) {
@@ -465,7 +486,7 @@ impl Admission<'_> {
         let auth = kubernetes_rs_middleware::AuthContext {
             user: self.user.clone(),
         };
-        let name = old.unwrap_or(target).meta().name.as_str();
+        let name = self.request_name(op, Some(target));
         let result = match (
             self.resource.group.as_str(),
             self.resource.resource.as_str(),
@@ -553,7 +574,7 @@ impl Admission<'_> {
                 self.admit_node_restriction_pods_and_pvcs(op, &*obj, old)
                     .await?;
             } else if self.is_core("nodes") {
-                self.admit_node_restriction(Some(&*obj), old)?;
+                self.admit_node_restriction(op, Some(&*obj), old)?;
             } else if self.resource.group == "certificates.k8s.io"
                 && self.resource.resource == "podcertificaterequests"
             {
@@ -1215,7 +1236,7 @@ impl Admission<'_> {
             resource: &self.resource.resource,
             subresource: self.subresource,
             namespace: self.namespace,
-            name: &obj.meta().name,
+            name: self.request_name(op, Some(obj)),
             create: *op == Operation::Create,
         };
         plugin
@@ -1573,7 +1594,7 @@ impl Admission<'_> {
             resource: self.resource.clone(),
             subresource: self.subresource.unwrap_or("").to_string(),
             namespace: self.namespace.unwrap_or("").to_string(),
-            name: obj.meta().name.clone(),
+            name: self.request_name(op, Some(&*obj)).to_string(),
             operation: op.clone(),
             object: Some(before.clone()),
             old_object: old.map(to_value).transpose()?,
@@ -1724,7 +1745,7 @@ impl Admission<'_> {
         if !plugin_enabled("MutatingAdmissionWebhook") {
             return Ok(());
         }
-        let name = obj.meta().name.clone();
+        let name = self.request_name(op, Some(&*obj)).to_string();
         let before_webhooks = to_value(&*obj)?;
         // dispatcher.go:106-113: this plugin's context lives in the shared
         // reinvocation context, so it survives into the second pass.
@@ -1829,6 +1850,7 @@ impl Admission<'_> {
                     &kubernetes_rs_middleware::AuthContext {
                         user: self.user.clone(),
                     },
+                    self.name,
                     &pod,
                 )?;
             } else if self.is_core("persistentvolumeclaims") {
@@ -1842,7 +1864,7 @@ impl Admission<'_> {
                     other => other,
                 })?;
             } else if self.is_core("nodes") {
-                self.admit_node_restriction(None, Some(old))?;
+                self.admit_node_restriction(&op, None, Some(old))?;
             } else {
                 self.admit_node_restriction_node_objects(&op, None, Some(old))?;
             }
@@ -1856,7 +1878,6 @@ impl Admission<'_> {
         if !plugin_enabled("MutatingAdmissionWebhook") {
             return self.admit_delete_deny(old.meta());
         }
-        let name = old.meta().name.clone();
         let mut webhook_ctx = kubernetes_rs_admission_webhook::WebhookReinvokeContext::default();
         let old_value = Some(to_value(old)?);
         let (result, side_effects) = kubernetes_rs_admission_webhook::side_effects::collect(
@@ -1867,7 +1888,7 @@ impl Admission<'_> {
                     self.kind,
                     &self.request_resource(),
                     self.namespace,
-                    &name,
+                    self.name,
                     None,
                     old_value,
                     &self.user_info(),
@@ -1941,10 +1962,7 @@ impl Admission<'_> {
             return Err(self.forbid_create_error(name));
         }
         self.validate_in_tree(ctx, &op, obj, old).await?;
-        let name = obj
-            .or(old)
-            .map(|o| o.meta().name.clone())
-            .unwrap_or_default();
+        let name = self.request_name(&op, obj).to_string();
         let deny = plugin_enabled("AlwaysDeny").then(|| {
             let default = kubernetes_rs_common::types::ObjectMeta::default();
             self.always_deny(obj.or(old).map(|o| o.meta()).unwrap_or(&default))
@@ -1966,6 +1984,7 @@ impl Admission<'_> {
                             old.as_ref(),
                             Some(&self.request_resource().resource),
                             self.namespace,
+                            &name,
                             // The policy plugin's `SetAuthorizer` (WantsAuthorizer) value,
                             // wrapped per dispatch (validating/dispatcher.go:117).
                             Some(&VapAuthorizer {

@@ -51,12 +51,17 @@ where
         groups: vec!["system:nodes".into()],
         extra: HashMap::new(),
     };
+    let url_name = match op {
+        Operation::Create => String::new(),
+        _ => obj["metadata"]["name"].as_str().unwrap().to_string(),
+    };
     let admission = Admission {
         state: &state,
         kind: &kind,
         resource: &resource,
         subresource: None,
         namespace,
+        name: &url_name,
         user: &user,
         dry_run: false,
         forbid_create: false,

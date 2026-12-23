@@ -30,6 +30,20 @@ async fn write(
     obj: Node,
     old: Option<&Node>,
 ) -> kubernetes_rs_common::Result<()> {
+    let url_name = match op {
+        Operation::Create => String::new(),
+        _ => obj.metadata.name.clone(),
+    };
+    write_named(username, &url_name, op, obj, old).await
+}
+
+async fn write_named(
+    username: &str,
+    url_name: &str,
+    op: Operation,
+    obj: Node,
+    old: Option<&Node>,
+) -> kubernetes_rs_common::Result<()> {
     let state = ApiServerState::new(
         Arc::new(StorageBackend::Memory(Arc::new(MemoryStorage::new()))),
         Arc::new(TokenManager::new(b"secret")),
@@ -59,6 +73,7 @@ async fn write(
         resource: &resource,
         subresource: None,
         namespace: None,
+        name: url_name,
         user: &user,
         dry_run: false,
         forbid_create: false,
@@ -118,6 +133,27 @@ async fn an_unnamed_node_user_is_refused() {
     assert!(
         err.to_string()
             .contains("could not determine node from user"),
+        "{err}"
+    );
+}
+
+/// DELETECOLLECTION has no request name (delete.go:327), so `admitNode`
+/// refuses it even for the node's own object (admission.go:501-504).
+#[tokio::test]
+async fn a_node_may_not_delete_a_collection_of_nodes() {
+    let _g = EnabledForTest::new(&["NodeRestriction"]);
+    let err = write_named(
+        "system:node:mine",
+        "",
+        Operation::Delete,
+        node("mine", json!({})),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains(r#"node "mine" is not allowed to modify node """#),
         "{err}"
     );
 }

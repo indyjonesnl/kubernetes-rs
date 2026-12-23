@@ -341,10 +341,18 @@ where
 ///
 /// Note it is the *stored* pod that decides, and that mirror-ness is not part
 /// of the delete rule — a node may delete any pod bound to it.
-pub fn admit_pod_delete(auth: &AuthContext, existing: &Pod) -> Result<()> {
+pub fn admit_pod_delete(auth: &AuthContext, name: &str, existing: &Pod) -> Result<()> {
     let Some(node_name) = restricted_node(auth)? else {
         return Ok(());
     };
+    // `Pods(namespace).Get(a.GetName())` (`:256-261`): DELETECOLLECTION has no
+    // request name, so the lookup finds nothing.
+    if name.is_empty() {
+        return Err(kubernetes_rs_apiserver_registry::rest::not_found(
+            &kubernetes_rs_apiserver_registry::rest::GroupResource::new("", "pods"),
+            name,
+        ));
+    }
     if spec_node_name(existing) != node_name {
         return Err(Error::Forbidden(format!(
             "node {node_name:?} can only delete pods with spec.nodeName set to itself"

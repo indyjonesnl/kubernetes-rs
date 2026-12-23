@@ -80,6 +80,7 @@ async fn node_restriction_delete_is_observed_only_when_enabled() {
         resource: &resource,
         subresource: None,
         namespace: Some("default"),
+        name: "p",
         user: &user,
         dry_run: false,
         forbid_create: false,

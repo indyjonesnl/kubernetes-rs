@@ -82,6 +82,7 @@ pub async fn create_resource<T: Object>(
         resource: &scope.resource,
         subresource: scope.subresource,
         namespace,
+        name: "",
         user,
         dry_run,
         forbid_create: scope.forbid_create,

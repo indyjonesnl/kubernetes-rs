@@ -78,6 +78,7 @@ async fn run(
         None,
         Some("configmaps"),
         Some("ns1"),
+        "cm1",
         a,
     )
     .await

@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use kubernetes_rs_apiserver_endpoints::endpoints::handlers::admission::Admission;
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::admission::{
+    Admission, AdmissionObject,
+};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_registry::rest::Object;
 use kubernetes_rs_apiserver_registry::rest::RequestContext;
@@ -110,12 +112,14 @@ async fn run<T: Object>(
         },
         user(),
     );
+    let url_name = old.map(|o| o.meta().name.clone()).unwrap_or_default();
     let admission = Admission {
         state: &state,
         kind: &kind,
         resource: &resource,
         subresource,
         namespace: Some("default"),
+        name: &url_name,
         user: &user,
         dry_run: false,
         forbid_create: false,

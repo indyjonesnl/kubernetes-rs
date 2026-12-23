@@ -439,16 +439,7 @@ impl EtcdStorage {
         };
         let (endpoints, bridges) =
             crate::etcd_endpoint::resolve_endpoints(endpoints, tls_config.is_some()).await?;
-        let mut options = etcd_client::ConnectOptions::new()
-            .with_connect_timeout(DIAL_TIMEOUT)
-            .with_keep_alive(KEEPALIVE_TIME, KEEPALIVE_TIMEOUT)
-            // factory/etcd3.go:342-349 never sets `PermitWithoutStream`, so the
-            // Go client does not probe when no RPC stream is active.
-            .with_keep_alive_while_idle(false);
-        if let Some(tls_config) = tls_config {
-            options = options.with_tls(tls_config);
-        }
-        let options = Some(options);
+        let options = Some(dial_options(tls_config));
         let client = Client::connect(endpoints.clone(), options)
             .await
             .map_err(|e| Error::Storage(format!("Failed to connect to etcd: {}", e)))?;
@@ -1876,6 +1867,21 @@ mod watch_compaction_tests {
     }
 }
 
+/// The `clientv3.Config` dial settings of `newETCD3Client`
+/// (factory/etcd3.go:342-352).
+fn dial_options(tls: Option<tonic::transport::ClientTlsConfig>) -> etcd_client::ConnectOptions {
+    let options = etcd_client::ConnectOptions::new()
+        .with_connect_timeout(DIAL_TIMEOUT)
+        .with_keep_alive(KEEPALIVE_TIME, KEEPALIVE_TIMEOUT)
+        // `PermitWithoutStream` is never set, so the Go client does not probe
+        // when no RPC stream is active; etcd-client defaults it to true.
+        .with_keep_alive_while_idle(false);
+    match tls {
+        Some(tls) => options.with_tls(tls),
+        None => options,
+    }
+}
+
 #[cfg(test)]
 mod dial_options_tests {
     use super::*;
@@ -1887,5 +1893,19 @@ mod dial_options_tests {
         assert_eq!(KEEPALIVE_TIME.as_secs(), 30);
         assert_eq!(KEEPALIVE_TIMEOUT.as_secs(), 10);
         assert_eq!(DIAL_TIMEOUT.as_secs(), 20);
+    }
+
+    /// The constants reach the client options. `ConnectOptions` has no
+    /// getters, so this reads its derived `Debug` output.
+    #[test]
+    fn dial_options_apply_upstream_settings() {
+        let options = format!("{:?}", dial_options(None));
+        for field in [
+            "keep_alive: Some((30s, 10s))",
+            "keep_alive_while_idle: false",
+            "connect_timeout: Some(20s)",
+        ] {
+            assert!(options.contains(field), "{field} missing in {options}");
+        }
     }
 }

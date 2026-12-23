@@ -1341,6 +1341,10 @@ impl PreBindPlugin for VolumeBinding {
     }
 }
 
+/// How long PreFilter retries `ListAllAllocatedDevices`
+/// (`wait.PollUntilContextTimeout`, dynamicresources.go:522).
+const ALLOCATED_DEVICES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// `stateKey` of the DynamicResources plugin.
 const DYNAMIC_RESOURCES_STATE_KEY: &str = "PreFilterDynamicResources";
 
@@ -1402,9 +1406,10 @@ pub fn dynamic_resources_state_slices(
 /// (`resourceclaim.Name`/`IsForPod`, see [`crate::dra_claim`]);
 /// extended-resource DRA, device binding conditions and the corresponding
 /// parts of PreBind are not ported. The in-flight map lives in a scheduler-wide
-/// [`crate::dra_allocated::ClaimTracker`]; the claim-event-fed
-/// `AllocatedDevices` and the retry on concurrent modification are tracked in
-/// #5515. Claims and slices are read once in PreFilter rather than per node.
+/// [`crate::dra_allocated::ClaimTracker`] next to the claim assume cache and
+/// the `AllocatedDevices` its events maintain. The pod's own claims are read
+/// from the apiserver, not from that cache. Claims and slices are read once in
+/// PreFilter rather than per node.
 pub struct DynamicResources {
     /// `pl.filterTimeout` (dynamicresources.go:141); only used with
     /// `DRASchedulerFilterTimeout`, which the defaulting already accounts for.
@@ -1736,24 +1741,26 @@ impl PreFilterPlugin for DynamicResources {
         let allocator = if num_claims_to_allocate > 0 {
             // Claims (and thus their devices) are treated as "allocated" when
             // they carry an allocation; this does not change during
-            // filtering, so it is determined once.
-            // The in-flight claims are read before the list: PreBind writes
-            // a claim before it drops the in-flight entry, so an entry that
-            // is already gone means the list has the allocation. Read the
-            // other way round, a claim bound in between is in neither
-            // (`ListAllAllocatedDevices`, dra_manager.go:222-262).
-            let in_flight = handle.claims_pending_allocation();
-            let all_claims = match handle.resource_claims().await {
-                Ok(c) => c,
-                Err(e) => {
-                    return (
-                        None,
-                        Status::from_error(format!("gather allocation state: {e}")),
-                    )
+            // filtering, so it is determined once. Retried while the set
+            // changes underneath (dynamicresources.go:521-556).
+            let deadline = std::time::Instant::now() + ALLOCATED_DEVICES_TIMEOUT;
+            let allocated_devices = loop {
+                match handle.list_all_allocated_devices().await {
+                    Ok(devices) => break devices,
+                    Err(crate::fwk::AllocatedDevicesError::Concurrent(e))
+                        if std::time::Instant::now() < deadline =>
+                    {
+                        tracing::trace!(error = %e, "ListAllAllocatedDevices, trying again");
+                        tokio::task::yield_now().await;
+                    }
+                    Err(e) => {
+                        return (
+                            None,
+                            Status::from_error(format!("gather allocation state: {e}")),
+                        )
+                    }
                 }
             };
-            let allocated_devices =
-                crate::dra_allocated::list_all_allocated_devices(&all_claims, &in_flight);
             let mut classes = crate::dra_setup::ClassMap::default();
             for claim in claims.iter().filter(|c| claim_allocation(c).is_none()) {
                 for request in &claim.spec.devices.requests {
@@ -1893,10 +1900,15 @@ impl ReservePlugin for DynamicResources {
         let updated = s.updated.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for (index, original) in s.claims.iter().enumerate() {
             let claim = updated.get(&index).unwrap_or(original);
-            // If allocation was in-flight, then it's not anymore
-            // (dynamicresources.go:1034-1038; there is no assume cache whose
-            // claim would need restoring).
-            handle.remove_claim_pending_allocation(&claim.metadata.uid);
+            // If allocation was in-flight, then it's not anymore and the
+            // assume cache goes back to the informer's claim
+            // (dynamicresources.go:1034-1038).
+            if handle.remove_claim_pending_allocation(&claim.metadata.uid) {
+                handle.assumed_claim_restore(
+                    claim.metadata.namespace.as_deref().unwrap_or("default"),
+                    &claim.metadata.name,
+                );
+            }
             let allocated = claim
                 .status
                 .as_ref()
@@ -1974,6 +1986,11 @@ impl PreBindPlugin for DynamicResources {
                 .get(&index)
                 .cloned();
             let result = bind_claim(claim, allocation.as_ref(), pod, handle).await;
+            // Before the in-flight entry goes, so that the devices are never
+            // in neither place (dynamicresources.go:1157-1173).
+            if let Ok(updated) = &result {
+                handle.assume_claim_after_api_call(updated);
+            }
             // The scheduler was handling allocation. Now that has completed,
             // either successfully or with a failure (the deferred
             // RemoveClaimPendingAllocation of bindClaim, :1175-1179).

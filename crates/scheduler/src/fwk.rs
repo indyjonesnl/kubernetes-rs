@@ -15,6 +15,8 @@
 //! PreFilter and later write; the per-node Filter pass reads shared), where
 //! upstream's is internally locked.
 
+use crate::dra_allocated::ConcurrentModification;
+use crate::dra_constraints::DeviceId;
 use crate::node_volume_limits::NodeVolumeLimitsSnapshot;
 use crate::volume_binding::VolumeSnapshot;
 use async_trait::async_trait;
@@ -478,6 +480,23 @@ pub trait PreFilterExtensions: Send + Sync {
     ) -> Status;
 }
 
+/// Why [`Handle::list_all_allocated_devices`] has no result.
+#[derive(Debug)]
+pub enum AllocatedDevicesError {
+    /// `errClaimTrackerConcurrentModification`: try again.
+    Concurrent(ConcurrentModification),
+    List(String),
+}
+
+impl std::fmt::Display for AllocatedDevicesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Concurrent(e) => e.fmt(f),
+            Self::List(e) => f.write_str(e),
+        }
+    }
+}
+
 /// The slice of `framework.Handle` the plugin objects use: access to cluster
 /// objects (upstream's informer-backed listers). Upstream hands a plugin its
 /// `Handle` at construction; here the scheduler's data plane is generic over
@@ -581,6 +600,28 @@ pub trait Handle: Send + Sync {
     fn claims_pending_allocation(&self) -> Vec<ResourceClaim> {
         Vec::new()
     }
+
+    /// `ListAllAllocatedDevices` (`dra_manager.go:241-262`). Without an
+    /// event-fed tracker: the in-flight claims plus every listed claim. The
+    /// in-flight claims are read first: PreBind writes the claim before it
+    /// removes the entry, so an allocation missing from them is in the list.
+    async fn list_all_allocated_devices(&self) -> Result<HashSet<DeviceId>, AllocatedDevicesError> {
+        let in_flight = self.claims_pending_allocation();
+        let claims = self
+            .resource_claims()
+            .await
+            .map_err(AllocatedDevicesError::List)?;
+        Ok(crate::dra_allocated::list_all_allocated_devices(
+            &claims, &in_flight,
+        ))
+    }
+
+    /// `AssumeClaimAfterAPICall(claim)`: remember the claim the apiserver
+    /// returned until the informer catches up.
+    fn assume_claim_after_api_call(&self, _claim: &ResourceClaim) {}
+
+    /// `AssumedClaimRestore(namespace, name)`.
+    fn assumed_claim_restore(&self, _namespace: &str, _name: &str) {}
 
     /// `draManager.ResourceSlices().List()`.
     async fn resource_slices(&self) -> Result<Vec<ResourceSlice>, String> {

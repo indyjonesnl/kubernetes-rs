@@ -11,55 +11,37 @@
 //! tests: `dynamicresources_test.go` `Test_isSchedulableAfterClaimChange`
 //! (`:2997`) and `Test_isSchedulableAfterPodChange` (`:3154`).
 //!
-//! Deviation: upstream reads claims through `draManager.ResourceClaims()`
-//! (an informer-backed assume cache). Here [`ResourceClaimCache`] is filled by
-//! the ResourceClaim event feed (`resource_events.rs`) before it dispatches
-//! the event, the same ordering an informer guarantees. The DeviceClass and
-//! ResourceSlice events carry no hint upstream either.
+//! [`ResourceClaimCache`] is `draManager.ResourceClaims()`: a view of the
+//! [`ClaimTracker`]'s assume cache, filled by the ResourceClaim event feed
+//! (`resource_events.rs`) before it dispatches the event, the same ordering an
+//! informer guarantees. The DeviceClass and ResourceSlice events carry no hint
+//! upstream either.
 
 use super::events::*;
+use crate::dra_allocated::ClaimTracker;
 use kubernetes_rs_common::resources::{Pod, ResourceClaim};
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use tracing::debug;
 
-/// The `draManager.ResourceClaims()` lister: claims by `namespace/name`.
+/// The `draManager.ResourceClaims()` lister.
 #[derive(Clone, Default)]
-pub struct ResourceClaimCache(Arc<RwLock<HashMap<String, ResourceClaim>>>);
+pub struct ResourceClaimCache(Arc<ClaimTracker>);
 
 impl ResourceClaimCache {
-    fn key(namespace: &str, name: &str) -> String {
-        format!("{namespace}/{name}")
+    pub fn new(tracker: Arc<ClaimTracker>) -> Self {
+        Self(tracker)
     }
 
     pub fn get(&self, namespace: &str, name: &str) -> Option<ResourceClaim> {
-        self.0
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&Self::key(namespace, name))
-            .cloned()
+        self.0.claim(namespace, name)
     }
 
     pub fn insert(&self, claim: ResourceClaim) {
-        let key = Self::key(
-            claim.metadata.namespace.as_deref().unwrap_or(""),
-            &claim.metadata.name,
-        );
-        self.0
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, claim);
+        self.0.add_claim(&claim);
     }
 
     pub fn remove(&self, claim: &ResourceClaim) {
-        let key = Self::key(
-            claim.metadata.namespace.as_deref().unwrap_or(""),
-            &claim.metadata.name,
-        );
-        self.0
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
+        self.0.delete_claim(claim);
     }
 }
 

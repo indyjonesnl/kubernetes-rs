@@ -2,7 +2,10 @@ use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, CanAdoptFn, ControllerKind,
     ControllerRefManager, PatchControl, StoragePatchControl,
 };
-use crate::stateful_set_utils::is_member_of;
+use crate::stateful_set_utils::{
+    get_ordinal, get_parent_name_and_ordinal, get_persistent_volume_claim_name, get_pod_name,
+    is_member_of, sort_ascending_ordinal_by, sort_descending_ordinal_by,
+};
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::{
@@ -419,13 +422,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         let mut statefulset_pods = active_pods;
 
         // Sort pods by ordinal index
-        statefulset_pods.sort_by_key(|pod| {
-            pod.metadata
-                .name
-                .rsplit_once('-')
-                .and_then(|(_, idx)| idx.parse::<i32>().ok())
-                .unwrap_or(0)
-        });
+        sort_ascending_ordinal_by(&mut statefulset_pods, |pod| &pod.metadata.name);
 
         // Count only non-terminating pods as current replicas.
         // Terminating pods (deletion_timestamp set) should not prevent scale-up
@@ -462,7 +459,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             // During rolling updates, gaps can appear at any ordinal (not just at the end),
             // so we check all ordinals 0..desired rather than current..desired.
             for i in 0..desired_replicas {
-                let pod_name = format!("{}-{}", name, i);
+                let pod_name = get_pod_name(name, i);
                 let pod_key = build_key("pods", Some(namespace), &pod_name);
                 // Treat evicted/terminating pods (deletionTimestamp set) as missing
                 // so the controller recreates them. The kubelet handles actual
@@ -477,7 +474,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 // For OrderedReady policy, check that the previous pod is Ready before
                 // creating the next one. If it's not ready, halt scaling.
                 if is_ordered_ready && i > 0 {
-                    let prev_pod_name = format!("{}-{}", name, i - 1);
+                    let prev_pod_name = get_pod_name(name, i - 1);
                     let prev_pod_key = build_key("pods", Some(namespace), &prev_pod_name);
                     match self.storage.get::<Pod>(&prev_pod_key).await {
                         Ok(prev_pod) => {
@@ -598,25 +595,9 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             // Process condemned pods (ordinal >= desired_replicas) in reverse order
             let mut condemned: Vec<&Pod> = statefulset_pods
                 .iter()
-                .filter(|p| {
-                    let ordinal = p
-                        .metadata
-                        .name
-                        .rsplit_once('-')
-                        .and_then(|(_, idx)| idx.parse::<i32>().ok())
-                        .unwrap_or(0);
-                    ordinal >= desired_replicas
-                })
+                .filter(|p| get_ordinal(&p.metadata.name) >= desired_replicas)
                 .collect();
-            condemned.sort_by_key(|p| {
-                std::cmp::Reverse(
-                    p.metadata
-                        .name
-                        .rsplit_once('-')
-                        .and_then(|(_, idx)| idx.parse::<i32>().ok())
-                        .unwrap_or(0),
-                )
-            });
+            sort_descending_ordinal_by(&mut condemned, |p| &p.metadata.name);
 
             // Upstream `processCondemned`
             // (pkg/controller/statefulset/stateful_set_control.go:508-535) and
@@ -736,12 +717,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             let min_ready_seconds_for_update =
                 statefulset.spec.min_ready_seconds.unwrap_or(0).max(0);
             for pod in statefulset_pods.iter().rev() {
-                let ordinal = pod
-                    .metadata
-                    .name
-                    .rsplit_once('-')
-                    .and_then(|(_, idx)| idx.parse::<i32>().ok())
-                    .unwrap_or(0);
+                let ordinal = get_ordinal(&pod.metadata.name);
 
                 // Only update pods with ordinal >= partition
                 if ordinal < partition {
@@ -1381,9 +1357,10 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         templates
             .iter()
             .filter_map(|t| {
-                let claim_name = format!(
-                    "{}-{}-{}",
-                    t.metadata.name, statefulset.metadata.name, ordinal
+                let claim_name = get_persistent_volume_claim_name(
+                    &statefulset.metadata.name,
+                    &t.metadata.name,
+                    ordinal,
                 );
                 serde_json::from_value(serde_json::json!({
                     "name": t.metadata.name,
@@ -1431,9 +1408,10 @@ impl<S: Storage + 'static> StatefulSetController<S> {
     ) -> Result<()> {
         if let Some(ref templates) = statefulset.spec.volume_claim_templates {
             for template in templates {
-                let pvc_name = format!(
-                    "{}-{}-{}",
-                    template.metadata.name, statefulset.metadata.name, ordinal
+                let pvc_name = get_persistent_volume_claim_name(
+                    &statefulset.metadata.name,
+                    &template.metadata.name,
+                    ordinal,
                 );
                 let key = build_key("persistentvolumeclaims", Some(namespace), &pvc_name);
 
@@ -1537,24 +1515,16 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             self.storage.list(&pvc_prefix).await.unwrap_or_default();
 
         for pvc in pvcs {
-            // Match PVC names produced by ensure_pvcs_for_ordinal:
-            // "<template>-<statefulset>-<ordinal>". The ordinal is the final
-            // dash-separated segment; the StatefulSet name precedes it.
+            // A claim of this set is named by `getPersistentVolumeClaimName`:
+            // "<template>-<pod name>" for a member pod of the set.
             let pvc_name = &pvc.metadata.name;
-            let Some((prefix, ordinal_str)) = pvc_name.rsplit_once('-') else {
+            let Some(ordinal) = templates.iter().find_map(|t| {
+                let pod_name = pvc_name.strip_prefix(&format!("{}-", t.metadata.name))?;
+                let (parent, ordinal) = get_parent_name_and_ordinal(pod_name);
+                (parent == *ss_name && ordinal >= 0).then_some(ordinal)
+            }) else {
                 continue;
             };
-            let Ok(ordinal) = ordinal_str.parse::<i32>() else {
-                continue;
-            };
-            let suffix = format!("-{}", ss_name);
-            if !prefix.ends_with(&suffix) {
-                continue;
-            }
-            let template_name = &prefix[..prefix.len() - suffix.len()];
-            if !templates.iter().any(|t| t.metadata.name == template_name) {
-                continue;
-            }
             // Defensive: only delete PVCs we actually own. The ownerRef is set
             // in ensure_pvcs_for_ordinal — if it points at this StatefulSet's
             // UID we're clear to reclaim it. Skip otherwise to avoid stomping
@@ -1629,7 +1599,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         namespace: &str,
     ) -> Result<()> {
         let statefulset_name = &statefulset.metadata.name;
-        let pod_name = format!("{}-{}", statefulset_name, ordinal);
+        let pod_name = get_pod_name(statefulset_name, ordinal);
 
         // Create pod from template
         let template = &statefulset.spec.template;
@@ -1753,7 +1723,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         revision: &str,
     ) -> Result<()> {
         let statefulset_name = &statefulset.metadata.name;
-        let pod_name = format!("{}-{}", statefulset_name, ordinal);
+        let pod_name = get_pod_name(statefulset_name, ordinal);
 
         let mut labels = template
             .metadata

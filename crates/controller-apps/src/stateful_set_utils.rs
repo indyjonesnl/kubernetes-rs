@@ -3,10 +3,8 @@
 //! Port of `pkg/controller/statefulset/stateful_set_utils.go`:
 //! `statefulPodRegex` / `getParentNameAndOrdinal` (:57-76), `getParentName`
 //! (:78), `getOrdinal` (:84), `getPodName` (:111), `getPersistentVolumeClaimName`
-//! (:117), `isMemberOf` (:123) and `ascendingOrdinal` (:651-665). The
-//! StatefulSet controller derives these inline today; the module is the shared
-//! home for them and the port of the upstream tables
-//! (`stateful_set_utils_test.go`).
+//! (:117), `isMemberOf` (:123), `ascendingOrdinal` and `descendingOrdinal` (:650-681), with
+//! the upstream tables (`stateful_set_utils_test.go`).
 
 /// `getParentNameAndOrdinal`: split `<set>-<ordinal>`; `("", -1)` for a name
 /// that does not end in `-<digits>` or whose ordinal overflows an `int32`
@@ -57,5 +55,15 @@ pub fn is_member_of(set_name: &str, pod_name: &str) -> bool {
 /// `ascendingOrdinal`: sort pod names by ordinal (stable, as `sort.Sort` on
 /// distinct ordinals is).
 pub fn sort_ascending_ordinal(pod_names: &mut [String]) {
-    pod_names.sort_by_key(|n| get_ordinal(n));
+    sort_ascending_ordinal_by(pod_names, |n| n);
+}
+
+/// `ascendingOrdinal` over anything that has a pod name.
+pub fn sort_ascending_ordinal_by<T>(pods: &mut [T], name: impl Fn(&T) -> &str) {
+    pods.sort_by_key(|p| get_ordinal(name(p)));
+}
+
+/// `descendingOrdinal`.
+pub fn sort_descending_ordinal_by<T>(pods: &mut [T], name: impl Fn(&T) -> &str) {
+    pods.sort_by_key(|p| std::cmp::Reverse(get_ordinal(name(p))));
 }

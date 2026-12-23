@@ -50,6 +50,7 @@ mod rhino_bus_test;
 mod rhino_bus_ttl_test;
 mod rhino_busy_contention_test;
 mod rhino_encryption_test;
+mod rhino_non_object_test;
 mod runtimeclass_handler_test;
 mod secret_handler_test;
 mod serviceaccount_handler_test;

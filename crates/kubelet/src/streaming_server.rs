@@ -412,8 +412,28 @@ fn write_cri_error(code: tonic::Code, body: String) -> Response {
     r
 }
 
-/// Resolve the container id and build the upgrade target URI, then proxy.
+/// The API pod's spec of container `name`, of any kind
+/// (`kubecontainer.GetContainerSpec`, container/helpers.go).
+pub fn container_spec_tty(pod: &Pod, name: &str) -> Option<bool> {
+    let spec = pod.spec.as_ref()?;
+    spec.containers
+        .iter()
+        .chain(spec.init_containers.iter().flatten())
+        .map(|c| (&c.name, c.tty))
+        .chain(
+            spec.ephemeral_containers
+                .iter()
+                .flatten()
+                .map(|c| (&c.name, c.tty)),
+        )
+        .find(|(n, _)| *n == name)
+        .map(|(_, tty)| tty.unwrap_or(false))
+}
+
+/// `Server.getExec` (server.go:968-990) with `Kubelet.GetExec`
+/// (kubelet_pods.go): options, then the pod, then its running container.
 async fn exec_proxy(
+    state: &RunState,
     namespace: &str,
     pod_name: &str,
     uid: &str,
@@ -429,6 +449,23 @@ async fn exec_proxy(
         }
     };
     let params = &params;
+    let Some(pod) = get_pod_by_name(state, namespace, pod_name).await else {
+        return write_error(StatusCode::NOT_FOUND, "pod does not exist");
+    };
+    // Errors of `GetExec` go through `streaming.WriteError`: not gRPC, so 500.
+    let container_id = match find_container(state, &pod, uid, container).await {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return write_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("container not found ({container:?})"),
+            )
+        }
+        Err(e) => {
+            warn!("exec_proxy: findContainer failed: {e}");
+            return write_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    };
     let mut cri = match kubernetes_rs_cri::stream::connect().await {
         Ok(c) => c,
         Err(e) => {
@@ -436,30 +473,6 @@ async fn exec_proxy(
             return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
         }
     };
-
-    let pod = pod_for_resolve(namespace, pod_name, uid);
-    let container_id =
-        match kubernetes_rs_cri::stream::resolve_container_id(&mut cri, &pod, container).await {
-            Ok(Some(id)) => id,
-            Ok(None) => {
-                warn!(
-                    "exec_proxy: container not found: ns={namespace} pod={pod_name} \
-                     container={container}"
-                );
-                return (
-                    StatusCode::NOT_FOUND,
-                    format!(
-                        "container {container:?} not found in pod {pod_name:?} \
-                         (namespace {namespace:?})"
-                    ),
-                )
-                    .into_response();
-            }
-            Err(e) => {
-                warn!("exec_proxy: resolve_container_id failed: {e}");
-                return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
-            }
-        };
 
     // Call CRI Exec → get the runtime stream URL.
     let stream_url = match cri
@@ -507,8 +520,28 @@ async fn exec_proxy(
     kubernetes_rs_streamproxy::proxy_upgrade(target, req).await
 }
 
-/// Resolve the container id and proxy an attach request to the CRI stream.
+fn container_not_in_pod(pod: &Pod, container: &str) -> String {
+    format!(
+        "container {container} not found in pod {}",
+        pod_full_name(pod)
+    )
+}
+
+/// The part of `Kubelet.GetAttach` (kubelet_pods.go) after `findContainer`: a
+/// requested UID must be the pod's own (no static-pod translation here), and
+/// "the TTY setting for attach must match the TTY setting in the initial
+/// container configuration", so the request's is not used.
+pub fn attach_tty(pod: &Pod, uid: &str, container: &str) -> Result<bool, String> {
+    if !uid.is_empty() && pod.metadata.uid != uid {
+        return Err(format!("pod {} not found", pod_full_name(pod)));
+    }
+    container_spec_tty(pod, container).ok_or_else(|| container_not_in_pod(pod, container))
+}
+
+/// `Server.getAttach` (server.go:943-965) with `Kubelet.GetAttach`
+/// (kubelet_pods.go).
 async fn attach_proxy(
+    state: &RunState,
     namespace: &str,
     pod_name: &str,
     uid: &str,
@@ -524,6 +557,26 @@ async fn attach_proxy(
         }
     };
     let params = &params;
+    let Some(pod) = get_pod_by_name(state, namespace, pod_name).await else {
+        return write_error(StatusCode::NOT_FOUND, "pod does not exist");
+    };
+    let container_id = match find_container(state, &pod, uid, container).await {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return write_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                container_not_in_pod(&pod, container),
+            )
+        }
+        Err(e) => {
+            warn!("attach_proxy: findContainer failed: {e}");
+            return write_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    };
+    let tty = match attach_tty(&pod, uid, container) {
+        Ok(tty) => tty,
+        Err(e) => return write_error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
     let mut cri = match kubernetes_rs_cri::stream::connect().await {
         Ok(c) => c,
         Err(e) => {
@@ -532,38 +585,14 @@ async fn attach_proxy(
         }
     };
 
-    let pod = pod_for_resolve(namespace, pod_name, uid);
-    let container_id =
-        match kubernetes_rs_cri::stream::resolve_container_id(&mut cri, &pod, container).await {
-            Ok(Some(id)) => id,
-            Ok(None) => {
-                warn!(
-                    "attach_proxy: container not found: ns={namespace} pod={pod_name} \
-                     container={container}"
-                );
-                return (
-                    StatusCode::NOT_FOUND,
-                    format!(
-                        "container {container:?} not found in pod {pod_name:?} \
-                         (namespace {namespace:?})"
-                    ),
-                )
-                    .into_response();
-            }
-            Err(e) => {
-                warn!("attach_proxy: resolve_container_id failed: {e}");
-                return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
-            }
-        };
-
     // Call CRI Attach → get the runtime stream URL.
     let stream_url = match cri
         .attach(kubernetes_rs_cri::v1::AttachRequest {
             container_id: container_id.clone(),
             stdin: params.stdin,
-            tty: params.tty,
+            tty,
             stdout: params.stdout,
-            stderr: params.stderr && !params.tty,
+            stderr: params.stderr && !tty,
         })
         .await
     {
@@ -637,6 +666,7 @@ pub fn is_websocket_request(headers: &axum::http::HeaderMap) -> bool {
 /// the pod) -> `proxyStream`. Non-WebSocket (SPDY) requests carry their ports in
 /// the stream headers, so the CRI request gets no ports for them.
 async fn portforward_proxy(
+    state: &RunState,
     namespace: &str,
     pod_name: &str,
     uid: &str,
@@ -654,6 +684,14 @@ async fn portforward_proxy(
         }
     };
 
+    // server.go:1036-1043.
+    let Some(pod) = get_pod_by_name(state, namespace, pod_name).await else {
+        return write_error(StatusCode::NOT_FOUND, "pod does not exist");
+    };
+    if !uid.is_empty() && pod.metadata.uid != uid {
+        return write_error(StatusCode::NOT_FOUND, "pod not found");
+    }
+
     let mut cri = match kubernetes_rs_cri::stream::connect().await {
         Ok(c) => c,
         Err(e) => {
@@ -662,22 +700,23 @@ async fn portforward_proxy(
         }
     };
 
-    let pod = pod_for_resolve(namespace, pod_name, uid);
-    let sandbox_id = match kubernetes_rs_cri::stream::resolve_sandbox_id(&mut cri, &pod).await {
-        Ok(Some(id)) => id,
-        Ok(None) => {
-            warn!("portforward_proxy: no sandbox for ns={namespace} pod={pod_name}");
-            return (
-                StatusCode::NOT_FOUND,
-                format!("pod not found ({pod_name:?}_{namespace:?})"),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            warn!("portforward_proxy: resolve_sandbox_id failed: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
-        }
-    };
+    let runtime_pod = pod_for_resolve(namespace, pod_name, &runtime_pod_uid(state, &pod));
+    let sandbox_id =
+        match kubernetes_rs_cri::stream::resolve_sandbox_id(&mut cri, &runtime_pod).await {
+            Ok(Some(id)) => id,
+            // `GetPortForward`'s "pod not found (%q)", a 500 through WriteError.
+            Ok(None) => {
+                warn!("portforward_proxy: no sandbox for ns={namespace} pod={pod_name}");
+                return write_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("pod not found ({:?})", pod_full_name(&pod)),
+                );
+            }
+            Err(e) => {
+                warn!("portforward_proxy: resolve_sandbox_id failed: {e}");
+                return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            }
+        };
 
     let stream_url = match cri.port_forward(&sandbox_id, &ports).await {
         Ok(url) => url,
@@ -714,10 +753,14 @@ async fn portforward_proxy(
 // ---------------------------------------------------------------------------
 
 /// `POST /exec/:namespace/:pod/:container`
-pub async fn handle_exec(Path(p): Path<ExecPath3>, req: axum::extract::Request) -> Response {
+pub async fn handle_exec(
+    axum::extract::State(state): axum::extract::State<RunState>,
+    Path(p): Path<ExecPath3>,
+    req: axum::extract::Request,
+) -> Response {
     let query = req.uri().query().unwrap_or("").to_string();
     let params = ExecParams::from_query(&query);
-    exec_proxy(&p.namespace, &p.pod, "", &p.container, &params, req).await
+    exec_proxy(&state, &p.namespace, &p.pod, "", &p.container, &params, req).await
 }
 
 /// `POST /exec/:namespace/:pod/:uid/:container`
@@ -728,15 +771,27 @@ pub async fn handle_exec_uid(
 ) -> Response {
     let query = req.uri().query().unwrap_or("").to_string();
     let params = ExecParams::from_query(&query);
-    let uid = request_pod_uid(&state, &p.namespace, &p.pod, &p.uid).await;
-    exec_proxy(&p.namespace, &p.pod, &uid, &p.container, &params, req).await
+    exec_proxy(
+        &state,
+        &p.namespace,
+        &p.pod,
+        &p.uid,
+        &p.container,
+        &params,
+        req,
+    )
+    .await
 }
 
 /// `POST /attach/:namespace/:pod/:container`
-pub async fn handle_attach(Path(p): Path<ExecPath3>, req: axum::extract::Request) -> Response {
+pub async fn handle_attach(
+    axum::extract::State(state): axum::extract::State<RunState>,
+    Path(p): Path<ExecPath3>,
+    req: axum::extract::Request,
+) -> Response {
     let query = req.uri().query().unwrap_or("").to_string();
     let params = ExecParams::from_query(&query);
-    attach_proxy(&p.namespace, &p.pod, "", &p.container, &params, req).await
+    attach_proxy(&state, &p.namespace, &p.pod, "", &p.container, &params, req).await
 }
 
 /// `POST /attach/:namespace/:pod/:uid/:container`
@@ -747,16 +802,25 @@ pub async fn handle_attach_uid(
 ) -> Response {
     let query = req.uri().query().unwrap_or("").to_string();
     let params = ExecParams::from_query(&query);
-    let uid = request_pod_uid(&state, &p.namespace, &p.pod, &p.uid).await;
-    attach_proxy(&p.namespace, &p.pod, &uid, &p.container, &params, req).await
+    attach_proxy(
+        &state,
+        &p.namespace,
+        &p.pod,
+        &p.uid,
+        &p.container,
+        &params,
+        req,
+    )
+    .await
 }
 
 /// `GET|POST /portForward/:namespace/:pod`
 pub async fn handle_portforward(
+    axum::extract::State(state): axum::extract::State<RunState>,
     Path(p): Path<PortForwardPath2>,
     req: axum::extract::Request,
 ) -> Response {
-    portforward_proxy(&p.namespace, &p.pod, "", req).await
+    portforward_proxy(&state, &p.namespace, &p.pod, "", req).await
 }
 
 /// `GET|POST /portForward/:namespace/:pod/:uid`
@@ -765,8 +829,7 @@ pub async fn handle_portforward_uid(
     Path(p): Path<PortForwardPath3>,
     req: axum::extract::Request,
 ) -> Response {
-    let uid = request_pod_uid(&state, &p.namespace, &p.pod, &p.uid).await;
-    portforward_proxy(&p.namespace, &p.pod, &uid, req).await
+    portforward_proxy(&state, &p.namespace, &p.pod, &p.uid, req).await
 }
 
 /// `GET /containerLogs/:namespace/:pod/:container`
@@ -961,7 +1024,10 @@ async fn find_container(
     pod_uid: &str,
     container: &str,
 ) -> anyhow::Result<Option<String>> {
-    if !pod_uid.is_empty() && pod.metadata.uid != pod_uid {
+    let runtime_uid = runtime_pod_uid(state, pod);
+    // The request names either the stored pod or, for a mirror pod, the static
+    // pod it translates to.
+    if !pod_uid.is_empty() && pod.metadata.uid != pod_uid && runtime_uid != pod_uid {
         return Ok(None);
     }
     // `podUID = kl.podManager.TranslatePodUID(podUID)` (kubelet_pods.go:2703):
@@ -969,10 +1035,10 @@ async fn find_container(
     let runtime_pod = pod_for_resolve(
         pod.metadata.namespace.as_deref().unwrap_or(""),
         &pod.metadata.name,
-        &runtime_pod_uid(state, pod),
+        &runtime_uid,
     );
     let mut cri = kubernetes_rs_cri::stream::connect().await?;
-    kubernetes_rs_cri::stream::resolve_container_id(&mut cri, &runtime_pod, container).await
+    kubernetes_rs_cri::stream::resolve_running_container_id(&mut cri, &runtime_pod, container).await
 }
 
 /// `kl.podManager.TranslatePodUID` for a stored pod: the UID the runtime records
@@ -983,21 +1049,6 @@ fn runtime_pod_uid(state: &RunState, pod: &Pod) -> String {
     match &state.server.kubelet {
         Some(kubelet) => kubelet.translate_pod_uid(pod).into_owned(),
         None => pod.metadata.uid.clone(),
-    }
-}
-
-/// The runtime UID for the `uid` a request names (the 4-segment exec / attach /
-/// portForward routes). Upstream translates the request's UID in
-/// `findContainer` (kubelet_pods.go:2703) and `GetPortForward` (:2767); the
-/// stored pod of that name supplies the mirror annotations the translation needs.
-/// A UID that is not that pod's (a stale one), or no uid, is passed on as is.
-async fn request_pod_uid(state: &RunState, namespace: &str, name: &str, uid: &str) -> String {
-    if uid.is_empty() {
-        return String::new();
-    }
-    match get_pod_by_name(state, namespace, name).await {
-        Some(pod) if pod.metadata.uid == uid => runtime_pod_uid(state, &pod),
-        _ => uid.to_string(),
     }
 }
 

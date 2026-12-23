@@ -118,6 +118,91 @@ mod run_checkpoint_tests {
         );
     }
 
+    async fn stream_app() -> axum::Router {
+        let storage = Arc::new(StorageBackend::new_memory());
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "ns", "uid": "u1"},
+            "spec": {
+                "nodeName": "n",
+                "containers": [{"name": "main", "image": "x"}],
+                "initContainers": [{"name": "setup", "image": "x", "tty": true}]
+            }
+        }))
+        .unwrap();
+        assert_eq!(container_spec_tty(&pod, "main"), Some(false));
+        assert_eq!(container_spec_tty(&pod, "setup"), Some(true));
+        assert_eq!(container_spec_tty(&pod, "other"), None);
+        // GetAttach: the stored UID (or none) passes; a translated static-pod
+        // or stale UID is "pod not found" although findContainer matched it.
+        assert_eq!(attach_tty(&pod, "u1", "setup"), Ok(true));
+        assert_eq!(attach_tty(&pod, "", "main"), Ok(false));
+        for uid in ["static-hash", "stale"] {
+            assert_eq!(
+                attach_tty(&pod, uid, "main"),
+                Err("pod p_ns not found".to_string())
+            );
+        }
+        assert_eq!(
+            attach_tty(&pod, "u1", "other"),
+            Err("container other not found in pod p_ns".to_string())
+        );
+        let running = kubernetes_rs_cri::v1::ContainerState::ContainerRunning;
+        let filter = kubernetes_rs_cri::stream::container_filter(&pod, "main", Some(running));
+        assert_eq!(filter.state.map(|s| s.state), Some(running as i32));
+        storage
+            .create(
+                &kubernetes_rs_storage::build_key("pods", Some("ns"), "p"),
+                &pod,
+            )
+            .await
+            .unwrap();
+        axum::Router::new()
+            .route(
+                "/exec/:namespace/:pod/:container",
+                axum::routing::post(handle_exec),
+            )
+            .route(
+                "/attach/:namespace/:pod/:container",
+                axum::routing::post(handle_attach),
+            )
+            .route(
+                "/portForward/:namespace/:pod",
+                axum::routing::post(handle_portforward),
+            )
+            .route(
+                "/portForward/:namespace/:pod/:uid",
+                axum::routing::post(handle_portforward_uid),
+            )
+            .with_state(RunState {
+                server: ServerState {
+                    node_name: "n".into(),
+                    storage,
+                    kubelet: None,
+                },
+                checkpoints_dir: "/tmp/checkpoints".into(),
+            })
+    }
+
+    // server.go:943-1051, TestServeExecInContainer / AttachContainer /
+    // PortForward: options first, then GetPodByName, then the port-forward UID.
+    #[tokio::test]
+    async fn streaming_looks_the_pod_up_before_the_runtime() {
+        let app = stream_app().await;
+        for path in [
+            "/exec/ns/nope/main?command=ls&output=1",
+            "/attach/ns/nope/main?output=1",
+            "/portForward/ns/nope",
+        ] {
+            let (s, b) = call(&app, Method::POST, path).await;
+            assert_eq!((s, b.as_str()), (404, "pod does not exist"), "{path}");
+        }
+        let (s, b) = call(&app, Method::POST, "/portForward/ns/p/stale").await;
+        assert_eq!((s, b.as_str()), (404, "pod not found"));
+        let (s, _) = call(&app, Method::POST, "/exec/ns/nope/main").await;
+        assert_eq!(s, 400);
+    }
+
     // server.go:620: /checkpoint exists only with the ContainerCheckpoint gate.
     #[tokio::test]
     async fn checkpoint_route_absent_without_gate() {
@@ -166,10 +251,21 @@ mod tests {
     #[tokio::test]
     async fn portforward_without_port_over_websocket_is_a_400() {
         use tower::ServiceExt;
-        let app = axum::Router::new().route(
-            "/portForward/:namespace/:pod",
-            axum::routing::get(handle_portforward),
-        );
+        let app = axum::Router::new()
+            .route(
+                "/portForward/:namespace/:pod",
+                axum::routing::get(handle_portforward),
+            )
+            .with_state(RunState {
+                server: kubernetes_rs_kubelet::server::ServerState {
+                    node_name: "n".into(),
+                    storage: std::sync::Arc::new(
+                        kubernetes_rs_storage::StorageBackend::new_memory(),
+                    ),
+                    kubelet: None,
+                },
+                checkpoints_dir: "/tmp/checkpoints".into(),
+            });
         let resp = app
             .oneshot(
                 axum::http::Request::builder()

@@ -133,6 +133,26 @@ pub async fn resolve_container_id(
     pod: &Pod,
     container_name: &str,
 ) -> anyhow::Result<Option<String>> {
+    newest_container_id(cri, container_filter(pod, container_name, None)).await
+}
+
+/// [`resolve_container_id`] over running containers only, as `findContainer`
+/// does through `GetPods(ctx, false)` (pkg/kubelet/kubelet_pods.go).
+pub async fn resolve_running_container_id(
+    cri: &mut CriClient,
+    pod: &Pod,
+    container_name: &str,
+) -> anyhow::Result<Option<String>> {
+    let running = v1::ContainerState::ContainerRunning;
+    newest_container_id(cri, container_filter(pod, container_name, Some(running))).await
+}
+
+/// The `ListContainers` filter for a pod's container, optionally by state.
+pub fn container_filter(
+    pod: &Pod,
+    container_name: &str,
+    state: Option<v1::ContainerState>,
+) -> v1::ContainerFilter {
     let mut label_selector = HashMap::new();
     label_selector.insert(
         labels::CONTAINER_NAME.to_string(),
@@ -146,10 +166,17 @@ pub async fn resolve_container_id(
             label_selector.insert(labels::POD_NAMESPACE.to_string(), ns.to_string());
         }
     }
-    let filter = v1::ContainerFilter {
+    v1::ContainerFilter {
         label_selector,
+        state: state.map(|s| v1::ContainerStateValue { state: s as i32 }),
         ..Default::default()
-    };
+    }
+}
+
+async fn newest_container_id(
+    cri: &mut CriClient,
+    filter: v1::ContainerFilter,
+) -> anyhow::Result<Option<String>> {
     let mut containers = cri.list_containers(Some(filter)).await?;
     // Prefer the most recently created container so a restarted container's
     // current instance wins over an older exited one.

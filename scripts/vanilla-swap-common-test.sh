@@ -1105,5 +1105,13 @@ for flag in --kubelet-client-certificate= --kubelet-client-key=; do
     && ok "api-server recipe passes $flag" || bad "api-server recipe must pass $flag"
 done
 
+# The aggregator proxies to an extension apiserver as the front-proxy client
+# (kubeadm: controlplane/manifests.go, proxy-client-{cert,key}-file). Without it
+# the extension apiserver answers 403 and its APIService never turns Available.
+for flag in --proxy-client-cert-file= --proxy-client-key-file=; do
+  grep -qF -- "- \"$flag" "$APISERVER_RECIPE" \
+    && ok "api-server recipe passes $flag" || bad "api-server recipe must pass $flag"
+done
+
 echo "---"
 [ "$fails" -eq 0 ] && { echo "PASS: all registry-parser tests"; exit 0; } || { echo "FAIL: $fails test(s)"; exit 1; }

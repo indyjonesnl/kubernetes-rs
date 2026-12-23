@@ -307,6 +307,11 @@ pub struct Args {
     #[arg(long, default_value = "json")]
     pub audit_log_format: String,
 
+    /// `--audit-log-version` (options/audit.go:448): the group and version
+    /// audit events are written in; only `audit.k8s.io/v1` is known.
+    #[arg(long, default_value = "audit.k8s.io/v1")]
+    pub audit_log_version: String,
+
     /// `--audit-log-maxage` (options/audit.go:438): days to retain rotated
     /// audit logs, by the timestamp in their name; 0 keeps them.
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
@@ -549,6 +554,13 @@ pub async fn install_audit_from_flags(
         audit_log_truncate_options(args)
             .validate("log")
             .map_err(|e| anyhow::anyhow!("invalid audit log flags: {e}"))?;
+        // `validateGroupVersionString` (options/audit.go:230-242).
+        use crate::audit_webhook::AUDIT_GROUP_VERSION;
+        if args.audit_log_version != AUDIT_GROUP_VERSION {
+            anyhow::bail!(
+                "invalid audit log flags: invalid group version, allowed versions are [{AUDIT_GROUP_VERSION:?}]"
+            );
+        }
         audit_rotation_options(args)?
     } else {
         Default::default()

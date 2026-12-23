@@ -20,6 +20,8 @@
 //! Set `ORACLE_DUMP=<path>` to write every mismatch (case, steps, upstream,
 //! rust) as JSON instead of failing, to triage new divergences.
 
+use kubernetes_rs_common::fieldmanager::apply::new_conflict_error;
+use kubernetes_rs_common::Error;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -105,50 +107,68 @@ fn object_view(obj: &Value) -> Value {
     canon(&o)
 }
 
-/// Go `strconv.Unquote` of the first `"..."` in `s` (`\"` and `\\` only: what
-/// `%q` of a manager name yields for the names the cases use).
-fn first_quoted(s: &str) -> String {
-    let start = s.find('"').map(|i| i + 1).unwrap_or(0);
-    let mut out = String::new();
-    let mut chars = s[start..].chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => out.extend(chars.next()),
-            '"' => break,
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// A failed step, as both sides are compared: the conflicting
-/// (manager, path) pairs when it is a `FieldManagerConflict`, otherwise the
+/// A failed step, as both sides are compared: the message and causes of the
+/// `NewConflictError` when it is a `FieldManagerConflict`, otherwise the
 /// message cut before Go's `%v` rendering of a Go value (`, got &{...}`).
 fn upstream_err_view(err: &Value) -> Value {
     let causes = err["causes"].as_array().cloned().unwrap_or_default();
     if !causes.is_empty() && causes.iter().all(|c| c["type"] == "FieldManagerConflict") {
-        let mut pairs: Vec<Value> = causes
+        let causes = causes
             .iter()
-            .map(|c| {
-                json!([
-                    first_quoted(str_of(c, "message")),
-                    str_of(c, "field").to_string()
-                ])
-            })
+            .map(|c| (str_of(c, "message"), str_of(c, "field")))
             .collect();
-        pairs.sort_by_key(|p| p.to_string());
-        return json!({"conflicts": pairs});
+        return conflict_view(str_of(err, "message"), causes);
     }
     let msg = str_of(err, "message");
     json!({"error": msg.split(", got ").next().unwrap_or(msg)})
 }
 
+/// Upstream walks the managers in Go map order, so causes compare grouped by
+/// manager; the sort is stable, so each manager's path order is compared. The
+/// time of an Update manager is the wall clock of the run, so it is cut.
+fn conflict_view(message: &str, causes: Vec<(&str, &str)>) -> Value {
+    let mut causes: Vec<(String, &str)> = causes
+        .into_iter()
+        .map(|(m, field)| (without_time(m), field))
+        .collect();
+    causes.sort_by(|a, b| a.0.cmp(&b.0));
+    json!({"message": without_time(message), "causes": causes})
+}
+
+/// Drop each ` at <RFC3339>` of `printManager`.
+fn without_time(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find(" at 2") {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 4..];
+        let end = rest.find('Z').map_or(rest.len(), |z| z + 1);
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
 fn rust_err_view(e: &UpdateFailure) -> Value {
     match e {
         UpdateFailure::Conflicts(c) => {
-            let mut pairs: Vec<Value> = c.iter().map(|c| json!([c.manager, c.path])).collect();
-            pairs.sort_by_key(|p| p.to_string());
-            json!({"conflicts": pairs})
+            let Error::Status(status) = new_conflict_error(c) else {
+                panic!("a conflict is a Status");
+            };
+            assert_eq!(status.code, Some(409));
+            assert_eq!(status.reason.as_deref(), Some("Conflict"));
+            let causes = status.details.as_ref().and_then(|d| d.causes.as_ref());
+            let causes = causes
+                .into_iter()
+                .flatten()
+                .map(|c| {
+                    assert_eq!(c.reason.as_deref(), Some("FieldManagerConflict"));
+                    (
+                        c.message.as_deref().unwrap_or_default(),
+                        c.field.as_deref().unwrap_or_default(),
+                    )
+                })
+                .collect();
+            conflict_view(status.message.as_deref().unwrap_or_default(), causes)
         }
         // Cut as `upstream_err_view` cuts it: Go's `%v` of a Go value is not
         // reproduced.

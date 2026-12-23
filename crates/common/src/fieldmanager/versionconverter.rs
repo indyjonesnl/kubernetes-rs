@@ -271,7 +271,7 @@ fn extract_path(out: &mut Value, merged: &Value, path: &[String]) {
 }
 
 use super::apply::ApplyConflict;
-use super::{FieldManager, Managed, ManagerIdentity};
+use super::{FieldManager, Managed};
 
 /// What `Updater.update` / `Updater.prune` fail with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,15 +394,16 @@ impl FieldManager {
         if !force && !conflicts.is_empty() {
             let mut out = Vec::new();
             for (id, set) in &conflicts {
-                let owner: ManagerIdentity = serde_json::from_str(id).unwrap_or_default();
+                let time = managed.times.get(id).copied().flatten();
                 for path in set.members() {
-                    out.push(ApplyConflict {
-                        manager: owner.manager.clone(),
-                        path: super::apply::path_string(&path),
-                    });
+                    out.push(ApplyConflict::new(
+                        id,
+                        time,
+                        super::apply::path_string(&path),
+                    ));
                 }
             }
-            out.sort_by(|a, b| a.manager.cmp(&b.manager));
+            out.sort_by(|a, b| a.identity.cmp(&b.identity));
             return Err(UpdateFailure::Conflicts(out));
         }
 

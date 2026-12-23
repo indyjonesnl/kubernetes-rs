@@ -29,7 +29,9 @@
 //! skipped; (5) the live object's `managedFields` that do not decode (written
 //! by the former engine) are treated as absent instead of failing the apply.
 
-use chrono::{SubsecRound, Utc};
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
 use serde_json::{Map, Value};
 
 use super::fieldset::{field_kind, key_value, typed_key_value, values_equal, FieldKind, Set};
@@ -37,8 +39,10 @@ use super::schema::{ListKind, Type};
 use super::versionconverter::UpdateFailure;
 use super::{
     build_manager_identifier, remove_managed_fields, strip_set, FieldManager, Managed,
-    VersionedSet, OPERATION_APPLY,
+    ManagerIdentity, VersionedSet, OPERATION_APPLY, OPERATION_UPDATE,
 };
+use crate::authz::reasons::quoted;
+use crate::types::StatusCause;
 
 /// `skipNonAppliedManager.beforeApplyManagerName` (skipnonapplied.go:47).
 const BEFORE_FIRST_APPLY: &str = "before-first-apply";
@@ -103,10 +107,87 @@ fn object_gvknn(obj: &Value) -> String {
 /// One `merge.Conflict`: a path owned by another manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyConflict {
-    /// The owner's manager name (`printManager`).
+    /// The owner's manager name.
     pub manager: String,
+    /// The owner's identifier (`BuildManagerIdentifier`), `Conflict.Manager`.
+    pub identity: String,
+    /// The owner as `printManager` renders it.
+    pub printed: String,
     /// `Path.String()`, e.g. `.spec.holderIdentity`.
     pub path: String,
+}
+
+impl ApplyConflict {
+    /// A conflict on `path` with the manager `identity`, last written at
+    /// `time`.
+    pub fn new(identity: &str, time: Option<DateTime<Utc>>, path: String) -> Self {
+        let owner: ManagerIdentity = serde_json::from_str(identity).unwrap_or_default();
+        Self {
+            printed: print_manager(identity, time),
+            manager: owner.manager,
+            identity: identity.to_string(),
+            path,
+        }
+    }
+}
+
+/// `printManager` (apimachinery/pkg/util/managedfields/internal/conflict.go).
+fn print_manager(identity: &str, time: Option<DateTime<Utc>>) -> String {
+    let Ok(entry) = serde_json::from_str::<ManagerIdentity>(identity) else {
+        return quoted(identity);
+    };
+    let mut out = quoted(&entry.manager);
+    if !entry.subresource.is_empty() {
+        out = format!("{out} with subresource {}", quoted(&entry.subresource));
+    }
+    if entry.operation != OPERATION_UPDATE {
+        return out;
+    }
+    match time {
+        None => format!("{out} using {}", entry.api_version),
+        Some(time) => format!(
+            "{out} using {} at {}",
+            entry.api_version,
+            time.to_rfc3339_opts(SecondsFormat::Secs, true)
+        ),
+    }
+}
+
+/// `NewConflictError` with `getConflictMessage` (conflict.go): one
+/// `FieldManagerConflict` cause per conflict, and a message naming the one
+/// conflict or grouping them by manager identifier.
+pub fn new_conflict_error(conflicts: &[ApplyConflict]) -> crate::Error {
+    let causes = conflicts
+        .iter()
+        .map(|c| StatusCause {
+            reason: Some("FieldManagerConflict".to_string()),
+            message: Some(format!("conflict with {}", c.printed)),
+            field: Some(c.path.clone()),
+        })
+        .collect();
+    let message = match conflicts {
+        [c] => format!(
+            "Apply failed with 1 conflict: conflict with {}: {}",
+            c.printed, c.path
+        ),
+        _ => {
+            let mut by_manager: BTreeMap<&str, Vec<&ApplyConflict>> = BTreeMap::new();
+            for c in conflicts {
+                by_manager.entry(&c.identity).or_default().push(c);
+            }
+            let mut lines = vec![];
+            for owned in by_manager.values() {
+                lines.push(format!("conflicts with {}:", owned[0].printed));
+                lines.extend(owned.iter().map(|c| format!("- {}", c.path)));
+            }
+            format!(
+                "Apply failed with {} conflicts: {}",
+                conflicts.len(),
+                lines.join("\n")
+            )
+        }
+    };
+    crate::api_errors::new_apply_conflict(causes, &message)
 }
 
 impl FieldManager {

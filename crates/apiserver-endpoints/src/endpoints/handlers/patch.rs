@@ -404,23 +404,7 @@ impl<T: Object> Patcher<'_, T> {
                 Ok(*object)
             }
             ApplyOutcome::Conflicts(conflicts) => {
-                let detail = conflicts
-                    .iter()
-                    .map(|c| {
-                        format!(
-                            ".{} is managed by {}",
-                            c.path.replace('/', "."),
-                            c.current_manager
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                Err(Error::Conflict(format!(
-                    "Apply failed with {} conflict{}: {}",
-                    conflicts.len(),
-                    if conflicts.len() == 1 { "" } else { "s" },
-                    detail
-                )))
+                Err(kubernetes_rs_common::fieldmanager::apply::new_conflict_error(&conflicts))
             }
         }
     }

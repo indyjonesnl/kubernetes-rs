@@ -58,6 +58,8 @@
 pub mod merge;
 
 use chrono::Utc;
+use kubernetes_rs_common::fieldmanager::apply::ApplyConflict;
+use kubernetes_rs_common::fieldmanager::build_manager_identifier;
 use kubernetes_rs_common::resources::{ConfigMap, Secret};
 use kubernetes_rs_common::types::ManagedFieldsEntry;
 use serde::de::DeserializeOwned;
@@ -169,7 +171,7 @@ pub enum ApplyOutcome<T> {
     /// One or more leaves are owned by other managers and `force` was not
     /// set. The caller should translate this into HTTP 409 with an Apply
     /// conflict status body.
-    Conflicts(Vec<PathConflict>),
+    Conflicts(Vec<ApplyConflict>),
 }
 
 /// Errors that can be returned by the `apply_*` family.
@@ -198,6 +200,36 @@ impl ApplyError {
             message: message.into(),
         }
     }
+}
+
+/// The `merge.Conflict` for a leaf-schema `PathConflict`: the owner is the
+/// entry of that manager holding the path.
+fn apply_conflict(entries: &[ManagedFieldsEntry], conflict: &PathConflict) -> ApplyConflict {
+    let owner = entries.iter().find(|e| {
+        e.manager.as_deref().unwrap_or_default() == conflict.current_manager
+            && e.fields_v1
+                .as_ref()
+                .is_some_and(|f| OwnedPaths::from_fields_v1(f).contains(&conflict.path))
+    });
+    let identity = build_manager_identifier(
+        &conflict.current_manager,
+        owner
+            .and_then(|e| e.operation.as_deref())
+            .unwrap_or_default(),
+        owner
+            .and_then(|e| e.api_version.as_deref())
+            .unwrap_or_default(),
+        owner
+            .and_then(|e| e.subresource.as_deref())
+            .unwrap_or_default(),
+    );
+    // `Path.String()` (structured-merge-diff fieldpath/path.go): `.` before
+    // every field name. A label or annotation key keeps its own `/`.
+    let path = merge::split_pointer_segments(&conflict.path)
+        .iter()
+        .map(|segment| format!(".{segment}"))
+        .collect();
+    ApplyConflict::new(&identity, owner.and_then(|e| e.time), path)
 }
 
 /// Apply a desired ConfigMap on top of an optional current ConfigMap.
@@ -292,20 +324,7 @@ pub fn apply_legacy<T: Serialize + DeserializeOwned>(
         }
         Err(kubernetes_rs_common::fieldmanager::versionconverter::UpdateFailure::Conflicts(
             conflicts,
-        )) => {
-            Ok(ApplyOutcome::Conflicts(
-                conflicts
-                    .into_iter()
-                    .map(|c| PathConflict {
-                        // `PathConflict::path` has no leading dot; the handler
-                        // adds it (`Path.String()` starts with one).
-                        path: c.path.trim_start_matches('.').to_string(),
-                        current_manager: c.manager,
-                        applying_manager: opts.field_manager.clone(),
-                    })
-                    .collect(),
-            ))
-        }
+        )) => Ok(ApplyOutcome::Conflicts(conflicts)),
     }
 }
 
@@ -461,7 +480,25 @@ where
 
     // --- 4. Bail out on conflicts unless force is set.
     if !all_conflicts.is_empty() && !opts.force {
-        return Ok(ApplyOutcome::Conflicts(all_conflicts));
+        // `Set.Iterate` order (structured-merge-diff fieldpath/set.go
+        // `iteratePrefix`): at each level the leaf members by name, then the
+        // children by name.
+        all_conflicts.sort_by_cached_key(|c| {
+            let segments = merge::split_pointer_segments(&c.path);
+            let last = segments.len().saturating_sub(1);
+            segments
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i < last, s.to_string()))
+                .collect::<Vec<_>>()
+        });
+        let mut conflicts: Vec<ApplyConflict> = all_conflicts
+            .iter()
+            .map(|c| apply_conflict(&existing_entries, c))
+            .collect();
+        // Grouped by manager, as the typed engine returns them.
+        conflicts.sort_by(|a, b| a.identity.cmp(&b.identity));
+        return Ok(ApplyOutcome::Conflicts(conflicts));
     }
 
     // --- 5. Commit merged maps and rebuild managedFields.

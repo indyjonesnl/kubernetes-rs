@@ -126,6 +126,35 @@ cmcase("cm_conflict_metadata_label", [
     apply("m1", cm(labels={"k": "1"})),
     apply("m2", cm(labels={"k": "2"})),
 ])
+cmcase("cm_conflict_metadata_annotation", [
+    apply("m1", cm(annotations={"k": "1"})),
+    apply("m2", cm(annotations={"k": "2"})),
+])
+# A `/` in a map key is part of the key in Path.String().
+cmcase("cm_conflict_metadata_slash_keys", [
+    apply("m1", cm(labels={"app.kubernetes.io/name": "1"}, annotations={"example.com/note": "1"})),
+    apply("m2", cm(labels={"app.kubernetes.io/name": "2"}, annotations={"example.com/note": "2"})),
+])
+# Conflict order is Set.Iterate's (fieldpath/set.go iteratePrefix): leaf
+# members, then children, each by name.
+cmcase("cm_conflict_order_across_groups", [
+    apply("m1", cm({"b": "1", "a": "1"}, labels={"k": "1"}, annotations={"k": "1"},
+                   extra={"binaryData": {"c": "YQ=="}})),
+    apply("m2", cm({"b": "2", "a": "2"}, labels={"k": "2"}, annotations={"k": "2"},
+                   extra={"binaryData": {"c": "Yg=="}})),
+])
+
+
+def secret(value, type_):
+    return {"apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": "s", "labels": {"k": value}},
+            "type": type_, "stringData": {"a": value}}
+
+
+case("secret_conflict_order_leaf_before_children", "Secret", "v1", [
+    apply("m1", secret("1", "a")),
+    apply("m2", secret("2", "b")),
+])
 # Apply on top of an Update-owned field: the conflict names the Update entry
 # with its apiVersion and time (conflict.go printManager).
 cmcase("cm_conflict_with_update_entry", [

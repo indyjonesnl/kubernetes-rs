@@ -972,7 +972,9 @@ pub async fn run_api_mode(
     let (ca_pem, kube_insecure, client_cert, client_key) =
         if let Some(path) = args.kubeconfig.as_deref() {
             let cfg = KubeConfig::load_from_file_resolved(path)?;
-            let ca = cfg.get_ca_cert_pem()?;
+            // The CA is also published to pods, so it is still read under the
+            // insecure flag, which drops it from the connection (below).
+            let ca = cfg.get_ca_cert_pem_under_override(args.insecure_skip_tls_verify)?;
             let insecure = cfg.should_skip_tls_verify().unwrap_or(false);
             // Client cert/key for mTLS auth (#1578): required when the
             // api-server authenticates clients by certificate.
@@ -999,7 +1001,9 @@ pub async fn run_api_mode(
     let mut client = ApiClient::with_tls(
         &args.api_server_url,
         insecure,
-        ca_pem.clone(),
+        // An insecure flag override clears the kubeconfig's CA for the
+        // connection (clientcmd client_config.go:586-590).
+        ca_pem.clone().filter(|_| !args.insecure_skip_tls_verify),
         client_cert.map(|p| p.into_bytes()),
         client_key.map(|p| p.into_bytes()),
         None,

@@ -759,7 +759,13 @@ pub async fn run_cli() -> Result<()> {
         use kubernetes_rs_client::kubeconfig::KubeConfig;
 
         let cfg = KubeConfig::load_from_file_resolved(kubeconfig)?;
-        let ca_pem = cfg.get_ca_cert_pem()?;
+        // An insecure flag override clears the kubeconfig's CA, so it is
+        // neither read nor in conflict (clientcmd client_config.go:586-590).
+        let ca_pem = if args.insecure_skip_tls_verify {
+            None
+        } else {
+            cfg.get_ca_cert_pem()?
+        };
         let insecure =
             args.insecure_skip_tls_verify || cfg.should_skip_tls_verify().unwrap_or(false);
         // Client cert/key for mTLS auth (#1578).

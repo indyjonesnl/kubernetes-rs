@@ -593,11 +593,21 @@ contexts:
             .unwrap()
             .starts_with("certificate-authority-data: illegal base64 data"));
 
-        // --insecure-skip-tls-verify ignores a CA that cannot be read.
+        // A kubeconfig with both a CA and the insecure flag fails: an
+        // unreadable file first (clientcmd `validateClusterInfo`), a readable
+        // one, even empty, in `TLSConfigFor` (transport.go:81-82).
         let mut insecure = r;
-        insecure.cluster.certificate_authority = "/nonexistent/ca.crt".into();
         insecure.cluster.insecure_skip_tls_verify = true;
-        assert!(build_api_client(&insecure).is_ok());
+        insecure.cluster.certificate_authority = write(dir.path(), "empty.crt", "");
+        assert_eq!(
+            build_api_client(&insecure).err().unwrap(),
+            "specifying a root certificates file with the insecure flag is not allowed"
+        );
+        insecure.cluster.certificate_authority = "/nonexistent/ca.crt".into();
+        assert!(build_api_client(&insecure)
+            .err()
+            .unwrap()
+            .starts_with("open /nonexistent/ca.crt"));
         insecure.cluster.insecure_skip_tls_verify = false;
         assert!(build_api_client(&insecure)
             .err()

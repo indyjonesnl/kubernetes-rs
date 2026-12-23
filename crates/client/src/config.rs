@@ -24,8 +24,8 @@ pub struct ClientConfig {
     pub client_key_pem: Option<String>,
     /// Skip TLS verification of the api-server's certificate, mirroring a
     /// kubeconfig `cluster.insecure-skip-tls-verify: true` (#1593). When set,
-    /// [`crate::http::ApiClient::from_config`] accepts any server cert. Upstream
-    /// kubectl precedence: insecure wins over any supplied CA. Defaults `false`
+    /// [`crate::http::ApiClient::from_config`] accepts any server cert. Setting
+    /// it together with `ca_pem` is an error (`TLSConfigFor`). Defaults `false`
     /// (verify against the CA / system roots).
     pub insecure_skip_tls_verify: bool,
 }

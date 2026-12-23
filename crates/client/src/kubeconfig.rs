@@ -284,24 +284,47 @@ impl KubeConfig {
     /// Get the cluster CA certificate as PEM bytes, if the kubeconfig provides
     /// one. Prefers inline `certificate-authority-data` (base64-encoded PEM);
     /// otherwise reads the `certificate-authority` file path. Returns `None`
-    /// when neither is set (e.g. an insecure cluster).
+    /// when neither is set (e.g. an insecure cluster). `Some` therefore means
+    /// `HasCA` (client-go transport/config.go), even for an empty file, and an
+    /// empty value counts as unset (`dataFromSliceOrFile`).
     pub fn get_ca_cert_pem(&self) -> Result<Option<Vec<u8>>> {
         use anyhow::Context as _;
         let context = self.get_current_context()?;
         let cluster = self.get_cluster(context)?;
-        if let Some(data) = &cluster.certificate_authority_data {
+        if let Some(data) = cluster
+            .certificate_authority_data
+            .as_ref()
+            .filter(|d| !d.is_empty())
+        {
             use base64::Engine;
             let decoded = base64::engine::general_purpose::STANDARD
                 .decode(data.trim())
                 .context("decoding certificate-authority-data")?;
             return Ok(Some(decoded));
         }
-        if let Some(path) = &cluster.certificate_authority {
+        if let Some(path) = cluster
+            .certificate_authority
+            .as_ref()
+            .filter(|p| !p.is_empty())
+        {
             let bytes = std::fs::read(path)
                 .with_context(|| format!("reading certificate-authority file {path}"))?;
             return Ok(Some(bytes));
         }
         Ok(None)
+    }
+
+    /// [`Self::get_ca_cert_pem`] for a caller that still wants the CA when an
+    /// insecure flag overrides the cluster's trust settings. The override
+    /// clears the CA file before it would be read (clientcmd
+    /// `getMergedClusterInfo`, client_config.go:586-590), so only a failure to
+    /// read that file is ignored. Decoding and context or cluster resolution
+    /// errors come from loading the kubeconfig and stay errors.
+    pub fn get_ca_cert_pem_under_override(&self, insecure_flag: bool) -> Result<Option<Vec<u8>>> {
+        match self.get_ca_cert_pem() {
+            Err(e) if insecure_flag && e.downcast_ref::<std::io::Error>().is_some() => Ok(None),
+            ca => ca,
+        }
     }
 
     /// Get the client certificate as PEM text, if the kubeconfig user provides

@@ -519,6 +519,7 @@ async fn liveness_probe_drives_check_liveness() {
         PodSpec {
             containers: vec![app],
             host_network: Some(true),
+            termination_grace_period_seconds: Some(30),
             ..Default::default()
         },
     );

@@ -4618,15 +4618,7 @@ impl Kubelet {
             // container state (fast pods, whose containers stop in ~1s, are not
             // delayed) with a grace-period backstop for stuck containers.
             if pod.metadata.deletion_timestamp.is_some() {
-                let grace = pod
-                    .metadata
-                    .deletion_grace_period_seconds
-                    .or_else(|| {
-                        pod.spec
-                            .as_ref()
-                            .and_then(|s| s.termination_grace_period_seconds)
-                    })
-                    .unwrap_or(30);
+                let grace = crate::lifecycle::set_termination_grace_period(pod, None);
                 let grace_elapsed =
                     terminating_grace_elapsed(pod.metadata.deletion_timestamp, chrono::Utc::now());
                 let containers_running = self.runtime.is_pod_running(pod).await.unwrap_or(false);
@@ -4812,15 +4804,7 @@ impl Kubelet {
                 }
             }
 
-            let grace_period = pod
-                .metadata
-                .deletion_grace_period_seconds
-                .or_else(|| {
-                    pod.spec
-                        .as_ref()
-                        .and_then(|s| s.termination_grace_period_seconds)
-                })
-                .unwrap_or(30);
+            let grace_period = crate::lifecycle::set_termination_grace_period(pod, None);
 
             // Stop the pod containers, executing preStop lifecycle hooks.
             // K8s ref: pkg/kubelet/kuberuntime/kuberuntime_container.go:849
@@ -4908,7 +4892,7 @@ impl Kubelet {
                         let _ = self.storage.update_status(&key, &failed_pod).await;
                         // The same kill as for any pod that finished on its
                         // own: the dead containers stay for their logs.
-                        let grace = spec.termination_grace_period_seconds.unwrap_or(30);
+                        let grace = crate::lifecycle::set_termination_grace_period(pod, None);
                         if let Err(e) = self.runtime.kill_finished_pod(pod, grace).await {
                             warn!("Error stopping pod {}/{}: {}", namespace, pod_name, e);
                         }

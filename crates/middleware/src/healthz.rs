@@ -301,6 +301,55 @@ pub fn install_path_handler_with_healthy_func(
     router
 }
 
+/// `MutableHealthzHandler`
+/// (`staging/src/k8s.io/controller-manager/pkg/healthz/handler.go`): a
+/// `/healthz` handler that accepts checks after it was installed, by
+/// rebuilding the inner handler.
+pub struct MutableHealthzHandler {
+    checks: std::sync::Mutex<Vec<Arc<dyn HealthChecker>>>,
+    handler: std::sync::RwLock<Router>,
+}
+
+impl MutableHealthzHandler {
+    /// `NewMutableHealthzHandler`.
+    pub fn new(checks: Vec<Arc<dyn HealthChecker>>) -> Arc<Self> {
+        let handler = Arc::new(Self {
+            checks: Default::default(),
+            handler: Default::default(),
+        });
+        handler.add_health_checkers(checks);
+        handler
+    }
+
+    /// `AddHealthChecker`.
+    pub fn add_health_checkers(&self, new: Vec<Arc<dyn HealthChecker>>) {
+        let mut checks = self.checks.lock().unwrap();
+        checks.extend(new);
+        *self.handler.write().unwrap() = install_handler(Router::new(), checks.clone());
+    }
+
+    /// Serve this handler at `/healthz` and `/healthz/<check>` of `router`.
+    pub fn install(self: &Arc<Self>, router: Router) -> Router {
+        let serve = |this: Arc<Self>| {
+            any(move |req: Request| {
+                let inner = this.handler.read().unwrap().clone();
+                async move {
+                    match tower::ServiceExt::oneshot(inner, req).await {
+                        Ok(response) => response,
+                        Err(never) => match never {},
+                    }
+                }
+            })
+        };
+        router
+            .route(DEFAULT_HEALTHZ_PATH, serve(self.clone()))
+            .route(
+                &format!("{DEFAULT_HEALTHZ_PATH}/*check"),
+                serve(self.clone()),
+            )
+    }
+}
+
 /// `InstallHandler` (`/healthz`).
 pub fn install_handler(router: Router, checks: Vec<Arc<dyn HealthChecker>>) -> Router {
     install_path_handler(router, DEFAULT_HEALTHZ_PATH, checks)

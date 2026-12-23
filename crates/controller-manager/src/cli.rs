@@ -48,6 +48,7 @@ use controllers::{
     volume_expansion::VolumeExpansionController,
     vpa::VerticalPodAutoscalerController,
 };
+use kubernetes_rs_middleware::healthz::MutableHealthzHandler;
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
 use std::sync::Arc;
 use tracing::{error, info, warn};
@@ -882,8 +883,8 @@ pub fn aggregate_errors(errs: &[String]) -> String {
 /// Like upstream there is no insecure port, and a failure to set up secure
 /// serving is fatal.
 ///
-/// `healthz` is the leader-election watchdog (when leader election is on);
-/// it is installed before the statusz handler, whose listed paths include
+/// `healthz` holds the leader-election watchdog (when leader election is on)
+/// and receives the per-controller checks; it is installed before the statusz handler, whose listed paths include
 /// `/healthz`. The watchdog is served before the elector exists and reports
 /// healthy until it is wired in (healthzadaptor.go:45-56).
 pub async fn serve_secure(
@@ -891,7 +892,7 @@ pub async fn serve_secure(
     gather: fn() -> String,
     effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
-    healthz: Option<Arc<crate::healthz::LeaderElectionWatchdog>>,
+    healthz: Arc<MutableHealthzHandler>,
 ) -> Result<()> {
     let component = component_secure_serving(args);
     let errs = component.validate();
@@ -903,15 +904,9 @@ pub async fn serve_secure(
         axum::routing::get(move || async move { gather() }),
     );
     // `healthz.InstallHandler` (controllermanager.go:217): `/healthz` on the
-    // mux, before `/metrics`, `/flagz` and `/statusz` are added. When no
-    // watchdog is supplied (leader election disabled) the handler installs
-    // the ping fallback, as upstream does with no checks.
-    let mut checks: Vec<Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker>> = Vec::new();
-    if let Some(w) = healthz {
-        let w: Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker> = w;
-        checks.push(w);
-    }
-    let app = kubernetes_rs_middleware::healthz::install_handler(app, checks);
+    // mux, before `/metrics`, `/flagz` and `/statusz` are added. With no
+    // checks yet the handler installs the ping fallback, as upstream.
+    let app = healthz.install(app);
     // `flagz.Install` behind the `ComponentFlagz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:219-223).
     let app = kubernetes_rs_common::flagz::install_if_enabled(
@@ -958,13 +953,15 @@ pub async fn run_api_mode(
 
     // API mode runs the lib's controllers, so serve the lib's registry (the
     // bin compiles its own copy of `controllers`, with a separate registry).
-    // API mode has no leader election; the /healthz ping fallback is served.
+    // API mode has no leader election: /healthz serves the ping fallback until
+    // the controllers are built.
+    let healthz = MutableHealthzHandler::new(Vec::new());
     serve_secure(
         &args,
         crate::controllers::gather_metrics,
         effective_version,
         flags,
-        None,
+        healthz.clone(),
     )
     .await?;
 
@@ -1033,7 +1030,7 @@ pub async fn run_api_mode(
             ),
         ));
     }
-    crate::run_with_api(client, config).await
+    crate::run_with_api_and_healthz(client, config, Some(healthz)).await
 }
 
 /// The library `ControllerManagerConfig` for API mode (`run_api_mode`).
@@ -1258,13 +1255,19 @@ pub async fn run_cli() -> Result<()> {
     let healthz_watchdog = le
         .enabled
         .then(|| Arc::new(crate::healthz::LeaderElectionWatchdog::with_default_timeout()));
+    let healthz = MutableHealthzHandler::new(
+        healthz_watchdog
+            .iter()
+            .map(|w| w.clone() as Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker>)
+            .collect(),
+    );
 
     serve_secure(
         &args,
         controllers::gather_metrics,
         effective_version,
         flags,
-        healthz_watchdog.clone(),
+        healthz.clone(),
     )
     .await?;
 
@@ -1380,6 +1383,14 @@ pub async fn run_cli() -> Result<()> {
     // --controllers selection (IsControllerEnabled, controllermanager.go).
     let controller_selector = controller_selector_for(&args);
 
+    let mut csr_names = Vec::new();
+    if controller_selector.csr_signing_enabled() {
+        csr_names.push("certificatesigningrequest-signing-controller");
+    }
+    if controller_selector.csr_approving_enabled() {
+        csr_names.push("certificatesigningrequest-approving-controller");
+    }
+
     // Macro to spawn controllers with leader election support
     macro_rules! spawn_controller {
         ($name:expr, $elector:expr, $fut:expr) => {{
@@ -1387,6 +1398,18 @@ pub async fn run_cli() -> Result<()> {
                 info!("{} is disabled by --controllers", $name);
             } else {
                 let elector_clone = $elector.clone();
+                // `BuildControllers` runs once this process leads, and adds a
+                // `NamedPingChecker` per controller.
+                let healthz = healthz.clone();
+                let check_names: Vec<&str> = match crate::controller_selector::upstream_name($name)
+                {
+                    Some(name) => vec![name],
+                    None if $name == "CertificateSigningRequest controller" => csr_names.clone(),
+                    None => Vec::new(),
+                };
+                let add_checks = move || {
+                    healthz.add_health_checkers(crate::healthz::named_ping_checks(&check_names))
+                };
                 tokio::spawn(async move {
                     // Wait until we're the leader (if leader election is enabled)
                     if let Some(ref elector) = elector_clone {
@@ -1395,6 +1418,7 @@ pub async fn run_cli() -> Result<()> {
                                 tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
                             }
                             info!("{} starting (leader acquired)", $name);
+                            add_checks();
 
                             // Run controller under crash supervision: a panic inside
                             // tokio::spawn is otherwise swallowed and the controller
@@ -1415,6 +1439,7 @@ pub async fn run_cli() -> Result<()> {
                             break;
                         }
                     } else {
+                        add_checks();
                         // No leader election, run directly — still supervised, so a
                         // panicking controller is logged and restarted rather than
                         // disappearing (#1775: a futures Unfold panic killed the

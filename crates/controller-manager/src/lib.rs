@@ -53,6 +53,7 @@ use controllers::{
     vpa::VerticalPodAutoscalerController,
 };
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_middleware::healthz::MutableHealthzHandler;
 use kubernetes_rs_storage::api_storage::ApiStorage;
 use kubernetes_rs_storage::{Storage, StorageBackend};
 use std::sync::Arc;
@@ -216,7 +217,7 @@ pub async fn run(
     storage: Arc<StorageBackend>,
     config: ControllerManagerConfig,
 ) -> anyhow::Result<()> {
-    run_controllers(move |_name| storage.clone(), config).await
+    run_controllers(move |_name| storage.clone(), config, None).await
 }
 
 /// Run the controller-manager as an api-server client: every controller's
@@ -229,6 +230,16 @@ pub async fn run(
 pub async fn run_with_api(
     client: Arc<ApiClient>,
     config: ControllerManagerConfig,
+) -> anyhow::Result<()> {
+    run_with_api_and_healthz(client, config, None).await
+}
+
+/// [`run_with_api`], adding the per-controller checks to the served
+/// `/healthz` once the controllers are built.
+pub async fn run_with_api_and_healthz(
+    client: Arc<ApiClient>,
+    config: ControllerManagerConfig,
+    healthz: Option<Arc<MutableHealthzHandler>>,
 ) -> anyhow::Result<()> {
     let base = ApiStorage::new(Arc::clone(&client));
     let mut config = config;
@@ -255,6 +266,7 @@ pub async fn run_with_api(
             ))
         },
         config,
+        healthz,
     )
     .await
 }
@@ -298,6 +310,7 @@ pub const NAMESPACE_BURST_FACTOR: f64 = 100.0;
 async fn run_controllers<S, F>(
     storage_for: F,
     config: ControllerManagerConfig,
+    healthz: Option<Arc<MutableHealthzHandler>>,
 ) -> anyhow::Result<()>
 where
     S: Storage + Send + Sync + 'static,
@@ -309,7 +322,23 @@ where
     if let Some(p) = &config.service_account_private_key_file {
         controllers::serviceaccount::load_signing_key_file(p)?;
     }
-    let _handles = try_spawn_controllers(storage_for, config)?;
+    // `storage_for` is called for each controller that is built.
+    let clients = std::sync::Mutex::new(Vec::new());
+    let facts = crate::healthz::BuildFacts::from(&config);
+    let _handles = try_spawn_controllers(
+        |name| {
+            clients.lock().unwrap().push(name);
+            storage_for(name)
+        },
+        config,
+    )?;
+    // `BuildControllers`: `healthzHandler.AddHealthChecker(checks...)`.
+    if let Some(healthz) = healthz {
+        healthz.add_health_checkers(crate::healthz::built_controller_checks(
+            &clients.lock().unwrap(),
+            &facts,
+        ));
+    }
     info!("All controllers started successfully");
 
     // Keep alive until shutdown

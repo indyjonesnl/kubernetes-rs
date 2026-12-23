@@ -78,6 +78,7 @@ x509-parser = { workspace = true }
 inotify = "0.11"
 
 [dev-dependencies]
+tower = { workspace = true }
 # Paused-clock tests (CSI capacity rate limiter / worker concurrency).
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"

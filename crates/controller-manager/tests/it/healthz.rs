@@ -183,3 +183,51 @@ fn watchdog_uses_frozen_clock_not_wall_clock() {
     watchdog.set_elector(Arc::new(fresh_at_frozen));
     assert!(watchdog.check().is_ok());
 }
+
+/// `BuildControllers` adds a `NamedPingChecker` per built controller to the
+/// already installed `/healthz`.
+#[tokio::test]
+async fn built_controllers_add_named_ping_checks() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use kubernetes_rs_controller_manager::healthz::{built_controller_checks, BuildFacts};
+    use kubernetes_rs_middleware::healthz::MutableHealthzHandler;
+    use tower::ServiceExt;
+
+    async fn get(app: &axum::Router, uri: &str) -> (u16, String) {
+        let resp = app
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    let healthz = MutableHealthzHandler::new(Vec::new());
+    let app = healthz.install(axum::Router::new());
+    assert_eq!(get(&app, "/healthz/ping").await.0, 200);
+    assert_eq!(get(&app, "/healthz/deployment-controller").await.0, 404);
+
+    healthz.add_health_checkers(built_controller_checks(
+        &[
+            "Deployment",
+            "CertificateSigningRequest",
+            "DynamicProvisioner",
+        ],
+        &BuildFacts {
+            csr_approving: true,
+            ..Default::default()
+        },
+    ));
+    assert_eq!(get(&app, "/healthz/deployment-controller").await.0, 200);
+    let (status, body) = get(&app, "/healthz?verbose").await;
+    assert_eq!(status, 200);
+    // No signing files: the approving controller is built, the signer is not.
+    assert!(body.contains("certificatesigningrequest-approving-controller"));
+    assert!(!body.contains("certificatesigningrequest-signing-controller"));
+    assert_eq!(body.matches("[+]").count(), 2, "{body}");
+}

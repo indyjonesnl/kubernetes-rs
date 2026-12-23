@@ -34,6 +34,37 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum ClusterInfoCommands {
+    /// Dump relevant information for debugging and diagnosis
+    Dump {
+        /// Output format: json, yaml, name, jsonpath
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+
+        /// Where to output the files. If empty or '-' uses stdout, otherwise
+        /// creates a directory hierarchy in that directory
+        #[arg(long, default_value = "")]
+        output_directory: String,
+
+        /// A comma separated list of namespaces to dump.
+        #[arg(long, value_delimiter = ',')]
+        namespaces: Vec<String>,
+
+        /// If true, dump all namespaces. If true, --namespaces is ignored.
+        #[arg(short = 'A', long)]
+        all_namespaces: bool,
+
+        /// If true, keep the managedFields when printing objects in JSON or YAML format.
+        #[arg(long)]
+        show_managed_fields: bool,
+
+        /// The length of time to wait until at least one pod is running
+        #[arg(long, default_value = "20s")]
+        pod_running_timeout: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum Commands {
     /// Get resources
     Get {
@@ -1104,9 +1135,8 @@ enum Commands {
 
     /// Display cluster information
     ClusterInfo {
-        /// Dump detailed cluster information
-        #[arg(long)]
-        dump: bool,
+        #[command(subcommand)]
+        command: Option<ClusterInfoCommands>,
     },
 
     /// Run a proxy to the Kubernetes API server
@@ -2406,8 +2436,32 @@ async fn main() -> Result<()> {
         Commands::Config { command } => {
             commands::config::execute(command, cli.config_flags.kubeconfig.as_deref()).await?;
         }
-        Commands::ClusterInfo { dump } => {
-            commands::cluster_info::execute(&client, dump).await?;
+        Commands::ClusterInfo { command: None } => {
+            commands::cluster_info::execute(&client).await?;
+        }
+        Commands::ClusterInfo {
+            command:
+                Some(ClusterInfoCommands::Dump {
+                    output,
+                    output_directory,
+                    namespaces,
+                    all_namespaces,
+                    show_managed_fields,
+                    pod_running_timeout,
+                }),
+        } => {
+            // Upstream parses `--pod-running-timeout` and then hands the log
+            // requests its fixed `timeout`, so only the value is checked.
+            commands::exec::pod_running_timeout(&pod_running_timeout)?;
+            let a = commands::cluster_info::DumpArgs {
+                output,
+                output_directory,
+                namespaces,
+                all_namespaces,
+                namespace: default_namespace.clone(),
+                show_managed_fields,
+            };
+            commands::cluster_info::dump(&client, &a, &mut std::io::stdout()).await?;
         }
         Commands::Proxy {
             port,

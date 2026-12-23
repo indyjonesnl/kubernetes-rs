@@ -138,3 +138,30 @@ async fn watch_events_are_counted_and_sized() {
         Some((events, stream.len() as f64))
     );
 }
+
+/// `apiserver_watch_list_duration_seconds` (metrics.go:288-297), observed once
+/// the initial-events-end bookmark is sent (handlers/watch.go:298-312).
+#[tokio::test]
+async fn watch_list_latency_is_recorded_at_the_initial_events_end() {
+    let app = app_with_namespace().await;
+    let labels = [
+        ("group", ""),
+        ("version", "v1"),
+        ("resource", "configmaps"),
+        ("scope", "namespace"),
+    ];
+    let observed = || sample("apiserver_watch_list_duration_seconds", &labels).map(|s| s.0);
+
+    let watch = format!("{CONFIGMAPS}?watch=true&timeoutSeconds=1");
+    call(&app, "GET", &watch, "").await;
+    assert!(matches!(observed(), None | Some(0)), "{:?}", observed());
+
+    let watch_list = format!(
+        "{watch}&sendInitialEvents=true&allowWatchBookmarks=true&resourceVersionMatch=NotOlderThan"
+    );
+    let (status, stream) = call(&app, "GET", &watch_list, "").await;
+    assert_eq!(status, StatusCode::OK);
+    let stream = String::from_utf8_lossy(&stream);
+    assert!(stream.contains("k8s.io/initial-events-end"), "{stream}");
+    assert_eq!(observed(), Some(1));
+}

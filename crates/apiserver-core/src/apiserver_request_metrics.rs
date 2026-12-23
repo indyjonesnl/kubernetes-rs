@@ -695,6 +695,42 @@ static WATCH_EVENTS_SIZES: LazyLock<HistogramVec> = LazyLock::new(|| {
     )
 });
 
+/// `watchListLatencies` (metrics.go:288-297).
+static WATCH_LIST_LATENCIES: LazyLock<HistogramVec> = LazyLock::new(|| {
+    histogram_vec(
+        "watch_list_duration_seconds",
+        "Response latency distribution in seconds for watch list requests broken by group, version, resource and scope.",
+        vec![
+            0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 15.0, 20.0, 30.0,
+            45.0, 60.0,
+        ],
+        &["group", "version", "resource", "scope"],
+    )
+});
+
+/// `ReceivedTimestampFrom` (apiserver/pkg/endpoints/request/received_time.go):
+/// when the request entered the handler chain.
+#[derive(Clone, Copy, Debug)]
+struct ReceivedTimestamp(std::time::Instant);
+
+/// `shouldRecordWatchListLatency` (handlers/watch.go:396-412): the BOOKMARK
+/// event annotated as the end of the initial events.
+fn ends_initial_events(event: &[u8]) -> bool {
+    const ANNOTATION: &str = "k8s.io/initial-events-end";
+    // Parse only the one event that can match.
+    if !kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::WatchList,
+    ) || !event
+        .windows(ANNOTATION.len())
+        .any(|w| w == ANNOTATION.as_bytes())
+    {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(event).is_ok_and(|e| {
+        e["type"] == "BOOKMARK" && e["object"]["metadata"]["annotations"][ANNOTATION] == "true"
+    })
+}
+
 /// `RequestBodySizes` (handlers/metrics/metrics.go:39-49).
 static REQUEST_BODY_SIZES: LazyLock<HistogramVec> = LazyLock::new(|| {
     histogram_vec(
@@ -784,6 +820,8 @@ struct RecordedWatchBody {
     inner: axum::body::Body,
     events: prometheus::IntCounter,
     sizes: prometheus::Histogram,
+    /// Observed once, when the initial events end.
+    watch_list: Option<(prometheus::Histogram, std::time::Instant)>,
 }
 
 impl http_body::Body for RecordedWatchBody {
@@ -799,6 +837,11 @@ impl http_body::Body for RecordedWatchBody {
             if let Some(data) = f.data_ref() {
                 self.events.inc();
                 self.sizes.observe(data.len() as f64);
+                if self.watch_list.is_some() && ends_initial_events(data) {
+                    if let Some((latencies, received)) = self.watch_list.take() {
+                        latencies.observe(received.elapsed().as_secs_f64());
+                    }
+                }
             }
         }
         frame
@@ -813,6 +856,10 @@ pub async fn endpoint_metrics_filter(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let meta = request_meta(&req);
+    let received = req
+        .extensions()
+        .get::<ReceivedTimestamp>()
+        .map_or_else(std::time::Instant::now, |t| t.0);
     let verb = request_body_verb(&meta);
     let read = Arc::new(BodyRead::default());
     let req = match verb {
@@ -850,11 +897,19 @@ pub async fn endpoint_metrics_filter(
     ];
     let events = WATCH_EVENTS.with_label_values(&labels);
     let sizes = WATCH_EVENTS_SIZES.with_label_values(&labels);
+    // `metricsScope` is `CleanScope(requestInfo)` (handlers/helpers.go:226).
+    let latencies = WATCH_LIST_LATENCIES.with_label_values(&[
+        &meta.api_group,
+        &meta.api_version,
+        &meta.resource,
+        clean_scope(&meta),
+    ]);
     resp.map(|inner| {
         axum::body::Body::new(RecordedWatchBody {
             inner,
             events,
             sizes,
+            watch_list: Some((latencies, received)),
         })
     })
 }
@@ -896,9 +951,11 @@ pub fn request_meta(req: &axum::extract::Request) -> RequestMeta {
 /// the equivalent here is the response body wrapper in `audit::with_audit`,
 /// since axum writes bodies after the handler chain returns.
 pub async fn with_latency_trackers_filter(
-    req: axum::extract::Request,
+    mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    req.extensions_mut()
+        .insert(ReceivedTimestamp(std::time::Instant::now()));
     let attrs = crate::audit::request_info(req.method(), req.uri().path(), req.uri().query());
     if attrs.verb == "watch" {
         return next.run(req).await;

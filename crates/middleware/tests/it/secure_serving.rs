@@ -155,3 +155,43 @@ async fn secure_port_authenticates_and_authorizes_like_the_upstream_chain() {
         .graceful_shutdown(Some(std::time::Duration::from_secs(1)));
     let _ = server.task.await;
 }
+
+/// `tlsHandshakeErrorWriter.Write` (server/secure_serving.go:298-309) counts
+/// every failed handshake.
+#[tokio::test]
+async fn failed_tls_handshakes_are_counted() {
+    use axum_server::accept::Accept;
+    use axum_server::tls_rustls::RustlsConfig;
+    use kubernetes_rs_middleware::secure_serving::serve::PeerCertAcceptor;
+    use tokio::io::AsyncWriteExt;
+
+    let errors = || {
+        prometheus::default_registry()
+            .gather()
+            .iter()
+            .find(|f| f.name() == "apiserver_tls_handshake_errors_total")
+            .map_or(0.0, |f| f.get_metric()[0].get_counter().value())
+    };
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap();
+    let acceptor = PeerCertAcceptor::new(RustlsConfig::from_config(std::sync::Arc::new(config)))
+        .with_handshake_error_metric();
+    let before = errors();
+
+    let (mut client, server) = tokio::io::duplex(1024);
+    client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+    drop(client);
+    assert!(acceptor.accept(server, ()).await.is_err());
+    assert_eq!(errors(), before + 1.0);
+}

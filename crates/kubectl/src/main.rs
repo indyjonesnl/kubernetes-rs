@@ -2437,7 +2437,12 @@ async fn main() -> Result<()> {
             commands::config::execute(command, cli.config_flags.kubeconfig.as_deref()).await?;
         }
         Commands::ClusterInfo { command: None } => {
-            commands::cluster_info::execute(&client).await?;
+            commands::cluster_info::execute(
+                &client,
+                cli.config_flags.namespace.as_deref(),
+                &mut std::io::stdout(),
+            )
+            .await?;
         }
         Commands::ClusterInfo {
             command:

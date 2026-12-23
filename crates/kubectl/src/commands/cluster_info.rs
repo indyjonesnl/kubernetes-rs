@@ -1,6 +1,6 @@
-//! `kubectl cluster-info`, and `cluster-info dump`, a port of
-//! `staging/src/k8s.io/kubectl/pkg/cmd/clusterinfo/clusterinfo_dump.go`
-//! (release-1.35).
+//! `kubectl cluster-info` and `cluster-info dump`, ports of
+//! `staging/src/k8s.io/kubectl/pkg/cmd/clusterinfo/clusterinfo.go` and
+//! `clusterinfo_dump.go` (release-1.35).
 
 use crate::commands::get::{evaluate_jsonpath, evaluate_jsonpath_with, OutputFormat};
 use anyhow::{bail, Context, Result};
@@ -11,13 +11,86 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
-/// Display cluster information
-pub async fn execute(client: &ApiClient) -> Result<()> {
-    println!(
-        "Kubernetes control plane is running at {}",
-        client.get_base_url()
+/// `ClusterInfoOptions.Run` (`clusterinfo.go`): the control plane, then every
+/// service labelled `kubernetes.io/cluster-service=true`. `namespace` is the
+/// `--namespace` flag; without it the namespace is `kube-system`, whatever the
+/// kubeconfig context says (`Complete`).
+pub async fn execute(
+    client: &ApiClient,
+    namespace: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let namespace = namespace.filter(|n| !n.is_empty()).unwrap_or("kube-system");
+    let host = client.get_base_url();
+    let path = format!(
+        "/api/v1/namespaces/{namespace}/services?labelSelector=kubernetes.io%2Fcluster-service%3Dtrue"
     );
-    println!("\nTo further debug and diagnose cluster problems, use 'kubectl cluster-info dump'.");
+    let services = list(client, &path, "v1", "ServiceList").await;
+    if let Ok(services) = &services {
+        writeln!(out, "Kubernetes control plane is running at {host}")?;
+        for service in services
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            print_service(host, service, out)?;
+        }
+    }
+    writeln!(
+        out,
+        "\nTo further debug and diagnose cluster problems, use 'kubectl cluster-info dump'."
+    )?;
+    services.map(|_| ())
+}
+
+/// One service line of `Run`: the load balancer's URLs, else the apiserver
+/// proxy URL `<scheme>:<service>:<port name>` (`JoinSchemeNamePort`).
+fn print_service(host: &str, service: &Value, out: &mut dyn Write) -> Result<()> {
+    let text = |v: &Value, pointer: &str| {
+        v.pointer(pointer)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let name = text(service, "/metadata/name");
+    let ports = service
+        .pointer("/spec/ports")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let port_number = |p: &Value| p.get("port").and_then(Value::as_i64).unwrap_or(0);
+    let link = match service.pointer("/status/loadBalancer/ingress/0") {
+        Some(ingress) => {
+            let mut ip = text(ingress, "/ip");
+            if ip.is_empty() {
+                ip = text(ingress, "/hostname");
+            }
+            ports
+                .iter()
+                .map(|p| format!("http://{ip}:{} ", port_number(p)))
+                .collect()
+        }
+        None => {
+            let mut target = name.clone();
+            if let Some(port) = ports.first() {
+                let port_name = text(port, "/name");
+                // "guess if the scheme is https"
+                if port_name == "https" || port_number(port) == 443 {
+                    target = format!("https:{name}:{port_name}");
+                } else if !port_name.is_empty() {
+                    target = format!("{name}:{port_name}");
+                }
+            }
+            let namespace = text(service, "/metadata/namespace");
+            format!("{host}/api/v1/namespaces/{namespace}/services/{target}/proxy")
+        }
+    };
+    let mut label = text(service, "/metadata/labels/kubernetes.io~1name");
+    if label.is_empty() {
+        label = name;
+    }
+    writeln!(out, "{label} is running at {link}")?;
     Ok(())
 }
 

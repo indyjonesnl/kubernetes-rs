@@ -1402,22 +1402,18 @@ pub fn new_webhook_token_authenticator(
     retry_backoff: Backoff,
     implicit_auds: Vec<String>,
 ) -> Result<Arc<dyn TokenAuthenticator>, String> {
-    let cfg = kubernetes_rs_client::kubeconfig::KubeConfig::load_from_file(
-        &std::path::PathBuf::from(config_file),
-    )
-    .map_err(|e| format!("{e:#}"))?;
+    let cfg = kubernetes_rs_client::kubeconfig::KubeConfig::load_from_file_resolved(config_file)
+        .map_err(|e| format!("{e:#}"))?;
     let server = cfg.get_server().map_err(|e| format!("{e:#}"))?;
     let client = kubernetes_rs_client::http::ApiClient::with_tls(
         &server,
         cfg.should_skip_tls_verify().unwrap_or(false),
-        cfg.get_ca_cert_pem().ok().flatten(),
+        cfg.get_ca_cert_pem().map_err(|e| format!("{e:#}"))?,
         cfg.get_client_cert_pem()
-            .ok()
-            .flatten()
+            .map_err(|e| format!("{e:#}"))?
             .map(String::into_bytes),
         cfg.get_client_key_pem()
-            .ok()
-            .flatten()
+            .map_err(|e| format!("{e:#}"))?
             .map(String::into_bytes),
         cfg.get_token().ok().flatten(),
     )

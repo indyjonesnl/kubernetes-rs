@@ -695,6 +695,9 @@ pub async fn run_cli() -> Result<()> {
     let node_status_update_frequency = config_file
         .as_ref()
         .and_then(|c| c.node_status_update_frequency);
+    let node_lease_duration_seconds = config_file
+        .as_ref()
+        .map_or(40, |c| c.effective_node_lease_duration_seconds());
 
     // Client connection limits: an explicitly set flag wins over the config file
     // (server.go kubeletConfigFlagPrecedence), then the v1beta1 defaults
@@ -1004,11 +1007,13 @@ pub async fn run_cli() -> Result<()> {
             f64::from(limits.event_record_qps),
             f64::from(limits.event_burst),
         ));
-        // nodeLeaseDurationSeconds is fixed at 40 by the v1beta1 defaults.
+        // The minimum of the lease duration and the status update frequency
+        // (cmd/kubelet/app/server.go:705-709).
+        let lease_timeout = std::time::Duration::from_secs(node_lease_duration_seconds as u64);
         let heartbeat_timeout = node_status_update_frequency
             .filter(|d| !d.is_zero())
             .unwrap_or(std::time::Duration::from_secs(10))
-            .min(std::time::Duration::from_secs(40));
+            .min(lease_timeout);
         let heartbeat_client = Arc::new(
             make_client()?
                 .with_rate_limit(-1.0, 0.0)
@@ -1120,6 +1125,7 @@ pub async fn run_cli() -> Result<()> {
         .with_event_storage(event_storage.clone())
         .with_heartbeat_storage(heartbeat_storage.clone())
         .with_node_status_update_frequency(node_status_update_frequency)
+        .with_node_lease_duration_seconds(node_lease_duration_seconds)
         .with_kernel_memcg_notification(kernel_memcg_notification)
         .with_file_check_frequency(file_check_frequency)
         .with_http_check_frequency(http_check_frequency)

@@ -6102,3 +6102,33 @@ fn a_pod_its_worker_still_syncs_is_known() {
         Some(PodWorkerState::TerminatedPod)
     );
 }
+
+mod node_lease_tests {
+    use kubernetes_rs_common::resources::{Lease, LeaseSpec};
+    use kubernetes_rs_kubelet::kubelet::{node_lease_renew_interval, renew_node_lease};
+    use std::time::Duration;
+
+    #[test]
+    fn renewed_at_a_quarter_of_the_duration() {
+        assert_eq!(node_lease_renew_interval(40), Duration::from_secs(10));
+        assert_eq!(node_lease_renew_interval(2), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_renewal_rewrites_the_duration() {
+        let mut lease = Lease::new("node", "kube-node-lease").with_spec(LeaseSpec {
+            holder_identity: Some("node".to_string()),
+            lease_duration_seconds: Some(40),
+            acquire_time: None,
+            renew_time: None,
+            lease_transitions: None,
+            preferred_holder: None,
+            strategy: None,
+        });
+        let now = chrono::Utc::now();
+        renew_node_lease(&mut lease, 20, now);
+        let spec = lease.spec.unwrap();
+        assert_eq!(spec.lease_duration_seconds, Some(20));
+        assert_eq!(spec.renew_time, Some(now));
+    }
+}

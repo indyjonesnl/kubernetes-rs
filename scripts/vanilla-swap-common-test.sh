@@ -1112,5 +1112,44 @@ for flag in --proxy-client-cert-file= --proxy-client-key-file=; do
     && ok "api-server recipe passes $flag" || bad "api-server recipe must pass $flag"
 done
 
+# --- --cluster-cidr / --pod-cidr get the POD subnet (#6166) -----------------
+# Both flags mean the pod CIDR (upstream cmd/kube-proxy/app/options.go). kubeadm
+# hands Networking.PodSubnet to the controller-manager as --cluster-cidr
+# (controlplane/manifests.go), so read it back from there. The Service range
+# makes every pod non-local, so all ClusterIP traffic is masqueraded.
+CIDR_BIN="$TMP/cidr-bin"; mkdir -p "$CIDR_BIN"
+cat >"$CIDR_BIN/kubectl" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *component=kube-controller-manager*)
+    printf '%s\n' kube-controller-manager --allocate-node-cidrs=true \
+      "--cluster-cidr=${STUB_POD_CIDR-10.244.0.0/16}" --service-cluster-ip-range=10.96.0.0/16 ;;
+  *component=kube-apiserver*) echo '["kube-apiserver","--service-cluster-ip-range=10.96.0.0/16"]' ;;
+esac
+exit 0
+STUB
+chmod +x "$CIDR_BIN/kubectl"
+
+got="$(PATH="$CIDR_BIN:$PATH" vs_pod_cidr /dev/null 2>/dev/null)"
+[ "$got" = "10.244.0.0/16" ] \
+  && ok "vs_pod_cidr: reads the controller-manager --cluster-cidr" \
+  || bad "vs_pod_cidr got '$got' (want '10.244.0.0/16')"
+
+got="$(STUB_POD_CIDR='10.244.0.0/16,fd00:10:244::/56' PATH="$CIDR_BIN:$PATH" vs_pod_cidr /dev/null 2>/dev/null)"
+[ "$got" = "10.244.0.0/16,fd00:10:244::/56" ] \
+  && ok "vs_pod_cidr: keeps a dual-stack pair" \
+  || bad "vs_pod_cidr dual-stack got '$got'"
+
+# The daemonset swap must render that value, not the Service range.
+got="$(PATH="$CIDR_BIN:$PATH" bash -c 'source '"$SCRIPT_DIR"'/vanilla-swap-common.sh
+docker() { echo 172.18.0.3; }
+vs_control_plane_node() { echo cp; }
+vs_render_recipe_template() { printf "%s\n" "$VS_CLUSTER_CIDR" >"'"$TMP"'/rendered-cidr"; }
+unset VS_CLUSTER_CIDR
+vs_swap_daemonset c ci/vanilla-swap/kind/kube-proxy-daemonset.yaml img /dev/null' >/dev/null 2>&1; cat "$TMP/rendered-cidr" 2>/dev/null)"
+[ "$got" = "10.244.0.0/16" ] \
+  && ok "vs_swap_daemonset: --cluster-cidr is the pod subnet" \
+  || bad "vs_swap_daemonset rendered cidr '$got' (want '10.244.0.0/16')"
+
 echo "---"
 [ "$fails" -eq 0 ] && { echo "PASS: all registry-parser tests"; exit 0; } || { echo "FAIL: $fails test(s)"; exit 1; }

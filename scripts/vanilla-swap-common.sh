@@ -384,7 +384,9 @@ vs_swap_daemonset() {
   api_ip="$(docker inspect "$node" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' | head -1)"
   export VS_IMAGE="$image"
   export VS_APISERVER_URL="https://${api_ip}:6443"
-  export VS_CLUSTER_CIDR="${VS_CLUSTER_CIDR:-$(vs_service_cidr "$cluster" "$kubeconfig")}"
+  export VS_CLUSTER_CIDR="${VS_CLUSTER_CIDR:-$(vs_pod_cidr "$kubeconfig")}"
+  [ -n "$VS_CLUSTER_CIDR" ] \
+    || vs_die "no --cluster-cidr on the vanilla kube-controller-manager" "$VS_EX_NOTUP"
 
   vs_log "removing vanilla DaemonSet $ns/$vanilla"
   KUBECONFIG="$kubeconfig" kubectl -n "$ns" delete daemonset "$vanilla" --ignore-not-found
@@ -404,13 +406,15 @@ vs_swap_daemonset() {
   KUBECONFIG="$kubeconfig" kubectl -n "$ns" rollout status "daemonset/kubernetes-rs-kube-proxy" --timeout=120s
 }
 
-# vs_service_cidr <cluster> <kubeconfig> — read --service-cluster-ip-range off the
-# vanilla kube-apiserver static pod.
-vs_service_cidr() {
-  local cluster="$1" kubeconfig="$2"
-  KUBECONFIG="$kubeconfig" kubectl -n kube-system get pod -l component=kube-apiserver \
-    -o jsonpath='{.items[0].spec.containers[0].command}' 2>/dev/null \
-    | tr ',' '\n' | sed -nE 's/.*service-cluster-ip-range=([0-9./]+).*/\1/p' | head -1
+# vs_pod_cidr <kubeconfig> — the POD subnet, which is what kube-proxy's
+# --cluster-cidr means (upstream cmd/kube-proxy/app/options.go). kubeadm passes
+# Networking.PodSubnet to the controller-manager as --cluster-cidr
+# (cmd/kubeadm/app/phases/controlplane/manifests.go), so read it off that static
+# pod; a dual-stack "v4,v6" pair is kept whole.
+vs_pod_cidr() {
+  KUBECONFIG="$1" kubectl -n kube-system get pod -l component=kube-controller-manager \
+    -o jsonpath='{range .items[0].spec.containers[0].command[*]}{@}{"\n"}{end}' 2>/dev/null \
+    | sed -n 's/^--cluster-cidr=//p' | head -1
 }
 
 # vs_recipe_template <recipe> — print the multi-line `template: |` block.

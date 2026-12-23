@@ -5,7 +5,7 @@
 #[global_allocator]
 static GLOBAL_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use kubernetes_rs_kube_proxy::{
     iptables::{DEFAULT_CLUSTER_CIDR, DEFAULT_NODEPORT_RANGE},
@@ -30,14 +30,78 @@ struct Args {
     #[arg(long)]
     config: Option<String>,
 
+    /// Write the default configuration values, with the flags applied, to this
+    /// file and exit (options.go `--write-config-to`).
+    #[arg(long)]
+    write_config_to: Option<String>,
+
+    /// The `--config` file as loaded and defaulted.
+    #[arg(skip)]
+    loaded_config: Option<Box<kubernetes_rs_kube_proxy::config::KubeProxyConfiguration>>,
+
+    /// Overrides kube-proxy's idea of what its node's primary IP is; no socket
+    /// is bound to it (options.go `--bind-address`). Ignored when `--config`
+    /// is set.
+    #[arg(long, default_value = "", value_parser = parse_ip_flag)]
+    bind_address: String,
+
+    /// How often configuration from the apiserver is refreshed, default 15m
+    /// (options.go `--config-sync-period`). The Services and EndpointSlices
+    /// are listed every `--sync-interval`, well within it.
+    #[arg(long, value_parser = parse_duration_flag, allow_hyphen_values = true)]
+    config_sync_period: Option<kubernetes_rs_kube_proxy::config::Duration>,
+
+    /// The previous minor version for which to show hidden metrics
+    /// (options.go `--show-hidden-metrics-for-version`).
+    #[arg(long, default_value = "")]
+    show_hidden_metrics_for_version: String,
+
+    /// Deprecated: use `--healthz-bind-address`. 0 disables.
+    #[arg(long)]
+    healthz_port: Option<u16>,
+
+    /// Deprecated: use `--metrics-bind-address`. 0 disables.
+    #[arg(long)]
+    metrics_port: Option<u16>,
+
+    /// IPVS mode flags (options.go:147-154). The IPVS proxier is not ported
+    /// (#4455); they are part of the configuration all the same.
+    #[arg(long, value_parser = parse_duration_flag, allow_hyphen_values = true)]
+    ipvs_sync_period: Option<kubernetes_rs_kube_proxy::config::Duration>,
+    #[arg(long, value_parser = parse_duration_flag, allow_hyphen_values = true)]
+    ipvs_min_sync_period: Option<kubernetes_rs_kube_proxy::config::Duration>,
+    #[arg(long, default_value = "")]
+    ipvs_scheduler: String,
+    #[arg(long, value_delimiter = ',')]
+    ipvs_exclude_cidrs: Vec<String>,
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value = "false",
+        value_parser = clap::value_parser!(bool),
+    )]
+    ipvs_strict_arp: bool,
+    #[arg(long, value_parser = parse_duration_flag, allow_hyphen_values = true)]
+    ipvs_tcp_timeout: Option<kubernetes_rs_kube_proxy::config::Duration>,
+    #[arg(long, value_parser = parse_duration_flag, allow_hyphen_values = true)]
+    ipvs_tcpfin_timeout: Option<kubernetes_rs_kube_proxy::config::Duration>,
+    #[arg(long, value_parser = parse_duration_flag, allow_hyphen_values = true)]
+    ipvs_udp_timeout: Option<kubernetes_rs_kube_proxy::config::Duration>,
+
     /// Hostname override (options.go `--hostname-override`); trimmed and
     /// lower-cased, wins over the config file (processHostnameOverrideFlag).
     #[arg(long, default_value = "")]
     hostname_override: String,
 
-    /// Node name. Not needed with `--cleanup`: `platformCleanup` runs before
-    /// any node lookup (options.go:367-370).
-    #[arg(long, default_value_if("cleanup", "true", Some("")))]
+    /// Node name. Not needed with `--cleanup` (`platformCleanup` runs before
+    /// any node lookup, options.go:367-370) or `--write-config-to`.
+    #[arg(
+        long,
+        default_value = "",
+        required_unless_present_any = ["cleanup", "write_config_to"],
+    )]
     node_name: String,
 
     /// Etcd endpoints (comma-separated)
@@ -271,6 +335,131 @@ fn parse_duration_flag(s: &str) -> Result<kubernetes_rs_kube_proxy::config::Dura
         .map(kubernetes_rs_kube_proxy::config::Duration)
 }
 
+/// `utilflag.IPVar` (pkg/util/flag/flags.go): empty or an IP address.
+fn parse_ip_flag(s: &str) -> Result<String, String> {
+    if s.is_empty() || kubernetes_rs_kube_proxy::service_map::parse_ip_sloppy(s).is_some() {
+        Ok(s.to_string())
+    } else {
+        Err(format!("{s:?} is not a valid IP address"))
+    }
+}
+
+/// `addressFromDeprecatedFlags` (options.go `Complete`, only without
+/// `--config` and `--write-config-to`): 0 disables the server, otherwise the
+/// port, by default the server's own (`NewOptions`), completes an address that
+/// has none.
+fn apply_deprecated_port_flags(args: &mut Args) {
+    use kubernetes_rs_kube_proxy::serve_metrics::{
+        append_port_if_needed, PROXY_HEALTHZ_PORT, PROXY_STATUS_PORT,
+    };
+    match args.healthz_port.unwrap_or(PROXY_HEALTHZ_PORT) {
+        0 => args.healthz_bind_address.clear(),
+        port => args.healthz_bind_address = append_port_if_needed(&args.healthz_bind_address, port),
+    }
+    // A zero metrics port is applied in `kube_proxy_config`, where an empty
+    // address still stands for the default.
+    let port = args.metrics_port.unwrap_or(PROXY_STATUS_PORT);
+    if port != 0 && !args.metrics_bind_address.is_empty() {
+        args.metrics_bind_address = append_port_if_needed(&args.metrics_bind_address, port);
+    }
+}
+
+/// The configuration the flags describe: the defaults (`NewOptions`) with each
+/// flag bound over them, then `processV1Alpha1Flags` and
+/// `processHostnameOverrideFlag`.
+fn config_from_flags(
+    args: &Args,
+) -> Result<kubernetes_rs_kube_proxy::config::KubeProxyConfiguration> {
+    use kubernetes_rs_kube_proxy::config as kpc;
+    let mut c = kpc::KubeProxyConfiguration::default();
+    kpc::set_defaults(&mut c);
+    for gate in args
+        .feature_gates
+        .split(',')
+        .filter(|g| !g.trim().is_empty())
+    {
+        let (name, value) = gate
+            .split_once('=')
+            .with_context(|| format!("invalid --feature-gates: missing bool value for {gate}"))?;
+        let value = value
+            .trim()
+            .parse()
+            .with_context(|| format!("invalid --feature-gates: invalid value of {name}"))?;
+        c.feature_gates.insert(name.trim().to_string(), value);
+    }
+    c.client_connection.kubeconfig = args.kubeconfig.clone().unwrap_or_default();
+    c.client_connection.qps = args.kube_api_qps;
+    c.client_connection.burst = args.kube_api_burst;
+    if !args.bind_address.is_empty() {
+        c.bind_address = args.bind_address.clone();
+    }
+    c.healthz_bind_address = args.healthz_bind_address.clone();
+    if !args.metrics_bind_address.is_empty() {
+        c.metrics_bind_address = args.metrics_bind_address.clone();
+    }
+    c.bind_address_hard_fail = args.bind_address_hard_fail;
+    c.enable_profiling = args.profiling;
+    c.show_hidden_metrics_for_version = args.show_hidden_metrics_for_version.clone();
+    c.mode = args.proxy_mode.clone();
+    c.iptables.masquerade_bit = Some(args.iptables_masquerade_bit);
+    c.iptables.localhost_node_ports = Some(args.iptables_localhost_nodeports);
+    c.iptables.masquerade_all = args.masquerade_all;
+    c.nftables.masquerade_all = args.masquerade_all;
+    let set = |to: &mut kpc::Duration, from: Option<kpc::Duration>| {
+        if let Some(v) = from {
+            *to = v;
+        }
+    };
+    // The internal configuration has one pair of sync periods: the iptables
+    // defaults, overridden by the selected mode's flags
+    // (`processV1Alpha1Flags`), and stored in the selected mode's section
+    // (conversion.go:40-58).
+    let ipvs = c.mode == kpc::PROXY_MODE_IPVS;
+    let (flag_sync, flag_min_sync) = if ipvs {
+        (args.ipvs_sync_period, args.ipvs_min_sync_period)
+    } else {
+        (args.iptables_sync_period, args.iptables_min_sync_period)
+    };
+    let sync_period = flag_sync.unwrap_or(c.iptables.sync_period);
+    let min_sync_period = flag_min_sync.unwrap_or(c.iptables.min_sync_period);
+    if ipvs {
+        (c.ipvs.sync_period, c.ipvs.min_sync_period) = (sync_period, min_sync_period);
+    } else if c.mode == kpc::PROXY_MODE_NFTABLES {
+        (c.nftables.sync_period, c.nftables.min_sync_period) = (sync_period, min_sync_period);
+    } else {
+        (c.iptables.sync_period, c.iptables.min_sync_period) = (sync_period, min_sync_period);
+    }
+    set(&mut c.ipvs.tcp_timeout, args.ipvs_tcp_timeout);
+    set(&mut c.ipvs.tcp_fin_timeout, args.ipvs_tcpfin_timeout);
+    set(&mut c.ipvs.udp_timeout, args.ipvs_udp_timeout);
+    set(&mut c.config_sync_period, args.config_sync_period);
+    c.ipvs.scheduler = args.ipvs_scheduler.clone();
+    c.ipvs.exclude_cidrs = args.ipvs_exclude_cidrs.clone();
+    c.ipvs.strict_arp = args.ipvs_strict_arp;
+    c.detect_local_mode = args.detect_local_mode.clone();
+    c.detect_local.bridge_interface = args.pod_bridge_interface.clone();
+    c.detect_local.interface_name_prefix = args.pod_interface_name_prefix.clone();
+    c.cluster_cidr = args.cluster_cidr.clone();
+    c.node_port_addresses = args.nodeport_addresses.clone();
+    (c.oom_score_adj, c.conntrack) = linux_platform_config(args);
+    kpc::process_hostname_override(&mut c, &args.hostname_override)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(c)
+}
+
+/// `Options.Validate` over a resolved configuration.
+fn validate_config(c: &kubernetes_rs_kube_proxy::config::KubeProxyConfiguration) -> Result<()> {
+    use kubernetes_rs_kube_proxy::config as kpc;
+    let errs: Vec<String> = kpc::validate(&kpc::convert_to_internal(c), cfg!(windows))
+        .iter()
+        .map(|e| format!("{}: {}", e.field, e.detail))
+        .collect();
+    if !errs.is_empty() {
+        anyhow::bail!("invalid configuration: {}", errs.join("; "));
+    }
+    Ok(())
+}
+
 /// The process-level settings `ProxyServer` applies at startup: `Linux.OOMScoreAdj`
 /// and `Linux.Conntrack`. Flags layer over the `SetDefaults_KubeProxyConfiguration`
 /// defaults (options.go registers each flag with the defaulted value).
@@ -354,14 +543,12 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
     let internal = kpc::convert_to_internal(&cfg);
     args.min_sync_period_ns = Some(internal.min_sync_period.0.max(0) as u64);
     args.sync_period_ns = Some(internal.sync_period.0.max(0) as u64);
-    let errs = kpc::validate(&internal, cfg!(windows));
-    if !errs.is_empty() {
-        let msgs: Vec<String> = errs
-            .iter()
-            .map(|e| format!("{}: {}", e.field, e.detail))
-            .collect();
-        anyhow::bail!("invalid configuration: {}", msgs.join("; "));
-    }
+    validate_config(&cfg)?;
+    args.loaded_config = Some(Box::new(cfg.clone()));
+    // The deprecated port flags do not apply with a config file.
+    args.healthz_port = None;
+    args.metrics_port = None;
+    args.bind_address = cfg.bind_address.clone();
     // options.go Complete(): `o.config = c` also replaces the client-connection
     // flags (--kube-api-qps/-burst); the file is defaulted, so
     // an absent value is 5 / 10 (defaults.go:126-134).
@@ -554,9 +741,14 @@ fn kube_proxy_config(args: &Args) -> KubeProxyConfig {
             }
         }),
         // `--metrics-bind-address`; empty gets the defaults.go:52-56 default.
-        metrics_bind_address: kubernetes_rs_kube_proxy::serve_metrics::default_metrics_bind_address(
-            &args.metrics_bind_address,
-        ),
+        metrics_bind_address: if args.metrics_port == Some(0) {
+            String::new()
+        } else {
+            kubernetes_rs_kube_proxy::serve_metrics::default_metrics_bind_address(
+                &args.metrics_bind_address,
+            )
+        },
+        bind_address: args.bind_address.clone(),
         enable_profiling: args.profiling,
         nodeport_addresses: args.nodeport_addresses.clone(),
         localhost_nodeports: args.iptables_localhost_nodeports,
@@ -585,6 +777,26 @@ async fn main() -> Result<()> {
         apply_config_file(&mut args)?;
     } else {
         apply_iptables_period_flags(&mut args)?;
+    }
+    // `Options.Complete` and `Validate`, then `Run` writes the file and returns.
+    if let Some(path) = args.write_config_to.clone() {
+        let mut c = match &args.loaded_config {
+            Some(c) => (**c).clone(),
+            None => config_from_flags(&args)?,
+        };
+        kubernetes_rs_kube_proxy::config::platform_apply_defaults(&mut c);
+        validate_config(&c)?;
+        return kubernetes_rs_kube_proxy::config::write_config_file(
+            &c,
+            std::path::Path::new(&path),
+        )
+        .map_err(|e| anyhow::anyhow!("{e}"));
+    }
+    if args.config.is_none() {
+        apply_deprecated_port_flags(&mut args);
+        let mut c = config_from_flags(&args)?;
+        kubernetes_rs_kube_proxy::config::platform_apply_defaults(&mut c);
+        validate_config(&c)?;
     }
     // validation.go validateKubeProxyIPTablesConfiguration: masqueradeBit in [0, 31].
     if !(0..=31).contains(&args.iptables_masquerade_bit) {
@@ -643,22 +855,6 @@ async fn main() -> Result<()> {
     // `ProxyServer.Run` applies OOMScoreAdj (server.go:537-542); `platformSetup`
     // tunes conntrack before the proxier is created (server_linux.go:71-79).
     let (oom_score_adj, conntrack) = linux_platform_config(&args);
-    // validateKubeProxyLinuxConfiguration (validation.go:119-129) applies to
-    // the flag path too: oom-score-adj in [-1000, 1000], no negative conntrack.
-    {
-        use kubernetes_rs_kube_proxy::config as kpc;
-        let mut c = kpc::KubeProxyConfiguration::default();
-        kpc::set_defaults(&mut c);
-        c.conntrack = conntrack.clone();
-        c.oom_score_adj = oom_score_adj;
-        let errs: Vec<String> = kpc::validate(&kpc::convert_to_internal(&c), cfg!(windows))
-            .iter()
-            .map(|e| format!("{}: {}", e.field, e.detail))
-            .collect();
-        if !errs.is_empty() {
-            anyhow::bail!("invalid configuration: {}", errs.join("; "));
-        }
-    }
     // platformSetup runs while the ProxyServer is constructed (server.go:248)
     // and OOMScoreAdj is applied afterwards in ProxyServer.Run (server.go:537-542),
     // so a setup failure exits before the adjustment.
@@ -675,7 +871,7 @@ async fn main() -> Result<()> {
         } else {
             kubernetes_rs_kube_proxy::serve_metrics::append_port_if_needed(
                 &args.healthz_bind_address,
-                10256,
+                kubernetes_rs_kube_proxy::serve_metrics::PROXY_HEALTHZ_PORT,
             )
         },
         bind_address_hard_fail: args.bind_address_hard_fail,
@@ -1321,5 +1517,93 @@ mod cluster_cidr_flag_tests {
         assert_eq!(c.detect_local_cluster_cidrs, ["10.7.0.0/16"]);
         assert_eq!(c.detect_local_mode, "ClusterCIDR");
         assert_eq!(c.service_cluster_ip_range, "10.96.0.0/12");
+    }
+}
+
+#[cfg(test)]
+mod deprecated_port_flag_tests {
+    use super::*;
+
+    fn args(flags: &[&str]) -> Args {
+        let mut argv = vec!["kube-proxy", "--node-name", "n"];
+        argv.extend_from_slice(flags);
+        Args::try_parse_from(argv).unwrap()
+    }
+
+    /// `processV1Alpha1Flags` and conversion.go: the selected mode's flags
+    /// land in the selected mode's section.
+    #[test]
+    fn sync_periods_follow_the_proxy_mode() {
+        use kubernetes_rs_kube_proxy::config::Duration;
+        let flags = [
+            "--iptables-sync-period",
+            "45s",
+            "--iptables-min-sync-period",
+            "5s",
+            "--ipvs-sync-period",
+            "50s",
+            "--ipvs-min-sync-period",
+            "6s",
+        ];
+        let config = |mode: &str| {
+            let mut all = vec!["--proxy-mode", mode];
+            all.extend_from_slice(&flags);
+            config_from_flags(&args(&all)).unwrap()
+        };
+        let c = config("nftables");
+        assert_eq!(c.nftables.sync_period, Duration::secs(45));
+        assert_eq!(c.nftables.min_sync_period, Duration::secs(5));
+        let c = config("ipvs");
+        assert_eq!(c.ipvs.sync_period, Duration::secs(50));
+        assert_eq!(c.ipvs.min_sync_period, Duration::secs(6));
+        let c = config("iptables");
+        assert_eq!(c.iptables.sync_period, Duration::secs(45));
+        assert_eq!(c.iptables.min_sync_period, Duration::secs(5));
+        // Without its own flag, ipvs keeps the common (iptables) default.
+        let c = config_from_flags(&args(&["--proxy-mode", "ipvs"])).unwrap();
+        assert_eq!(c.ipvs.min_sync_period, Duration::secs(1));
+    }
+
+    #[test]
+    fn node_name_is_not_needed_to_clean_up_or_write_the_config() {
+        for flags in [&["--cleanup"][..], &["--write-config-to", "f"]] {
+            let argv = ["kube-proxy"].iter().chain(flags);
+            assert!(Args::try_parse_from(argv).is_ok(), "{flags:?}");
+        }
+        assert!(Args::try_parse_from(["kube-proxy"]).is_err());
+    }
+
+    /// `addressFromDeprecatedFlags` (options.go): port 0 disables the server,
+    /// otherwise the port completes an address that has none.
+    #[test]
+    fn deprecated_ports() {
+        let mut a = args(&[
+            "--healthz-bind-address",
+            "127.0.0.2",
+            "--metrics-bind-address",
+            "127.0.0.3",
+        ]);
+        apply_deprecated_port_flags(&mut a);
+        assert_eq!(a.healthz_bind_address, "127.0.0.2:10256");
+        assert_eq!(a.metrics_bind_address, "127.0.0.3:10249");
+
+        let mut a = args(&["--healthz-port", "0", "--metrics-port", "0"]);
+        apply_deprecated_port_flags(&mut a);
+        assert_eq!(a.healthz_bind_address, "");
+        assert_eq!(kube_proxy_config(&a).metrics_bind_address, "");
+
+        let mut a = args(&[
+            "--healthz-bind-address",
+            "127.0.0.2",
+            "--healthz-port",
+            "1234",
+            "--metrics-bind-address",
+            "127.0.0.3",
+            "--metrics-port",
+            "4321",
+        ]);
+        apply_deprecated_port_flags(&mut a);
+        assert_eq!(a.healthz_bind_address, "127.0.0.2:1234");
+        assert_eq!(kube_proxy_config(&a).metrics_bind_address, "127.0.0.3:4321");
     }
 }

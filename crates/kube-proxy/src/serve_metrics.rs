@@ -45,6 +45,8 @@ pub fn set_flagz_reader(reader: kubernetes_rs_common::flagz::NamedFlagSetsReader
 
 /// `ports.ProxyStatusPort` (pkg/cluster/ports/ports.go).
 pub const PROXY_STATUS_PORT: u16 = 10249;
+/// `ports.ProxyHealthzPort`.
+pub const PROXY_HEALTHZ_PORT: u16 = 10256;
 /// `defaultMetricsAddress` (defaults.go).
 pub const DEFAULT_METRICS_ADDRESS: &str = "127.0.0.1";
 /// `kubeProxy` (server.go): the component name statusz is installed with.

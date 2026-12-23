@@ -842,6 +842,50 @@ pub fn load_config(data: &str) -> Result<KubeProxyConfiguration, String> {
     Ok(cfg)
 }
 
+/// `platformApplyDefaults` (cmd/kube-proxy/app/server_linux.go:51-66).
+pub fn platform_apply_defaults(config: &mut KubeProxyConfiguration) {
+    if config.mode.is_empty() {
+        config.mode = PROXY_MODE_IPTABLES.to_string();
+    }
+    if config.mode == PROXY_MODE_NFTABLES && config.node_port_addresses.is_empty() {
+        config.node_port_addresses = vec![NODE_PORT_ADDRESSES_PRIMARY.to_string()];
+    }
+    if config.detect_local_mode.is_empty() {
+        config.detect_local_mode = LOCAL_MODE_CLUSTER_CIDR.to_string();
+    }
+}
+
+/// `Options.writeConfigFile` (options.go): the v1alpha1 YAML of `config`. The
+/// encoder converts from the internal type, which has one `masqueradeAll` and
+/// one pair of sync periods, so only the selected mode's section carries them
+/// (conversion.go:40-58).
+pub fn write_config_file(
+    config: &KubeProxyConfiguration,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let mut out = config.clone();
+    out.kind = KIND.to_string();
+    out.api_version = API_VERSION.to_string();
+    let zero = Duration::default();
+    if out.mode != PROXY_MODE_NFTABLES {
+        out.nftables.masquerade_all = false;
+        out.nftables.sync_period = zero;
+        out.nftables.min_sync_period = zero;
+    } else {
+        out.iptables.masquerade_all = false;
+    }
+    if out.mode != PROXY_MODE_IPVS {
+        out.ipvs.sync_period = zero;
+        out.ipvs.min_sync_period = zero;
+    }
+    if out.mode == PROXY_MODE_IPVS || out.mode == PROXY_MODE_NFTABLES {
+        out.iptables.sync_period = zero;
+        out.iptables.min_sync_period = zero;
+    }
+    let yaml = serde_yaml::to_string(&out).map_err(|e| e.to_string())?;
+    std::fs::write(path, yaml).map_err(|e| e.to_string())
+}
+
 /// `Options.loadConfigFromFile` (options.go:464-471).
 pub fn load_config_from_file(path: &std::path::Path) -> Result<KubeProxyConfiguration, String> {
     let data = std::fs::read_to_string(path).map_err(|e| e.to_string())?;

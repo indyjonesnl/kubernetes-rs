@@ -276,6 +276,11 @@ kubernetes-rs-kube-proxy --node-name <NAME> [OPTIONS]
 | `--cluster-cidr` | *(none)* | Pod CIDR(s); the `ClusterCIDR` local-traffic detection. |
 | `--service-cluster-ip-range` | `10.96.0.0/12` | kubernetes-rs-only: the apiserver's service range; scopes the extra masquerade rules. |
 | `--node-port-range` | *(built-in default)* | NodePort range as `start:end` (hyphen form accepted and normalized). |
+| `--write-config-to` | *(none)* | Write the effective `KubeProxyConfiguration` to this file and exit. |
+| `--bind-address` | *(none)* | Overrides the node's primary IP; no socket is bound to it. |
+| `--config-sync-period` | `15m` | Recorded in the configuration; must be greater than 0. |
+| `--show-hidden-metrics-for-version` | *(none)* | Recorded and validated. |
+| `--healthz-port` / `--metrics-port` | `10256` / `10249` | Deprecated; 0 disables the server. |
 
 Kube-proxy runs in host-network mode and needs `CAP_NET_ADMIN` (see
 [Bare metal](#bare-metal)).

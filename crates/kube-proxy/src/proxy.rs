@@ -164,6 +164,8 @@ pub struct KubeProxy<S: Storage> {
     last_full_sync: Option<std::time::Instant>,
     /// `proxier.largeClusterMode`, as of the last sync that had changes.
     large_cluster_mode: bool,
+    /// `--bind-address`, when it overrides the node IP.
+    bind_ip: Option<IpAddr>,
     /// What the last successful restore was rendered from.
     last_synced: Option<SyncedState>,
     /// `proxier.serviceHealthServer` (iptables/proxier.go:171). `None` until
@@ -222,6 +224,7 @@ impl<S: Storage> KubeProxy<S> {
             last_full_sync: None,
             large_cluster_mode: false,
             last_synced: None,
+            bind_ip: None,
             service_health_server: None,
             conntrack: Some(Arc::new(std::sync::Mutex::new(Box::new(new_conntracker())))),
             last_udp_endpoints: None,
@@ -291,6 +294,14 @@ impl<S: Storage> KubeProxy<S> {
         if let Err(e) = tokio::task::spawn_blocking(move || run(infos)).await {
             error!("conntrack cleanup task failed: {e}");
         }
+    }
+
+    /// `--bind-address`: a specified address is the node's primary IP
+    /// (`detectNodeIPs`, cmd/kube-proxy/app/server.go). The proxier is IPv4
+    /// only.
+    pub fn set_bind_address(&mut self, address: &str) {
+        self.bind_ip = crate::service_map::parse_ip_sloppy(address)
+            .filter(|ip| ip.is_ipv4() && !ip.is_unspecified());
     }
 
     /// Flag the canary monitor sets to force a full rewrite on the next sync.
@@ -508,11 +519,12 @@ impl<S: Storage> KubeProxy<S> {
             .and_then(|n| n.metadata.labels.clone())
             .map(|l| l.into_iter().collect())
             .unwrap_or_default();
-        let node_ip = node
-            .as_ref()
-            .and_then(crate::node_net::internal_ip_for)
-            .and_then(crate::service_map::parse_ip_sloppy)
-            .filter(|ip| ip.is_ipv4());
+        let node_ip = self.bind_ip.or_else(|| {
+            node.as_ref()
+                .and_then(crate::node_net::internal_ip_for)
+                .and_then(crate::service_map::parse_ip_sloppy)
+                .filter(|ip| ip.is_ipv4())
+        });
         self.iptables.set_node_ip(node_ip);
         {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -685,6 +697,7 @@ mod tests {
             last_full_sync: None,
             large_cluster_mode: false,
             last_synced: None,
+            bind_ip: None,
             service_health_server: None,
             conntrack: None,
             last_udp_endpoints: None,
@@ -708,6 +721,31 @@ mod tests {
         assert!(!super::full_sync_due(Some(hour), false));
         assert!(super::full_sync_due(Some(after), false));
         assert!(!super::full_sync_due(Some(after), true));
+    }
+
+    /// `detectNodeIPs`: a specified IPv4 `--bind-address` is the node IP.
+    #[test]
+    fn a_specified_bind_address_overrides_the_node_ip() {
+        let mut proxy = super::KubeProxy {
+            storage: std::sync::Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new()),
+            iptables: crate::iptables::IptablesManager::for_testing(false),
+            node_name: "n".into(),
+            last_sync_hash: 0,
+            force_sync: Default::default(),
+            last_full_sync: None,
+            large_cluster_mode: false,
+            last_synced: None,
+            bind_ip: None,
+            service_health_server: None,
+            conntrack: None,
+            last_udp_endpoints: None,
+        };
+        for unset in ["", "0.0.0.0", "::", "2001:db8::1"] {
+            proxy.set_bind_address(unset);
+            assert_eq!(proxy.bind_ip, None, "{unset}");
+        }
+        proxy.set_bind_address("192.0.2.7");
+        assert_eq!(proxy.bind_ip, Some("192.0.2.7".parse().unwrap()));
     }
 
     use super::{record_restore_failure, record_rule_counts, record_sync_success, IP_FAMILY_LABEL};

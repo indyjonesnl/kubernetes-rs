@@ -47,6 +47,8 @@ pub struct KubeProxyConfig {
     /// Used to scope POSTROUTING MASQUERADE so it doesn't fire on
     /// non-cluster traffic (e.g. Docker's own DNS DNAT).
     pub service_cluster_ip_range: String,
+    /// `bindAddress`: overrides the node's primary IP when specified.
+    pub bind_address: String,
     /// NodePort range in iptables `start:end` form — must match the
     /// apiserver's `--service-node-port-range`. Defaults to `30000:32767`.
     pub nodeport_range: String,
@@ -91,6 +93,7 @@ impl Default for KubeProxyConfig {
             sync_interval: 1,
             min_sync_period_ns: 1_000_000_000,
             sync_period_ns: 30_000_000_000,
+            bind_address: String::new(),
             service_cluster_ip_range: iptables::DEFAULT_CLUSTER_CIDR.to_string(),
             nodeport_range: iptables::DEFAULT_NODEPORT_RANGE.to_string(),
             node_net: None,
@@ -283,6 +286,10 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         .lock()
         .await
         .set_sync_period(std::time::Duration::from_nanos(config.sync_period_ns));
+    kube_proxy
+        .lock()
+        .await
+        .set_bind_address(&config.bind_address);
 
     // newProxyServer's configz registration is fatal on duplicate names and
     // stores the effective component config (server.go:189-193). Serialize the

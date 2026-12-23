@@ -254,3 +254,79 @@ async fn seed_class_and_claim(storage: &MemoryStorage, provisioner: &str) {
     .unwrap();
     storage.create(&claim_key(), &claim).await.unwrap();
 }
+
+/// `findProvisionablePlugin` (pv_controller.go:1936-1940) takes the external
+/// path for a CSI-migrated plugin, and `provisionClaimOperationExternal`
+/// annotates the claim with the CSI driver name.
+#[tokio::test]
+async fn migrated_in_tree_provisioner_is_handed_to_its_csi_driver() {
+    for (in_tree, csi) in [
+        ("kubernetes.io/aws-ebs", "ebs.csi.aws.com"),
+        ("kubernetes.io/gce-pd", "pd.csi.storage.gke.io"),
+        ("kubernetes.io/azure-disk", "disk.csi.azure.com"),
+        ("kubernetes.io/azure-file", "file.csi.azure.com"),
+        ("kubernetes.io/cinder", "cinder.csi.openstack.org"),
+        ("kubernetes.io/vsphere-volume", "csi.vsphere.vmware.com"),
+        ("kubernetes.io/portworx-volume", "pxd.portworx.com"),
+    ] {
+        let storage = setup_test().await;
+        seed_class_and_claim(&storage, in_tree).await;
+
+        DynamicProvisionerController::new(storage.clone())
+            .reconcile_all()
+            .await
+            .unwrap();
+
+        let claim: PersistentVolumeClaim = storage.get(&claim_key()).await.unwrap();
+        let annotations = claim.metadata.annotations.unwrap_or_default();
+        for key in [
+            "volume.kubernetes.io/storage-provisioner",
+            "volume.beta.kubernetes.io/storage-provisioner",
+        ] {
+            assert_eq!(
+                annotations.get(key).map(String::as_str),
+                Some(csi),
+                "{in_tree}: {key}"
+            );
+        }
+        let volumes: Vec<PersistentVolume> =
+            storage.list("/registry/persistentvolumes/").await.unwrap();
+        assert!(volumes.is_empty(), "{in_tree} created {volumes:?}");
+    }
+}
+
+/// `setClaimProvisioner` (pv_controller_base.go:638-661) runs
+/// `updateMigrationAnnotations` after writing the provisioner name. A CSI
+/// driver name is not a migrated in-tree plugin, so a stale `migrated-to` is
+/// removed and none is added.
+#[tokio::test]
+async fn claim_provisioner_update_drops_a_stale_migrated_to_annotation() {
+    for provisioner in ["kubernetes.io/aws-ebs", "rancher.io/local-path"] {
+        let storage = setup_test().await;
+        seed_class_and_claim(&storage, provisioner).await;
+        let mut claim: PersistentVolumeClaim = storage.get(&claim_key()).await.unwrap();
+        claim
+            .metadata
+            .annotations
+            .get_or_insert_with(Default::default)
+            .insert(
+                "pv.kubernetes.io/migrated-to".to_string(),
+                "stale.example.com".to_string(),
+            );
+        storage.update(&claim_key(), &claim).await.unwrap();
+
+        DynamicProvisionerController::new(storage.clone())
+            .reconcile_all()
+            .await
+            .unwrap();
+
+        let claim: PersistentVolumeClaim = storage.get(&claim_key()).await.unwrap();
+        let annotations = claim.metadata.annotations.unwrap_or_default();
+        assert!(annotations.contains_key("volume.kubernetes.io/storage-provisioner"));
+        assert_eq!(
+            annotations.get("pv.kubernetes.io/migrated-to"),
+            None,
+            "{provisioner}"
+        );
+    }
+}

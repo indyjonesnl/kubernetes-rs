@@ -9,13 +9,12 @@
 //! * `InstallDebugFlag` (debugsocket.go:56-68) — `/debug/flags` and
 //!   `/debug/flags/v` (the `v` flag, `logs.GlogSetter`).
 //! * `RunWithContext` (debugsocket.go:75-92) — removes the stale path (ignoring
-//!   not-exist), binds a unix listener, serves until the context is cancelled.
+//!   not-exist), binds a unix listener, serves until the context is cancelled,
+//!   then closes the server and removes the socket.
 //!
 //! There is no authentication or authorization on the socket. Upstream serves
 //! it over `net/http`; the Rust equivalent is a `tokio::net::UnixListener` and
-//! an `axum` router served per accepted stream. The task ends when the process
-//! exits (the same lifecycle as the main HTTP server, which has no graceful
-//! shutdown path).
+//! an `axum` router served per accepted stream.
 //!
 //! The routes duplicate (rather than share) the `/debug/pprof` and
 //! `/debug/flags` logic of `server_debug.rs` (PR #4761, merged); upstream shares
@@ -31,6 +30,7 @@ use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
+use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
 use std::sync::Arc;
 
 /// `pprofBasePath` (routes/profiling.go:26).
@@ -234,10 +234,13 @@ fn os_remove(path: &str) -> std::io::Result<()> {
     }
 }
 
-/// `DebugSocket::RunWithContext` (debugsocket.go:75-92). Serves until the task
-/// is aborted (process exit); an unrecoverable setup error (removing a stale
-/// path that is not a socket, or failing to bind) is returned.
-pub async fn run_debug_socket(path: &str, app: Router) -> Result<()> {
+/// `DebugSocket::RunWithContext` (debugsocket.go:75-92). Serves until `stop`
+/// (the `ctx`) is signaled, then closes the server as `srv.Close()` does: the
+/// listener and every connection, and the socket file with the listener
+/// (`net.UnixListener.Close` unlinks what `net.Listen` created). An
+/// unrecoverable setup error (removing a stale path that is not a socket, or
+/// failing to bind) is returned.
+pub async fn run_debug_socket(path: &str, app: Router, stop: LifecycleSignal) -> Result<()> {
     if let Err(e) = os_remove(path) {
         if e.kind() != std::io::ErrorKind::NotFound {
             return Err(anyhow::anyhow!("failed to remove ({path}): {e}"));
@@ -245,8 +248,15 @@ pub async fn run_debug_socket(path: &str, app: Router) -> Result<()> {
     }
     let listener =
         tokio::net::UnixListener::bind(path).with_context(|| format!("listen error ({path})"))?;
+    // Dropping the set aborts the connections still open.
+    let mut connections = tokio::task::JoinSet::new();
     loop {
-        let (stream, _) = match listener.accept().await {
+        let accepted = tokio::select! {
+            () = stop.signaled() => break,
+            Some(_) = connections.join_next() => continue,
+            accepted = listener.accept() => accepted,
+        };
+        let (stream, _) = match accepted {
             Ok(conn) => conn,
             Err(e) => {
                 tracing::warn!("debug socket accept failed: {e}");
@@ -257,7 +267,7 @@ pub async fn run_debug_socket(path: &str, app: Router) -> Result<()> {
             }
         };
         let app = app.clone();
-        tokio::spawn(async move {
+        connections.spawn(async move {
             let service = TowerToHyperService::new(app);
             let io = TokioIo::new(stream);
             let builder = auto::Builder::new(TokioExecutor::new());
@@ -268,4 +278,11 @@ pub async fn run_debug_socket(path: &str, app: Router) -> Result<()> {
             }
         });
     }
+    drop(listener);
+    if let Err(e) = os_remove(path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!("debug socket: failed to remove ({path}): {e}");
+        }
+    }
+    Ok(())
 }

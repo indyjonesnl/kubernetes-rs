@@ -217,6 +217,11 @@ full flags configurable<br>
         panic!("socket never appeared at {}", path.display());
     }
 
+    /// A context that is not cancelled.
+    fn running() -> kubernetes_rs_middleware::lifecycle::LifecycleSignal {
+        kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("Stop")
+    }
+
     #[tokio::test]
     async fn serves_over_a_real_unix_socket() {
         let dir = tempfile::tempdir().unwrap();
@@ -227,7 +232,7 @@ full flags configurable<br>
         let app = build_debug_socket_router(false);
         let path = sock_str.clone();
         tokio::spawn(async move {
-            if let Err(e) = run_debug_socket(&path, app).await {
+            if let Err(e) = run_debug_socket(&path, app, running()).await {
                 eprintln!("run_debug_socket failed: {e:#}");
             }
         });
@@ -258,7 +263,7 @@ full flags configurable<br>
         let app = build_debug_socket_router(false);
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            run_debug_socket(&sock.to_string_lossy(), app),
+            run_debug_socket(&sock.to_string_lossy(), app, running()),
         )
         .await
         .expect("timed out");
@@ -280,7 +285,7 @@ full flags configurable<br>
         std::fs::create_dir(&sock).unwrap();
         let app = build_debug_socket_router(false);
         let path = sock.to_string_lossy().into_owned();
-        let task = tokio::spawn(async move { run_debug_socket(&path, app).await });
+        let task = tokio::spawn(async move { run_debug_socket(&path, app, running()).await });
         for _ in 0..50 {
             if std::os::unix::fs::FileTypeExt::is_socket(
                 &std::fs::metadata(&sock).unwrap().file_type(),
@@ -294,6 +299,38 @@ full flags configurable<br>
         task.abort();
     }
 
+    /// `RunWithContext`: cancelling the context closes the server, its open
+    /// connections included, and removes the socket.
+    #[tokio::test]
+    async fn stopping_closes_the_connections_and_removes_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("apiserver.sock");
+        let path = sock.to_string_lossy().into_owned();
+        let stop = running();
+        let app = build_debug_socket_router(false);
+        let task = tokio::spawn({
+            let stop = stop.clone();
+            async move { run_debug_socket(&path, app, stop).await }
+        });
+        wait_for_socket(&sock).await;
+        let mut idle = tokio::net::UnixStream::connect(&sock).await.unwrap();
+
+        stop.signal();
+
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the socket server did not stop")
+            .unwrap()
+            .unwrap();
+        assert!(!sock.exists(), "socket file left behind");
+        let mut rest = Vec::new();
+        // EOF or a reset: the connection is gone either way.
+        let _ = tokio::time::timeout(Duration::from_secs(10), idle.read_to_end(&mut rest))
+            .await
+            .expect("connection left open");
+        assert!(tokio::net::UnixStream::connect(&sock).await.is_err());
+    }
+
     #[tokio::test]
     async fn bind_failure_propagates() {
         let dir = tempfile::tempdir().unwrap();
@@ -301,7 +338,7 @@ full flags configurable<br>
         let app = build_debug_socket_router(false);
         let result = tokio::time::timeout(
             Duration::from_secs(5),
-            run_debug_socket(&sock.to_string_lossy(), app),
+            run_debug_socket(&sock.to_string_lossy(), app, running()),
         )
         .await
         .expect("timed out");

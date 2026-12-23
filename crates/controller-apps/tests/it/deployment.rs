@@ -575,6 +575,153 @@ mod tests {
         );
     }
 
+    /// `getNewReplicaSet` (sync.go) syncs the existing new ReplicaSet's
+    /// annotations and `minReadySeconds` with the Deployment's.
+    #[tokio::test]
+    async fn an_existing_new_replica_set_follows_annotations_and_min_ready_seconds() {
+        use kubernetes_rs_storage::memory::MemoryStorage;
+
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = DeploymentController::new(storage.clone(), 5);
+        let deployment: Deployment = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "d", "namespace": "default", "uid": "u1",
+                         "annotations": {"kubernetes.io/change-cause": "new"}},
+            "spec": {"replicas": 1, "minReadySeconds": 30,
+                     "selector": {"matchLabels": {"app": "d"}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "i"}]}}}
+        }))
+        .unwrap();
+        storage
+            .create(&build_key("deployments", Some("default"), "d"), &deployment)
+            .await
+            .unwrap();
+        let rs: ReplicaSet = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "ReplicaSet",
+            "metadata": {"name": "d-new", "namespace": "default", "uid": "r1",
+                         "labels": {"app": "d"},
+                         "annotations": {"deployment.kubernetes.io/revision": "1"},
+                         "ownerReferences": [{"apiVersion": "apps/v1", "kind": "Deployment",
+                             "name": "d", "uid": "u1", "controller": true}]},
+            "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "d"}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "i"}]}}}
+        }))
+        .unwrap();
+        let rs_key = build_key("replicasets", Some("default"), "d-new");
+        storage.create(&rs_key, &rs).await.unwrap();
+
+        controller.reconcile_deployment(&deployment).await.unwrap();
+
+        // The sync that writes the ReplicaSet leaves the Deployment's revision.
+        let written: Deployment = storage
+            .get(&build_key("deployments", Some("default"), "d"))
+            .await
+            .unwrap();
+        assert!(!written
+            .metadata
+            .annotations
+            .unwrap_or_default()
+            .contains_key("deployment.kubernetes.io/revision"));
+        let rs: ReplicaSet = storage.get(&rs_key).await.unwrap();
+        assert_eq!(rs.spec.min_ready_seconds, Some(30));
+        assert_eq!(
+            rs.metadata.annotations.unwrap()["kubernetes.io/change-cause"],
+            "new"
+        );
+    }
+
+    /// `SetDeploymentRevision` (deployment_util.go) copies the new
+    /// ReplicaSet's revision annotation unparsed.
+    #[tokio::test]
+    async fn the_deployment_takes_an_unreadable_revision_as_it_is() {
+        use kubernetes_rs_storage::memory::MemoryStorage;
+
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = DeploymentController::new(storage.clone(), 5);
+        let deployment: Deployment = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "d", "namespace": "default", "uid": "u1",
+                         "annotations": {}},
+            "spec": {"replicas": 1,
+                     "selector": {"matchLabels": {"app": "d"}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "i"}]}}}
+        }))
+        .unwrap();
+        storage
+            .create(&build_key("deployments", Some("default"), "d"), &deployment)
+            .await
+            .unwrap();
+        let rs: ReplicaSet = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "ReplicaSet",
+            "metadata": {"name": "d-new", "namespace": "default", "uid": "r1",
+                         "labels": {"app": "d"},
+                         "annotations": {"deployment.kubernetes.io/revision": "x"},
+                         "ownerReferences": [{"apiVersion": "apps/v1", "kind": "Deployment",
+                             "name": "d", "uid": "u1", "controller": true}]},
+            "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "d"}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "i"}]}}}
+        }))
+        .unwrap();
+        let rs_key = build_key("replicasets", Some("default"), "d-new");
+        storage.create(&rs_key, &rs).await.unwrap();
+
+        controller.reconcile_deployment(&deployment).await.unwrap();
+
+        let written: Deployment = storage
+            .get(&build_key("deployments", Some("default"), "d"))
+            .await
+            .unwrap();
+        assert_eq!(
+            written.metadata.annotations.unwrap()["deployment.kubernetes.io/revision"],
+            "x"
+        );
+    }
+
+    /// `getNewReplicaSet` (sync.go) sets the Deployment's revision only once
+    /// the new ReplicaSet exists.
+    #[tokio::test]
+    async fn a_failed_create_leaves_the_revision_alone() {
+        use kubernetes_rs_storage::memory::MemoryStorage;
+
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = DeploymentController::new(storage.clone(), 5);
+        let deployment: Deployment = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "d", "namespace": "default", "uid": "u1"},
+            "spec": {"replicas": 1,
+                     "selector": {"matchLabels": {"app": "d"}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "i"}]}}}
+        }))
+        .unwrap();
+        let dep_key = build_key("deployments", Some("default"), "d");
+        storage.create(&dep_key, &deployment).await.unwrap();
+        controller.reconcile_deployment(&deployment).await.unwrap();
+
+        // Take the new ReplicaSet's name for one that is not this Deployment's.
+        let prefix = build_prefix("replicasets", Some("default"));
+        let mut taken: ReplicaSet = storage.list::<ReplicaSet>(&prefix).await.unwrap().remove(0);
+        taken.metadata.owner_references = None;
+        taken.metadata.labels = None;
+        let rs_key = build_key("replicasets", Some("default"), &taken.metadata.name);
+        storage.update(&rs_key, &taken).await.unwrap();
+        storage.delete(&dep_key).await.unwrap();
+        storage.create(&dep_key, &deployment).await.unwrap();
+
+        let deployment: Deployment = storage.get(&dep_key).await.unwrap();
+        assert!(controller.reconcile_deployment(&deployment).await.is_err());
+        let written: Deployment = storage.get(&dep_key).await.unwrap();
+        assert!(!written
+            .metadata
+            .annotations
+            .unwrap_or_default()
+            .contains_key("deployment.kubernetes.io/revision"));
+    }
+
     /// `syncDeployment` (deployment_controller.go): a Deployment being deleted
     /// gets `syncStatusOnly`, so its status follows its ReplicaSets during
     /// foreground or orphan deletion and nothing is created or scaled.

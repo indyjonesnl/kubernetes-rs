@@ -5,6 +5,7 @@
 #![allow(clippy::type_complexity)]
 use kubernetes_rs_common::resources::deployment::{DeploymentCondition, DeploymentStatus};
 use kubernetes_rs_common::resources::policy::IntOrString;
+use kubernetes_rs_common::resources::{Deployment, ReplicaSet};
 use kubernetes_rs_controller_apps::deployment_util::*;
 
 fn s(v: &str) -> IntOrString {
@@ -217,4 +218,93 @@ fn go_integer_wraparound_semantics() {
     assert!(get("9223372036854775808%", 100, true).is_err());
     // float64(MinInt64)*100/100 == -2^63 is representable: MinInt64 -> int32 0.
     assert_eq!(get("-9223372036854775808%", 100, false), Ok(0));
+}
+
+fn annotated(annotations: serde_json::Value) -> (Deployment, ReplicaSet) {
+    let deployment = serde_json::from_value(serde_json::json!({
+        "metadata": {"name": "d", "annotations": {
+            "deployment.kubernetes.io/revision": "7",
+            "kubectl.kubernetes.io/last-applied-configuration": "{}",
+            "deployment.kubernetes.io/desired-replicas": "9",
+            "kubernetes.io/change-cause": "new"}},
+        "spec": {"replicas": 4, "selector": {}, "template": {"spec": {"containers": []}},
+                 "strategy": {"type": "RollingUpdate",
+                              "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 1}}}
+    }))
+    .unwrap();
+    let rs = serde_json::from_value(serde_json::json!({
+        "metadata": {"name": "r", "annotations": annotations},
+        "spec": {"replicas": 0, "selector": {}, "template": {"spec": {"containers": []}}}
+    }))
+    .unwrap();
+    (deployment, rs)
+}
+
+fn annotation<'a>(rs: &'a ReplicaSet, key: &str) -> Option<&'a str> {
+    rs.metadata
+        .annotations
+        .as_ref()?
+        .get(key)
+        .map(String::as_str)
+}
+
+/// `SetNewReplicaSetAnnotations`: the Deployment's annotations except the skip
+/// list, then the revision and, on creation only, the replica counts.
+#[test]
+fn new_replica_set_annotations_are_copied_from_the_deployment() {
+    let (d, mut rs) = annotated(serde_json::json!({"kubernetes.io/change-cause": "old"}));
+    assert!(set_new_replica_set_annotations(&d, &mut rs, 2, true));
+    assert_eq!(annotation(&rs, "kubernetes.io/change-cause"), Some("new"));
+    assert_eq!(
+        annotation(&rs, "deployment.kubernetes.io/revision"),
+        Some("2")
+    );
+    for skipped in [
+        "kubectl.kubernetes.io/last-applied-configuration",
+        "deployment.kubernetes.io/desired-replicas",
+        "deployment.kubernetes.io/revision-history",
+    ] {
+        assert_eq!(annotation(&rs, skipped), None, "{skipped}");
+    }
+    // Nothing left to change.
+    assert!(!set_new_replica_set_annotations(&d, &mut rs, 2, true));
+
+    let (d, mut rs) = annotated(serde_json::json!({}));
+    assert!(set_new_replica_set_annotations(&d, &mut rs, 1, false));
+    assert_eq!(
+        annotation(&rs, "deployment.kubernetes.io/desired-replicas"),
+        Some("4")
+    );
+    assert_eq!(
+        annotation(&rs, "deployment.kubernetes.io/max-replicas"),
+        Some("5")
+    );
+}
+
+/// A rollback to an old ReplicaSet records the revisions it had, within
+/// `maxRevHistoryLengthInChars`.
+#[test]
+fn a_raised_revision_is_appended_to_the_history() {
+    let history = "deployment.kubernetes.io/revision-history";
+    let (d, mut rs) = annotated(serde_json::json!({"deployment.kubernetes.io/revision": "1"}));
+    set_new_replica_set_annotations(&d, &mut rs, 3, true);
+    assert_eq!(annotation(&rs, history), Some("1"));
+    set_new_replica_set_annotations(&d, &mut rs, 5, true);
+    assert_eq!(annotation(&rs, history), Some("1,3"));
+    // A lower revision changes neither.
+    set_new_replica_set_annotations(&d, &mut rs, 4, true);
+    assert_eq!(
+        annotation(&rs, "deployment.kubernetes.io/revision"),
+        Some("5")
+    );
+    assert_eq!(annotation(&rs, history), Some("1,3"));
+
+    // 2000 characters at most: the oldest entries go.
+    let long = vec!["9"; 1000].join(",");
+    let (d, mut rs) = annotated(serde_json::json!({
+        "deployment.kubernetes.io/revision": "10",
+        "deployment.kubernetes.io/revision-history": long}));
+    set_new_replica_set_annotations(&d, &mut rs, 11, true);
+    let got = annotation(&rs, history).unwrap();
+    assert!(got.len() <= 2000 && got.ends_with(",9,10"), "{got}");
 }

@@ -10,10 +10,12 @@
 
 use crate::cel_evaluators::{MatchConditionEvaluator, MatchOutcome};
 use crate::AdmissionWebhookManager;
+use kubernetes_rs_common::admission::AdmissionResponse;
 use kubernetes_rs_common::admission::{
     AdmissionReview, AdmissionReviewResponse, GroupVersionKind, GroupVersionResource, Operation,
     UserInfo,
 };
+use kubernetes_rs_common::authz::{AlwaysAllowAuthorizer, AlwaysDenyAuthorizer, Authorizer};
 use kubernetes_rs_common::resources::{
     FailurePolicy, MatchCondition, MutatingWebhook, MutatingWebhookConfiguration, OperationType,
     Rule, RuleWithOperations, SideEffectClass, ValidatingWebhook, ValidatingWebhookConfiguration,
@@ -105,10 +107,22 @@ fn user() -> UserInfo {
     }
 }
 
+fn manager(
+    storage: Arc<MemoryStorage>,
+    authorizer: Option<Arc<dyn Authorizer>>,
+) -> AdmissionWebhookManager<MemoryStorage> {
+    let manager = AdmissionWebhookManager::new(storage);
+    match authorizer {
+        Some(a) => manager.with_authorizer(a),
+        None => manager,
+    }
+}
+
 async fn validating(
     url: &str,
     policy: FailurePolicy,
     conds: Vec<MatchCondition>,
+    authorizer: Option<Arc<dyn Authorizer>>,
 ) -> kubernetes_rs_common::Result<kubernetes_rs_common::admission::AdmissionResponse> {
     let storage = Arc::new(MemoryStorage::new());
     let cfg = ValidatingWebhookConfiguration {
@@ -137,7 +151,7 @@ async fn validating(
         .create("/registry/validatingwebhookconfigurations/v", &cfg)
         .await
         .unwrap();
-    AdmissionWebhookManager::new(storage)
+    manager(storage, authorizer)
         .run_validating_webhooks(
             &Operation::Create,
             &gvk(),
@@ -155,6 +169,7 @@ async fn mutating(
     url: &str,
     policy: FailurePolicy,
     conds: Vec<MatchCondition>,
+    authorizer: Option<Arc<dyn Authorizer>>,
 ) -> kubernetes_rs_common::Result<kubernetes_rs_common::admission::AdmissionResponse> {
     let storage = Arc::new(MemoryStorage::new());
     let cfg = MutatingWebhookConfiguration {
@@ -184,7 +199,7 @@ async fn mutating(
         .create("/registry/mutatingwebhookconfigurations/m", &cfg)
         .await
         .unwrap();
-    AdmissionWebhookManager::new(storage)
+    manager(storage, authorizer)
         .run_mutating_webhooks(
             &Operation::Create,
             &gvk(),
@@ -219,7 +234,7 @@ fn request() -> kubernetes_rs_common::admission::AdmissionRequest {
 #[tokio::test]
 async fn validating_budget_exhausted_fail_forbids_the_request() {
     let url = deny_server().await;
-    let r = validating(&url, FailurePolicy::Fail, heavy3()).await;
+    let r = validating(&url, FailurePolicy::Fail, heavy3(), None).await;
     let err = r.expect_err("a spent budget must fail the request");
     let msg = err.to_string();
     assert!(
@@ -233,7 +248,7 @@ async fn validating_budget_exhausted_fail_forbids_the_request() {
 #[tokio::test]
 async fn validating_budget_exhausted_ignore_skips_the_webhook() {
     let url = deny_server().await;
-    let r = validating(&url, FailurePolicy::Ignore, heavy3()).await;
+    let r = validating(&url, FailurePolicy::Ignore, heavy3(), None).await;
     assert!(
         matches!(
             r,
@@ -246,7 +261,7 @@ async fn validating_budget_exhausted_ignore_skips_the_webhook() {
 #[tokio::test]
 async fn mutating_budget_exhausted_fail_forbids_the_request() {
     let url = deny_server().await;
-    let r = mutating(&url, FailurePolicy::Fail, heavy3()).await;
+    let r = mutating(&url, FailurePolicy::Fail, heavy3(), None).await;
     let err = r.expect_err("a spent budget must fail the request");
     assert!(err.to_string().contains("running out of cost budget"));
 }
@@ -254,7 +269,7 @@ async fn mutating_budget_exhausted_fail_forbids_the_request() {
 #[tokio::test]
 async fn mutating_budget_exhausted_ignore_skips_the_webhook() {
     let url = deny_server().await;
-    let r = mutating(&url, FailurePolicy::Ignore, heavy3()).await;
+    let r = mutating(&url, FailurePolicy::Ignore, heavy3(), None).await;
     assert!(r.is_ok(), "{r:?}");
 }
 
@@ -293,4 +308,38 @@ fn false_condition_wins_over_a_preceding_error() {
         e.evaluate(&conds, &request(), None),
         MatchOutcome::NotMatched
     );
+}
+
+/// `matcher.Match` passes `Authorizer: authz` to `ForInput`
+/// (matchconditions/matcher.go:86-89), so `authorizer` and
+/// `authorizer.requestResource` are bound for webhook matchConditions (#6099).
+#[tokio::test]
+async fn match_conditions_bind_the_request_authorizer() {
+    let url = deny_server().await;
+    for expression in [
+        "authorizer.group('').resource('configmaps').check('get').allowed()",
+        "authorizer.requestResource.check('delete').allowed()",
+    ] {
+        let conds = || vec![cond("authz", expression)];
+        let allow: Arc<dyn Authorizer> = Arc::new(AlwaysAllowAuthorizer);
+        let deny: Arc<dyn Authorizer> = Arc::new(AlwaysDenyAuthorizer);
+
+        // Allowed: the webhook is called and denies.
+        let v = validating(&url, FailurePolicy::Fail, conds(), Some(allow.clone())).await;
+        let m = mutating(&url, FailurePolicy::Fail, conds(), Some(allow)).await;
+        for response in [v, m] {
+            let response = format!("{response:?}");
+            assert!(response.contains("denied the request"), "{response}");
+        }
+
+        // Not allowed: the condition is false and the webhook is skipped.
+        let v = validating(&url, FailurePolicy::Fail, conds(), Some(deny.clone())).await;
+        let m = mutating(&url, FailurePolicy::Fail, conds(), Some(deny)).await;
+        for response in [v, m] {
+            assert!(
+                matches!(response, Ok(AdmissionResponse::Allow)),
+                "{response:?}"
+            );
+        }
+    }
 }

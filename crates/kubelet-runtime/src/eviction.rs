@@ -1060,6 +1060,75 @@ pub fn parse_threshold_value(signal: &str, value: &str) -> Result<Option<Evictio
     Ok(Some(EvictionValue::Absolute(bytes)))
 }
 
+fn signal_from_config_key(name: &str) -> Result<EvictionSignal> {
+    EvictionSignal::from_upstream_name(name)
+        .ok_or_else(|| anyhow!("unsupported eviction signal {name}"))
+}
+
+/// Parse a config-file `evictionHard` / `evictionSoft` map: upstream
+/// `parseThresholdStatements` (pkg/kubelet/eviction/helpers.go).
+pub fn parse_eviction_map(
+    statements: &HashMap<String, String>,
+) -> Result<HashMap<EvictionSignal, EvictionValue>> {
+    let mut out = HashMap::new();
+    for (name, value) in statements {
+        let signal = signal_from_config_key(name)?;
+        if let Some(parsed) = parse_threshold_value(name, value)? {
+            out.insert(signal, parsed);
+        }
+    }
+    Ok(out)
+}
+
+/// Parse a config-file `evictionSoftGracePeriod` map: upstream
+/// `parseGracePeriods` (helpers.go:436-456).
+pub fn parse_grace_period_map(
+    statements: &HashMap<String, String>,
+) -> Result<HashMap<EvictionSignal, Duration>> {
+    let mut out = HashMap::new();
+    for (name, value) in statements {
+        let signal = signal_from_config_key(name)?;
+        let nanos = kubernetes_rs_common::go_duration::parse_go_duration(value)
+            .map_err(|e| anyhow!("eviction grace period {name}: {e}"))?;
+        let nanos = u64::try_from(nanos).map_err(|_| {
+            anyhow!("invalid eviction grace period specified: {value}, must be a positive value")
+        })?;
+        out.insert(signal, Duration::from_nanos(nanos));
+    }
+    Ok(out)
+}
+
+/// A `MapStringString` flag value, `k1=v1,k2=v2`
+/// (component-base/cli/flag/map_string_string.go `Set`).
+pub fn parse_map_string_string(value: &str) -> Result<HashMap<String, String>> {
+    let mut out = HashMap::new();
+    for pair in value.split(',').filter(|p| !p.is_empty()) {
+        let (k, v) = pair
+            .split_once('=')
+            .ok_or_else(|| anyhow!("malformed pair, expect string=string: {pair}"))?;
+        out.insert(k.trim().to_string(), v.trim().to_string());
+    }
+    Ok(out)
+}
+
+/// Check `evictionMinimumReclaim` as upstream `parseMinimumReclaims`
+/// (helpers.go:459-495) does: known signals, positive values.
+pub fn validate_minimum_reclaim(statements: &HashMap<String, String>) -> Result<()> {
+    for (name, value) in statements {
+        signal_from_config_key(name)?;
+        let positive = match value.strip_suffix('%') {
+            Some(pct) => pct.parse::<f64>().is_ok_and(|p| p > 0.0),
+            None => Quantity::parse(value).is_ok_and(|q| !q.is_negative()),
+        };
+        if !positive {
+            return Err(anyhow!(
+                "eviction minimum reclaim {name} must be positive: {value}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Build the threshold list from `--eviction-hard` and `--eviction-soft` maps.
 ///
 /// `hard` and `soft` are the parsed CLI values. An entry present only in `soft`

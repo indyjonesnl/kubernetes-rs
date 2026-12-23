@@ -366,16 +366,51 @@ pub fn build_eviction_manager(
         .or_else(|| config_file.map(|c| c.effective_eviction_max_pod_grace_period()))
         .unwrap_or(0);
 
-    // If the user did NOT pass --eviction-hard at all, we use upstream defaults.
-    // If they passed an empty string, eviction is disabled.
-    let (use_defaults, hard_raw, soft_raw) = match (&args.eviction_hard, &args.eviction_soft) {
-        (None, None) => (true, "", ""),
-        (Some(h), None) => (false, h.as_str(), ""),
-        (None, Some(s)) => (false, "", s.as_str()),
-        (Some(h), Some(s)) => (false, h.as_str(), s.as_str()),
+    // `kubeletConfigFlagPrecedence` (cmd/kubelet/app/server.go:405-431) re-parses
+    // the flags over the config file, so a flag replaces that file map as a whole.
+    // An empty `--eviction-hard` disables hard eviction.
+    let hard = match (&args.eviction_hard, config_file) {
+        (Some(flag), _) => Some(parse_eviction_flag(flag).context("parsing --eviction-hard")?),
+        (None, Some(file)) => Some(
+            eviction::parse_eviction_map(&file.effective_eviction_hard())
+                .context("parsing evictionHard")?,
+        ),
+        (None, None) => None,
     };
+    let soft = match &args.eviction_soft {
+        Some(flag) => Some(parse_eviction_flag(flag).context("parsing --eviction-soft")?),
+        None => config_file
+            .and_then(|c| c.eviction_soft.as_ref())
+            .map(eviction::parse_eviction_map)
+            .transpose()
+            .context("parsing evictionSoft")?,
+    };
+    let grace = match (&args.eviction_soft_grace_period, config_file) {
+        (None, Some(file)) => file
+            .eviction_soft_grace_period
+            .as_ref()
+            .map(eviction::parse_grace_period_map)
+            .transpose()
+            .context("parsing evictionSoftGracePeriod")?
+            .unwrap_or_default(),
+        (flag, _) => parse_soft_grace_periods(flag.as_deref())
+            .context("parsing --eviction-soft-grace-period")?,
+    };
+    // `ParseThresholdConfig` checks whichever minimum reclaim wins.
+    match &args.eviction_minimum_reclaim {
+        Some(flag) => eviction::parse_map_string_string(flag)
+            .and_then(|m| eviction::validate_minimum_reclaim(&m))
+            .context("parsing --eviction-minimum-reclaim")?,
+        None => {
+            if let Some(file) = config_file.and_then(|c| c.eviction_minimum_reclaim.as_ref()) {
+                eviction::validate_minimum_reclaim(file)
+                    .context("parsing evictionMinimumReclaim")?;
+            }
+        }
+    }
 
-    if use_defaults {
+    // Neither a config file nor a threshold flag: upstream defaults.
+    if hard.is_none() && soft.is_none() {
         info!(
             "Eviction: using upstream default thresholds (transition_period = {:?})",
             transition_period
@@ -386,15 +421,17 @@ pub fn build_eviction_manager(
                 .with_max_pod_grace_period(max_pod_grace),
         );
     }
+    let hard = hard.unwrap_or_default();
+    let soft = soft.unwrap_or_default();
 
-    let hard = parse_eviction_flag(hard_raw).context("parsing --eviction-hard")?;
-    let soft = parse_eviction_flag(soft_raw).context("parsing --eviction-soft")?;
-    let grace = parse_soft_grace_periods(args.eviction_soft_grace_period.as_deref())
-        .context("parsing --eviction-soft-grace-period")?;
+    // `ParseThresholdConfig` (pkg/kubelet/eviction/helpers.go).
+    if let Some(signal) = soft.keys().find(|s| !grace.contains_key(s)) {
+        anyhow::bail!("grace period must be specified for the soft eviction threshold {signal:?}");
+    }
 
     if hard.is_empty() && soft.is_empty() {
         info!(
-            "Eviction: explicitly disabled by empty --eviction-hard/--eviction-soft \
+            "Eviction: explicitly disabled by empty eviction thresholds \
              (no node-condition updates, no eviction sync)"
         );
         return Ok(EvictionManager::with_config(Vec::new(), transition_period)

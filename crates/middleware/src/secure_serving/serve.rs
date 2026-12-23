@@ -44,7 +44,7 @@ use std::hash::{Hash, Hasher};
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{watch, Notify};
@@ -505,6 +505,19 @@ fn chain_verifies(current: &VerifierFn, chain: &[Vec<u8>]) -> bool {
         .is_ok()
 }
 
+static TLS_HANDSHAKE_ERRORS: LazyLock<prometheus::IntCounter> = LazyLock::new(|| {
+    let counter = prometheus::IntCounter::new(
+        "apiserver_tls_handshake_errors_total",
+        "Number of requests dropped with 'TLS handshake error from' error",
+    )
+    .expect("valid metric");
+    let _ = kubernetes_rs_common::observability::register_tracked(
+        prometheus::default_registry(),
+        &counter,
+    );
+    counter
+});
+
 /// A TLS acceptor that injects the verified client-cert chain as a
 /// [`crate::PeerCertificates`] request extension (the equivalent of
 /// `req.TLS.PeerCertificates`).
@@ -518,6 +531,7 @@ fn chain_verifies(current: &VerifierFn, chain: &[Vec<u8>]) -> bool {
 pub struct PeerCertAcceptor {
     inner: RustlsAcceptor,
     front_proxy: Option<FrontProxyTrust>,
+    handshake_errors: Option<prometheus::IntCounter>,
 }
 
 impl PeerCertAcceptor {
@@ -526,7 +540,17 @@ impl PeerCertAcceptor {
         Self {
             inner: RustlsAcceptor::new(config),
             front_proxy: None,
+            handshake_errors: None,
         }
+    }
+
+    /// Count failed handshakes in `apiserver_tls_handshake_errors_total`
+    /// (endpoints/metrics/metrics.go:163-171), which upstream increments for
+    /// each "http: TLS handshake error" line of its HTTP server
+    /// (server/secure_serving.go:298-309).
+    pub fn with_handshake_error_metric(mut self) -> Self {
+        self.handshake_errors = Some(TLS_HANDSHAKE_ERRORS.clone());
+        self
     }
 
     /// Enable request-header (front-proxy) authentication. The `RustlsConfig`
@@ -564,8 +588,13 @@ where
     fn accept(&self, stream: I, service: S) -> Self::Future {
         let inner = self.inner.clone();
         let front_proxy = self.front_proxy.clone();
+        let handshake_errors = self.handshake_errors.clone();
         Box::pin(async move {
-            let (tls_stream, service) = inner.accept(stream, service).await?;
+            let (tls_stream, service) = inner.accept(stream, service).await.inspect_err(|_| {
+                if let Some(errors) = &handshake_errors {
+                    errors.inc();
+                }
+            })?;
 
             // `get_ref().1` is the rustls ServerConnection post-handshake; the
             // chain it returns is already verified against the client CA. Copy

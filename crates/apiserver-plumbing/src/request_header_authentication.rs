@@ -273,7 +273,8 @@ pub fn mtls_acceptor(
     tasks.extend(union.clone().run());
     tasks.extend(controller.clone().run());
 
-    let acceptor = crate::peer_cert_acceptor::PeerCertAcceptor::new(controller.rustls_config());
+    let acceptor = crate::peer_cert_acceptor::PeerCertAcceptor::new(controller.rustls_config())
+        .with_handshake_error_metric();
     let acceptor = match (trust, request_header_ca) {
         (Some(t), Some(rh_ca)) => acceptor.with_request_header(
             t.config.clone(),

@@ -1394,7 +1394,8 @@ pub async fn run_cli() -> Result<()> {
                 }
                 None => crate::peer_cert_acceptor::PeerCertAcceptor::new(
                     plain_config.expect("set when no client CA"),
-                ),
+                )
+                .with_handshake_error_metric(),
             };
             let mut builder =
                 hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
@@ -1428,8 +1429,11 @@ pub async fn run_cli() -> Result<()> {
                 .serve(crate::serve_service(app))
                 .await?;
         } else {
-            let mut server =
-                axum_server::bind_rustls(addr, plain_config.expect("set when no client CA"));
+            let acceptor = crate::peer_cert_acceptor::PeerCertAcceptor::new(
+                plain_config.expect("set when no client CA"),
+            )
+            .with_handshake_error_metric();
+            let mut server = axum_server::bind(addr).acceptor(acceptor);
             apply_http2_tuning!(server);
             server
                 .handle(server_handle.clone())

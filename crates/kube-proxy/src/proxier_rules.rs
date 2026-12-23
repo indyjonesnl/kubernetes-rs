@@ -4,7 +4,7 @@
 //! KUBE-SEP chains and the filter-table REJECT/DROP/firewall rules) and
 //! `writeServiceToEndpointRules` (`:1543-1587`).
 //!
-//! The top-level chains, the hostPort block and the jump rules stay in
+//! The top-level chains, the masquerade block and the jump rules stay in
 //! `iptables.rs`; only the part that depends on the Service and Endpoints
 //! maps lives here, as a pure function over [`ServicePortMap`] /
 //! [`EndpointsMap`] so it can be tested like `TestOverallIPTablesRules`.

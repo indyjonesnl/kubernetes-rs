@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use kubernetes_rs_common::resources::{EndpointSlice, Endpoints, Pod, Service};
+use kubernetes_rs_common::resources::{EndpointSlice, Endpoints, Service};
 use kubernetes_rs_storage::Storage;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -78,8 +78,7 @@ fn record_sync_success(no_local: crate::proxier_rules::NoLocalEndpoints) {
 pub struct KubeProxy<S: Storage> {
     storage: Arc<S>,
     iptables: IptablesManager,
-    /// Name of the node we're running on. Used to filter pods so we only
-    /// install KUBE-HOSTPORTS DNAT rules for locally-scheduled pods.
+    /// Name of the node we're running on.
     node_name: String,
     /// Hash of last synced state to avoid unnecessary flush+rebuild cycles.
     /// K8s uses iptables-restore for atomic updates; we approximate by skipping
@@ -298,15 +297,6 @@ impl<S: Storage> KubeProxy<S> {
             .await
             .unwrap_or_default();
 
-        // Get all pods so we can install KUBE-HOSTPORTS DNAT rules for pods
-        // scheduled on this node. Filtering is done inside
-        // `build_hostport_rules` based on `pod.spec.node_name`.
-        let all_pods: Vec<Pod> = self
-            .storage
-            .list("/registry/pods/")
-            .await
-            .unwrap_or_default();
-
         // Build EndpointSlice map: key = "namespace/service-name" -> list of (ip, port_name, port_number)
         // This preserves port information from EndpointSlices so kube-proxy can route multi-port services
         let mut endpointslice_map: HashMap<String, Vec<(String, Option<String>, u16)>> =
@@ -385,32 +375,6 @@ impl<S: Storage> KubeProxy<S> {
         current_hash ^= services.len() as u64;
         current_hash ^= (endpoints_map.len() as u64).wrapping_mul(31);
         current_hash ^= (all_endpointslices.len() as u64).wrapping_mul(37);
-        // Hash hostPort-relevant pod state so KUBE-HOSTPORTS resyncs
-        // when a local pod is added, gets an IP, or has its ports changed.
-        for pod in &all_pods {
-            let Some(spec) = pod.spec.as_ref() else {
-                continue;
-            };
-            if spec.node_name.as_deref() != Some(&self.node_name) {
-                continue;
-            }
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            pod.metadata.uid.hash(&mut h);
-            pod.status
-                .as_ref()
-                .and_then(|s| s.pod_ip.as_deref())
-                .hash(&mut h);
-            for c in &spec.containers {
-                for p in c.ports.iter().flatten() {
-                    p.host_port.hash(&mut h);
-                    p.container_port.hash(&mut h);
-                    p.protocol.hash(&mut h);
-                    p.host_ip.hash(&mut h);
-                }
-            }
-            current_hash ^= h.finish();
-        }
-
         // Everything the renderer reads: the Service port map (ClusterIP,
         // ports, affinity, external IPs, LB VIPs and source ranges, traffic
         // policies, health check port) and the endpoint map (readiness,
@@ -487,7 +451,6 @@ impl<S: Storage> KubeProxy<S> {
                 &svc_port_map,
                 &ep_map,
                 &topology_labels,
-                &all_pods,
                 &self.node_name,
             );
         info!("Kube-proxy built {} bytes of NAT rules", nat_rules.len());

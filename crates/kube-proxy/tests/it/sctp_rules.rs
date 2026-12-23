@@ -41,7 +41,7 @@ async fn sctp_service_is_captured_with_sctp_protocol() {
         vec![("10.244.0.9".to_string(), Some("s".to_string()), 9999u16)],
     );
     let rules = IptablesManager::for_testing(true)
-        .build_nat_rules(&[sctp_service()], &eps, &[], "n")
+        .build_nat_rules(&[sctp_service()], &eps, "n")
         .await;
     for expected in [
         // ClusterIP capture, NodePort capture and the endpoint DNAT, as

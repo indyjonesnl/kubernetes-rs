@@ -18,8 +18,8 @@ pub mod serve_metrics;
 pub mod service_health;
 pub mod service_map;
 pub mod topology;
+mod watches;
 
-use futures::StreamExt;
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_storage::api_storage::ApiStorage;
 use kubernetes_rs_storage::{Storage, StorageBackend};
@@ -451,8 +451,6 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
         });
     }
 
-    let sync_interval = tokio::time::Duration::from_secs(config.sync_interval);
-
     // `Proxier.Sync` (proxier.go:523-529).
     let request_sync = {
         let run_now = Arc::clone(&run_now);
@@ -471,130 +469,17 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("install SIGTERM handler");
 
-    loop {
-        run_now();
-
-        // Watch services, endpoints, AND endpointslices for fast iptables updates.
-        // K8s kube-proxy watches all three resource types to react immediately
-        // when backends change.
-        let svc_watch = storage.watch("/registry/services/").await;
-        let ep_watch = storage.watch("/registry/endpoints/").await;
-        let es_watch = storage.watch("/registry/endpointslices/").await;
-        // Watch pods so that hostPort changes (new pod scheduled, pod IP
-        // assigned, pod deleted) trigger a fast KUBE-HOSTPORTS rebuild.
-        let pod_watch = storage.watch("/registry/pods/").await;
-
-        let mut svc_watch = match svc_watch {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::error!("Failed to establish service watch: {}, retrying", e);
-                tokio::time::sleep(sync_interval).await;
-                continue;
-            }
-        };
-        let mut ep_watch = match ep_watch {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::error!("Failed to establish endpoints watch: {}, retrying", e);
-                tokio::time::sleep(sync_interval).await;
-                continue;
-            }
-        };
-        let mut es_watch = match es_watch {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::error!("Failed to establish endpointslice watch: {}, retrying", e);
-                tokio::time::sleep(sync_interval).await;
-                continue;
-            }
-        };
-        let mut pod_watch = match pod_watch {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::error!("Failed to establish pod watch: {}, retrying", e);
-                tokio::time::sleep(sync_interval).await;
-                continue;
-            }
-        };
-
-        let mut watch_broken = false;
-        while !watch_broken {
-            tokio::select! {
-                event = svc_watch.next() => {
-                    match event {
-                        Some(Ok(_)) => {
-                            // Proxier.Sync (iptables/proxier.go:523-528).
-                            request_sync();
-                        }
-                        Some(Err(e)) => {
-                            tracing::warn!("Service watch error: {}, reconnecting", e);
-                            watch_broken = true;
-                        }
-                        None => {
-                            tracing::warn!("Service watch stream ended, reconnecting");
-                            watch_broken = true;
-                        }
-                    }
-                }
-                event = ep_watch.next() => {
-                    match event {
-                        Some(Ok(_)) => {
-                            // Proxier.Sync (iptables/proxier.go:523-528).
-                            request_sync();
-                        }
-                        Some(Err(e)) => {
-                            tracing::warn!("Endpoints watch error: {}, reconnecting", e);
-                            watch_broken = true;
-                        }
-                        None => {
-                            tracing::warn!("Endpoints watch stream ended, reconnecting");
-                            watch_broken = true;
-                        }
-                    }
-                }
-                event = es_watch.next() => {
-                    match event {
-                        Some(Ok(_)) => {
-                            // Proxier.Sync (iptables/proxier.go:523-528).
-                            request_sync();
-                        }
-                        Some(Err(e)) => {
-                            tracing::warn!("EndpointSlice watch error: {}, reconnecting", e);
-                            watch_broken = true;
-                        }
-                        None => {
-                            tracing::warn!("EndpointSlice watch stream ended, reconnecting");
-                            watch_broken = true;
-                        }
-                    }
-                }
-                event = pod_watch.next() => {
-                    match event {
-                        Some(Ok(_)) => {
-                            // Proxier.Sync (iptables/proxier.go:523-528).
-                            request_sync();
-                        }
-                        Some(Err(e)) => {
-                            tracing::warn!("Pod watch error: {}, reconnecting", e);
-                            watch_broken = true;
-                        }
-                        None => {
-                            tracing::warn!("Pod watch stream ended, reconnecting");
-                            watch_broken = true;
-                        }
-                    }
-                }
-                _ = tokio::signal::ctrl_c() => {
-                    info!("Received SIGINT — shutting down");
-                    return Ok(());
-                }
-                _ = sigterm.recv() => {
-                    info!("Received SIGTERM — shutting down");
-                    return Ok(());
-                }
-            }
-        }
+    let watches = watches::watch_loop(
+        |prefix| storage.watch(prefix),
+        move || run_now(),
+        request_sync,
+    );
+    tokio::select! {
+        never = watches => match never {},
+        _ = tokio::signal::ctrl_c() => info!("Received SIGINT — shutting down"),
+        _ = sigterm.recv() => info!("Received SIGTERM — shutting down"),
     }
+    Ok(())
 }
 
 /// `proxyutil.FullSyncPeriod` (pkg/proxy/util/utils.go): the longest a proxier

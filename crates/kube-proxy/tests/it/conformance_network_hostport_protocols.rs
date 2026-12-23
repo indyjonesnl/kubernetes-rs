@@ -1,31 +1,21 @@
 //! Scoped mirror of the Kubernetes v1.35 conformance suite for
-//! [sig-network] HostPort and multi-protocol service routing.
+//! [sig-network] multi-protocol service routing.
 //!
 //! Source of truth: Ginkgo descriptors at
 //! https://github.com/kubernetes/kubernetes/tree/release-1.35/test/e2e/network/
-//! (`hostport.go`, `service.go`)
+//! (`service.go`)
 //!
-//! Strategy: kube-proxy owns iptables-rule emission for hostPort DNAT rules
-//! (`build_hostport_rules`) and multi-protocol service DNAT rules
-//! (`build_nat_rules`). These tests call both builder functions and assert the
-//! resulting `iptables-restore` strings contain the expected rules.
-//!
-//! Connectivity specs (packets arriving at nodeIP:hostPort reaching podIP)
-//! are verified at the rule-generation level: the connectivity the upstream
-//! e2e dial exercises is a property of the emitted DNAT rule, so we assert the
-//! rule is present, scoped (hostIP), and routes to the correct per-protocol
-//! target. The privileged live-socket dial itself belongs to the cluster e2e
-//! suite, not this unit test.
+//! These tests call `build_nat_rules` and assert the resulting
+//! `iptables-restore` string contains the expected rules. hostPort is not here:
+//! it is the CNI portmap plugin's job, as upstream.
 
 use kubernetes_rs_common::resources::endpointslice::EndpointPort as ESEndpointPort;
 use kubernetes_rs_common::resources::{
-    Container, ContainerPort, Endpoint, EndpointConditions, EndpointSlice, IntOrString, Pod,
-    PodSpec, PodStatus, Service, ServicePort, ServiceSpec, ServiceType,
+    Endpoint, EndpointConditions, EndpointSlice, IntOrString, Service, ServicePort, ServiceSpec,
+    ServiceType,
 };
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
-use kubernetes_rs_kube_proxy::iptables::{
-    IptablesManager, DEFAULT_CLUSTER_CIDR, DEFAULT_NODEPORT_RANGE,
-};
+use kubernetes_rs_kube_proxy::iptables::IptablesManager;
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------------------
@@ -34,75 +24,6 @@ use std::collections::HashMap;
 
 fn test_iptables() -> IptablesManager {
     IptablesManager::for_testing(true)
-}
-
-fn pod_with_hostport(
-    name: &str,
-    namespace: &str,
-    node_name: &str,
-    pod_ip: &str,
-    container_port: u16,
-    host_port: u16,
-    protocol: &str,
-) -> Pod {
-    pod_with_hostport_ip(
-        name,
-        namespace,
-        node_name,
-        pod_ip,
-        container_port,
-        host_port,
-        protocol,
-        None,
-    )
-}
-
-/// Like [`pod_with_hostport`] but additionally pins the hostPort to a specific
-/// `hostIP`. Passing `Some("10.0.0.5")` exercises the `-d <hostIP>/32` DNAT
-/// destination match; `None` (or `0.0.0.0`) emits a wildcard rule.
-#[allow(clippy::too_many_arguments)]
-fn pod_with_hostport_ip(
-    name: &str,
-    namespace: &str,
-    node_name: &str,
-    pod_ip: &str,
-    container_port: u16,
-    host_port: u16,
-    protocol: &str,
-    host_ip: Option<&str>,
-) -> Pod {
-    Pod {
-        type_meta: TypeMeta {
-            kind: "Pod".to_string(),
-            api_version: "v1".to_string(),
-        },
-        metadata: ObjectMeta {
-            name: name.to_string(),
-            namespace: Some(namespace.to_string()),
-            uid: format!("uid-{}", name),
-            ..ObjectMeta::default()
-        },
-        spec: Some(PodSpec {
-            node_name: Some(node_name.to_string()),
-            containers: vec![Container {
-                name: "c".to_string(),
-                image: "registry.k8s.io/e2e-test-images/agnhost:2.55".to_string(),
-                ports: Some(vec![ContainerPort {
-                    container_port: i32::from(container_port),
-                    name: Some("http".to_string()),
-                    protocol: protocol.to_string(),
-                    host_port: Some(i32::from(host_port)),
-                    host_ip: host_ip.map(String::from),
-                }]),
-                ..Default::default()
-            }],
-            ..PodSpec::default()
-        }),
-        status: Some(PodStatus {
-            pod_ip: Some(pod_ip.to_string()),
-            ..PodStatus::default()
-        }),
-    }
 }
 
 fn cluster_ip_service(
@@ -232,411 +153,6 @@ fn endpointslice_map(
 }
 
 // ---------------------------------------------------------------------------
-// HostPort conflict rules
-// Upstream: test/e2e/network/hostport.go
-// ---------------------------------------------------------------------------
-
-/// [sig-network] HostPort validates that there is no conflict between pods
-/// with same hostPort but different hostIP and protocol [LinuxOnly]
-/// [Conformance]
-///
-/// Upstream: k8s.io/kubernetes/test/e2e/network/hostport.go:219
-/// Sonobuoy (Round 160): FAIL (failing.txt)
-///
-/// kube-proxy must emit independent DNAT rules for pod1 (TCP, hostPort A)
-/// and pod2 (TCP, hostPort B). Two pods with different host-ports must
-/// coexist — neither rule should be absent.
-#[test]
-fn hostport_no_conflict_different_hostport_values() {
-    let mgr = IptablesManager::new(
-        DEFAULT_CLUSTER_CIDR.to_string(),
-        DEFAULT_NODEPORT_RANGE.to_string(),
-    );
-    let pods = vec![
-        pod_with_hostport(
-            "pod-a",
-            "default",
-            "node-1",
-            "10.244.0.10",
-            8080,
-            54321,
-            "TCP",
-        ),
-        pod_with_hostport(
-            "pod-b",
-            "default",
-            "node-1",
-            "10.244.0.11",
-            8080,
-            54322,
-            "TCP",
-        ),
-    ];
-
-    let rules = mgr.build_hostport_rules(&pods, "node-1");
-
-    // Both DNAT targets must appear — no clobbering.
-    assert!(
-        rules.contains("--dport 54321"),
-        "pod-a hostPort 54321 must be present: {}",
-        rules
-    );
-    assert!(
-        rules.contains("--dport 54322"),
-        "pod-b hostPort 54322 must be present: {}",
-        rules
-    );
-    assert!(
-        rules.contains("-j DNAT --to-destination 10.244.0.10:8080"),
-        "pod-a DNAT target: {}",
-        rules
-    );
-    assert!(
-        rules.contains("-j DNAT --to-destination 10.244.0.11:8080"),
-        "pod-b DNAT target: {}",
-        rules
-    );
-}
-
-/// [sig-network] HostPort — same hostPort different protocols coexist
-///
-/// Upstream: k8s.io/kubernetes/test/e2e/network/hostport.go (TCP vs UDP
-/// variant). Sonobuoy (Round 160): FAIL (failing.txt — sub-case).
-///
-/// Pod A uses TCP on hostPort 9999; pod B uses UDP on hostPort 9999. Both
-/// must produce distinct DNAT rules since the protocol forms part of the
-/// match tuple (`-p tcp` vs `-p udp`). Neither rule should be absent.
-#[test]
-fn hostport_same_port_different_protocol_both_rules_present() {
-    let mgr = IptablesManager::new(
-        DEFAULT_CLUSTER_CIDR.to_string(),
-        DEFAULT_NODEPORT_RANGE.to_string(),
-    );
-    let pods = vec![
-        pod_with_hostport(
-            "tcp-pod",
-            "default",
-            "node-1",
-            "10.244.0.20",
-            7070,
-            9999,
-            "TCP",
-        ),
-        pod_with_hostport(
-            "udp-pod",
-            "default",
-            "node-1",
-            "10.244.0.21",
-            7070,
-            9999,
-            "UDP",
-        ),
-    ];
-
-    let rules = mgr.build_hostport_rules(&pods, "node-1");
-
-    // The TCP rule must reference port 9999 with tcp protocol.
-    assert!(
-        rules.contains("-p tcp") && rules.contains("--dport 9999"),
-        "TCP hostPort 9999 rule must be present: {}",
-        rules
-    );
-    // The UDP rule must also reference port 9999 with udp protocol.
-    assert!(
-        rules.contains("-p udp") && rules.contains("--dport 9999"),
-        "UDP hostPort 9999 rule must be present: {}",
-        rules
-    );
-    // Both DNAT destinations must be in the output.
-    assert!(
-        rules.contains("10.244.0.20:7070"),
-        "TCP pod DNAT target must be present: {}",
-        rules
-    );
-    assert!(
-        rules.contains("10.244.0.21:7070"),
-        "UDP pod DNAT target must be present: {}",
-        rules
-    );
-}
-
-/// [sig-network] HostPort — KUBE-HOSTPORTS chain must be declared for all
-/// node pods with hostPorts
-///
-/// Upstream: k8s.io/kubernetes/test/e2e/network/hostport.go (chain structure)
-/// Sonobuoy (Round 160): FAIL (failing.txt — sub-case)
-///
-/// The iptables-restore blob must begin with `*nat` and contain the
-/// `:KUBE-HOSTPORTS - [0:0]` chain declaration so the kernel creates/clears
-/// the chain even if the previous pod list was empty.
-#[test]
-fn hostport_chain_header_always_emitted() {
-    let mgr = IptablesManager::new(
-        DEFAULT_CLUSTER_CIDR.to_string(),
-        DEFAULT_NODEPORT_RANGE.to_string(),
-    );
-    let pods = vec![pod_with_hostport(
-        "single",
-        "default",
-        "node-1",
-        "10.244.0.30",
-        8080,
-        31000,
-        "TCP",
-    )];
-
-    let rules = mgr.build_hostport_rules(&pods, "node-1");
-    assert!(
-        rules.starts_with("*nat\n"),
-        "iptables-restore blob must start with *nat: {}",
-        rules
-    );
-    assert!(
-        rules.contains(":KUBE-HOSTPORTS - [0:0]"),
-        "KUBE-HOSTPORTS chain header must be present: {}",
-        rules
-    );
-    assert!(
-        rules.ends_with("COMMIT\n"),
-        "iptables-restore blob must end with COMMIT: {}",
-        rules
-    );
-}
-
-/// [sig-network] HostPort — pods on remote nodes must be excluded
-///
-/// Upstream: k8s.io/kubernetes/test/e2e/network/hostport.go (per-node
-/// isolation). Sonobuoy (Round 160): FAIL (failing.txt — sub-case).
-///
-/// kube-proxy is per-node: it must install DNAT rules only for pods
-/// scheduled to its own node. A pod on a different node is handled by THAT
-/// node's kube-proxy and must not appear in local rules.
-#[test]
-fn hostport_remote_node_pods_excluded() {
-    let mgr = IptablesManager::new(
-        DEFAULT_CLUSTER_CIDR.to_string(),
-        DEFAULT_NODEPORT_RANGE.to_string(),
-    );
-    let pods = vec![
-        pod_with_hostport(
-            "local",
-            "default",
-            "node-1",
-            "10.244.0.40",
-            8080,
-            31001,
-            "TCP",
-        ),
-        pod_with_hostport(
-            "remote",
-            "default",
-            "node-2",
-            "10.244.1.40",
-            8080,
-            31002,
-            "TCP",
-        ),
-    ];
-
-    let rules = mgr.build_hostport_rules(&pods, "node-1");
-
-    assert!(
-        rules.contains("--dport 31001"),
-        "local pod's hostPort must be programmed: {}",
-        rules
-    );
-    assert!(
-        !rules.contains("--dport 31002"),
-        "remote pod's hostPort must NOT be programmed: {}",
-        rules
-    );
-    assert!(
-        !rules.contains("10.244.1.40"),
-        "remote pod IP must not appear in local DNAT rules: {}",
-        rules
-    );
-}
-
-/// [sig-network] HostPort — DNAT rule wires nodeIP:hostPort to podIP:port
-///
-/// Upstream: k8s.io/kubernetes/test/e2e/network/hostport.go:219
-/// Sonobuoy (Round 160): FAIL (failing.txt)
-///
-/// In-process equivalent of the upstream connectivity dial: the upstream e2e
-/// test verifies a packet arriving at nodeIP:hostPort reaches the backend
-/// pod. The mechanism that makes that work is a single KUBE-HOSTPORTS DNAT
-/// rule that rewrites the destination to podIP:containerPort. This asserts
-/// that exact rule is present and complete (proto, dport, DNAT target) — the
-/// connectivity is a property of the rule, which is what we can verify in a
-/// unit test. The privileged live-socket dial belongs to the e2e suite.
-#[test]
-fn hostport_dnat_rule_maps_hostport_to_pod() {
-    let mgr = IptablesManager::new(
-        DEFAULT_CLUSTER_CIDR.to_string(),
-        DEFAULT_NODEPORT_RANGE.to_string(),
-    );
-    let pods = vec![pod_with_hostport(
-        "web",
-        "default",
-        "node-1",
-        "10.244.0.50",
-        8080,
-        31000,
-        "TCP",
-    )];
-
-    let rules = mgr.build_hostport_rules(&pods, "node-1");
-
-    // The DNAT rule must live in the KUBE-HOSTPORTS chain and carry every
-    // match component the connectivity dial depends on, in one rule.
-    // Each entry emits three rules (two mark-for-masq, then the DNAT); pick the
-    // DNAT one.
-    let dnat_line = rules
-        .lines()
-        .find(|l| l.contains("--dport 31000") && l.contains("-j DNAT"))
-        .unwrap_or_else(|| panic!("hostPort 31000 DNAT rule missing: {}", rules));
-    assert!(
-        dnat_line.contains("-A KUBE-HOSTPORTS"),
-        "DNAT rule must append to KUBE-HOSTPORTS: {}",
-        dnat_line
-    );
-    assert!(
-        dnat_line.contains("-p tcp"),
-        "DNAT rule must match tcp protocol: {}",
-        dnat_line
-    );
-    assert!(
-        dnat_line.contains("-j DNAT --to-destination 10.244.0.50:8080"),
-        "DNAT rule must rewrite to podIP:containerPort: {}",
-        dnat_line
-    );
-    // A wildcard hostPort (no hostIP) must NOT carry a `-d` destination match —
-    // it has to accept traffic to any local address (nodeIP, 127.0.0.1, ...).
-    assert!(
-        !dnat_line.contains(" -d "),
-        "wildcard hostPort rule must not pin a destination IP: {}",
-        dnat_line
-    );
-}
-
-/// [sig-network] HostPort — hostIP-scoped DNAT binds the port to one address
-///
-/// Upstream: k8s.io/kubernetes/test/e2e/network/hostport.go:219 ("different
-/// hostIP" sub-case). Sonobuoy (Round 160): FAIL (failing.txt).
-///
-/// When a containerPort sets `hostIP`, the hostPort must only be reachable on
-/// THAT host address, so kube-proxy must scope the DNAT rule with a
-/// `-d <hostIP>/32` destination match. Two pods sharing the same hostPort
-/// number but bound to different hostIPs must each get their own scoped rule
-/// and must not collide.
-#[test]
-fn hostport_hostip_scoped_dnat_rule() {
-    let mgr = IptablesManager::new(
-        DEFAULT_CLUSTER_CIDR.to_string(),
-        DEFAULT_NODEPORT_RANGE.to_string(),
-    );
-    let pods = vec![
-        pod_with_hostport_ip(
-            "bound-a",
-            "default",
-            "node-1",
-            "10.244.0.60",
-            8080,
-            8888,
-            "TCP",
-            Some("10.0.0.5"),
-        ),
-        pod_with_hostport_ip(
-            "bound-b",
-            "default",
-            "node-1",
-            "10.244.0.61",
-            8080,
-            8888,
-            "TCP",
-            Some("10.0.0.6"),
-        ),
-    ];
-
-    let rules = mgr.build_hostport_rules(&pods, "node-1");
-
-    // pod bound-a: rule scoped to 10.0.0.5, DNAT to 10.244.0.60:8080.
-    let line_a = rules
-        .lines()
-        .find(|l| l.contains("10.244.0.60:8080"))
-        .unwrap_or_else(|| panic!("bound-a DNAT rule missing: {}", rules));
-    assert!(
-        line_a.contains("-d 10.0.0.5/32"),
-        "bound-a rule must be scoped to hostIP 10.0.0.5: {}",
-        line_a
-    );
-    assert!(
-        line_a.contains("--dport 8888"),
-        "bound-a rule must match hostPort 8888: {}",
-        line_a
-    );
-
-    // pod bound-b: scoped to a DIFFERENT hostIP, same hostPort number — no
-    // conflict, because the destination match disambiguates them.
-    let line_b = rules
-        .lines()
-        .find(|l| l.contains("10.244.0.61:8080"))
-        .unwrap_or_else(|| panic!("bound-b DNAT rule missing: {}", rules));
-    assert!(
-        line_b.contains("-d 10.0.0.6/32"),
-        "bound-b rule must be scoped to hostIP 10.0.0.6: {}",
-        line_b
-    );
-    assert!(
-        line_b.contains("--dport 8888"),
-        "bound-b rule must match hostPort 8888: {}",
-        line_b
-    );
-}
-
-/// [sig-network] HostPort — hostIP 0.0.0.0 is treated as wildcard
-///
-/// Upstream: k8s.io/kubernetes/test/e2e/network/hostport.go (hostIP semantics).
-///
-/// A `hostIP` of `0.0.0.0` is the unspecified address and means "all
-/// interfaces" — identical to omitting hostIP. kube-proxy must therefore emit
-/// a wildcard rule with no `-d` destination match, never `-d 0.0.0.0/32`
-/// (which would match nothing).
-#[test]
-fn hostport_hostip_unspecified_is_wildcard() {
-    let mgr = IptablesManager::new(
-        DEFAULT_CLUSTER_CIDR.to_string(),
-        DEFAULT_NODEPORT_RANGE.to_string(),
-    );
-    let pods = vec![pod_with_hostport_ip(
-        "wild",
-        "default",
-        "node-1",
-        "10.244.0.70",
-        8080,
-        9090,
-        "TCP",
-        Some("0.0.0.0"),
-    )];
-
-    let rules = mgr.build_hostport_rules(&pods, "node-1");
-    let line = rules
-        .lines()
-        .find(|l| l.contains("--dport 9090"))
-        .unwrap_or_else(|| panic!("hostPort 9090 rule missing: {}", rules));
-    assert!(
-        !line.contains(" -d "),
-        "hostIP 0.0.0.0 must produce a wildcard rule, not a -d match: {}",
-        line
-    );
-    assert!(
-        !rules.contains("0.0.0.0/32"),
-        "must never emit -d 0.0.0.0/32: {}",
-        rules
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Services — same port different protocols (kube-proxy NAT rules)
 // Upstream: test/e2e/network/service.go:2398
 // ---------------------------------------------------------------------------
@@ -677,7 +193,7 @@ async fn services_endpoints_same_port_different_protocols_iptables() {
 
     let map = endpointslice_map(&[tcp_slice, udp_slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc_tcp, svc_udp], &map, &[], "test-node")
+        .build_nat_rules(&[svc_tcp, svc_udp], &map, "test-node")
         .await;
 
     // TCP service ClusterIP DNAT rule must be present.
@@ -769,7 +285,7 @@ async fn services_same_port_dual_protocol_routes_to_correct_target() {
     // build_nat_rules is what splits them back apart per protocol.
     let map = endpointslice_map(&[tcp_slice, udp_slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
 
     // Isolate the TCP and UDP ClusterIP rules for the shared dport 80.
@@ -886,7 +402,7 @@ async fn services_functioning_nodeport_iptables_rules_present() {
     );
     let map = endpointslice_map(&[slice]);
     let rules = test_iptables()
-        .build_nat_rules(&[svc], &map, &[], "test-node")
+        .build_nat_rules(&[svc], &map, "test-node")
         .await;
 
     assert!(
@@ -906,153 +422,14 @@ async fn services_functioning_nodeport_iptables_rules_present() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// hostPort masquerade (SNAT) — [sig-network] HostPort localhost/hairpin paths
-// ---------------------------------------------------------------------------
-
-/// [sig-network] HostPort — DNAT alone is not enough: the localhost and
-/// hairpin source paths need the masquerade mark set BEFORE the DNAT rule.
-///
-/// Upstream: containernetworking/plugins v1.6.2
-/// `plugins/meta/portmap/portmap_iptables.go` (`c.rules` construction):
-///
-/// > For every entry, generate 3 rules:
-/// >  - mark hairpin for masq
-/// >  - mark localhost for masq (for v4)
-/// >  - do dnat
-/// > the ordering is important here; the mark rules must be first.
-///
-/// Without the mark rules the DNAT'd packet keeps its original source
-/// (127.0.0.1 for the localhost case, the pod's own IP for hairpin), so the
-/// pod's SYN/ACK is unroutable and the connection hangs. Verified live: adding
-/// a MASQUERADE for `-s 127.0.0.1` turned a failing `curl 127.0.0.1:<hostPort>`
-/// into a successful one.
-#[test]
-fn hostport_dnat_preceded_by_hairpin_and_localhost_masq_marks() {
-    let mgr = test_iptables();
-    let pods = vec![pod_with_hostport(
-        "hp",
-        "default",
-        "node-1",
-        "10.244.0.30",
-        8080,
-        31000,
-        "TCP",
-    )];
-
-    let rules = mgr.build_hostport_rules(&pods, "node-1");
-    let lines: Vec<&str> = rules.lines().collect();
-
-    let idx = |pred: &dyn Fn(&str) -> bool| -> Option<usize> { lines.iter().position(|l| pred(l)) };
-
-    let hairpin = idx(&|l: &str| {
-        l.starts_with("-A KUBE-HOSTPORTS")
-            && l.contains("-s 10.244.0.30/32")
-            && l.contains("-j KUBE-MARK-MASQ")
-    })
-    .unwrap_or_else(|| panic!("missing hairpin mark-masq rule:\n{}", rules));
-
-    let localhost = idx(&|l: &str| {
-        l.starts_with("-A KUBE-HOSTPORTS")
-            && l.contains("-s 127.0.0.1/32")
-            && l.contains("-j KUBE-MARK-MASQ")
-    })
-    .unwrap_or_else(|| panic!("missing localhost mark-masq rule:\n{}", rules));
-
-    let dnat = idx(&|l: &str| l.starts_with("-A KUBE-HOSTPORTS") && l.contains("-j DNAT"))
-        .unwrap_or_else(|| panic!("missing DNAT rule:\n{}", rules));
-
-    assert!(
-        hairpin < dnat && localhost < dnat,
-        "mark rules must precede DNAT (hairpin={hairpin}, localhost={localhost}, dnat={dnat}):\n{}",
-        rules
-    );
-}
-
-/// [sig-network] HostPort — the mark chains the hostPort rules jump to must be
-/// declared and populated in the same restore blob.
-///
-/// Upstream: k8s.io/kubernetes/pkg/proxy/iptables/proxier.go (KUBE-POSTROUTING
-/// / KUBE-MARK-MASQ construction): `-m mark ! --mark <mark>/<mark> -j RETURN`,
-/// then `-j MARK --xor-mark <mark>` to clear it, then `-j MASQUERADE`;
-/// KUBE-MARK-MASQ is `-j MARK --or-mark <mark>`.
-#[test]
-fn hostport_masq_mark_chains_declared_and_populated() {
-    let mgr = test_iptables();
-    let pods = vec![pod_with_hostport(
-        "hp",
-        "default",
-        "node-1",
-        "10.244.0.30",
-        8080,
-        31000,
-        "TCP",
-    )];
-
-    let rules = mgr.build_hostport_rules(&pods, "node-1");
-
-    for expected in [
-        ":KUBE-MARK-MASQ - [0:0]",
-        ":KUBE-POSTROUTING - [0:0]",
-        "-A KUBE-MARK-MASQ -j MARK --or-mark 0x4000",
-        "-A KUBE-POSTROUTING -m mark ! --mark 0x4000/0x4000 -j RETURN",
-        "-A KUBE-POSTROUTING -j MARK --xor-mark 0x4000",
-    ] {
-        assert!(
-            rules.contains(expected),
-            "missing {expected:?} in restore blob:\n{}",
-            rules
-        );
-    }
-    assert!(
-        rules
-            .lines()
-            .any(|l| l.starts_with("-A KUBE-POSTROUTING") && l.contains("-j MASQUERADE")),
-        "KUBE-POSTROUTING must end in MASQUERADE:\n{}",
-        rules
-    );
-}
-
-/// [sig-network] HostPort — a hostIP-scoped entry must scope its mark rules to
-/// the same destination as its DNAT rule.
-///
-/// Upstream: portmap_iptables.go builds `ruleBase` (`-p <proto> --dport <port>`
-/// plus `-d <hostIP>` when the hostIP is specified and not unspecified) and
-/// copies it into all three rules. A mark rule without the `-d` match would
-/// masquerade traffic aimed at a different hostIP's hostPort.
-#[test]
-fn hostport_masq_marks_scoped_to_host_ip() {
-    let mgr = test_iptables();
-    let pods = vec![pod_with_hostport_ip(
-        "hp-local",
-        "default",
-        "node-1",
-        "10.244.0.31",
-        8080,
-        54323,
-        "TCP",
-        Some("127.0.0.1"),
-    )];
-
-    let rules = mgr.build_hostport_rules(&pods, "node-1");
-    for line in rules.lines().filter(|l| l.starts_with("-A KUBE-HOSTPORTS")) {
-        assert!(
-            line.contains("-d 127.0.0.1/32"),
-            "every hostIP-scoped hostPort rule must carry -d 127.0.0.1/32: {line}"
-        );
-    }
-}
-
-/// [sig-network] HostPort — `route_localnet` must be enabled so a DNAT'd
+/// `route_localnet` must be enabled so a DNAT'd
 /// packet whose destination was 127.0.0.1 can leave a non-loopback interface.
 ///
 /// Upstream: k8s.io/kubernetes/pkg/proxy/iptables/proxier.go:240
 /// > // Set the route_localnet sysctl we need for exposing NodePorts on loopback addresses
 /// > if err := proxyutil.EnsureSysctl(sysctl, sysctlRouteLocalnet, 1); err != nil {
 ///
-/// Verified live: with `route_localnet=0` the KUBE-HOSTPORTS DNAT rule for
-/// `-d 127.0.0.1/32` never matched a packet (0 counters); setting it to 1 made
-/// the rule match.
+/// Without it, localhost NodePorts never match.
 #[test]
 fn route_localnet_is_a_required_sysctl() {
     assert!(

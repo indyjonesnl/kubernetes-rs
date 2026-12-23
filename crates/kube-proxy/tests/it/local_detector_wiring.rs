@@ -124,7 +124,7 @@ async fn local_detector_wiring_marks_masq_for_non_local_sources() {
     )]);
     let (v4, _) = get_local_detectors("ClusterCIDR", &s(&["10.244.0.0/16"]), &[], "", "");
     let with = IptablesManager::for_testing(true).with_local_detector(v4);
-    let rules = with.build_nat_rules(&[svc()], &eps, &[], "n").await;
+    let rules = with.build_nat_rules(&[svc()], &eps, "n").await;
     assert!(
         rules
             .lines()
@@ -134,13 +134,13 @@ async fn local_detector_wiring_marks_masq_for_non_local_sources() {
 
     // No detector: the rule is not emitted.
     let rules = IptablesManager::for_testing(true)
-        .build_nat_rules(&[svc()], &eps, &[], "n")
+        .build_nat_rules(&[svc()], &eps, "n")
         .await;
     assert!(!rules.contains("! -s"), "{rules}");
 
     // No endpoints: no cluster IP capture at all (REJECT is in the filter table).
     let rules = IptablesManager::for_testing(true)
-        .build_nat_rules(&[svc()], &HashMap::new(), &[], "n")
+        .build_nat_rules(&[svc()], &HashMap::new(), "n")
         .await;
     assert!(!rules.contains("-A KUBERNETES_RS-SERVICES"), "{rules}");
 }
@@ -163,13 +163,13 @@ async fn masquerade_all_marks_every_cluster_ip_packet() {
 
     let rules = IptablesManager::for_testing(true)
         .with_masquerade_all(true)
-        .build_nat_rules(&[svc()], &eps, &[], "n")
+        .build_nat_rules(&[svc()], &eps, "n")
         .await;
     assert!(has_all(&rules), "{rules}");
 
     // Without the flag and without a detector there is no masquerade rule.
     let rules = IptablesManager::for_testing(true)
-        .build_nat_rules(&[svc()], &eps, &[], "n")
+        .build_nat_rules(&[svc()], &eps, "n")
         .await;
     assert!(!has_all(&rules), "{rules}");
 
@@ -178,7 +178,7 @@ async fn masquerade_all_marks_every_cluster_ip_packet() {
     let rules = IptablesManager::for_testing(true)
         .with_local_detector(v4)
         .with_masquerade_all(true)
-        .build_nat_rules(&[svc()], &eps, &[], "n")
+        .build_nat_rules(&[svc()], &eps, "n")
         .await;
     assert!(has_all(&rules), "{rules}");
     assert!(!rules.contains("! -s 10.244.0.0/16"), "{rules}");
@@ -186,7 +186,7 @@ async fn masquerade_all_marks_every_cluster_ip_packet() {
     // No endpoints: no cluster IP capture at all.
     let rules = IptablesManager::for_testing(true)
         .with_masquerade_all(true)
-        .build_nat_rules(&[svc()], &HashMap::new(), &[], "n")
+        .build_nat_rules(&[svc()], &HashMap::new(), "n")
         .await;
     assert!(!has_all(&rules), "{rules}");
 }

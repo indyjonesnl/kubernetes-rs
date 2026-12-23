@@ -8,7 +8,13 @@ fn rules(bit: Option<u32>) -> String {
     if let Some(bit) = bit {
         mgr.set_masquerade_bit(bit);
     }
-    mgr.build_hostport_rules(&[], "n")
+    mgr.build_proxier_rules(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        "n",
+    )
+    .0
 }
 
 #[test]
@@ -31,4 +37,17 @@ fn custom_bit_changes_mark_in_every_rule() {
         assert!(r.contains(expected), "missing {expected:?} in\n{r}");
     }
     assert!(!r.contains("0x4000"), "{r}");
+}
+
+/// `KUBE-POSTROUTING` (iptables/proxier.go) masquerades what carries the mark.
+#[test]
+fn postrouting_masquerades_marked_service_traffic() {
+    let r = rules(None);
+    for expected in [
+        ":KUBE-MARK-MASQ - [0:0]",
+        ":KUBE-POSTROUTING - [0:0]",
+        "-A KUBE-POSTROUTING -m comment --comment \"kubernetes service traffic requiring SNAT\" -j MASQUERADE",
+    ] {
+        assert!(r.contains(expected), "missing {expected:?} in\n{r}");
+    }
 }

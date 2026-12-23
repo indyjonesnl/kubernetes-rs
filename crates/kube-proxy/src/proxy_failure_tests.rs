@@ -259,3 +259,77 @@ async fn sync_restores_filter_and_nat_in_one_restore() {
     assert!(proxy.sync().await.is_err());
     assert_eq!(inputs(), 2, "no second restore or fallback rebuild");
 }
+
+/// hostPort is the CNI portmap plugin's job: upstream syncProxyRules
+/// (pkg/proxy/iptables/proxier.go) programs Services only, and
+/// `system:node-proxier` (bootstrappolicy/policy.go:588-598) cannot read pods.
+#[tokio::test]
+async fn sync_programs_no_pod_hostport_rules() {
+    if std::env::var_os("KUBERNETES_RS_TEST_NO_HOSTPORT").is_none() {
+        let directory =
+            std::env::temp_dir().join(format!("kubernetes-rs-hostport-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("iptables-restore"),
+            format!(
+                "#!/bin/sh\n/bin/cat >> {}\nexit 0\n",
+                directory.join("restore.log").display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(directory.join("iptables"), "#!/bin/sh\nexit 0\n").unwrap();
+        for binary in ["iptables", "iptables-restore"] {
+            std::fs::set_permissions(
+                directory.join(binary),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "proxy::failure_tests::sync_programs_no_pod_hostport_rules",
+                "--nocapture",
+            ])
+            .env(
+                "KUBERNETES_RS_TEST_NO_HOSTPORT",
+                directory.display().to_string(),
+            )
+            .env("PATH", &directory)
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+        assert!(status.success());
+        return;
+    }
+    let directory =
+        std::path::PathBuf::from(std::env::var("KUBERNETES_RS_TEST_NO_HOSTPORT").unwrap());
+    let storage = Arc::new(MemoryStorage::new());
+    let pod: serde_json::Value = serde_json::json!({
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p", "namespace": "default"},
+        "spec": {"nodeName": "n", "containers": [{"name": "c", "image": "i",
+            "ports": [{"containerPort": 80, "hostPort": 54321}]}]},
+        "status": {"podIP": "10.244.0.10"}
+    });
+    storage
+        .create("/registry/pods/default/p", &pod)
+        .await
+        .unwrap();
+    let mut proxy = KubeProxy {
+        storage,
+        iptables: IptablesManager::for_testing(false),
+        node_name: "n".into(),
+        last_sync_hash: 0,
+        force_sync: Default::default(),
+        service_health_server: None,
+        conntrack: None,
+        last_udp_endpoints: None,
+    };
+    proxy.sync().await.expect("sync");
+    let restored = std::fs::read_to_string(directory.join("restore.log")).unwrap();
+    assert!(!restored.contains("54321"), "{restored}");
+    assert!(!restored.contains("KUBE-HOSTPORTS"), "{restored}");
+    // The masquerade chains upstream owns are still programmed.
+    assert!(restored.contains("-A KUBE-POSTROUTING"), "{restored}");
+    assert!(restored.contains("-A KUBE-MARK-MASQ"), "{restored}");
+}

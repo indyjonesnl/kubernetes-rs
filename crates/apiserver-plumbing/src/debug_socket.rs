@@ -31,6 +31,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
 use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
+use kubernetes_rs_validation_base::field::go_quote_bytes;
 use std::sync::Arc;
 
 /// `pprofBasePath` (routes/profiling.go:26).
@@ -39,7 +40,7 @@ pub const PPROF_BASE_PATH: &str = "/debug/pprof/";
 pub const DEBUG_FLAG_PATH: &str = "/debug/flags/v";
 
 /// `StringFlagSetterFunc` (routes/flags.go:114): Ok(response) or Err(message).
-pub type StringFlagSetter = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+pub type StringFlagSetter = Arc<dyn Fn(&[u8]) -> Result<String, String> + Send + Sync>;
 
 /// `writePlainText` (routes/flags.go:137-142).
 fn write_plain_text(status: StatusCode, text: &str) -> Response {
@@ -55,22 +56,37 @@ fn write_plain_text(status: StatusCode, text: &str) -> Response {
 
 /// `logs.GlogSetter` (`component-base/logs/logs.go:189-208`): parse the body
 /// with `strconv.ParseUint(val, 10, 32)`, apply it, report it.
-pub fn glog_setter(val: &str) -> Result<String, String> {
+pub fn glog_setter<V: AsRef<[u8]> + ?Sized>(val: &V) -> Result<String, String> {
     let v = parse_uint32(val)?;
     kubernetes_rs_common::tracing::set_verbosity(v).map_err(|e| e.to_string())?;
-    Ok(format!("successfully set klog.logging.verbosity to {val}"))
+    Ok(format!(
+        "successfully set klog.logging.verbosity to {}",
+        String::from_utf8_lossy(val.as_ref())
+    ))
 }
 
 /// `strconv.ParseUint(val, 10, 32)` including its error strings. Go's
 /// `ParseUint` takes no sign (`$GOROOT/src/strconv/atoi.go:70-72`: "A sign
 /// prefix is not permitted."), so `+4` is `invalid syntax`, exactly as here.
-pub fn parse_uint32(val: &str) -> Result<u32, String> {
-    let syntax = || format!("strconv.ParseUint: parsing {val:?}: invalid syntax");
-    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+pub fn parse_uint32<V: AsRef<[u8]> + ?Sized>(val: &V) -> Result<u32, String> {
+    let val = val.as_ref();
+    let syntax = || {
+        format!(
+            "strconv.ParseUint: parsing {}: invalid syntax",
+            go_quote_bytes(val)
+        )
+    };
+    if val.is_empty() || !val.iter().all(u8::is_ascii_digit) {
         return Err(syntax());
     }
-    val.parse::<u32>()
-        .map_err(|_| format!("strconv.ParseUint: parsing {val:?}: value out of range"))
+    // All ASCII digits, so the conversion cannot fail.
+    let digits = std::str::from_utf8(val).map_err(|_| syntax())?;
+    digits.parse::<u32>().map_err(|_| {
+        format!(
+            "strconv.ParseUint: parsing {}: value out of range",
+            go_quote_bytes(val)
+        )
+    })
 }
 
 /// `StringFlagPutHandler` (routes/flags.go:112-134).
@@ -78,7 +94,8 @@ async fn string_flag_put(setter: StringFlagSetter, method: Method, body: Bytes) 
     if method != Method::PUT {
         return write_plain_text(StatusCode::NOT_ACCEPTABLE, "unsupported http method");
     }
-    match setter(&String::from_utf8_lossy(&body)) {
+    // `string(body)` keeps the raw bytes (flags.go:120).
+    match setter(&body) {
         Ok(response) => write_plain_text(StatusCode::OK, &response),
         Err(e) => write_plain_text(StatusCode::BAD_REQUEST, &e),
     }

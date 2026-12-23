@@ -35,6 +35,25 @@ const MAX_BATCH_SIZE: usize = 500;
 /// pkg/controller/statefulset/stateful_set.go:193-196).
 const CONCURRENT_STATEFULSET_SYNCS: usize = 5;
 
+/// The labels `updateIdentity` adds to a set's pod
+/// (pkg/controller/statefulset/stateful_set_utils.go:445-454): the pod name
+/// (`StatefulSetPodNameLabel`) and ordinal (`PodIndexLabel`). Every other label
+/// is the template's, as `GetPodFromTemplate` copies them.
+fn insert_identity_labels(
+    labels: &mut std::collections::HashMap<String, String>,
+    pod_name: &str,
+    ordinal: i32,
+) {
+    labels.insert(
+        "statefulset.kubernetes.io/pod-name".to_string(),
+        pod_name.to_string(),
+    );
+    labels.insert(
+        "apps.kubernetes.io/pod-index".to_string(),
+        ordinal.to_string(),
+    );
+}
+
 pub struct StatefulSetController<S: Storage> {
     pub storage: Arc<S>,
     /// The shared pod informer whose `addPod`/`updatePod`/`deletePod`
@@ -1638,11 +1657,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             .as_ref()
             .and_then(|m| m.labels.clone())
             .unwrap_or_default();
-        labels.insert("app".to_string(), statefulset_name.clone());
-        labels.insert(
-            "statefulset.kubernetes.io/pod-name".to_string(),
-            pod_name.clone(),
-        );
+        insert_identity_labels(&mut labels, &pod_name, ordinal);
         // Set the controller-revision-hash label so tests can verify pod revision
         let revision = Self::compute_revision(&statefulset.spec.template);
         labels.insert("controller-revision-hash".to_string(), revision);
@@ -1663,6 +1678,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             if let Some(ref annotations) = template_meta.annotations {
                 metadata.annotations = Some(annotations.clone());
             }
+            metadata.finalizers = template_meta.finalizers.clone();
         }
 
         // Stamp `pod.spec.subdomain` from `statefulset.spec.serviceName` and
@@ -1672,10 +1688,10 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         // Mirrors upstream initIdentity() in
         // pkg/controller/statefulset/stateful_set_utils.go.
         let mut pod_spec = template.spec.clone();
-        if !statefulset.spec.service_name.is_empty() {
-            pod_spec.subdomain = Some(statefulset.spec.service_name.clone());
-            pod_spec.hostname = Some(pod_name.clone());
-        }
+        pod_spec.hostname = Some(pod_name.clone());
+        // Unconditional: an empty serviceName clears the template's subdomain.
+        pod_spec.subdomain =
+            Some(statefulset.spec.service_name.clone()).filter(|name| !name.is_empty());
 
         // Inject a persistentVolumeClaim pod volume per volumeClaimTemplate so the
         // template's volumeMounts have a backing volume (mirrors updateStorage).
@@ -1760,11 +1776,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             .as_ref()
             .and_then(|m| m.labels.clone())
             .unwrap_or_default();
-        labels.insert("app".to_string(), statefulset_name.clone());
-        labels.insert(
-            "statefulset.kubernetes.io/pod-name".to_string(),
-            pod_name.clone(),
-        );
+        insert_identity_labels(&mut labels, &pod_name, ordinal);
         labels.insert("controller-revision-hash".to_string(), revision.to_string());
 
         let mut metadata = kubernetes_rs_common::types::ObjectMeta::new(pod_name.clone())
@@ -1783,15 +1795,16 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             if let Some(ref annotations) = template_meta.annotations {
                 metadata.annotations = Some(annotations.clone());
             }
+            metadata.finalizers = template_meta.finalizers.clone();
         }
 
         // Stamp `pod.spec.subdomain` from `statefulset.spec.serviceName` and
         // `pod.spec.hostname` from the pod name (mirrors initIdentity()).
         let mut pod_spec = template.spec.clone();
-        if !statefulset.spec.service_name.is_empty() {
-            pod_spec.subdomain = Some(statefulset.spec.service_name.clone());
-            pod_spec.hostname = Some(pod_name.clone());
-        }
+        pod_spec.hostname = Some(pod_name.clone());
+        // Unconditional: an empty serviceName clears the template's subdomain.
+        pod_spec.subdomain =
+            Some(statefulset.spec.service_name.clone()).filter(|name| !name.is_empty());
 
         // Inject a persistentVolumeClaim pod volume per volumeClaimTemplate so the
         // template's volumeMounts have a backing volume (mirrors updateStorage).

@@ -580,32 +580,81 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         current_replicas: i32,
         namespace: &str,
     ) -> Result<(i32, Vec<MetricStatus>)> {
+        let min_replicas = hpa.spec.min_replicas.unwrap_or(1);
+        let max_replicas = hpa.spec.max_replicas;
+        let key = format!("{}/{}", namespace, hpa.metadata.name);
+        // `recordInitialRecommendation`: the count first observed takes part in
+        // the downscale stabilization window.
+        self.recommendations
+            .record_initial(&key, current_replicas, Utc::now());
+
+        // `reconcileAutoscaler`: scaled to zero, or outside the bounds, no
+        // metric is consulted.
+        if current_replicas == 0 && min_replicas != 0 {
+            return Ok((0, Vec::new()));
+        }
+        if current_replicas > max_replicas {
+            return Ok((max_replicas, Vec::new()));
+        }
+        if current_replicas < min_replicas {
+            return Ok((min_replicas, Vec::new()));
+        }
         let metrics = match &hpa.spec.metrics {
             Some(m) if !m.is_empty() => m,
             _ => return Ok((current_replicas, Vec::new())),
         };
 
-        let mut max_desired = current_replicas;
-        let mut statuses = Vec::new();
-        for metric in metrics {
-            let (desired, status) = self
+        // `computeReplicasForMetrics`: the highest proposal wins. An invalid
+        // metric is skipped unless all are, or the rest would scale down.
+        let mut proposal = 0;
+        // `statuses[i]` belongs to `metrics[i]`; a failed metric leaves its
+        // slot empty.
+        let mut statuses = vec![
+            MetricStatus {
+                metric_type: String::new(),
+                resource: None,
+                pods: None,
+                object: None,
+                external: None,
+                container_resource: None,
+            };
+            metrics.len()
+        ];
+        let mut invalid = 0;
+        let mut first_error = None;
+        for (i, metric) in metrics.iter().enumerate() {
+            match self
                 .calculate_replicas_for_metric(metric, current_replicas, namespace, hpa)
-                .await?;
-            if desired > max_desired {
-                max_desired = desired;
+                .await
+            {
+                Ok((desired, status)) => {
+                    if proposal == 0 || desired > proposal {
+                        proposal = desired;
+                    }
+                    statuses[i] = status;
+                }
+                Err(e) => {
+                    invalid += 1;
+                    first_error.get_or_insert(e);
+                }
             }
-            statuses.push(status);
         }
-
-        let min_replicas = hpa.spec.min_replicas.unwrap_or(1);
-        let max_replicas = hpa.spec.max_replicas;
+        if let Some(e) = first_error {
+            let e = anyhow::anyhow!(
+                "invalid metrics ({invalid} invalid out of {}), first error is: {e}",
+                metrics.len()
+            );
+            if invalid >= metrics.len() || proposal < current_replicas {
+                return Err(e);
+            }
+            warn!("HPA {key}: {e}");
+        }
         // Apply spec.behavior scale-rate policies (Pods/Percent, selectPolicy,
         // periodSeconds history) before the final min/max clamp; mirrors
         // upstream normalizeDesiredReplicasWithBehaviors. Without behavior, the
         // plain clamp is unchanged.
         use crate::hpa_behavior as bhv;
         let rated = if let Some(behavior) = hpa.spec.behavior.as_ref() {
-            let key = format!("{}/{}", namespace, hpa.metadata.name);
             let now = Utc::now();
 
             // 1. Stabilize against the recommendation history (upstream
@@ -623,16 +672,10 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 .and_then(|r| r.stabilization_window_seconds)
                 .unwrap_or(self.downscale_stabilization.num_seconds() as i32);
             let recs = self.recommendations.snapshot(&key);
-            let stabilized = bhv::stabilize_recommendation(
-                current_replicas,
-                max_desired,
-                up_w,
-                down_w,
-                &recs,
-                now,
-            );
+            let stabilized =
+                bhv::stabilize_recommendation(current_replicas, proposal, up_w, down_w, &recs, now);
             self.recommendations
-                .record(&key, max_desired, up_w.max(down_w), now);
+                .record(&key, proposal, up_w.max(down_w), now);
 
             // 2. Rate-limit the stabilized recommendation per the scale policies.
             let events = self.scale_events.snapshot(&key);
@@ -648,22 +691,22 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         } else {
             // No spec.behavior: upstream normalizeDesiredReplicas ->
             // stabilizeRecommendation over the downscale stabilization window.
-            let key = format!("{}/{}", namespace, hpa.metadata.name);
             let now = Utc::now();
             let recs = self.recommendations.snapshot(&key);
             let stabilized = bhv::stabilize_recommendation_default(
-                max_desired,
+                proposal,
                 self.downscale_stabilization,
                 &recs,
                 now,
             );
             self.recommendations.record(
                 &key,
-                max_desired,
+                proposal,
                 self.downscale_stabilization.num_seconds() as i32,
                 now,
             );
-            stabilized
+            // `calculateScaleUpLimit`: max(2 * current, 4) in one step.
+            stabilized.min(current_replicas.saturating_mul(2).max(4))
         };
         let bounded = rated.max(min_replicas).min(max_replicas);
         Ok((bounded, statuses))
@@ -970,6 +1013,14 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         // Add ScalingLimited condition if at min/max
         let min_replicas = hpa.spec.min_replicas.unwrap_or(1);
         let max_replicas = hpa.spec.max_replicas;
+        if current_replicas == 0 && min_replicas != 0 {
+            let active = &mut conditions[1];
+            active.status = "False".to_string();
+            active.reason = Some("ScalingDisabled".to_string());
+            active.message = Some(
+                "scaling is disabled since the replica count of the target is zero".to_string(),
+            );
+        }
         if desired_replicas >= max_replicas {
             conditions.push(HorizontalPodAutoscalerCondition {
                 condition_type: "ScalingLimited".to_string(),

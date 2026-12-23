@@ -301,6 +301,16 @@ impl RecommendationStore {
             .unwrap_or_default()
     }
 
+    /// `recordInitialRecommendation`: seed `key`'s history with the current
+    /// count if it has none.
+    pub fn record_initial(&self, key: &str, current: i32, now: DateTime<Utc>) {
+        self.inner
+            .lock()
+            .unwrap()
+            .entry(key.to_string())
+            .or_insert_with(|| vec![(now, current)]);
+    }
+
     /// Append a recommendation, pruning entries older than `max_window_s` (the
     /// longest of the two stabilization windows).
     pub fn record(&self, key: &str, recommendation: i32, max_window_s: i32, now: DateTime<Utc>) {

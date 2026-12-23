@@ -219,6 +219,141 @@ mod tests {
         );
     }
 
+    fn utilization_metric(name: &str, target: i32) -> MetricSpec {
+        MetricSpec {
+            metric_type: "Resource".to_string(),
+            resource: Some(ResourceMetricSource {
+                name: name.to_string(),
+                target: MetricTarget {
+                    target_type: "Utilization".to_string(),
+                    value: None,
+                    average_value: None,
+                    average_utilization: Some(target),
+                },
+            }),
+            pods: None,
+            object: None,
+            external: None,
+            container_resource: None,
+        }
+    }
+
+    /// Desired replicas for a cpu reading of `utilization`% against 80%, plus
+    /// the metrics named in `metrics`, with the downscale window `window_s`.
+    async fn desired(
+        utilization: i32,
+        metrics: &[&str],
+        current: i32,
+        window_s: u64,
+    ) -> Result<i32> {
+        let window = std::time::Duration::from_secs(window_s);
+        let controller = controller_with_cpu_util(seeded_storage().await, utilization)
+            .with_timing(window, window, window);
+        let mut hpa = hpa_with_metric(utilization_metric("cpu", 80));
+        hpa.spec.metrics = Some(metrics.iter().map(|m| utilization_metric(m, 80)).collect());
+        controller
+            .calculate_desired_replicas(&hpa, current, "default")
+            .await
+            .map(|(replicas, _)| replicas)
+    }
+
+    /// `computeReplicasForMetrics`: the highest proposal wins, even when it is
+    /// below the current count.
+    #[tokio::test]
+    async fn metrics_below_target_scale_down() {
+        assert_eq!(desired(40, &["cpu"], 4, 0).await.unwrap(), 2);
+    }
+
+    /// `recordInitialRecommendation`: the count first observed holds for the
+    /// downscale stabilization window.
+    #[tokio::test]
+    async fn first_observed_count_holds_for_the_downscale_window() {
+        assert_eq!(desired(40, &["cpu"], 4, 300).await.unwrap(), 4);
+    }
+
+    /// An invalid metric is skipped unless the rest would scale down.
+    #[tokio::test]
+    async fn invalid_metrics_only_block_scale_down() {
+        // "memory" has no samples.
+        assert_eq!(desired(160, &["memory", "cpu"], 4, 0).await.unwrap(), 8);
+        let err = desired(40, &["memory", "cpu"], 4, 0).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("invalid metrics (1 invalid out of 2), first error is: "),
+            "{err}"
+        );
+        assert!(desired(40, &["memory"], 4, 0).await.is_err());
+    }
+
+    /// `statuses[i]` belongs to `spec.metrics[i]`: a failed metric leaves its
+    /// slot empty.
+    #[tokio::test]
+    async fn metric_statuses_keep_their_spec_positions() {
+        let controller = controller_with_cpu_util(seeded_storage().await, 160);
+        let mut hpa = hpa_with_metric(utilization_metric("memory", 80));
+        hpa.spec.metrics = Some(vec![
+            utilization_metric("memory", 80),
+            utilization_metric("cpu", 80),
+        ]);
+        let (_, statuses) = controller
+            .calculate_desired_replicas(&hpa, 4, "default")
+            .await
+            .unwrap();
+        let names: Vec<_> = statuses
+            .iter()
+            .map(|s| s.resource.as_ref().map(|r| r.name.as_str()))
+            .collect();
+        assert_eq!(names, [None, Some("cpu")]);
+    }
+
+    /// `reconcileAutoscaler`: outside the bounds, or scaled to zero, no metric
+    /// is consulted.
+    #[tokio::test]
+    async fn replica_bounds_are_applied_without_metrics() {
+        assert_eq!(desired(40, &["memory"], 0, 0).await.unwrap(), 0);
+        assert_eq!(desired(40, &["memory"], 200, 0).await.unwrap(), 100);
+    }
+
+    /// `convertDesiredReplicasWithRules`: without `spec.behavior` one step at
+    /// most doubles the count, with a floor of 4 (`calculateScaleUpLimit`).
+    #[tokio::test]
+    async fn scale_up_without_behavior_is_limited_per_step() {
+        assert_eq!(desired(800, &["cpu"], 1, 0).await.unwrap(), 4);
+        assert_eq!(desired(800, &["cpu"], 5, 0).await.unwrap(), 10);
+    }
+
+    /// A target scaled to zero reports `ScalingDisabled`.
+    #[tokio::test]
+    async fn target_scaled_to_zero_disables_scaling() {
+        let storage = seeded_storage().await;
+        let key = build_key("deployments", Some("default"), "web-app");
+        let mut deployment: Deployment = storage.get(&key).await.unwrap();
+        deployment.spec.replicas = Some(0);
+        storage.update(&key, &deployment).await.unwrap();
+        let hpa = hpa_with_metric(utilization_metric("cpu", 80));
+        let hpa_key = build_key("horizontalpodautoscalers", Some("default"), "test-hpa");
+        storage.create(&hpa_key, &hpa).await.unwrap();
+        controller_with_cpu_util(storage.clone(), 40)
+            .reconcile_all()
+            .await
+            .unwrap();
+        let got: HorizontalPodAutoscaler = storage.get(&hpa_key).await.unwrap();
+        let active = got
+            .status
+            .unwrap()
+            .conditions
+            .unwrap()
+            .into_iter()
+            .find(|c| c.condition_type == "ScalingActive")
+            .unwrap();
+        assert_eq!(
+            (active.status.as_str(), active.reason.as_deref()),
+            ("False", Some("ScalingDisabled"))
+        );
+        let deployment: Deployment = storage.get(&key).await.unwrap();
+        assert_eq!(deployment.spec.replicas, Some(0));
+    }
+
     fn hpa_with_metric(metric: MetricSpec) -> HorizontalPodAutoscaler {
         let spec = HorizontalPodAutoscalerSpec {
             scale_target_ref: CrossVersionObjectReference {

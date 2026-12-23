@@ -799,8 +799,6 @@ pub async fn run_cli() -> Result<()> {
     } else {
         args.service_account.api_audiences.clone()
     };
-    args.upstream
-        .apply_webhook_token_authenticator(&api_audiences)?;
     // `ServerRunOptions.Validate` (server_run_options.go:197-203).
     let limit_errs = max_in_flight_filter::validate_limits(
         args.max_requests_inflight,
@@ -1067,6 +1065,10 @@ pub async fn run_cli() -> Result<()> {
         enable_aggregator_routing: args.enable_aggregator_routing,
         ..Default::default()
     })?;
+    // `--authentication-token-webhook-config-file` (config.go:195), after the
+    // egress selector its client dials through is installed.
+    args.upstream
+        .apply_webhook_token_authenticator(&api_audiences)?;
 
     // Authorizer chain, shared with the all-in-one entry point (#2679).
     let authorizer = crate::authorizer::build_authorizer_with_config(

@@ -67,7 +67,7 @@ fn jitter(d: Duration, max_factor: f64) -> Duration {
 }
 
 /// The failure of one `Create` call: what `DefaultShouldRetry` looks at.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReviewError {
     /// HTTP status of the response, 0 when there was none (`statusCode != 0`
     /// is how upstream tells a response from a transport failure).

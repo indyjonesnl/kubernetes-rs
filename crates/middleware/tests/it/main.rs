@@ -39,7 +39,6 @@ mod table_printers_core;
 mod token_auth_file;
 mod upstream_golden;
 mod warning_request_recorder;
-mod webhook_token_authn_config;
 mod x509_cert_uid;
 mod yaml_response;
 

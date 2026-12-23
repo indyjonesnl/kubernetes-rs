@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::{extract::State, routing::post, Json, Router};
-use kubernetes_rs_middleware::secure_serving::authn::new_webhook_token_authenticator;
+use kubernetes_rs_apiserver_core::token_webhook::new_webhook_token_authenticator;
 use kubernetes_rs_middleware::secure_serving::webhook::Backoff;
 use serde_json::{json, Value};
 
@@ -98,4 +98,57 @@ async fn rejects_unsupported_version() {
         e.contains("unsupported authentication webhook version \"v2\""),
         "{e}"
     );
+}
+
+/// `DefaultShouldRetry` -> `apierrors.SuggestsClientDelay` (errors.go:791-805)
+/// reads the answered `Status.details`.
+#[tokio::test]
+async fn a_status_suggesting_a_delay_is_retried() {
+    for (status, want_calls) in [
+        (
+            json!({"kind": "Status", "reason": "ServerTimeout", "details": {}}),
+            2,
+        ),
+        (
+            json!({"kind": "Status", "reason": "Busy", "details": {"retryAfterSeconds": 1}}),
+            2,
+        ),
+        (
+            json!({"kind": "Status", "reason": "Busy", "details": {}}),
+            1,
+        ),
+        (json!({"kind": "Status", "reason": "ServerTimeout"}), 1),
+    ] {
+        let calls = Arc::new(Mutex::new(0));
+        let (counter, body) = (calls.clone(), status.clone());
+        let app = Router::new().route(
+            "/authenticate",
+            post(move || async move {
+                let mut calls = counter.lock().unwrap();
+                *calls += 1;
+                if *calls == 1 {
+                    (axum::http::StatusCode::BAD_REQUEST, Json(body))
+                } else {
+                    (axum::http::StatusCode::OK, Json(json!({})))
+                }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/authenticate", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let a = new_webhook_token_authenticator(
+            &kubeconfig(&dir, &url),
+            "v1",
+            Duration::ZERO,
+            Backoff {
+                duration: Duration::from_millis(1),
+                ..Backoff::default_auth_webhook()
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        let _ = a.authenticate_token("t").await;
+        assert_eq!(*calls.lock().unwrap(), want_calls, "{status}");
+    }
 }

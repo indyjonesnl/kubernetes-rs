@@ -1391,9 +1391,9 @@ mod tests {
         );
     }
 
-    /// Guard for the #1605 fix: a PAUSED Deployment is still never scaled.
+    /// A paused Deployment is scaled like any other (`sync`, sync.go).
     #[tokio::test]
-    async fn a_paused_deployment_is_not_scaled_even_with_one_active_replicaset() {
+    async fn a_paused_deployment_is_scaled_with_one_active_replicaset() {
         use kubernetes_rs_storage::memory::MemoryStorage;
 
         let storage = Arc::new(MemoryStorage::new());
@@ -1406,11 +1406,8 @@ mod tests {
 
         controller.reconcile_deployment(&deployment).await.unwrap();
 
-        let untouched: ReplicaSet = storage.get(&rs_key).await.unwrap();
-        assert_eq!(
-            untouched.spec.replicas, 1,
-            "a paused Deployment must not be scaled"
-        );
+        let scaled: ReplicaSet = storage.get(&rs_key).await.unwrap();
+        assert_eq!(scaled.spec.replicas, 4);
     }
 }
 

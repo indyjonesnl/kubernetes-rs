@@ -299,10 +299,10 @@ pub fn replica_set_condition(condition: &ReplicaSetCondition) -> DeploymentCondi
     }
 }
 
-const REVISION_ANNOTATION: &str = "deployment.kubernetes.io/revision";
+pub(crate) const REVISION_ANNOTATION: &str = "deployment.kubernetes.io/revision";
 const REVISION_HISTORY_ANNOTATION: &str = "deployment.kubernetes.io/revision-history";
-const DESIRED_REPLICAS_ANNOTATION: &str = "deployment.kubernetes.io/desired-replicas";
-const MAX_REPLICAS_ANNOTATION: &str = "deployment.kubernetes.io/max-replicas";
+pub(crate) const DESIRED_REPLICAS_ANNOTATION: &str = "deployment.kubernetes.io/desired-replicas";
+pub(crate) const MAX_REPLICAS_ANNOTATION: &str = "deployment.kubernetes.io/max-replicas";
 /// `maxRevHistoryLengthInChars` (sync.go).
 const MAX_REV_HISTORY_LENGTH_IN_CHARS: usize = 2000;
 
@@ -356,14 +356,22 @@ pub fn set_new_replica_set_annotations(
     if !exists {
         let desired = deployment.spec.replicas.unwrap_or(1);
         let max = desired.saturating_add(max_surge(deployment));
-        for (key, value) in [
-            (DESIRED_REPLICAS_ANNOTATION, desired.to_string()),
-            (MAX_REPLICAS_ANNOTATION, max.to_string()),
-        ] {
-            if annotations.get(key) != Some(&value) {
-                annotations.insert(key.to_string(), value);
-                changed = true;
-            }
+        changed |= set_replicas_annotations(rs, desired, max);
+    }
+    changed
+}
+
+/// `SetReplicasAnnotations`: returns whether anything changed.
+pub(crate) fn set_replicas_annotations(rs: &mut ReplicaSet, desired: i32, max: i32) -> bool {
+    let annotations = rs.metadata.annotations.get_or_insert_with(Default::default);
+    let mut changed = false;
+    for (key, value) in [
+        (DESIRED_REPLICAS_ANNOTATION, desired.to_string()),
+        (MAX_REPLICAS_ANNOTATION, max.to_string()),
+    ] {
+        if annotations.get(key) != Some(&value) {
+            annotations.insert(key.to_string(), value);
+            changed = true;
         }
     }
     changed
@@ -393,7 +401,7 @@ fn append_revision_history(annotations: &mut HashMap<String, String>, old: Strin
 }
 
 /// `MaxSurge`: zero unless rolling.
-fn max_surge(deployment: &Deployment) -> i32 {
+pub(crate) fn max_surge(deployment: &Deployment) -> i32 {
     let strategy = deployment.spec.strategy.as_ref();
     if strategy.is_some_and(|s| s.strategy_type != "RollingUpdate") {
         return 0;

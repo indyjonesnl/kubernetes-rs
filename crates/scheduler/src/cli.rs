@@ -504,6 +504,7 @@ pub async fn serve_secure(
         .map_err(|e| anyhow::anyhow!("unable to register configz: {e}"))?;
     let mut listed_paths = vec!["/metrics".to_string()];
     listed_paths.push(crate::configz::DEFAULT_CONFIGZ_PATH.to_string());
+    listed_paths.push(kubernetes_rs_middleware::slis::SLIS_PATH.to_string());
     listed_paths.extend(healthz_paths());
     // `installMetricHandler` (server.go:356-357): `configz.InstallHandler(mux)`.
     let app = Router::new()
@@ -512,6 +513,8 @@ pub async fn serve_secure(
     let app = install_handler(app, healthz.checks);
     let app = install_livez_handler(app, vec![]);
     let app = install_readyz_handler(app, healthz.readyz_checks);
+    // `slis.SLIMetricsWithReset{}.Install` (server.go:378).
+    let app = kubernetes_rs_middleware::slis::install(app);
     let app = install_statusz(app, flags, listed_paths);
     component
         .serve(app)

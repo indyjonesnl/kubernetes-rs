@@ -190,3 +190,29 @@ async fn healthz_handler_informer_sync() {
     synced.store(true, Ordering::SeqCst);
     assert!(c.check().is_ok());
 }
+
+// `handleRootHealth` observes every check it runs for the SLI metrics
+// (healthz.go:292,300), with the endpoint as the `type` label.
+#[tokio::test]
+async fn healthz_handler_observes_sli_metrics() {
+    let router = install_readyz_handler(
+        Router::new(),
+        vec![
+            Arc::new(named_check("sli-ok", || Ok(()))),
+            Arc::new(named_check("sli-bad", || Err("nope".to_string()))),
+            Arc::new(named_check("sli-excluded", || Ok(()))),
+        ],
+    );
+    let router = kubernetes_rs_middleware::slis::install(router);
+    get(&router, "/readyz?exclude=sli-excluded").await;
+    let (status, _, body) = get(&router, "/metrics/slis").await;
+    assert_eq!(status, StatusCode::OK);
+    for line in [
+        "kubernetes_healthcheck{name=\"sli-ok\",type=\"readyz\"} 1",
+        "kubernetes_healthcheck{name=\"sli-bad\",type=\"readyz\"} 0",
+        "kubernetes_healthchecks_total{name=\"sli-bad\",status=\"error\",type=\"readyz\"} 1",
+    ] {
+        assert!(body.contains(line), "missing {line} in {body}");
+    }
+    assert!(!body.contains("sli-excluded"), "{body}");
+}

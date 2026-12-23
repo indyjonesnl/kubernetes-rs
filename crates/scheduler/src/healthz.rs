@@ -14,7 +14,6 @@
 //!   the caller rather than awaiting `sched.WaitForHandlersSync` — the
 //!   scheduling loop has no equivalent sync primitive, so the flag is set
 //!   immediately before the scheduler runs, approximating "all handlers ran".
-//! * SLI metrics (`slis.SLIMetricsWithReset`) are not installed.
 
 use kubernetes_rs_common::leaderelection::LeaderElector;
 use kubernetes_rs_middleware::healthz::{self, HealthChecker};

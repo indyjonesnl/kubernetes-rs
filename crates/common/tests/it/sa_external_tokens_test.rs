@@ -676,3 +676,42 @@ fn warnafter_claim_roundtrip_3725() {
     assert_eq!(k.warnafter, Some(1234));
     assert_eq!(serde_json::to_value(&k).unwrap()["warnafter"], 1234);
 }
+
+/// `signerFromECDSAPrivateKey` (`pkg/serviceaccount/jwt.go:148-200`) accepts a
+/// P-521 key, SEC1 or PKCS#8, and signs ES512.
+#[test]
+fn p521_signing_key_issues_es512_tokens() {
+    use base64::Engine;
+    for key in ["ec521-sec1.key", "ec521-pkcs8.key"] {
+        let mut o = opts(&["ec521.pub"]);
+        o.signing_key_file = Some(fixture(key));
+        let m = manager(&o);
+        let mut claims = ServiceAccountClaims::new(
+            "sa1".to_string(),
+            "ns1".to_string(),
+            "sa-uid-1".to_string(),
+            1,
+        );
+        claims.aud = vec![ISSUER.to_string()];
+        let token = m.generate_token(claims).unwrap();
+
+        let header = token.split('.').next().unwrap();
+        let header: Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(header)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(header["alg"], "ES512");
+        assert_eq!(header["kid"], kid_of("ec521.pub"));
+        // go-jose `ES512`: `r || s`, 66 bytes each.
+        let sig = token.rsplit('.').next().unwrap();
+        let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(sig)
+            .unwrap();
+        assert_eq!(sig.len(), 132);
+
+        let (claims, _) = m.authenticate_token(&token, None).unwrap();
+        assert_eq!(claims.sub, "system:serviceaccount:ns1:sa1");
+    }
+}

@@ -1,6 +1,5 @@
 use anyhow::Result;
 use futures::StreamExt;
-use jsonwebtoken::{encode, Header};
 use kubernetes_rs_common::resources::{Namespace, Secret, ServiceAccount};
 use kubernetes_rs_common::sa_keys::SigningKey;
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
@@ -537,14 +536,11 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
             };
 
             // `signerFromRSAPrivateKey` / `signerFromECDSAPrivateKey`
-            // (jwt.go:114-185): `alg` from the key (RS256, or ES256/ES384 by
+            // (jwt.go:114-200): `alg` from the key (RS256, or ES256/ES384/ES512 by
             // curve) and `kid` = `keyIDFromPublicKey`; go-jose writes no `typ`.
-            let mut header = Header::new(signing_key.algorithm);
-            header.typ = None;
-            header.kid = Some(signing_key.key_id.clone());
-
-            // Encode the JWT
-            let token = encode(&header, &claims, &signing_key.encoding_key)
+            let token = signing_key
+                .signer
+                .sign(None, Some(&signing_key.key_id), &claims)
                 .map_err(|e| anyhow::anyhow!("Failed to encode JWT token: {}", e))?;
 
             info!(

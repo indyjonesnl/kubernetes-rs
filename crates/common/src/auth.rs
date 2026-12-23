@@ -1,8 +1,8 @@
 use crate::error::{Error, Result};
-use crate::sa_keys::VerificationKey;
+use crate::sa_keys::{Signer, VerificationKey};
 use base64::Engine;
 use chrono::{Duration, Utc};
-use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::{decode, Algorithm, DecodingKey, EncodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -389,12 +389,10 @@ const DEFAULT_ISSUERS: [&str; 2] = [
 /// TokenManager handles JWT token generation and validation
 #[derive(Clone)]
 pub struct TokenManager {
-    encoding_key: EncodingKey,
+    signer: Signer,
     decoding_key: DecodingKey,
     /// Whether we're using RS256 (true) or HS256 (false) signing
     use_rsa: bool,
-    /// Algorithm tokens are signed with.
-    signing_algorithm: Algorithm,
     /// `kid` header of issued tokens (`keyIDFromPublicKey`), when signing with
     /// an asymmetric key.
     signing_key_id: Option<String>,
@@ -430,10 +428,9 @@ impl TokenManager {
     /// Create a new TokenManager with a secret key (HS256 — fallback)
     pub fn new(secret: &[u8]) -> Self {
         Self {
-            encoding_key: EncodingKey::from_secret(secret),
+            signer: Signer::Jwt(Algorithm::HS256, EncodingKey::from_secret(secret)),
             decoding_key: DecodingKey::from_secret(secret),
             use_rsa: false,
-            signing_algorithm: Algorithm::HS256,
             signing_key_id: None,
             verification_keys: None,
             issuers: Vec::new(),
@@ -456,10 +453,9 @@ impl TokenManager {
         let decoding_key = DecodingKey::from_rsa_pem(public_key_pem)
             .map_err(|e| Error::Internal(format!("Invalid RSA public key: {}", e)))?;
         Ok(Self {
-            encoding_key,
+            signer: Signer::Jwt(Algorithm::RS256, encoding_key),
             decoding_key,
             use_rsa: true,
-            signing_algorithm: Algorithm::RS256,
             signing_key_id: None,
             verification_keys: None,
             issuers: Vec::new(),
@@ -532,8 +528,7 @@ impl TokenManager {
                     "failed to parse service account signing key {path}: {e}"
                 ))
             })?;
-            self.encoding_key = signing.encoding_key;
-            self.signing_algorithm = signing.algorithm;
+            self.signer = signing.signer;
             self.signing_key_id = Some(signing.key_id);
             self.use_rsa = true;
         }
@@ -786,19 +781,13 @@ impl TokenManager {
 
     /// Generate a JWT token for a service account
     pub fn generate_token(&self, mut claims: ServiceAccountClaims) -> Result<String> {
-        let mut header = if self.use_rsa {
-            Header::new(self.signing_algorithm)
-        } else {
-            Header::default() // HS256
-        };
-        header.kid = self.signing_key_id.clone();
         // `GenerateToken` (jwt.go:442-451): the configured issuer is applied
         // last and wins over anything in the claims.
         if let Some(iss) = self.issuer() {
             claims.iss = iss.to_string();
         }
-        encode(&header, &claims, &self.encoding_key)
-            .map_err(|e| Error::Internal(format!("Failed to generate token: {}", e)))
+        self.signer
+            .sign(Some("JWT"), self.signing_key_id.as_deref(), &claims)
     }
 
     /// Validate and decode a JWT token against the API server's own

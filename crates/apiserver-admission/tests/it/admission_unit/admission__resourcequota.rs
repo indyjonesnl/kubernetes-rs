@@ -724,6 +724,121 @@ mod tests {
         assert_eq!(u["requests.storage"], "11Gi");
     }
 
+    fn claim(requests: Value) -> Value {
+        json!({
+            "apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaim",
+            "metadata": {"name": "foo", "namespace": "test"},
+            "spec": {"devices": {"requests": requests}},
+        })
+    }
+
+    fn claim_evaluator(
+    ) -> Box<dyn kubernetes_rs_apiserver_admission::resourcequota::evaluator::Evaluator> {
+        evaluator_for(&GroupResource::new("resource.k8s.io", "resourceclaims")).unwrap()
+    }
+
+    /// `TestResourceClaimEvaluatorUsage` (resource_claims_test.go).
+    #[test]
+    fn resource_claim_evaluator_usage() {
+        const COUNT: &str = "count/resourceclaims.resource.k8s.io";
+        const GPU: &str = "gpu.deviceclass.resource.k8s.io/devices";
+        const TPU: &str = "tpu.deviceclass.resource.k8s.io/devices";
+        let exactly = |class: &str, mode: &str, count: i64| {
+            json!({"name": "r", "exactly": {
+                "deviceClassName": class, "allocationMode": mode, "count": count}})
+        };
+        let first_available = |subs: Value| json!({"name": "r", "firstAvailable": subs});
+        let sub = |class: &str, mode: &str, count: i64| json!({"name": "s", "deviceClassName": class, "allocationMode": mode, "count": count});
+        let cases: Vec<(Value, Vec<(&str, &str)>)> = vec![
+            (json!([]), vec![(COUNT, "1")]),
+            (
+                json!([
+                    exactly("gpu", "ExactCount", 1),
+                    exactly("gpu", "ExactCount", 2)
+                ]),
+                vec![(COUNT, "1"), (GPU, "3")],
+            ),
+            // `All` is charged the worst case, `AllocationResultsMaxSize`.
+            (
+                json!([exactly("gpu", "All", 0)]),
+                vec![(COUNT, "1"), (GPU, "32")],
+            ),
+            // Unknown modes charge nothing.
+            (
+                json!([exactly("gpu", "lottery", 5)]),
+                vec![(COUNT, "1"), (GPU, "0")],
+            ),
+            // The largest subrequest of each class.
+            (
+                json!([first_available(json!([
+                    sub("gpu", "ExactCount", 2),
+                    sub("gpu", "ExactCount", 7),
+                    sub("tpu", "ExactCount", 1),
+                ]))]),
+                vec![(COUNT, "1"), (GPU, "7"), (TPU, "1")],
+            ),
+            // `Quantity.Add` does not stop at the largest int64.
+            (
+                json!([
+                    exactly("gpu", "ExactCount", i64::MAX),
+                    exactly("gpu", "ExactCount", i64::MAX)
+                ]),
+                vec![(COUNT, "1"), (GPU, "18446744073709551614")],
+            ),
+        ];
+        for (requests, want) in cases {
+            let usage = claim_evaluator().usage(&claim(requests.clone())).unwrap();
+            assert_eq!(
+                kubernetes_rs_common::quota::to_string_map(&usage),
+                list(&want),
+                "{requests}"
+            );
+        }
+    }
+
+    /// `Handles` and `MatchingResources` (resource_claims.go:117-159).
+    #[test]
+    fn resource_claim_evaluator_handles_and_matches() {
+        let ev = claim_evaluator();
+        let obj = claim(json!([]));
+        let h = |op: Operation, sub: Option<&'static str>| {
+            let mut a = attrs(op, &obj, None);
+            a.subresource = sub;
+            ev.handles(&a)
+        };
+        assert!(h(Operation::Create, None));
+        assert!(h(Operation::Update, None));
+        assert!(!h(Operation::Delete, None));
+        assert!(!h(Operation::Update, Some("status")));
+        let names: Vec<String> = [
+            "count/resourceclaims.resource.k8s.io",
+            "gpu.deviceclass.resource.k8s.io/devices",
+            "requests.storage",
+            "pods",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(ev.matching_resources(&names), names[..2].to_vec());
+    }
+
+    /// A claim over its device-class limit is refused.
+    #[tokio::test]
+    async fn resource_claim_device_class_quota() {
+        const GPU: &str = "gpu.deviceclass.resource.k8s.io/devices";
+        let storage = MemoryStorage::new();
+        stored(&storage, &quota(&[(GPU, "2")], &[(GPU, "0")])).await;
+        let big = claim(json!([{"name": "r", "exactly": {
+            "deviceClassName": "gpu", "allocationMode": "ExactCount", "count": 3}}]));
+        let err = evaluate(
+            &storage,
+            &*claim_evaluator(),
+            &attrs(Operation::Create, &big, None),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, QuotaError::Forbidden(m) if m.contains(GPU)));
+    }
+
     /// `TestPersistentVolumeClaimEvaluatorHandles`
     /// (persistent_volume_claims_test.go:348-400) plus the `status` subresource
     /// arm (persistent_volume_claims.go:96-111).

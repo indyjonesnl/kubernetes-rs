@@ -256,6 +256,12 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
                 .await
                 .ok();
 
+            let mut claim_watch = self
+                .storage
+                .watch(&build_prefix("resourceclaims", None))
+                .await
+                .ok();
+
             let mut filter = ReplenishFilter::default();
             let mut resync = tokio::time::interval(std::time::Duration::from_secs(30));
             resync.tick().await;
@@ -336,6 +342,16 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
                             }
                             // Stream retired inside next_aux_event; reconnect all
                             // watches rather than run on with a dead one.
+                            None => watch_broken = true,
+                        }
+                    }
+                    event = next_aux_event(&mut claim_watch, "ResourceClaim"), if claim_watch.is_some() => {
+                        match event {
+                            Some(ev) => {
+                                if filter.should_replenish(&ev) {
+                                    self.enqueue_quotas_for_event(&queue, &ev).await;
+                                }
+                            }
                             None => watch_broken = true,
                         }
                     }
@@ -751,6 +767,35 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
                 }
                 if matches_scopes {
                     totals = quota::add(&totals, &quota::pvc_usage(pvc));
+                }
+            }
+            usage.extend(quota::to_string_map(&totals));
+        }
+
+        if hard_keys
+            .iter()
+            .any(|k| quota::resource_claim_matches_resource_name(k))
+        {
+            // `claimEvaluator.UsageStats` (resource_claims.go): zero for every
+            // tracked key, plus each claim's `Usage`. `MatchesNoScopeFunc`
+            // makes a scoped quota match no claim.
+            let zero = Quantity::from_value(0, Format::DecimalSI);
+            let mut totals: quota::ResourceList = hard_keys
+                .iter()
+                .filter(|k| quota::resource_claim_matches_resource_name(k))
+                .map(|k| (k.clone(), zero))
+                .collect();
+            let spec = kubernetes_rs_common::resources::ResourceQuotaSpec {
+                hard: None,
+                scopes: Some(scopes.to_vec()),
+                scope_selector: scope_selector.cloned(),
+            };
+            if quota::scope_selectors_from_quota(&spec).is_empty() {
+                let prefix = format!("/registry/resourceclaims/{}/", namespace);
+                let claims: Vec<kubernetes_rs_common::resources::dra::ResourceClaim> =
+                    self.storage.list(&prefix).await.unwrap_or_default();
+                for claim in &claims {
+                    totals = quota::add(&totals, &quota::resource_claim_usage(claim));
                 }
             }
             usage.extend(quota::to_string_map(&totals));

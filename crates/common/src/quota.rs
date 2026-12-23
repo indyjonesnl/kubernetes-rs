@@ -37,6 +37,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::label_selector::{LabelOperator, LabelRequirement};
 use crate::quantity::{Format, Quantity};
+use crate::resources::dra::{DeviceAllocationMode, ResourceClaim};
 use crate::resources::{
     ContainerStatus, PersistentVolumeClaim, Pod, PodAffinityTerm, ResourceQuotaSpec,
     ScopedResourceSelectorRequirement,
@@ -1029,6 +1030,61 @@ pub fn pvc_matches_resource_name(name: &str) -> bool {
         "persistentvolumeclaims" | "requests.storage" | "count/persistentvolumeclaims"
     ) || name.ends_with(&format!("{STORAGE_CLASS_SUFFIX}persistentvolumeclaims"))
         || name.ends_with(&format!("{STORAGE_CLASS_SUFFIX}requests.storage"))
+}
+
+/// `ClaimObjectCountName` (`pkg/quota/v1/evaluator/core/resource_claims.go`).
+const CLAIM_OBJECT_COUNT_NAME: &str = "count/resourceclaims.resource.k8s.io";
+/// `corev1.ResourceClaimsPerClass`.
+const RESOURCE_CLAIMS_PER_CLASS: &str = ".deviceclass.resource.k8s.io/devices";
+/// `resourceapi.AllocationResultsMaxSize`.
+const ALLOCATION_RESULTS_MAX_SIZE: i64 = 32;
+
+/// The devices one request may be allocated: `All` is charged the worst case
+/// and a mode unknown after a downgrade nothing (resource_claims.go).
+fn requested_devices(mode: Option<&DeviceAllocationMode>, count: Option<i64>) -> i64 {
+    match mode {
+        Some(DeviceAllocationMode::ExactCount) => count.unwrap_or(0),
+        Some(DeviceAllocationMode::All) => ALLOCATION_RESULTS_MAX_SIZE,
+        _ => 0,
+    }
+}
+
+/// `claimEvaluator.Usage` (resource_claims.go): the claim itself, and the
+/// devices of each device class. Of `firstAvailable` subrequests only one is
+/// allocated, so each class is charged its largest.
+///
+/// The `DRAExtendedResource` additions (alpha, off by default) are not ported.
+pub fn resource_claim_usage(claim: &ResourceClaim) -> ResourceList {
+    let count = |n| Quantity::from_value(n, Format::DecimalSI);
+    let mut result = ResourceList::new();
+    result.insert(CLAIM_OBJECT_COUNT_NAME.to_string(), count(1));
+    // Summed as quantities: a total may exceed the largest int64.
+    let mut charge = |class: &str, n: i64| {
+        let name = format!("{class}{RESOURCE_CLAIMS_PER_CLASS}");
+        result = add(&result, &ResourceList::from([(name, count(n))]));
+    };
+    for request in &claim.spec.devices.requests {
+        if !request.first_available.is_empty() {
+            let mut worst: BTreeMap<&str, i64> = BTreeMap::new();
+            for sub in &request.first_available {
+                let n = requested_devices(sub.allocation_mode.as_ref(), sub.count);
+                let max = worst.entry(&sub.device_class_name).or_default();
+                *max = (*max).max(n);
+            }
+            for (class, n) in worst {
+                charge(class, n);
+            }
+        } else if let Some(exactly) = &request.exactly {
+            let n = requested_devices(exactly.allocation_mode.as_ref(), exactly.count);
+            charge(&exactly.device_class_name, n);
+        }
+    }
+    result
+}
+
+/// `claimEvaluator.MatchingResources` (resource_claims.go).
+pub fn resource_claim_matches_resource_name(name: &str) -> bool {
+    name == CLAIM_OBJECT_COUNT_NAME || name.ends_with(RESOURCE_CLAIMS_PER_CLASS)
 }
 
 /// `getScopeSelectorsFromQuota` (`staging/src/k8s.io/apiserver/pkg/quota/v1/

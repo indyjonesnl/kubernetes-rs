@@ -11,6 +11,9 @@
 //! VolumeAttributesClass scope and `Handles` for the `status` subresource
 //! (`RequiresQuotaReplenish`).
 //!
+//! and `pkg/quota/v1/evaluator/core/resource_claims.go` (`claimEvaluator`,
+//! whose `Usage` is `kubernetes_rs_common::quota::resource_claim_usage`).
+//!
 //! and `pkg/quota/v1/evaluator/core/pods.go` (`podEvaluator`: `Handles`,
 //! `Matches` through `podMatchesScopeFunc`, `MatchingResources`,
 //! `MatchingScopes`, `Constraints`, `Usage`; the scope functions and `Usage`
@@ -23,6 +26,8 @@ use kubernetes_rs_common::quota::{
     pvc_matches_resource_name, pvc_matches_scope, pvc_matching_scopes,
     pvc_requires_quota_replenish, pvc_usage, scope_selectors_from_quota,
 };
+use kubernetes_rs_common::quota::{resource_claim_matches_resource_name, resource_claim_usage};
+use kubernetes_rs_common::resources::dra::ResourceClaim;
 use kubernetes_rs_common::resources::{
     PersistentVolumeClaim, Pod, ResourceQuota, ScopedResourceSelectorRequirement, Service,
     ServiceType,
@@ -451,6 +456,35 @@ impl Evaluator for PodEvaluator {
     }
 }
 
+/// `claimEvaluator` (pkg/quota/v1/evaluator/core/resource_claims.go),
+/// registered while `DynamicResourceAllocation` is on (registry.go:47-60;
+/// locked on since 1.35). It has no scope function.
+pub struct ResourceClaimEvaluator;
+
+impl Evaluator for ResourceClaimEvaluator {
+    fn group_resource(&self) -> GroupResource {
+        GroupResource::new("resource.k8s.io", "resourceclaims")
+    }
+
+    fn handles(&self, a: &Attributes<'_>) -> bool {
+        a.subresource.is_none() && matches!(a.operation, Operation::Create | Operation::Update)
+    }
+
+    fn matching_resources(&self, input: &[String]) -> Vec<String> {
+        input
+            .iter()
+            .filter(|n| resource_claim_matches_resource_name(n))
+            .cloned()
+            .collect()
+    }
+
+    fn usage(&self, obj: &Value) -> Result<ResourceList, String> {
+        let claim: ResourceClaim = serde_json::from_value(obj.clone())
+            .map_err(|e| format!("expect *resource.ResourceClaim or *v1.ResourceClaim, got {e}"))?;
+        Ok(resource_claim_usage(&claim))
+    }
+}
+
 /// `legacyObjectCountAliases` (registry.go:33-38).
 fn legacy_object_count_alias(gr: &GroupResource) -> Option<&'static str> {
     if !gr.group.is_empty() {
@@ -478,6 +512,9 @@ pub fn evaluator_for(gr: &GroupResource) -> Option<Box<dyn Evaluator>> {
             "pods" => return Some(Box::new(PodEvaluator)),
             _ => {}
         }
+    }
+    if gr.group == "resource.k8s.io" && gr.resource == "resourceclaims" {
+        return Some(Box::new(ResourceClaimEvaluator));
     }
     Some(Box::new(ObjectCountEvaluator::new(
         gr,

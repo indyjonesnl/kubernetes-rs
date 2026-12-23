@@ -5,8 +5,8 @@
 // - Deletion timestamp management
 // - Cascade deletion support
 
-use crate::types::DeletionPropagation;
-use chrono::Utc;
+use crate::types::{DeletionPropagation, ObjectMeta};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -79,6 +79,284 @@ pub enum DeletionResult {
 
     /// Deletion was deferred (precondition failed)
     Deferred(String),
+}
+
+/// `rest.GarbageCollectionPolicy` (apiserver `pkg/registry/rest/delete.go:40-47`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GarbageCollectionPolicy {
+    DeleteDependents,
+    OrphanDependents,
+    /// The resource does not support garbage collection: DELETE never adds a
+    /// GC finalizer.
+    Unsupported,
+}
+
+/// What `BeforeDelete` decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeleteDecision {
+    /// The object must be updated with a deletion timestamp rather than
+    /// removed now.
+    pub graceful: bool,
+    /// A graceful deletion is already under way and this request changes
+    /// nothing.
+    pub graceful_pending: bool,
+}
+
+/// `metav1.FinalizerOrphanDependents`.
+const FINALIZER_ORPHAN_DEPENDENTS: &str = "orphan";
+/// `metav1.FinalizerDeleteDependents`.
+const FINALIZER_DELETE_DEPENDENTS: &str = "foregroundDeletion";
+
+/// `deletionFinalizersForGarbageCollection` (apiserver
+/// `pkg/registry/generic/registry/store.go:976-1004`), for a store with garbage
+/// collection enabled. Returns whether the finalizer list changed, and the list
+/// to store.
+pub fn deletion_finalizers_for_garbage_collection(
+    policy: Option<GarbageCollectionPolicy>,
+    existing: Vec<String>,
+    options: &DeleteOptions,
+) -> (bool, Vec<String>) {
+    let should_orphan = should_orphan_dependents(policy, &existing, options);
+    let should_delete = should_delete_dependents(policy, &existing, options);
+
+    let mut new_finalizers: Vec<String> = existing
+        .iter()
+        .filter(|f| {
+            f.as_str() != FINALIZER_ORPHAN_DEPENDENTS && f.as_str() != FINALIZER_DELETE_DEPENDENTS
+        })
+        .cloned()
+        .collect();
+    if should_orphan {
+        new_finalizers.push(FINALIZER_ORPHAN_DEPENDENTS.to_string());
+    }
+    if should_delete {
+        new_finalizers.push(FINALIZER_DELETE_DEPENDENTS.to_string());
+    }
+
+    let old: std::collections::BTreeSet<&String> = existing.iter().collect();
+    let new: std::collections::BTreeSet<&String> = new_finalizers.iter().collect();
+    if old == new {
+        return (false, existing);
+    }
+    (true, new_finalizers)
+}
+
+/// `shouldOrphanDependents` (store.go:883-929).
+fn should_orphan_dependents(
+    policy: Option<GarbageCollectionPolicy>,
+    finalizers: &[String],
+    options: &DeleteOptions,
+) -> bool {
+    if policy == Some(GarbageCollectionPolicy::Unsupported) {
+        return false;
+    }
+    // An explicit policy set at deletion time overrides everything.
+    if let Some(orphan) = options.orphan_dependents {
+        return orphan;
+    }
+    match options.propagation_policy {
+        Some(DeletionPropagation::Orphan) => return true,
+        Some(DeletionPropagation::Background | DeletionPropagation::Foreground) => return false,
+        // Upstream's switch has no default case (store.go:901-908).
+        Some(DeletionPropagation::Unknown(_)) | None => {}
+    }
+    // A finalizer already on the object overrides the default.
+    for f in finalizers {
+        match f.as_str() {
+            FINALIZER_ORPHAN_DEPENDENTS => return true,
+            FINALIZER_DELETE_DEPENDENTS => return false,
+            _ => {}
+        }
+    }
+    policy == Some(GarbageCollectionPolicy::OrphanDependents)
+}
+
+/// `shouldDeleteDependents` (store.go:935-969).
+fn should_delete_dependents(
+    policy: Option<GarbageCollectionPolicy>,
+    finalizers: &[String],
+    options: &DeleteOptions,
+) -> bool {
+    if policy == Some(GarbageCollectionPolicy::Unsupported) {
+        return false;
+    }
+    if options.orphan_dependents.is_some() {
+        return false;
+    }
+    match options.propagation_policy {
+        Some(DeletionPropagation::Foreground) => return true,
+        Some(DeletionPropagation::Background | DeletionPropagation::Orphan) => return false,
+        Some(DeletionPropagation::Unknown(_)) | None => {}
+    }
+    for f in finalizers {
+        match f.as_str() {
+            FINALIZER_DELETE_DEPENDENTS => return true,
+            FINALIZER_ORPHAN_DEPENDENTS => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The finalizers the first delete of a namespace stores, or `None` when they
+/// do not change (`REST.Delete`, `pkg/registry/core/namespace/storage/storage.go:178-238`,
+/// with `shouldHaveOrphanFinalizer` `:268-277` and
+/// `shouldHaveDeleteDependentsFinalizer` `:279-288`).
+pub fn namespace_deletion_finalizers(
+    current: &[String],
+    options: &DeleteOptions,
+) -> Option<Vec<String>> {
+    let has = |f: &str| current.iter().any(|c| c == f);
+    let want_orphan = match (options.orphan_dependents, &options.propagation_policy) {
+        (Some(orphan), _) => orphan,
+        (None, Some(policy)) => *policy == DeletionPropagation::Orphan,
+        (None, None) => has(FINALIZER_ORPHAN_DEPENDENTS),
+    };
+    let want_delete = match (options.orphan_dependents, &options.propagation_policy) {
+        (Some(orphan), _) => !orphan,
+        (None, Some(policy)) => *policy == DeletionPropagation::Foreground,
+        (None, None) => has(FINALIZER_DELETE_DEPENDENTS),
+    };
+    let should_have = [
+        (FINALIZER_ORPHAN_DEPENDENTS, want_orphan),
+        (FINALIZER_DELETE_DEPENDENTS, want_delete),
+    ];
+    if should_have.iter().all(|(f, want)| has(f) == *want) {
+        return None;
+    }
+    let mut new: Vec<String> = current
+        .iter()
+        .filter(|f| {
+            !should_have
+                .iter()
+                .any(|(g, want)| f.as_str() == *g && !want)
+        })
+        .cloned()
+        .collect();
+    for (f, want) in should_have {
+        if want && !new.iter().any(|c| c == f) {
+            new.push(f.to_string());
+        }
+    }
+    Some(new)
+}
+
+/// `markAsDeleting` (store.go:1009-1029).
+pub fn mark_as_deleting(meta: &mut ObjectMeta, now: DateTime<Utc>) {
+    let now = now.trunc_subsecs(0);
+    // The generation bump for resources without graceful deletion; graceful
+    // ones get it in [`start_graceful_deletion`].
+    if meta.deletion_timestamp.is_none() {
+        if let Some(g) = meta.generation.filter(|g| *g > 0) {
+            meta.generation = Some(g + 1);
+        }
+    }
+    if meta
+        .deletion_timestamp
+        .is_none_or(|existing| existing > now)
+    {
+        meta.deletion_timestamp = Some(now);
+    }
+    meta.deletion_grace_period_seconds = Some(0);
+}
+
+/// The branch of `BeforeDelete` (`pkg/registry/rest/delete.go:107-152`) for an
+/// object a graceful strategy is already deleting.
+pub fn pending_graceful_deletion(
+    meta: &mut ObjectMeta,
+    deletion_timestamp: DateTime<Utc>,
+    options: &mut DeleteOptions,
+) -> DeleteDecision {
+    const PENDING: DeleteDecision = DeleteDecision {
+        graceful: false,
+        graceful_pending: true,
+    };
+    // A negative stored value counts as 1s (`delete.go:97-99`), and is what an
+    // update of the object stores.
+    if meta.deletion_grace_period_seconds.is_some_and(|g| g < 0) {
+        meta.deletion_grace_period_seconds = Some(1);
+    }
+    // The grace period may only be shortened. A stored grace period of 0 means
+    // a previous delete updated the object but failed to remove it; delete now
+    // to recover.
+    let existing_period = match meta.deletion_grace_period_seconds {
+        None | Some(0) => {
+            return DeleteDecision {
+                graceful: false,
+                graceful_pending: false,
+            }
+        }
+        Some(p) => p,
+    };
+    let Some(mut period) = options.grace_period_seconds else {
+        options.grace_period_seconds = meta.deletion_grace_period_seconds;
+        return PENDING;
+    };
+    if period >= existing_period {
+        return PENDING;
+    }
+    // Move the deletion timestamp back by the old grace period and forward by
+    // the new one.
+    let mut new_deletion_timestamp =
+        deletion_timestamp - Duration::seconds(existing_period) + Duration::seconds(period);
+    // Prevent shortening the grace period moving the timestamp into the past.
+    let now = Utc::now().trunc_subsecs(0);
+    if new_deletion_timestamp < now {
+        new_deletion_timestamp = now;
+        if period != 0 {
+            // A graceful deletion was requested but the whole grace period has
+            // already expired: shorten to the minimum while still treating
+            // this as graceful, so another actor makes the final delete with a
+            // zero grace period.
+            period = 1;
+        }
+    }
+    meta.deletion_timestamp = Some(new_deletion_timestamp);
+    meta.deletion_grace_period_seconds = Some(period);
+    DeleteDecision {
+        graceful: true,
+        graceful_pending: false,
+    }
+}
+
+/// The first graceful deletion (`pkg/registry/rest/delete.go:163-172`).
+pub fn start_graceful_deletion(meta: &mut ObjectMeta, period: i64) {
+    meta.deletion_timestamp = Some(Utc::now().trunc_subsecs(0) + Duration::seconds(period));
+    meta.deletion_grace_period_seconds = Some(period);
+    // Setting the deletion timestamp changes how the object's controllers
+    // behave, so it bumps generation (if set).
+    if let Some(generation) = meta.generation.filter(|g| *g > 0) {
+        meta.generation = Some(generation + 1);
+    }
+}
+
+/// `podStrategy.CheckGracefulDelete` (`pkg/registry/core/pod/strategy.go`).
+/// Every pod is deleted gracefully; this settles the period.
+pub fn pod_check_graceful_delete(
+    node_name: Option<&str>,
+    terminated: bool,
+    termination_grace_period_seconds: Option<i64>,
+    options: &mut DeleteOptions,
+) -> bool {
+    // user has specified a value; otherwise use the default if set, or delete
+    // the pod immediately (0)
+    let mut period = options
+        .grace_period_seconds
+        .unwrap_or_else(|| termination_grace_period_seconds.unwrap_or(0));
+    // if the pod is not scheduled, delete immediately
+    if node_name.unwrap_or("").is_empty() {
+        period = 0;
+    }
+    // if the pod is already terminated, delete immediately
+    if terminated {
+        period = 0;
+    }
+    if period < 0 {
+        period = 1;
+    }
+    // ensure the options and the pod are in sync
+    options.grace_period_seconds = Some(period);
+    true
 }
 
 /// Process a deletion request

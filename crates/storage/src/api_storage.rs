@@ -48,6 +48,8 @@ use kubernetes_rs_client::api_status::{
 };
 use kubernetes_rs_client::http::{ApiClient, GetError, KubernetesList};
 use kubernetes_rs_client::watch::{watch_stream, WatchEvent as ClientWatchEvent};
+use kubernetes_rs_common::patch::PatchType;
+use kubernetes_rs_common::types::DeletionPropagation;
 use kubernetes_rs_common::{Error, Result};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
@@ -992,6 +994,46 @@ impl Storage for ApiStorage {
                 "foreground delete {key} failed: HTTP {status}"
             ))),
         }
+    }
+
+    /// The policy and preconditions travel in one `DeleteOptions` body, as
+    /// client-go sends them: the server ignores the query string when there is
+    /// a body (`endpoints/handlers/delete.go:86-126`). No grace period, so a
+    /// pod terminates on its own terms.
+    async fn delete_with_propagation(
+        &self,
+        key: &str,
+        preconditions: &crate::Preconditions,
+        policy: Option<DeletionPropagation>,
+    ) -> Result<()> {
+        let path = self.object_path(key).await?;
+        let mut body = preconditions.to_delete_options();
+        if let Some(policy) = policy {
+            body["propagationPolicy"] = policy.as_str().into();
+        }
+        let status = self
+            .client
+            .delete_with_options(&path, &[], Some(&body))
+            .await
+            .map_err(|e| Error::Storage(format!("{e:#}")))?;
+        match status.as_u16() {
+            s if (200..300).contains(&s) => Ok(()),
+            404 => Err(Error::NotFound(format!("{key} not found"))),
+            409 => Err(Error::Conflict(format!(
+                "delete {key} failed its preconditions: HTTP 409"
+            ))),
+            _ => Err(Error::Storage(format!(
+                "delete {key} failed: HTTP {status}"
+            ))),
+        }
+    }
+
+    async fn patch_object(&self, key: &str, patch: &Value, patch_type: PatchType) -> Result<Value> {
+        let path = self.object_path(key).await?;
+        self.client
+            .patch(&path, patch, patch_type.content_type())
+            .await
+            .map_err(map_write_err)
     }
 
     /// Graceful delete: a plain DELETE with no `gracePeriodSeconds` override,

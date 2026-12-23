@@ -3,6 +3,7 @@
 //! module under its old path, so existing `controllers::<name>` paths keep working.
 
 pub mod garbage_collector;
+pub mod gc_api;
 pub mod gc_graph;
 pub mod gc_monitors;
 pub mod gc_workers;

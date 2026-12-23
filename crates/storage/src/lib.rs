@@ -1,5 +1,7 @@
 use async_trait::async_trait;
 use kubernetes_rs_common::authz::AuthzStorage;
+use kubernetes_rs_common::patch::PatchType;
+use kubernetes_rs_common::types::DeletionPropagation;
 use kubernetes_rs_common::{Error, Result};
 use serde::{de::DeserializeOwned, Serialize};
 use std::sync::Arc;
@@ -22,6 +24,7 @@ pub mod metrics;
 pub mod preconditions;
 pub mod ratelimiter;
 pub mod readiness;
+mod registry_delete;
 #[cfg(any(feature = "sqlite", feature = "redis"))]
 pub mod rhino;
 pub mod size_estimator;
@@ -478,6 +481,39 @@ pub trait Storage: Send + Sync {
             );
         }
         self.update_raw(key, &obj).await
+    }
+
+    /// `Delete` with `metav1.DeleteOptions{PropagationPolicy, Preconditions}` and
+    /// no grace period, as a metadata client sends it (the garbage collector,
+    /// `pkg/controller/garbagecollector/operations.go:51-66`): the server's
+    /// whole deletion lifecycle applies, so finalizers hold the object and a pod
+    /// is terminated gracefully.
+    ///
+    /// The default is for the direct-store backends, which have no api-server in
+    /// the path: it runs that lifecycle here ([`registry_delete`]).
+    /// `ApiStorage` overrides it with a real DELETE.
+    async fn delete_with_propagation(
+        &self,
+        key: &str,
+        preconditions: &Preconditions,
+        policy: Option<DeletionPropagation>,
+    ) -> Result<()> {
+        registry_delete::delete(self, key, preconditions, policy).await
+    }
+
+    /// `PATCH` with a strategic merge or JSON merge patch, as a metadata client
+    /// sends it (`pkg/controller/garbagecollector/operations.go:96-105`).
+    ///
+    /// The default is for the direct-store backends: it applies the patch here,
+    /// with what the server does around it ([`registry_delete::patch`]).
+    /// `ApiStorage` overrides it with a real PATCH.
+    async fn patch_object(
+        &self,
+        key: &str,
+        patch: &serde_json::Value,
+        patch_type: PatchType,
+    ) -> Result<serde_json::Value> {
+        registry_delete::patch(self, key, patch, patch_type).await
     }
 
     /// Delete every object under `prefix` with ONE server-side
@@ -1391,6 +1427,26 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
 
     async fn delete_gracefully(&self, key: &str) -> Result<()> {
         (**self).delete_gracefully(key).await
+    }
+
+    async fn delete_with_propagation(
+        &self,
+        key: &str,
+        preconditions: &Preconditions,
+        policy: Option<DeletionPropagation>,
+    ) -> Result<()> {
+        (**self)
+            .delete_with_propagation(key, preconditions, policy)
+            .await
+    }
+
+    async fn patch_object(
+        &self,
+        key: &str,
+        patch: &serde_json::Value,
+        patch_type: PatchType,
+    ) -> Result<serde_json::Value> {
+        (**self).patch_object(key, patch, patch_type).await
     }
 
     async fn delete_collection(&self, prefix: &str) -> Result<bool> {
@@ -2345,6 +2401,62 @@ impl Storage for StorageBackend {
                 StorageBackend::Memory(s) => Storage::delete_gracefully(s.as_ref(), key).await,
                 #[cfg(feature = "api-client")]
                 StorageBackend::Api(s) => Storage::delete_gracefully(s, key).await,
+            }
+        })
+        .await
+    }
+
+    async fn delete_with_propagation(
+        &self,
+        key: &str,
+        preconditions: &Preconditions,
+        policy: Option<DeletionPropagation>,
+    ) -> Result<()> {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
+        cancellable(async {
+            match self {
+                StorageBackend::Etcd(s) => {
+                    Storage::delete_with_propagation(s, key, preconditions, policy).await
+                }
+                #[cfg(feature = "sqlite")]
+                StorageBackend::Sqlite(s) => {
+                    Storage::delete_with_propagation(s, key, preconditions, policy).await
+                }
+                #[cfg(feature = "redis")]
+                StorageBackend::Redis(s) => {
+                    Storage::delete_with_propagation(s, key, preconditions, policy).await
+                }
+                StorageBackend::Memory(s) => {
+                    Storage::delete_with_propagation(s.as_ref(), key, preconditions, policy).await
+                }
+                #[cfg(feature = "api-client")]
+                StorageBackend::Api(s) => {
+                    Storage::delete_with_propagation(s, key, preconditions, policy).await
+                }
+            }
+        })
+        .await
+    }
+
+    async fn patch_object(
+        &self,
+        key: &str,
+        patch: &serde_json::Value,
+        patch_type: PatchType,
+    ) -> Result<serde_json::Value> {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
+        cancellable(async {
+            match self {
+                StorageBackend::Etcd(s) => Storage::patch_object(s, key, patch, patch_type).await,
+                #[cfg(feature = "sqlite")]
+                StorageBackend::Sqlite(s) => Storage::patch_object(s, key, patch, patch_type).await,
+                #[cfg(feature = "redis")]
+                StorageBackend::Redis(s) => Storage::patch_object(s, key, patch, patch_type).await,
+                StorageBackend::Memory(s) => {
+                    Storage::patch_object(s.as_ref(), key, patch, patch_type).await
+                }
+                #[cfg(feature = "api-client")]
+                StorageBackend::Api(s) => Storage::patch_object(s, key, patch, patch_type).await,
             }
         })
         .await

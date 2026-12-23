@@ -1287,4 +1287,92 @@ mod tests {
         assert!(matches!(w.next().await, Some(Ok(WatchEvent::Added(..)))));
         assert!(w.next().await.is_none(), "stream must close for a relist");
     }
+
+    /// Accept one request, answer 200 with `body`, and return what was sent.
+    async fn one_request(body: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut chunk).await.unwrap();
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                if let Some(h) = text.find("\r\n\r\n") {
+                    let len = text[..h]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= h + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&buf).to_string()
+        });
+        (format!("http://{addr}"), server)
+    }
+
+    /// The api-server ignores the query string of a DELETE that has a body, so
+    /// the policy travels in the `DeleteOptions`, with no grace period.
+    #[tokio::test]
+    async fn delete_with_propagation_sends_the_policy_in_the_options() {
+        let (base, server) = one_request(r#"{"kind":"Status","status":"Success"}"#).await;
+        let client = Arc::new(ApiClient::new(&base, false, None).unwrap());
+        ApiStorage::new(client)
+            .delete_with_propagation(
+                "/registry/configmaps/ns/c",
+                &kubernetes_rs_storage::Preconditions::new_uid("u1"),
+                Some(kubernetes_rs_common::types::DeletionPropagation::Orphan),
+            )
+            .await
+            .unwrap();
+        let req = server.await.unwrap();
+        assert_eq!(
+            req.lines().next().unwrap(),
+            "DELETE /api/v1/namespaces/ns/configmaps/c HTTP/1.1",
+            "{req}"
+        );
+        assert!(req.contains(r#""propagationPolicy":"Orphan""#), "{req}");
+        assert!(req.contains(r#""uid":"u1""#), "{req}");
+        assert!(!req.contains("gracePeriodSeconds"), "{req}");
+    }
+
+    #[tokio::test]
+    async fn patch_object_sends_the_patch_with_its_content_type() {
+        let (base, server) = one_request(r#"{"metadata":{"name":"c"}}"#).await;
+        let client = Arc::new(ApiClient::new(&base, false, None).unwrap());
+        ApiStorage::new(client)
+            .patch_object(
+                "/registry/configmaps/ns/c",
+                &serde_json::json!({"metadata": {"finalizers": null}}),
+                kubernetes_rs_common::patch::PatchType::JsonMergePatch,
+            )
+            .await
+            .unwrap();
+        let req = server.await.unwrap();
+        assert_eq!(
+            req.lines().next().unwrap(),
+            "PATCH /api/v1/namespaces/ns/configmaps/c HTTP/1.1",
+            "{req}"
+        );
+        assert!(
+            req.to_ascii_lowercase()
+                .contains("content-type: application/merge-patch+json"),
+            "{req}"
+        );
+    }
 }

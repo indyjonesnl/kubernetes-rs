@@ -451,33 +451,13 @@ impl RestGracefulDeleteStrategy<Pod> for Strategy {
         options: &mut kubernetes_rs_common::deletion::DeleteOptions,
     ) -> bool {
         let spec = obj.spec.as_ref();
-        // user has specified a value; otherwise use the default if set, or
-        // delete the pod immediately (0)
-        let mut period = match options.grace_period_seconds {
-            Some(p) => p,
-            None => spec
-                .and_then(|s| s.termination_grace_period_seconds)
-                .unwrap_or(0),
-        };
-        // if the pod is not scheduled, delete immediately
-        if spec
-            .and_then(|s| s.node_name.as_deref())
-            .unwrap_or("")
-            .is_empty()
-        {
-            period = 0;
-        }
-        // if the pod is already terminated, delete immediately
         let phase = obj.status.as_ref().and_then(|s| s.phase.as_ref());
-        if matches!(phase, Some(Phase::Failed) | Some(Phase::Succeeded)) {
-            period = 0;
-        }
-        if period < 0 {
-            period = 1;
-        }
-        // ensure the options and the pod are in sync
-        options.grace_period_seconds = Some(period);
-        true
+        kubernetes_rs_common::deletion::pod_check_graceful_delete(
+            spec.and_then(|s| s.node_name.as_deref()),
+            matches!(phase, Some(Phase::Failed) | Some(Phase::Succeeded)),
+            spec.and_then(|s| s.termination_grace_period_seconds),
+            options,
+        )
     }
 }
 

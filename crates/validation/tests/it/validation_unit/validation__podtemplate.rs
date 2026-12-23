@@ -329,4 +329,98 @@ mod old_template_options_tests {
         // A strict old template does not relax the new one.
         assert!(!validate_pod_template_update(&tpl(relaxed), &tpl("a.example.com")).is_empty());
     }
+
+    /// `validateSeccompAnnotationsAndFields` and
+    /// `validateAppArmorAnnotationsAndFieldsMatchOnCreate` on both create paths;
+    /// cases from `TestValidateSeccompAnnotationsAndFieldsMatch` and
+    /// `TestValidatePod` (validation_test.go).
+    #[test]
+    fn profile_annotations_and_fields_must_match_on_create_paths() {
+        let check = |key: &str, value: &str, field: &str, profile: serde_json::Value, os: &str| {
+            let spec = serde_json::json!({"terminationGracePeriodSeconds": 30, "os": {"name": os},
+                "containers": [{"name": "ctr", "image": "x", "securityContext": {field: profile}}]});
+            let annotations = serde_json::json!({ key: value });
+            let template: PodTemplateSpec = serde_json::from_value(
+                serde_json::json!({"metadata": {"annotations": annotations}, "spec": spec}),
+            )
+            .unwrap();
+            let pod: kubernetes_rs_common::resources::Pod = serde_json::from_value(
+                serde_json::json!({"metadata": {"name": "p", "namespace": "ns",
+                    "annotations": annotations}, "spec": spec}),
+            )
+            .unwrap();
+            let matching = |errs: ErrorList| -> Vec<String> {
+                errs.into_iter()
+                    .filter(|e| e.detail.contains("in annotation and field must match"))
+                    .map(|e| e.field)
+                    .collect()
+            };
+            (
+                matching(kubernetes_rs_validation::pod::validate_pod_create(
+                    &pod, false,
+                )),
+                matching(validate_pod_template_spec(
+                    &template,
+                    &Path::new("template"),
+                    false,
+                )),
+            )
+        };
+
+        const SECCOMP: &str = "container.seccomp.security.alpha.kubernetes.io/ctr";
+        const APPARMOR: &str = "container.apparmor.security.beta.kubernetes.io/ctr";
+        let localhost =
+            |file: &str| serde_json::json!({"type": "Localhost", "localhostProfile": file});
+        let of = |t: &str| serde_json::json!({ "type": t });
+        let cases = [
+            (SECCOMP, "unconfined", of("Unconfined"), None),
+            (SECCOMP, "runtime/default", of("RuntimeDefault"), None),
+            (SECCOMP, "docker/default", of("RuntimeDefault"), None),
+            (SECCOMP, "localhost/a", localhost("a"), None),
+            (SECCOMP, "unconfined", of("RuntimeDefault"), Some("type")),
+            (SECCOMP, "localhost/a", of("Unconfined"), Some("type")),
+            (SECCOMP, "runtime/default", localhost("a"), Some("type")),
+            (
+                SECCOMP,
+                "localhost/a",
+                localhost("b"),
+                Some("localhostProfile"),
+            ),
+            (APPARMOR, "unconfined", of("Unconfined"), None),
+            (APPARMOR, "runtime/default", of("RuntimeDefault"), None),
+            (APPARMOR, "localhost/a", localhost("a"), None),
+            (APPARMOR, "runtime/default", of("Unconfined"), Some("type")),
+            (
+                APPARMOR,
+                "localhost/a",
+                localhost("b"),
+                Some("localhostProfile"),
+            ),
+        ];
+        for (key, value, profile, want) in cases {
+            let field = if key == SECCOMP {
+                "seccompProfile"
+            } else {
+                "appArmorProfile"
+            };
+            let (pod, template) = check(key, value, field, profile.clone(), "linux");
+            let want = |prefix: &str| -> Vec<String> {
+                want.iter()
+                    .map(|w| format!("{prefix}.containers[0].securityContext.{field}.{w}"))
+                    .collect()
+            };
+            assert_eq!(pod, want("spec"), "{key}={value} {profile}");
+            assert_eq!(template, want("template.spec"), "{key}={value} {profile}");
+        }
+
+        // AppArmor is not checked for Windows pods.
+        let (pod, template) = check(
+            APPARMOR,
+            "runtime/default",
+            "appArmorProfile",
+            of("Unconfined"),
+            "windows",
+        );
+        assert_eq!((pod, template), (vec![], vec![]));
+    }
 }

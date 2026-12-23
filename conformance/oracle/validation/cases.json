@@ -100962,5 +100962,4043 @@
    "value": 100
   },
   "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-pod-unconfined-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-pod-unconfined-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "seccomp.security.alpha.kubernetes.io/pod": "unconfined"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "seccompProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-pod-unconfined-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-ctr-unconfined-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-ctr-unconfined-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.seccomp.security.alpha.kubernetes.io/c": "unconfined"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "seccompProfile": {
+          "type": "Unconfined"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-ctr-unconfined-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-ctr-unconfined-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-ctr-unconfined-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "appArmorProfile": {
+          "type": "Unconfined"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-ctr-unconfined-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-pod-unconfined-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-pod-unconfined-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-pod-unconfined-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-pod-unconfined-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-pod-unconfined-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "seccompProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-pod-unconfined-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-ctr-unconfined-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-ctr-unconfined-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "seccompProfile": {
+          "type": "Unconfined"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-ctr-unconfined-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-ctr-unconfined-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-ctr-unconfined-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "appArmorProfile": {
+          "type": "Unconfined"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-ctr-unconfined-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-pod-unconfined-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-pod-unconfined-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "Unconfined"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-pod-unconfined-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "Unconfined"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-pod-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-pod-default-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-pod-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-ctr-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-ctr-default-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "seccompProfile": {
+          "type": "RuntimeDefault"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-ctr-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-ctr-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-ctr-default-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "appArmorProfile": {
+          "type": "RuntimeDefault"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-ctr-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-pod-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-pod-default-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-pod-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-pod-docker-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "docker/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-pod-docker-default-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "seccomp.security.alpha.kubernetes.io/pod": "docker/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-pod-docker-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "docker/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "docker/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-ctr-docker-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "docker/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-ctr-docker-default-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.seccomp.security.alpha.kubernetes.io/c": "docker/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "seccompProfile": {
+          "type": "RuntimeDefault"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-ctr-docker-default-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "docker/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "docker/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-pod-default-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-pod-default-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "seccomp.security.alpha.kubernetes.io/pod": "unconfined"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-pod-default-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-ctr-default-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-ctr-default-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.seccomp.security.alpha.kubernetes.io/c": "unconfined"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "seccompProfile": {
+          "type": "RuntimeDefault"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-ctr-default-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-ctr-default-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-ctr-default-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "appArmorProfile": {
+          "type": "RuntimeDefault"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-ctr-default-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-pod-default-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-pod-default-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "appArmorProfile": {
+        "type": "RuntimeDefault"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-pod-default-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "unconfined"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "type": "RuntimeDefault"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-pod-localhost-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-pod-localhost-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "seccomp.security.alpha.kubernetes.io/pod": "localhost/p.json"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-pod-localhost-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-ctr-localhost-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-ctr-localhost-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.seccomp.security.alpha.kubernetes.io/c": "localhost/p.json"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "seccompProfile": {
+          "localhostProfile": "p.json",
+          "type": "Localhost"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-ctr-localhost-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-ctr-localhost-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-ctr-localhost-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "localhost/p.json"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "appArmorProfile": {
+          "localhostProfile": "p.json",
+          "type": "Localhost"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-ctr-localhost-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-pod-localhost-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-pod-localhost-ok",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "localhost/p.json"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-pod-localhost-ok",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/p.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-pod-localhost-type-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-pod-localhost-type-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-pod-localhost-type-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-ctr-localhost-type-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-ctr-localhost-type-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "seccompProfile": {
+          "localhostProfile": "p.json",
+          "type": "Localhost"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-ctr-localhost-type-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-ctr-localhost-type-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-ctr-localhost-type-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "appArmorProfile": {
+          "localhostProfile": "p.json",
+          "type": "Localhost"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-ctr-localhost-type-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-pod-localhost-type-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-pod-localhost-type-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-pod-localhost-type-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "runtime/default"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-pod-localhost-profile-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-pod-localhost-profile-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "seccomp.security.alpha.kubernetes.io/pod": "localhost/other.json"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-pod-localhost-profile-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "seccomp.security.alpha.kubernetes.io/pod": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "seccompProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/seccomp-ctr-localhost-profile-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/seccomp-ctr-localhost-profile-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.seccomp.security.alpha.kubernetes.io/c": "localhost/other.json"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "seccompProfile": {
+          "localhostProfile": "p.json",
+          "type": "Localhost"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/seccomp-ctr-localhost-profile-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.seccomp.security.alpha.kubernetes.io/c": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "seccompProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-ctr-localhost-profile-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-ctr-localhost-profile-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "localhost/other.json"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c",
+        "securityContext": {
+         "appArmorProfile": {
+          "localhostProfile": "p.json",
+          "type": "Localhost"
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-ctr-localhost-profile-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c",
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    ]
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/create/apparmor-pod-localhost-profile-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/create/apparmor-pod-localhost-profile-bad",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "annotations": {
+       "container.apparmor.security.beta.kubernetes.io/c": "localhost/other.json"
+      },
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "securityContext": {
+       "appArmorProfile": {
+        "localhostProfile": "p.json",
+        "type": "Localhost"
+       }
+      }
+     }
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update/apparmor-pod-localhost-profile-bad",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "annotations": {
+     "container.apparmor.security.beta.kubernetes.io/c": "localhost/other.json"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "securityContext": {
+     "appArmorProfile": {
+      "localhostProfile": "p.json",
+      "type": "Localhost"
+     }
+    }
+   }
+  },
+  "op": "update"
  }
 ]

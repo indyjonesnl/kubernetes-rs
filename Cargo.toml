@@ -91,7 +91,7 @@ axum = "0.7"
 tower = "0.4"
 tower-http = { version = "0.6", features = ["trace", "cors", "catch-panic"] }
 hyper = "1.0"
-etcd-client = { version = "0.14", features = ["tls"] }  # tls = ["tonic/tls"] for etcd TLS client certs
+etcd-client = { version = "0.14", features = ["tls", "tls-roots"] }  # tls-roots: system trust store when no --etcd-cafile
 uuid = { version = "1.10", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 async-trait = "0.1"

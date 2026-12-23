@@ -52,7 +52,7 @@ impl EtcdTlsConfig {
     /// Mirrors upstream `TLSInfo.ClientConfig()`: a present pair becomes the
     /// client identity (`baseConfig()`); a missing pair is no identity at all
     /// (upstream then uses a `tls.Config{ServerName}` only); the CA file is
-    /// applied via RootCAs either way. Parsing errors surface at connect
+    /// applied via RootCAs either way, and without one the system trust store. Parsing errors surface at connect
     /// time; the PEM contents are validated at startup by the caller
     /// (`UpstreamCompatArgs::etcd_tls`), like upstream's fail-fast
     /// `tlsutil.NewCert`/`NewCertPool`. `server_name` overrides the verified
@@ -71,15 +71,28 @@ impl EtcdTlsConfig {
             ));
             any = true;
         }
-        if any {
-            // `translateEndpoint`'s `serverName` for unix sockets.
-            if let Some(name) = server_name {
-                config = config.domain_name(name);
-            }
-            Some(config)
-        } else {
-            None
+        if !any {
+            return None;
         }
+        // No `--etcd-cafile` leaves `RootCAs` nil: the system trust store.
+        if self.ca_pem.is_none() {
+            config = config.with_native_roots();
+        }
+        // `translateEndpoint`'s `serverName` for unix sockets.
+        if let Some(name) = server_name {
+            config = config.domain_name(name);
+        }
+        Some(config)
+    }
+}
+
+/// `credentials.NewTransportCredential(nil)` (client/v3/credentials): an empty
+/// `tls.Config`, which verifies against the system trust store.
+fn default_tls_config(server_name: Option<&str>) -> tonic::transport::ClientTlsConfig {
+    let config = tonic::transport::ClientTlsConfig::new().with_native_roots();
+    match server_name {
+        Some(name) => config.domain_name(name),
+        None => config,
     }
 }
 
@@ -405,7 +418,8 @@ impl EtcdStorage {
     /// [`EtcdStorage::new`] with an explicit `CompactionInterval`
     /// (`storagebackend.Config.CompactionInterval`); zero disables compaction.
     /// `tls` is the client TLS configuration from `--etcd-certfile` /
-    /// `--etcd-keyfile` / `--etcd-cafile`; `None` connects without TLS.
+    /// `--etcd-keyfile` / `--etcd-cafile`; with `None`, `https://` and `unixs:`
+    /// endpoints use TLS against the system trust store and the rest none.
     pub async fn new_with_compaction_interval(
         endpoints: Vec<String>,
         compaction_interval: std::time::Duration,
@@ -418,24 +432,28 @@ impl EtcdStorage {
         // built-in provider, so upstream has no equivalent; this is Rust-specific.
         // An error means a provider is already installed, which is fine.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        // `credentialsForEndpoint` (etcd client.go): `http://` drops the
-        // credentials, `https://`/`unixs:` require them, `unix:` and bare
-        // `host:port` use them if supplied.
-        let tls_config = match tls
-            .as_ref()
-            .map(|_| crate::etcd_endpoint::plan_tls(&endpoints))
-        {
-            None => None,
-            Some(Err(e)) => return Err(e),
-            Some(Ok(crate::etcd_endpoint::TlsPlan::Drop)) => {
-                tracing::warn!(
-                    "etcd TLS credentials ignored: every endpoint is http:// (upstream CredsDrop)"
-                );
-                None
+        // `credentialsForEndpoint` (etcd client.go:353-368): `http://` drops
+        // the credentials, `https://`/`unixs:` require them and fall back to
+        // the default TLS config, `unix:` and bare `host:port` use them if
+        // supplied.
+        let creds_required = endpoints
+            .iter()
+            .any(|ep| crate::etcd_endpoint::requires_credentials(ep));
+        let tls_config = if tls.is_some() || creds_required {
+            match crate::etcd_endpoint::plan_tls(&endpoints)? {
+                crate::etcd_endpoint::TlsPlan::Drop => {
+                    tracing::warn!(
+                        "etcd TLS credentials ignored: every endpoint is http:// (upstream CredsDrop)"
+                    );
+                    None
+                }
+                crate::etcd_endpoint::TlsPlan::Use { server_name } => match tls.as_ref() {
+                    Some(t) => t.build(server_name.as_deref()),
+                    None => Some(default_tls_config(server_name.as_deref())),
+                },
             }
-            Some(Ok(crate::etcd_endpoint::TlsPlan::Use { server_name })) => {
-                tls.as_ref().and_then(|t| t.build(server_name.as_deref()))
-            }
+        } else {
+            None
         };
         let (endpoints, bridges) =
             crate::etcd_endpoint::resolve_endpoints(endpoints, tls_config.is_some()).await?;

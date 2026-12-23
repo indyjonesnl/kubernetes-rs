@@ -72,7 +72,7 @@ fn pki() -> Pki {
             .unwrap();
         (cert, key)
     };
-    let (s_cert, s_key) = leaf(vec!["localhost".into()]);
+    let (s_cert, s_key) = leaf(vec!["localhost".into(), "kine.sock".into()]);
     let (c_cert, c_key) = leaf(vec!["client".into()]);
     Pki {
         ca_pem: ca.pem(),
@@ -82,63 +82,112 @@ fn pki() -> Pki {
     }
 }
 
-/// Accept one TCP connection and run a TLS handshake that requires a client
-/// certificate signed by `pki.ca`. Reports whether the handshake succeeded.
-async fn mtls_server(pki: &Pki) -> (u16, tokio::task::JoinHandle<bool>) {
+/// A rustls server with `pki`'s serving certificate; `client_auth` requires a
+/// client certificate signed by `pki.ca`.
+fn acceptor(pki: &Pki, client_auth: bool) -> tokio_rustls::TlsAcceptor {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut roots = rustls::RootCertStore::empty();
-    roots
-        .add(rustls::pki_types::CertificateDer::from(pki.ca_der.clone()))
-        .unwrap();
-    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-        Arc::new(roots),
-        provider.clone(),
-    )
-    .build()
-    .unwrap();
-    let cfg = rustls::ServerConfig::builder_with_provider(provider)
+    let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_client_cert_verifier(verifier)
+        .unwrap();
+    let builder = if client_auth {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from(pki.ca_der.clone())).unwrap();
+        let verifier =
+            rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .unwrap();
+        builder.with_client_cert_verifier(verifier)
+    } else {
+        builder.with_no_client_auth()
+    };
+    let mut cfg = builder
         .with_single_cert(
             vec![CertificateDer::from(pki.server.0.clone())],
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pki.server.1.clone())),
         )
         .unwrap();
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+    cfg.alpn_protocols = vec![b"h2".to_vec()];
+    tokio_rustls::TlsAcceptor::from(Arc::new(cfg))
+}
+
+/// Bounds the server side so a client that never connects fails the test
+/// instead of hanging it.
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Judge the handshake of the first connection to a TCP listener.
+async fn server(pki: &Pki, client_auth: bool) -> (u16, tokio::task::JoinHandle<bool>) {
+    let acceptor = acceptor(pki, client_auth);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
-        // Judge the first connection's handshake; bounded so a client that
-        // never connects fails the test instead of hanging it.
-        let limit = std::time::Duration::from_secs(10);
-        let Ok(Ok((tcp, _))) = tokio::time::timeout(limit, listener.accept()).await else {
+        let Ok(Ok((tcp, _))) = tokio::time::timeout(LIMIT, listener.accept()).await else {
             return false;
         };
         matches!(
-            tokio::time::timeout(limit, acceptor.accept(tcp)).await,
+            tokio::time::timeout(LIMIT, acceptor.accept(tcp)).await,
             Ok(Ok(_))
         )
     });
     (port, task)
 }
 
-async fn connect(port: u16, tls: EtcdTlsConfig) {
-    // No manual `install_default()` here: EtcdStorage must install the process
-    // default rustls CryptoProvider itself (both aws-lc-rs and ring are linked, so
-    // tonic cannot pick one), or the binaries panic on `--etcd-cafile`.
+async fn mtls_server(pki: &Pki) -> (u16, tokio::task::JoinHandle<bool>) {
+    server(pki, true).await
+}
+
+/// `pki.ca` as the system trust store (`rustls-native-certs` reads
+/// `SSL_CERT_FILE`, as Go does on Linux) until dropped. The variable is
+/// process-wide: only one test may hold this.
+struct SystemRoot {
+    _file: tempfile::NamedTempFile,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl SystemRoot {
+    fn trust(pki: &Pki) -> Self {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), &pki.ca_pem).unwrap();
+        let previous = std::env::var_os("SSL_CERT_FILE");
+        std::env::set_var("SSL_CERT_FILE", file.path());
+        Self {
+            _file: file,
+            previous,
+        }
+    }
+}
+
+impl Drop for SystemRoot {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(v) => std::env::set_var("SSL_CERT_FILE", v),
+            None => std::env::remove_var("SSL_CERT_FILE"),
+        }
+    }
+}
+
+/// The storage must outlive the handshake: dropping it closes the unix bridge.
+async fn dial(endpoint: String, tls: Option<EtcdTlsConfig>) -> Option<EtcdStorage> {
+    // tonic's rustls picks the process default provider; both aws-lc-rs and
+    // ring are linked, so name one (the binaries do the same at startup).
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     // Fails after the handshake (the peer does not speak gRPC); what is under
     // test is whether the TLS layer authenticated.
-    let _ = tokio::time::timeout(
+    tokio::time::timeout(
         std::time::Duration::from_secs(5),
         EtcdStorage::new_with_compaction_interval(
-            vec![format!("https://localhost:{port}")],
+            vec![endpoint],
             std::time::Duration::from_secs(0),
-            Some(tls),
+            tls,
         ),
     )
-    .await;
+    .await
+    .ok()
+    .and_then(Result::ok)
+}
+
+async fn connect(port: u16, tls: EtcdTlsConfig) {
+    dial(format!("https://localhost:{port}"), Some(tls)).await;
 }
 
 /// CA + client identity: the mTLS handshake completes (upstream `baseConfig`
@@ -212,4 +261,51 @@ async fn https_endpoint_without_tls_flags_does_not_panic() {
     .await;
     // The outcome is irrelevant (the client connects lazily); reaching this line
     // means constructing the client did not panic.
+}
+
+/// Every connection that needs TLS and has no CA file verifies against the
+/// system trust store. One test, because the trust store is set through the
+/// process environment.
+#[tokio::test]
+async fn without_a_cafile_the_system_roots_are_trusted() {
+    let pki = pki();
+    let _root = SystemRoot::trust(&pki);
+
+    // `credentialsForEndpoint` (etcd client.go:353-368): `https://` without
+    // any credential flag is `CredsRequire` with nil credentials, so
+    // `NewTransportCredential(nil)`.
+    let (port, https) = server(&pki, false).await;
+    dial(format!("https://localhost:{port}"), None).await;
+    assert!(https.await.unwrap(), "https without flags");
+
+    // Without `--etcd-cafile` `TLSInfo.ClientConfig` leaves `RootCAs` nil
+    // beside the client identity.
+    let (port, mtls) = mtls_server(&pki).await;
+    let tls = EtcdTlsConfig::from_parts(
+        Some(pki.client.0.clone().into_bytes()),
+        Some(pki.client.1.clone().into_bytes()),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    connect(port, tls).await;
+    assert!(mtls.await.unwrap(), "client identity without a CA file");
+
+    // `unixs:` is `CredsRequire` too; the server name is the socket file name
+    // (`translateEndpoint`).
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("kine.sock");
+    let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+    let acceptor = acceptor(&pki, false);
+    let unixs = tokio::spawn(async move {
+        let Ok(Ok((unix, _))) = tokio::time::timeout(LIMIT, listener.accept()).await else {
+            return false;
+        };
+        matches!(
+            tokio::time::timeout(LIMIT, acceptor.accept(unix)).await,
+            Ok(Ok(_))
+        )
+    });
+    let _storage = dial(format!("unixs://{}", sock.display()), None).await;
+    assert!(unixs.await.unwrap(), "unixs without flags");
 }

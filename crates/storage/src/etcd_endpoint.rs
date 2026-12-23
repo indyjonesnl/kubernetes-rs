@@ -100,10 +100,11 @@ impl UnixBridge {
 
 /// Resolve each endpoint: unix endpoints get a bridge and become `host:port`.
 ///
-/// `tls` says a client TLS configuration is available: `unixs:`
+/// `tls` says a client TLS configuration is in use: `unixs:`
 /// (`CredsRequire`) is then served through the bridge, which only splices
 /// bytes, so the TLS handshake still happens end to end between etcd-client
-/// and the socket's peer. Without one `unixs:` cannot connect and is refused.
+/// and the socket's peer. Without one `unixs:` cannot connect and is refused
+/// (the storage always supplies one, at least the default).
 pub async fn resolve_endpoints(
     endpoints: Vec<String>,
     tls: bool,
@@ -115,7 +116,7 @@ pub async fn resolve_endpoints(
             ParsedEndpoint::Passthrough(s) => out.push(s),
             ParsedEndpoint::Unix { tls: true, .. } if !tls => {
                 return Err(Error::Storage(format!(
-                    "etcd endpoint {ep}: the unixs scheme requires TLS credentials (--etcd-cafile/--etcd-certfile/--etcd-keyfile)"
+                    "etcd endpoint {ep}: the unixs scheme requires a TLS configuration"
                 )));
             }
             ParsedEndpoint::Unix { path, .. } => {
@@ -126,6 +127,12 @@ pub async fn resolve_endpoints(
         }
     }
     Ok((out, bridges))
+}
+
+/// `RequiresCredentials(ep) == CredsRequire` (endpoint.go:54-66, :120-125):
+/// the `https` and `unixs` schemes.
+pub fn requires_credentials(ep: &str) -> bool {
+    ep.starts_with("https://") || ep.starts_with("unixs:")
 }
 
 /// What `translateEndpoint`'s `CredsRequirement` (endpoint.go:30-66) means for

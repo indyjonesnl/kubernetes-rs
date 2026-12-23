@@ -5,6 +5,7 @@ mod endpoints;
 mod endpoints_tracker;
 mod endpointslice;
 mod endpointslice_tracker;
+mod events;
 mod mirroring_controller;
 mod mirroring_reconciler;
 mod repack;

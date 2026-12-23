@@ -1,4 +1,5 @@
 use crate::endpoints_tracker::StaleEndpointsTracker;
+use crate::events::record_warning;
 use crate::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
 use anyhow::Result;
 use futures::StreamExt;
@@ -6,7 +7,10 @@ use kubernetes_rs_common::resources::{
     EndpointAddress, EndpointPort, EndpointReference, EndpointSubset, Endpoints, Pod, Service,
 };
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
+use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
+use kubernetes_rs_storage::{
+    build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, error};
@@ -225,6 +229,8 @@ pub struct EndpointsController<S: Storage> {
     /// `e.triggerTimeTracker` (endpoints_controller.go:177,122): computes the
     /// `endpoints.kubernetes.io/last-change-trigger-time` annotation.
     trigger_time_tracker: TriggerTimeTracker,
+    /// `e.eventRecorder`.
+    recorder: EventRecorder<S>,
     options: Options,
 }
 
@@ -235,6 +241,7 @@ impl<S: Storage + 'static> EndpointsController<S> {
 
     pub fn with_options(storage: Arc<S>, options: Options) -> Self {
         Self {
+            recorder: EventRecorder::new(storage.clone()),
             options,
             storage,
             stale_endpoints_tracker: StaleEndpointsTracker::new(),
@@ -698,10 +705,42 @@ impl<S: Storage + 'static> EndpointsController<S> {
         // forever, so the Endpoints was never created over the API (#3075).
         match &existing {
             None => {
-                self.storage.create(&endpoints_key, &endpoints).await?;
+                if let Err(e) = self.storage.create(&endpoints_key, &endpoints).await {
+                    // endpoints_controller.go:527-535: creates keep failing in
+                    // a terminating namespace, so the item is dropped.
+                    if is_namespace_terminating_rejection(&e) {
+                        return Ok(());
+                    }
+                    record_warning(
+                        &self.recorder,
+                        CONTROLLER_NAME,
+                        "Endpoints",
+                        &endpoints.metadata,
+                        "FailedToCreateEndpoint",
+                        &format!(
+                            "Failed to create endpoint for service {namespace}/{service_name}: {e}"
+                        ),
+                    )
+                    .await;
+                    return Err(e.into());
+                }
             }
             Some(cur) => {
-                let updated = self.storage.update(&endpoints_key, &endpoints).await?;
+                let updated = match self.storage.update(&endpoints_key, &endpoints).await {
+                    Ok(updated) => updated,
+                    Err(e) => {
+                        record_warning(
+                            &self.recorder,
+                            CONTROLLER_NAME,
+                            "Endpoints",
+                            &endpoints.metadata,
+                            "FailedToUpdateEndpoint",
+                            &format!("Failed to update endpoint {namespace}/{service_name}: {e}"),
+                        )
+                        .await;
+                        return Err(e.into());
+                    }
+                };
                 // endpoints_controller.go:539-541: track the replaced resource
                 // version so a lagging read of it is recognised as stale.
                 if updated.metadata.resource_version != cur.metadata.resource_version {

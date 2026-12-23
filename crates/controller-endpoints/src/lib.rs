@@ -8,5 +8,6 @@ pub mod endpoints_tracker;
 pub mod endpointslice;
 pub mod endpointslice_tracker;
 pub mod endpointslicemirroring;
+mod events;
 pub mod repack;
 pub mod trigger_time_tracker;

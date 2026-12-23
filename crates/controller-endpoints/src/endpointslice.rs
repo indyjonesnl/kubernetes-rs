@@ -1,7 +1,8 @@
 use crate::address_type::{address_types_for_service, get_endpoint_addresses};
 use crate::endpointslice_tracker::EndpointSliceTracker;
+use crate::events::record_warning;
 use crate::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use futures::StreamExt;
 use kubernetes_rs_common::names::simple_name_generator;
 use kubernetes_rs_common::resources::endpointslice::{
@@ -9,7 +10,10 @@ use kubernetes_rs_common::resources::endpointslice::{
 };
 use kubernetes_rs_common::resources::{EndpointSlice, Pod, Service};
 use kubernetes_rs_common::types::Phase;
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WatchEvent, WorkQueue};
+use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
+use kubernetes_rs_storage::{
+    build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, error, info};
@@ -439,6 +443,8 @@ pub struct EndpointSliceController<S: Storage> {
     /// `c.triggerTimeTracker` (`endpointslice_controller.go:158,238`): computes
     /// the `endpoints.kubernetes.io/last-change-trigger-time` annotation.
     pub trigger_time_tracker: TriggerTimeTracker,
+    /// `c.eventRecorder`.
+    recorder: EventRecorder<S>,
     options: Options,
 }
 
@@ -487,6 +493,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
     pub fn with_options(storage: Arc<S>, options: Options) -> Self {
         let (pod_queue_tx, pod_queue_rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
+            recorder: EventRecorder::new(storage.clone()),
             storage,
             pod_cache: Arc::new(std::sync::RwLock::new(None)),
             pods_synced: tokio::sync::watch::channel(false).0,
@@ -905,11 +912,17 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         }
 
         for (ns, ns_services) in by_namespace {
-            let all_pods: Vec<Pod> = self
-                .storage
-                .list(&build_prefix("pods", Some(ns)))
-                .await
-                .unwrap_or_default();
+            let all_pods: Vec<Pod> = match self.storage.list(&build_prefix("pods", Some(ns))).await
+            {
+                Ok(pods) => pods,
+                Err(e) => {
+                    error!("Failed to list pods in {ns}: {e}");
+                    for service in ns_services {
+                        self.record_list_pods_failure(service, &e).await;
+                    }
+                    continue;
+                }
+            };
 
             for chunk in ns_services.chunks(self.options.concurrent_syncs) {
                 let results = futures::future::join_all(
@@ -988,11 +1001,17 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         let namespace = service.metadata.namespace.as_deref().unwrap_or("default");
         let all_pods: Vec<Pod> = match self.cached_pods(namespace) {
             Some(pods) => pods,
-            None => self
+            None => match self
                 .storage
                 .list(&build_prefix("pods", Some(namespace)))
                 .await
-                .unwrap_or_default(),
+            {
+                Ok(pods) => pods,
+                Err(e) => {
+                    self.record_list_pods_failure(service, &e).await;
+                    return Err(e.into());
+                }
+            },
         };
         self.reconcile_service_with_pods(service, &all_pods).await
     }
@@ -1250,7 +1269,20 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         // `managed-by`). A failed list must not read as "no slices": that
         // would create a second set.
         let es_prefix = build_prefix("endpointslices", Some(namespace));
-        let mut existing_slices: Vec<EndpointSlice> = self.storage.list(&es_prefix).await?;
+        let mut existing_slices: Vec<EndpointSlice> = match self.storage.list(&es_prefix).await {
+            Ok(slices) => slices,
+            Err(e) => {
+                self.record_service_warning(
+                    service,
+                    "FailedToListEndpointSlices",
+                    &format!(
+                        "Error listing Endpoint Slices for Service {namespace}/{service_name}: {e}"
+                    ),
+                )
+                .await;
+                return Err(e.into());
+            }
+        };
         existing_slices.retain(|slice| {
             managed_by_controller(slice)
                 && slice
@@ -1262,119 +1294,134 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         });
         existing_slices.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
 
-        let (names, stale) = assign_slice_names(service, &desired, existing_slices);
-        for (wanted, claimed) in desired.into_iter().zip(names) {
-            // `finalize` (reconciler.go:443-445): no new slices for a Service
-            // pending deletion, so as not to race the garbage collector.
-            if claimed.is_none() && service.metadata.deletion_timestamp.is_some() {
-                continue;
-            }
-            // `generateName` (`getEndpointSlicePrefix`, utils.go:147-154).
-            let is_new = claimed.is_none();
-            let slice_name =
-                claimed.unwrap_or_else(|| simple_name_generator(&format!("{service_name}-")));
-            let DesiredSlice {
-                address_type,
-                ports,
-                endpoints,
-            } = wanted;
-            let mut slice = EndpointSlice::new(&slice_name, address_type);
-            slice.metadata.namespace = Some(namespace.to_string());
-            slice.ports = ports;
-            slice.endpoints = endpoints;
-
-            // Set labels
-            let labels = slice.metadata.labels.get_or_insert_with(Default::default);
-            labels.insert(
-                "kubernetes.io/service-name".to_string(),
-                service_name.clone(),
-            );
-            labels.insert(
-                "endpointslice.kubernetes.io/managed-by".to_string(),
-                "endpointslice-controller.k8s.io".to_string(),
-            );
-
-            // Set owner reference to the Service
-            slice.metadata.owner_references =
-                Some(vec![kubernetes_rs_common::types::OwnerReference {
-                    api_version: "v1".to_string(),
-                    kind: "Service".to_string(),
-                    name: service_name.clone(),
-                    uid: service.metadata.uid.clone(),
-                    controller: Some(true),
-                    block_owner_deletion: Some(true),
-                }]);
-
-            let slice_key = build_key("endpointslices", Some(namespace), &slice_name);
-
-            // A new slice is created outright, as upstream's `Create`: a name
-            // collision then fails with AlreadyExists and the next sync draws
-            // another name, never overwriting someone else's slice.
-            let stored = if is_new {
-                Err(kubernetes_rs_common::Error::NotFound(slice_key.clone()))
-            } else {
-                self.storage.get::<EndpointSlice>(&slice_key).await
-            };
-            // Check if existing slice matches — skip write if nothing changed
-            match stored {
-                Ok(existing) => {
-                    if existing.endpoints == slice.endpoints && existing.ports == slice.ports {
-                        continue;
-                    }
-                    adopt_existing_identity(&mut slice, &existing);
-                    // reconciler.go:459.
-                    add_trigger_time_annotation(&mut slice, last_change_trigger_time);
-                    match self.storage.update(&slice_key, &slice).await {
-                        Ok(updated) => {
-                            // reconciler.go:464.
-                            self.slice_tracker.update(&updated);
-                            info!(
-                                "Updated endpointslice {}/{} for service ({} endpoints)",
-                                namespace,
-                                slice_name,
-                                slice.endpoints.len()
-                            );
-                        }
-                        Err(e) => return Err(e.into()),
-                    }
+        // `reconciler.Reconcile`.
+        let reconciled: Result<()> = async {
+            let (names, stale) = assign_slice_names(service, &desired, existing_slices);
+            for (wanted, claimed) in desired.into_iter().zip(names) {
+                // `finalize` (reconciler.go:443-445): no new slices for a Service
+                // pending deletion, so as not to race the garbage collector.
+                if claimed.is_none() && service.metadata.deletion_timestamp.is_some() {
+                    continue;
                 }
-                // Only an ABSENT slice may be created. Treating every read
-                // error as "absent" turned a transient (or decode) failure into
-                // an endless create/AlreadyExists loop that never updated the
-                // slice, so endpoints went stale for as long as the error
-                // lasted.
-                Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                    slice.metadata.resource_version = None;
-                    // reconciler.go:444.
-                    add_trigger_time_annotation(&mut slice, last_change_trigger_time);
-                    let created = self.storage.create(&slice_key, &slice).await?;
-                    // reconciler.go:453.
-                    self.slice_tracker.update(&created);
-                    info!(
-                        "Created endpointslice {}/{} for service",
-                        namespace, slice_name
-                    );
-                }
-                Err(e) => {
-                    error!(
-                        "Cannot read endpointslice {}/{}: {} — not creating a duplicate",
-                        namespace, slice_name, e
-                    );
-                    return Err(e.into());
-                }
-            }
-        }
+                // `generateName` (`getEndpointSlicePrefix`, utils.go:147-154).
+                let is_new = claimed.is_none();
+                let slice_name =
+                    claimed.unwrap_or_else(|| simple_name_generator(&format!("{service_name}-")));
+                let DesiredSlice {
+                    address_type,
+                    ports,
+                    endpoints,
+                } = wanted;
+                let mut slice = EndpointSlice::new(&slice_name, address_type);
+                slice.metadata.namespace = Some(namespace.to_string());
+                slice.ports = ports;
+                slice.endpoints = endpoints;
 
-        // Delete the slices no desired slice claimed (`finalize`).
-        for existing in &stale {
-            let slice_name = &existing.metadata.name;
-            let stale_key = build_key("endpointslices", Some(namespace), slice_name);
-            if let Err(e) = self.storage.delete(&stale_key).await {
-                debug!(
-                    "Failed to delete stale endpointslice {}/{}: {}",
-                    namespace, slice_name, e
+                // Set labels
+                let labels = slice.metadata.labels.get_or_insert_with(Default::default);
+                labels.insert(
+                    "kubernetes.io/service-name".to_string(),
+                    service_name.clone(),
                 );
-            } else {
+                labels.insert(
+                    "endpointslice.kubernetes.io/managed-by".to_string(),
+                    "endpointslice-controller.k8s.io".to_string(),
+                );
+
+                // Set owner reference to the Service
+                slice.metadata.owner_references =
+                    Some(vec![kubernetes_rs_common::types::OwnerReference {
+                        api_version: "v1".to_string(),
+                        kind: "Service".to_string(),
+                        name: service_name.clone(),
+                        uid: service.metadata.uid.clone(),
+                        controller: Some(true),
+                        block_owner_deletion: Some(true),
+                    }]);
+
+                let slice_key = build_key("endpointslices", Some(namespace), &slice_name);
+
+                // A new slice is created outright, as upstream's `Create`: a name
+                // collision then fails with AlreadyExists and the next sync draws
+                // another name, never overwriting someone else's slice.
+                let stored = if is_new {
+                    Err(kubernetes_rs_common::Error::NotFound(slice_key.clone()))
+                } else {
+                    self.storage.get::<EndpointSlice>(&slice_key).await
+                };
+                // Check if existing slice matches — skip write if nothing changed
+                match stored {
+                    Ok(existing) => {
+                        if existing.endpoints == slice.endpoints && existing.ports == slice.ports {
+                            continue;
+                        }
+                        adopt_existing_identity(&mut slice, &existing);
+                        // reconciler.go:459.
+                        add_trigger_time_annotation(&mut slice, last_change_trigger_time);
+                        match self.storage.update(&slice_key, &slice).await {
+                            Ok(updated) => {
+                                // reconciler.go:464.
+                                self.slice_tracker.update(&updated);
+                                info!(
+                                    "Updated endpointslice {}/{} for service ({} endpoints)",
+                                    namespace,
+                                    slice_name,
+                                    slice.endpoints.len()
+                                );
+                            }
+                            Err(e) => {
+                                return Err(anyhow!(
+                        "failed to update {slice_name} EndpointSlice for Service {namespace}/{service_name}: {e}"
+                    ))
+                            }
+                        }
+                    }
+                    // Only an ABSENT slice may be created. Treating every read
+                    // error as "absent" turned a transient (or decode) failure into
+                    // an endless create/AlreadyExists loop that never updated the
+                    // slice, so endpoints went stale for as long as the error
+                    // lasted.
+                    Err(kubernetes_rs_common::Error::NotFound(_)) => {
+                        slice.metadata.resource_version = None;
+                        // reconciler.go:444.
+                        add_trigger_time_annotation(&mut slice, last_change_trigger_time);
+                        let created = match self.storage.create(&slice_key, &slice).await {
+                            Ok(created) => created,
+                            // reconciler.go:447-450: creates keep failing in a
+                            // terminating namespace, so the item is dropped.
+                            Err(e) if is_namespace_terminating_rejection(&e) => return Ok(()),
+                            Err(e) => {
+                                return Err(anyhow!(
+                        "failed to create EndpointSlice for Service {namespace}/{service_name}: {e}"
+                    ))
+                            }
+                        };
+                        // reconciler.go:453.
+                        self.slice_tracker.update(&created);
+                        info!(
+                            "Created endpointslice {}/{} for service",
+                            namespace, slice_name
+                        );
+                    }
+                    Err(e) => {
+                        error!(
+                            "Cannot read endpointslice {}/{}: {} — not creating a duplicate",
+                            namespace, slice_name, e
+                        );
+                        return Err(e.into());
+                    }
+                }
+            }
+
+            // Delete the slices no desired slice claimed (`finalize`).
+            for existing in &stale {
+                let slice_name = &existing.metadata.name;
+                let stale_key = build_key("endpointslices", Some(namespace), slice_name);
+                self.storage.delete(&stale_key).await.map_err(|e| {
+                    anyhow!(
+                        "failed to delete {slice_name} EndpointSlice for Service {namespace}/{service_name}: {e}"
+                    )
+                })?;
                 // reconciler.go:473.
                 self.slice_tracker.expect_deletion(existing);
                 info!(
@@ -1382,9 +1429,48 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                     namespace, slice_name, service_name
                 );
             }
-        }
 
-        Ok(())
+            Ok(())
+        }
+        .await;
+        if let Err(e) = &reconciled {
+            self.record_service_warning(
+                service,
+                "FailedToUpdateEndpointSlices",
+                &format!(
+                    "Error updating Endpoint Slices for Service {namespace}/{service_name}: {e}"
+                ),
+            )
+            .await;
+        }
+        reconciled
+    }
+
+    /// A `syncService` Warning about `service`.
+    async fn record_service_warning(&self, service: &Service, reason: &str, message: &str) {
+        record_warning(
+            &self.recorder,
+            "endpoint-slice-controller",
+            "Service",
+            &service.metadata,
+            reason,
+            message,
+        )
+        .await;
+    }
+
+    async fn record_list_pods_failure(
+        &self,
+        service: &Service,
+        error: &kubernetes_rs_common::Error,
+    ) {
+        let namespace = service.metadata.namespace.as_deref().unwrap_or("default");
+        let message = format!(
+            "Error listing Pods for Service {namespace}/{}: {error}",
+            service.metadata.name
+        );
+        self.record_service_warning(service, "FailedToListPods", &message)
+            .await;
     }
 
     /// Whether a Service requests topology-aware endpoint hints. Mirrors

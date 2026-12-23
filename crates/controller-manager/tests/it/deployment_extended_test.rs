@@ -136,10 +136,9 @@ fn make_deployment(name: &str, namespace: &str, replicas: i32) -> Deployment {
 ///
 /// Upstream contract: `pkg/controller/deployment/progress.go` (`syncRolloutStatus`).
 ///
-/// Setup: a deployment with `progress_deadline_seconds = 1` and
-/// `creation_timestamp` 2s in the past. Pods are never marked Ready, so
-/// `available < desired`. After one reconcile the deployment must carry the
-/// `ProgressDeadlineExceeded` condition.
+/// Setup: a deployment with `progress_deadline_seconds = 1` whose pods are
+/// never marked Ready. Once the last progress (creating the ReplicaSet) is
+/// older than the deadline, a sync reports `ProgressDeadlineExceeded`.
 #[tokio::test]
 async fn test_deployment_progress_deadline_seconds_exceeded() {
     let storage = setup_test().await;
@@ -148,14 +147,12 @@ async fn test_deployment_progress_deadline_seconds_exceeded() {
     let ns = "ns-progress-deadline";
     let mut deployment = make_deployment("stalled", ns, 3);
     deployment.spec.progress_deadline_seconds = Some(1);
-    // Push creationTimestamp into the past so the controller observes the
-    // deadline as exceeded on the very first reconcile.
-    deployment.metadata.creation_timestamp =
-        Some(chrono::Utc::now() - chrono::Duration::seconds(10));
 
     let key = build_key("deployments", Some(ns), "stalled");
     storage.create(&key, &deployment).await.unwrap();
 
+    controller.reconcile_all().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
     controller.reconcile_all().await.unwrap();
 
     let updated: Deployment = storage.get(&key).await.unwrap();
@@ -206,6 +203,7 @@ async fn test_deployment_min_ready_seconds_enforcement() {
     dep_controller.reconcile_all().await.unwrap();
     rs_controller.reconcile_all().await.unwrap();
     make_all_pods_ready(&storage, ns).await;
+    rs_controller.reconcile_all().await.unwrap();
     dep_controller.reconcile_all().await.unwrap();
 
     let updated: Deployment = storage.get(&key).await.unwrap();
@@ -605,7 +603,9 @@ async fn test_deployment_conditions_lifecycle_healthy_steady_state() {
     let rs_controller = ReplicaSetController::new(storage.clone(), 10);
 
     let ns = "ns-conditions-healthy";
-    let deployment = make_deployment("healthy", ns, 2);
+    let mut deployment = make_deployment("healthy", ns, 2);
+    // The API server's default; without a deadline there is no Progressing.
+    deployment.spec.progress_deadline_seconds = Some(600);
     let key = build_key("deployments", Some(ns), "healthy");
     storage.create(&key, &deployment).await.unwrap();
 
@@ -613,6 +613,7 @@ async fn test_deployment_conditions_lifecycle_healthy_steady_state() {
     dep_controller.reconcile_all().await.unwrap();
     rs_controller.reconcile_all().await.unwrap();
     make_all_pods_ready(&storage, ns).await;
+    rs_controller.reconcile_all().await.unwrap();
     dep_controller.reconcile_all().await.unwrap();
 
     let updated: Deployment = storage.get(&key).await.unwrap();

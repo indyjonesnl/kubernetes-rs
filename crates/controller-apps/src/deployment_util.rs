@@ -15,6 +15,7 @@
 use chrono::Utc;
 use kubernetes_rs_common::resources::deployment::{DeploymentCondition, DeploymentStatus};
 use kubernetes_rs_common::resources::policy::IntOrString;
+use kubernetes_rs_common::resources::{Deployment, ReplicaSetCondition};
 
 /// `getIntOrPercentValueSafely` (intstr.go:239-258): a string must end in `%`
 /// (else "invalid type: string is not a percentage"); exactly one trailing
@@ -220,5 +221,79 @@ pub fn get_replica_set_proportion(
     } else {
         // Scaling down: never remove more than allowed.
         rs_fraction.max(allowed)
+    }
+}
+
+// Reasons of the `Progressing` condition (deployment_util.go).
+pub const REPLICA_SET_UPDATED_REASON: &str = "ReplicaSetUpdated";
+pub const FAILED_RS_CREATE_REASON: &str = "ReplicaSetCreateError";
+pub const NEW_REPLICA_SET_REASON: &str = "NewReplicaSetCreated";
+pub const FOUND_NEW_RS_REASON: &str = "FoundNewReplicaSet";
+pub const NEW_RS_AVAILABLE_REASON: &str = "NewReplicaSetAvailable";
+pub const TIMED_OUT_REASON: &str = "ProgressDeadlineExceeded";
+pub const PAUSED_DEPLOY_REASON: &str = "DeploymentPaused";
+pub const RESUMED_DEPLOY_REASON: &str = "DeploymentResumed";
+
+/// `HasProgressDeadline`.
+pub fn has_progress_deadline(deployment: &Deployment) -> bool {
+    deployment
+        .spec
+        .progress_deadline_seconds
+        .is_some_and(|s| s != i32::MAX)
+}
+
+/// `DeploymentComplete`.
+pub fn deployment_complete(deployment: &Deployment, new_status: &DeploymentStatus) -> bool {
+    let desired = Some(deployment.spec.replicas.unwrap_or(1));
+    new_status.updated_replicas == desired
+        && new_status.replicas == desired
+        && new_status.available_replicas == desired
+        && new_status.observed_generation >= deployment.metadata.generation
+}
+
+/// `DeploymentProgressing`: new pods, more ready or available pods, or fewer
+/// old ones.
+pub fn deployment_progressing(old: &DeploymentStatus, new: &DeploymentStatus) -> bool {
+    let old_replicas =
+        |s: &DeploymentStatus| s.replicas.unwrap_or(0) - s.updated_replicas.unwrap_or(0);
+    new.updated_replicas.unwrap_or(0) > old.updated_replicas.unwrap_or(0)
+        || old_replicas(new) < old_replicas(old)
+        || new.ready_replicas.unwrap_or(0) > old.ready_replicas.unwrap_or(0)
+        || new.available_replicas.unwrap_or(0) > old.available_replicas.unwrap_or(0)
+}
+
+/// `DeploymentTimedOut`: no progress for `progressDeadlineSeconds`.
+pub fn deployment_timed_out(deployment: &Deployment, new_status: &DeploymentStatus) -> bool {
+    if !has_progress_deadline(deployment) {
+        return false;
+    }
+    let Some(condition) = get_deployment_condition(new_status, "Progressing") else {
+        return false;
+    };
+    match condition.reason.as_deref() {
+        Some(NEW_RS_AVAILABLE_REASON) => false,
+        Some(TIMED_OUT_REASON) => true,
+        _ => {
+            let deadline = deployment
+                .spec
+                .progress_deadline_seconds
+                .unwrap_or_default();
+            // A missing time is Go's zero time: long ago.
+            condition
+                .last_update_time
+                .is_none_or(|from| from + chrono::Duration::seconds(deadline.into()) < Utc::now())
+        }
+    }
+}
+
+/// `ReplicaSetToDeploymentCondition`.
+pub fn replica_set_condition(condition: &ReplicaSetCondition) -> DeploymentCondition {
+    DeploymentCondition {
+        condition_type: condition.condition_type.clone(),
+        status: condition.status.clone(),
+        last_transition_time: condition.last_transition_time,
+        last_update_time: condition.last_transition_time,
+        reason: condition.reason.clone(),
+        message: condition.message.clone(),
     }
 }

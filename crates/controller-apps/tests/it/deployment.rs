@@ -358,6 +358,223 @@ mod tests {
         assert_eq!(available_cond.status, "True");
     }
 
+    /// A Deployment of 4 with maxUnavailable 1, and its new ReplicaSet with
+    /// `available` of them available.
+    async fn rolled_out(
+        available: i32,
+        paused: bool,
+        conditions: serde_json::Value,
+    ) -> (
+        Arc<kubernetes_rs_storage::memory::MemoryStorage>,
+        DeploymentController<kubernetes_rs_storage::memory::MemoryStorage>,
+        String,
+    ) {
+        let storage = Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
+        let controller = DeploymentController::new(storage.clone(), 5);
+        let deployment: Deployment = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "d", "namespace": "default", "uid": "u1",
+                         "creationTimestamp": "2020-01-01T00:00:00Z",
+                         "annotations": {"deployment.kubernetes.io/revision": "1"}},
+            "spec": {"replicas": 4, "paused": paused, "progressDeadlineSeconds": 600,
+                     "selector": {"matchLabels": {"app": "d"}},
+                     "strategy": {"type": "RollingUpdate",
+                                  "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 1}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "i"}]}}},
+            "status": {"replicas": 4, "updatedReplicas": 4, "readyReplicas": available,
+                       "availableReplicas": available, "unavailableReplicas": 4 - available,
+                       "conditions": conditions}
+        }))
+        .unwrap();
+        let dep_key = build_key("deployments", Some("default"), "d");
+        storage.create(&dep_key, &deployment).await.unwrap();
+        let rs: ReplicaSet = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "ReplicaSet",
+            "metadata": {"name": "d-new", "namespace": "default", "uid": "r1",
+                         "labels": {"app": "d"},
+                         "annotations": {"deployment.kubernetes.io/revision": "1"},
+                         "ownerReferences": [{"apiVersion": "apps/v1", "kind": "Deployment",
+                             "name": "d", "uid": "u1", "controller": true}]},
+            "spec": {"replicas": 4, "selector": {"matchLabels": {"app": "d"}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "i"}]}}},
+            "status": {"replicas": 4, "readyReplicas": available,
+                       "availableReplicas": available}
+        }))
+        .unwrap();
+        storage
+            .create(&build_key("replicasets", Some("default"), "d-new"), &rs)
+            .await
+            .unwrap();
+        (storage, controller, dep_key)
+    }
+
+    async fn sync_and_get(
+        storage: &kubernetes_rs_storage::memory::MemoryStorage,
+        controller: &DeploymentController<kubernetes_rs_storage::memory::MemoryStorage>,
+        key: &str,
+    ) -> Deployment {
+        let deployment: Deployment = storage.get(key).await.unwrap();
+        controller.reconcile_deployment(&deployment).await.unwrap();
+        storage.get(key).await.unwrap()
+    }
+
+    fn condition<'a>(d: &'a Deployment, kind: &str) -> &'a DeploymentCondition {
+        d.status
+            .as_ref()
+            .and_then(|s| s.conditions.as_ref())
+            .and_then(|c| c.iter().find(|c| c.condition_type == kind))
+            .unwrap_or_else(|| panic!("no {kind} condition"))
+    }
+
+    fn progressing(status: &str, reason: &str, at: &str) -> serde_json::Value {
+        serde_json::json!({"type": "Progressing", "status": status, "reason": reason,
+            "message": "m", "lastUpdateTime": at, "lastTransitionTime": at})
+    }
+
+    /// `calculateStatus` (sync.go): available if at most maxUnavailable are
+    /// missing.
+    #[tokio::test]
+    async fn available_allows_for_max_unavailable() {
+        let (storage, controller, key) = rolled_out(3, false, serde_json::json!([])).await;
+        let d = sync_and_get(&storage, &controller, &key).await;
+        assert_eq!(condition(&d, "Available").status, "True");
+    }
+
+    /// `unavailableReplicas` counts from the ReplicaSets' `spec.replicas`,
+    /// `replicas` from their status.
+    #[tokio::test]
+    async fn unavailable_replicas_count_what_was_asked_for() {
+        let (storage, controller, key) = rolled_out(2, false, serde_json::json!([])).await;
+        let rs_key = build_key("replicasets", Some("default"), "d-new");
+        let mut rs: ReplicaSet = storage.get(&rs_key).await.unwrap();
+        rs.status.as_mut().unwrap().replicas = 2;
+        storage.update(&rs_key, &rs).await.unwrap();
+        let status = sync_and_get(&storage, &controller, &key)
+            .await
+            .status
+            .unwrap();
+        assert_eq!(status.replicas, Some(2));
+        assert_eq!(status.unavailable_replicas, Some(2));
+    }
+
+    /// `SetDeploymentCondition` keeps a condition whose status and reason are
+    /// unchanged, so a resync writes nothing.
+    #[tokio::test]
+    async fn a_resync_does_not_rewrite_conditions() {
+        let (storage, controller, key) = rolled_out(4, false, serde_json::json!([])).await;
+        let first = sync_and_get(&storage, &controller, &key).await;
+        assert_eq!(
+            condition(&first, "Progressing").reason.as_deref(),
+            Some("NewReplicaSetAvailable")
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let second = sync_and_get(&storage, &controller, &key).await;
+        assert_eq!(
+            second.metadata.resource_version,
+            first.metadata.resource_version
+        );
+    }
+
+    /// `DeploymentTimedOut` counts from the last progress, not from the
+    /// Deployment's creation.
+    #[tokio::test]
+    async fn the_progress_deadline_counts_from_the_last_progress() {
+        let now = Utc::now().to_rfc3339();
+        let (storage, controller, key) = rolled_out(
+            2,
+            false,
+            serde_json::json!([progressing("True", "ReplicaSetUpdated", &now)]),
+        )
+        .await;
+        let d = sync_and_get(&storage, &controller, &key).await;
+        assert_eq!(
+            condition(&d, "Progressing").reason.as_deref(),
+            Some("ReplicaSetUpdated")
+        );
+
+        let (storage, controller, key) = rolled_out(
+            2,
+            false,
+            serde_json::json!([progressing(
+                "True",
+                "ReplicaSetUpdated",
+                "2020-01-01T00:00:00Z"
+            )]),
+        )
+        .await;
+        let d = sync_and_get(&storage, &controller, &key).await;
+        let c = condition(&d, "Progressing");
+        assert_eq!(c.status, "False");
+        assert_eq!(c.reason.as_deref(), Some("ProgressDeadlineExceeded"));
+        assert_eq!(
+            c.message.as_deref(),
+            Some("ReplicaSet \"d-new\" has timed out progressing.")
+        );
+    }
+
+    /// `checkPausedConditions` (sync.go).
+    #[tokio::test]
+    async fn pausing_and_resuming_are_recorded_in_progressing() {
+        let found = progressing("True", "ReplicaSetUpdated", "2020-01-01T00:00:00Z");
+        let (storage, controller, key) = rolled_out(2, true, serde_json::json!([found])).await;
+        let d = sync_and_get(&storage, &controller, &key).await;
+        let c = condition(&d, "Progressing");
+        assert_eq!(c.status, "Unknown");
+        assert_eq!(c.reason.as_deref(), Some("DeploymentPaused"));
+
+        let mut resumed = d;
+        resumed.spec.paused = Some(false);
+        storage.update(&key, &resumed).await.unwrap();
+        let d = sync_and_get(&storage, &controller, &key).await;
+        let c = condition(&d, "Progressing");
+        // Resumed just now, so not timed out.
+        assert_eq!(c.status, "Unknown");
+        assert_eq!(c.reason.as_deref(), Some("DeploymentResumed"));
+    }
+
+    /// `getNewReplicaSet` (sync.go) records the creation, which starts the
+    /// progress deadline even if nothing ever progresses.
+    #[tokio::test]
+    async fn creating_the_new_replica_set_starts_the_progress_deadline() {
+        let (storage, controller, key) = rolled_out(4, false, serde_json::json!([])).await;
+        storage
+            .delete(&build_key("replicasets", Some("default"), "d-new"))
+            .await
+            .unwrap();
+        let d = sync_and_get(&storage, &controller, &key).await;
+        let c = condition(&d, "Progressing");
+        assert_eq!(c.status, "True");
+        assert!(matches!(
+            c.reason.as_deref(),
+            Some("NewReplicaSetCreated" | "ReplicaSetUpdated")
+        ));
+    }
+
+    /// `getReplicaFailures` (progress.go) copies the ReplicaSet's condition and
+    /// its timestamps.
+    #[tokio::test]
+    async fn replica_failure_is_copied_from_the_replica_set() {
+        let (storage, controller, key) = rolled_out(2, false, serde_json::json!([])).await;
+        let rs_key = build_key("replicasets", Some("default"), "d-new");
+        let mut rs: ReplicaSet = storage.get(&rs_key).await.unwrap();
+        rs.status.as_mut().unwrap().conditions = serde_json::from_value(serde_json::json!([{
+            "type": "ReplicaFailure", "status": "True", "reason": "FailedCreate",
+            "message": "quota", "lastTransitionTime": "2021-01-01T00:00:00Z"
+        }]))
+        .unwrap();
+        storage.update(&rs_key, &rs).await.unwrap();
+        let d = sync_and_get(&storage, &controller, &key).await;
+        let c = condition(&d, "ReplicaFailure");
+        assert_eq!(c.reason.as_deref(), Some("FailedCreate"));
+        assert_eq!(c.last_update_time, c.last_transition_time);
+        assert_eq!(
+            c.last_transition_time.unwrap().to_rfc3339(),
+            "2021-01-01T00:00:00+00:00"
+        );
+    }
+
     /// `syncDeployment` (deployment_controller.go): a Deployment being deleted
     /// gets `syncStatusOnly`, so its status follows its ReplicaSets during
     /// foreground or orphan deletion and nothing is created or scaled.
@@ -600,7 +817,6 @@ mod tests {
             storage.create(&pod_key, &pod).await.unwrap();
         }
 
-        // Run status update — should pick up pod counts via fallback
         controller
             .update_deployment_status(&deployment)
             .await
@@ -609,10 +825,11 @@ mod tests {
         let updated: Deployment = storage.get(&dep_key).await.unwrap();
         let status = updated.status.unwrap();
 
-        // Should have counted the pods directly
-        assert_eq!(status.replicas, Some(2));
-        assert_eq!(status.ready_replicas, Some(2));
-        assert_eq!(status.available_replicas, Some(2));
+        // `calculateStatus` reads ReplicaSet status only; pods are the
+        // ReplicaSet controller's to count.
+        assert_eq!(status.replicas, Some(0));
+        assert_eq!(status.ready_replicas, Some(0));
+        assert_eq!(status.available_replicas, Some(0));
     }
 
     #[tokio::test]

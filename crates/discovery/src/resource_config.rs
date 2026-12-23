@@ -195,13 +195,10 @@ impl ResourceConfig {
         self.version_enabled(&gv(group, version))
     }
 
-    /// Whether `version` was turned off by `--runtime-config`, either
-    /// explicitly or because the merge (`api/ga=false`, `api/all=false`, ...)
-    /// switched off a version this config tracks. A version this config does
-    /// not track at all is not "disabled": the default source only lists GA
-    /// versions (see `apply_runtime_config`), so reading absence as `false`
-    /// the way `ResourceConfig.VersionEnabled` does would hide every beta API
-    /// this server serves today.
+    /// Whether `version` was turned off, by the default source, explicitly or
+    /// by the merge (`api/ga=false`, `api/all=false`, ...). A version this
+    /// config does not track at all (a CRD's or an aggregated server's, which
+    /// upstream gates in their own delegates) is not "disabled".
     pub fn version_disabled(&self, group: &str, version: &str) -> bool {
         let v = gv(group, version);
         self.explicit_group_version_configs.get(&v) == Some(&false)

@@ -511,6 +511,10 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     );
     log_openid_metadata_status(&token_manager);
 
+    // `NewConfig` passes `DefaultAPIResourceConfigSource()` whether or not
+    // `--runtime-config` is given; this entry point has no such flag.
+    upstream_flags::apply_runtime_config(&[])?;
+
     install_server_options(&config)?;
     // `matchPolicy: Equivalent` over CRD served versions (generic/webhook.go `ShouldCallHook`).
     kubernetes_rs_admission_webhook::equivalent::set_equivalence_provider(std::sync::Arc::new(

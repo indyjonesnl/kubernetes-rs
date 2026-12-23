@@ -369,41 +369,11 @@ impl UpstreamCompatArgs {
         Ok(())
     }
 
-    /// `APIEnablementOptions.Validate` + `ApplyTo` (api_enablement.go): parse
-    /// `--runtime-config`, refuse unknown groups, merge it over the default
-    /// resource config and hand the result to the discovery evaluator
-    /// (`c.MergedResourceConfig`). Does nothing when the flag is unset.
+    /// [`apply_runtime_config`] over `--runtime-config`.
     ///
-    /// The merged config feeds the resource-expiration evaluator, the group
-    /// list / aggregated discovery and a 404 gate on disabled
-    /// group/version/resource request paths (`router::runtime_config_gate`).
     /// Per-version legacy `APIResourceList` documents are not yet filtered.
     pub fn apply_runtime_config(&self) -> Result<()> {
-        use kubernetes_rs_common::resource_encoding::Scheme;
-        use kubernetes_rs_discovery::resource_config as rc;
-        if self.runtime_config.is_empty() {
-            return Ok(());
-        }
-        let mut overrides = rc::ConfigurationMap::new();
-        for value in &self.runtime_config {
-            rc::parse_configuration_map(value, &mut overrides);
-        }
-        let registry = Scheme::legacy();
-        let errs = rc::validate_runtime_config(&overrides, &registry);
-        if !errs.is_empty() {
-            bail!("invalid --runtime-config: {}", errs.join("; "));
-        }
-        // DefaultAPIResourceConfigSource (pkg/controlplane/instance.go): stable
-        // versions on, beta and alpha off. Applied only when --runtime-config is
-        // given: with the flag unset nothing is gated (a deliberate deviation, so
-        // beta APIs served today stay served).
-        let default = rc::default_api_resource_config_source();
-        let merged = rc::merge_api_resource_configs(default, &overrides, &registry)
-            .map_err(|e| anyhow::anyhow!(e))?;
-        kubernetes_rs_discovery::set_runtime_config(Some(merged));
-        kubernetes_rs_discovery::check_runtime_config_against_emulation_version()
-            .map_err(|e| anyhow::anyhow!(e))?;
-        Ok(())
+        apply_runtime_config(&self.runtime_config)
     }
 
     /// `--watch-cache` and `--watch-cache-sizes` as
@@ -841,6 +811,37 @@ impl UpstreamCompatArgs {
         }
         Ok(tls)
     }
+}
+
+/// `APIEnablementOptions.Validate` + `ApplyTo` (api_enablement.go): parse
+/// `--runtime-config`, refuse unknown groups, merge it over
+/// `controlplane.DefaultAPIResourceConfigSource()` and hand the result to the
+/// discovery evaluator (`c.MergedResourceConfig`). `NewConfig`
+/// (cmd/kube-apiserver/app/config.go) passes that default unconditionally, so
+/// with no flag the stable versions are served and beta and alpha are not.
+///
+/// The merged config feeds the resource-expiration evaluator, the group list /
+/// aggregated discovery and a 404 gate on disabled group/version/resource
+/// request paths (`router::runtime_config_gate`).
+pub fn apply_runtime_config(runtime_config: &[String]) -> Result<()> {
+    use kubernetes_rs_common::resource_encoding::Scheme;
+    use kubernetes_rs_discovery::resource_config as rc;
+    let mut overrides = rc::ConfigurationMap::new();
+    for value in runtime_config {
+        rc::parse_configuration_map(value, &mut overrides);
+    }
+    let registry = Scheme::legacy();
+    let errs = rc::validate_runtime_config(&overrides, &registry);
+    if !errs.is_empty() {
+        bail!("invalid --runtime-config: {}", errs.join("; "));
+    }
+    let default = rc::default_api_resource_config_source();
+    let merged = rc::merge_api_resource_configs(default, &overrides, &registry)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    kubernetes_rs_discovery::set_runtime_config(Some(merged));
+    kubernetes_rs_discovery::check_runtime_config_against_emulation_version()
+        .map_err(|e| anyhow::anyhow!(e))?;
+    Ok(())
 }
 
 /// Resolve `--bind-address` and `--secure-port` into the `host:port` socket

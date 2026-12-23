@@ -297,6 +297,7 @@ mod resourcequota_update_lost_update_test;
 mod resourceslice_device_validation_test;
 mod root_unit;
 mod router_smoke_test;
+mod runtime_config_default_test;
 mod runtimeclass_router_test;
 mod runtimeclass_servicecidr_update_test;
 mod runtimeclass_store_test;

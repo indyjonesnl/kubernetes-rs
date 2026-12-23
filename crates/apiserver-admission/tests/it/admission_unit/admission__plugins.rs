@@ -396,4 +396,48 @@ mod tests {
             .enabled_plugin_names()
             .contains(&"NodeRestriction".to_string()));
     }
+
+    /// `RegisterFlags` (plugin/pkg/admission/defaulttolerationseconds/
+    /// admission.go:53-61): both flags default to 300 and set the
+    /// `tolerationSeconds` the plugin adds.
+    #[test]
+    fn default_toleration_seconds_flags_set_the_added_tolerations() {
+        use clap::Parser;
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            admission: AdmissionArgs,
+        }
+        let defaults = Cli::parse_from(["x"]).admission;
+        assert_eq!(defaults.default_not_ready_toleration_seconds, 300);
+        assert_eq!(defaults.default_unreachable_toleration_seconds, 300);
+
+        // pflag's Int64Var takes a negative value as a separate argument too.
+        let cli = Cli::parse_from([
+            "x",
+            "--default-not-ready-toleration-seconds",
+            "-1",
+            "--default-unreachable-toleration-seconds=30",
+        ]);
+        cli.admission.validate_and_install().unwrap();
+        let mut spec = kubernetes_rs_common::resources::PodSpec::default();
+        kubernetes_rs_common::tolerations::add_default_tolerations(&mut spec);
+        let seconds: Vec<_> = spec
+            .tolerations
+            .unwrap()
+            .iter()
+            .map(|t| (t.key.clone().unwrap(), t.toleration_seconds))
+            .collect();
+        assert_eq!(
+            seconds,
+            vec![
+                ("node.kubernetes.io/not-ready".to_string(), Some(-1)),
+                ("node.kubernetes.io/unreachable".to_string(), Some(30)),
+            ]
+        );
+        Cli::parse_from(["x"])
+            .admission
+            .validate_and_install()
+            .unwrap();
+    }
 }

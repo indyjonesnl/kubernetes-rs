@@ -6,8 +6,10 @@
 //! (release-1.35). That plugin appends, to every pod that does not already
 //! tolerate them, a `node.kubernetes.io/not-ready:NoExecute` toleration and a
 //! `node.kubernetes.io/unreachable:NoExecute` toleration, each with
-//! `tolerationSeconds: 300` (the `defaultNotReadyTolerationSeconds` /
-//! `defaultUnreachableTolerationSeconds` defaults at admission.go:44-45).
+//! `tolerationSeconds: 300` by default (`defaultNotReadyTolerationSeconds` /
+//! `defaultUnreachableTolerationSeconds`, admission.go:49-50), changed by
+//! `--default-not-ready-toleration-seconds` and
+//! `--default-unreachable-toleration-seconds` (admission.go:53-61).
 //!
 //! Without this, kubernetes-rs pods carry NO toleration for the NotReady taint
 //! the node controller adds on a NotReady node, so a single transient node
@@ -16,6 +18,7 @@
 //! status conformance tests still need to observe. See #442.
 
 use crate::resources::{PodSpec, Toleration};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 /// Taint key added to a node that is not ready (`v1.TaintNodeNotReady`).
 pub const TAINT_NODE_NOT_READY: &str = "node.kubernetes.io/not-ready";
@@ -23,6 +26,17 @@ pub const TAINT_NODE_NOT_READY: &str = "node.kubernetes.io/not-ready";
 pub const TAINT_NODE_UNREACHABLE: &str = "node.kubernetes.io/unreachable";
 /// Default toleration grace period, in seconds, for both default tolerations.
 pub const DEFAULT_TOLERATION_SECONDS: i64 = 300;
+
+/// Process-wide like upstream's package variables (admission.go:41-51).
+static NOT_READY_SECONDS: AtomicI64 = AtomicI64::new(DEFAULT_TOLERATION_SECONDS);
+static UNREACHABLE_SECONDS: AtomicI64 = AtomicI64::new(DEFAULT_TOLERATION_SECONDS);
+
+/// Set the `tolerationSeconds` of the two tolerations
+/// [`add_default_tolerations`] adds. Called once, when the flags are applied.
+pub fn set_default_toleration_seconds(not_ready: i64, unreachable: i64) {
+    NOT_READY_SECONDS.store(not_ready, Ordering::Relaxed);
+    UNREACHABLE_SECONDS.store(unreachable, Ordering::Relaxed);
+}
 
 const EFFECT_NO_EXECUTE: &str = "NoExecute";
 const OP_EXISTS: &str = "Exists";
@@ -46,18 +60,18 @@ fn already_tolerates(tolerations: &[Toleration], taint_key: &str) -> bool {
     })
 }
 
-fn default_toleration(key: &str) -> Toleration {
+fn default_toleration(key: &str, seconds: &AtomicI64) -> Toleration {
     Toleration {
         key: Some(key.to_string()),
         operator: Some(OP_EXISTS.to_string()),
         value: None,
         effect: Some(EFFECT_NO_EXECUTE.to_string()),
-        toleration_seconds: Some(DEFAULT_TOLERATION_SECONDS),
+        toleration_seconds: Some(seconds.load(Ordering::Relaxed)),
     }
 }
 
 /// Append the default NotReady / Unreachable NoExecute tolerations
-/// (`tolerationSeconds: 300`) to a pod spec, exactly as upstream's
+/// (`tolerationSeconds: 300` unless changed by flag) to a pod spec, exactly as upstream's
 /// `DefaultTolerationSeconds` admission plugin does.
 ///
 /// Idempotent: a toleration that already covers the relevant taint (per
@@ -69,11 +83,14 @@ pub fn add_default_tolerations(spec: &mut PodSpec) -> usize {
     let mut added = 0;
 
     if !already_tolerates(existing, TAINT_NODE_NOT_READY) {
-        existing.push(default_toleration(TAINT_NODE_NOT_READY));
+        existing.push(default_toleration(TAINT_NODE_NOT_READY, &NOT_READY_SECONDS));
         added += 1;
     }
     if !already_tolerates(existing, TAINT_NODE_UNREACHABLE) {
-        existing.push(default_toleration(TAINT_NODE_UNREACHABLE));
+        existing.push(default_toleration(
+            TAINT_NODE_UNREACHABLE,
+            &UNREACHABLE_SECONDS,
+        ));
         added += 1;
     }
     added

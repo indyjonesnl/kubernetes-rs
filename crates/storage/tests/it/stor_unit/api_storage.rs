@@ -533,6 +533,37 @@ mod tests {
         (format!("http://{addr}"), captured)
     }
 
+    /// The request line of the watch that `watch` / `watch_from_revision`
+    /// sends for `key`.
+    async fn watch_request_line(key: &str, revision: Option<i64>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let storage = ApiStorage::new(Arc::new(ApiClient::new(&base, true, None).unwrap()));
+        let _stream = match revision {
+            Some(rv) => storage.watch_from_revision(key, rv).await.unwrap(),
+            None => storage.watch(key).await.unwrap(),
+        };
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let req = read_request(&mut stream).await;
+        req.lines().next().unwrap_or("").to_string()
+    }
+
+    // `pkg/proxy/node.go`: a single node is watched with a `metadata.name`
+    // field selector, not by streaming every Node.
+    #[tokio::test]
+    async fn single_object_watch_sends_a_name_field_selector() {
+        for revision in [None, Some(7)] {
+            let line = watch_request_line("/registry/nodes/worker-1", revision).await;
+            assert!(line.starts_with("GET /api/v1/nodes?"), "{line}");
+            assert!(
+                line.contains("fieldSelector=metadata.name%3Dworker-1&watch=true"),
+                "{line}"
+            );
+            let all = watch_request_line("/registry/nodes/", revision).await;
+            assert!(!all.contains("fieldSelector"), "{all}");
+        }
+    }
+
     // Regression for #1648 chain: the kubelet must obtain projected SA tokens
     // from the api-server's TokenRequest subresource (a vanilla api-server only
     // trusts tokens it signed; self-minted ones 401 — breaking kindnet/CNI).

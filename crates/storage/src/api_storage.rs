@@ -1159,28 +1159,29 @@ impl ApiStorage {
             return Ok(futures::stream::pending().boxed());
         };
         let path = build_collection_for_prefix(&root, namespaced, &rt, &rest)?;
+        let url = watch_url(&path, namespaced, &rest);
 
         if let Some(rv) = rv {
             return Ok(dedicated_watch(
                 self.client.clone(),
-                path,
+                url,
                 rt,
                 namespaced,
                 rv,
             ));
         }
 
-        // Get-or-create the shared upstream for this collection path.
+        // Get-or-create the shared upstream for this watch URL.
         let rx = {
             let mut guard = self.shared_watches.lock().await;
-            match guard.get(&path) {
+            match guard.get(&url) {
                 Some(tx) => tx.subscribe(),
                 None => {
                     let (tx, rx) = broadcast::channel::<Arc<WatchEvent>>(SHARED_WATCH_BUFFER);
-                    guard.insert(path.clone(), tx.clone());
+                    guard.insert(url.clone(), tx.clone());
                     tokio::spawn(shared_upstream(
                         self.client.clone(),
-                        path,
+                        url,
                         rt,
                         namespaced,
                         tx,
@@ -1216,6 +1217,21 @@ impl ApiStorage {
 /// (`reflector.go:534`): the server then sends BOOKMARK frames whose
 /// resourceVersion lets a restarted watch resume instead of relisting.
 const WATCH_BOOKMARKS_QUERY: &str = "?allowWatchBookmarks=true";
+
+/// The watch request for `path`. A watch of one cluster-scoped object is
+/// narrowed by the server to that object, as kube-proxy's node informer does
+/// (`pkg/proxy/node.go`: `options.FieldSelector =
+/// fields.OneTermEqualSelector("metadata.name", nodeName)`).
+fn watch_url(path: &str, namespaced: bool, rest: &[String]) -> String {
+    let url = format!("{path}{WATCH_BOOKMARKS_QUERY}");
+    match rest {
+        [name] if !namespaced => format!(
+            "{url}&fieldSelector={}",
+            percent_encode(&format!("metadata.name={name}"))
+        ),
+        _ => url,
+    }
+}
 
 /// The resourceVersion an event's object carries (`meta.GetResourceVersion()`
 /// in `watchHandler`, `reflector.go`). For a BOOKMARK this is the whole
@@ -1269,14 +1285,13 @@ fn is_expired_watch_error(e: &anyhow::Error) -> bool {
 /// (the reflector's cue to relist), any other failure as `Err(Error::Network)`.
 fn dedicated_watch(
     client: Arc<ApiClient>,
-    path: String,
+    url: String,
     rt: String,
     namespaced: bool,
     rv: String,
 ) -> WatchStream {
     let (out, rx) = tokio::sync::mpsc::channel::<Result<WatchEvent>>(SHARED_WATCH_BUFFER);
     tokio::spawn(async move {
-        let url = format!("{path}{WATCH_BOOKMARKS_QUERY}");
         let raw = match watch_stream::<Value>(&client, &url, Some(&rv)).await {
             Ok(s) => s,
             Err(e) => {
@@ -1320,13 +1335,12 @@ fn dedicated_watch(
 /// the channel close and reconnects, recreating a fresh upstream.
 async fn shared_upstream(
     client: Arc<ApiClient>,
-    path: String,
+    url: String,
     rt: String,
     namespaced: bool,
     tx: broadcast::Sender<Arc<WatchEvent>>,
     registry: SharedWatches,
 ) {
-    let url = format!("{path}{WATCH_BOOKMARKS_QUERY}");
     let mut last_rv: Option<String> = None;
     'connect: loop {
         let raw = match watch_stream::<Value>(&client, &url, last_rv.as_deref()).await {
@@ -1361,7 +1375,7 @@ async fn shared_upstream(
             break;
         }
     }
-    remove_shared(&registry, &path, &tx).await;
+    remove_shared(&registry, &url, &tx).await;
 }
 
 /// Deregister a shared upstream, but only if the registry still points at *this*

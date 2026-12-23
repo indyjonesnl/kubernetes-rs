@@ -411,6 +411,7 @@ fn omit_managed_fields_for(format: &OutputFormat, show: bool) -> bool {
 }
 
 /// Watch resources by streaming newline-delimited JSON from the API
+#[allow(clippy::too_many_arguments)]
 async fn watch_resources(
     client: &ApiClient,
     api_path: &str,
@@ -419,34 +420,58 @@ async fn watch_resources(
     extras: &GetPrintExtras,
     kind: &str,
     output: Option<&str>,
+    no_headers: bool,
 ) -> Result<()> {
+    use crate::printers::custom_columns::CustomColumnsPrinter;
     let list_kind = "unknown";
-    // `-o json|yaml|name` print each watched object through that printer
-    // (get.go ToPrinter); `--output-watch-events` wraps it in a WatchEvent
-    // (get.go:670, :698).
+    // Every format but the human-readable ones prints each watched object
+    // through its printer (get.go ToPrinter); `--output-watch-events` wraps it
+    // in a WatchEvent (get.go:670, :698).
     let out_format = match output.map(OutputFormat::from_str).transpose()? {
-        Some(f @ (OutputFormat::Json | OutputFormat::Yaml | OutputFormat::Name)) => Some(f),
+        Some(OutputFormat::Table | OutputFormat::Wide) | None => None,
+        f => f,
+    };
+    // One custom-columns printer for the whole watch: it prints the header only
+    // when the type changes (customcolumn.go `PrintObj`).
+    let mut columns = match &out_format {
+        Some(OutputFormat::CustomColumns(spec)) => {
+            Some(CustomColumnsPrinter::from_spec(spec, no_headers).map_err(anyhow::Error::msg)?)
+        }
+        Some(OutputFormat::CustomColumnsFile(tpl)) => {
+            Some(CustomColumnsPrinter::from_template(tpl).map_err(anyhow::Error::msg)?)
+        }
         _ => None,
     };
     let wrap = extras.output_watch_events;
-    let emit = |event_type: &str, object: &serde_json::Value| -> Result<bool> {
+    // Custom columns collect their lines in `rows`, which the caller aligns
+    // and prints at each of get.go's `writer.Flush()`es.
+    let mut emit = |event_type: &str,
+                    object: &serde_json::Value,
+                    rows: &mut String|
+     -> Result<bool> {
         let Some(f) = &out_format else {
             return Ok(false);
         };
-        if wrap && !matches!(f, OutputFormat::Name) {
-            // printers/json.go:44 (compact event + newline), yaml.go:57.
-            let ev = serde_json::json!({"type": event_type, "object": object});
-            match f {
-                OutputFormat::Json => println!("{}", serde_json::to_string(&ev)?),
-                _ => format_output(&ev, f)?,
-            }
+        // name.go:48 unwraps the event to its object.
+        let changed;
+        let value = if wrap && !matches!(f, OutputFormat::Name) {
+            changed = serde_json::json!({"type": event_type, "object": object});
+            &changed
         } else if omit_managed_fields_for(f, extras.show_managed_fields) {
             let mut o = object.clone();
             omit_managed_fields(&mut o);
-            format_output(&o, f)?;
+            changed = o;
+            &changed
         } else {
-            // name.go:48 unwraps the event to its object.
-            format_output(object, f)?;
+            object
+        };
+        match &mut columns {
+            Some(printer) => rows.push_str(&printer.print_obj(value).map_err(anyhow::Error::msg)?),
+            // printers/json.go:44: an event is one compact line.
+            None if wrap && matches!(f, OutputFormat::Json) => {
+                println!("{}", serde_json::to_string(value)?)
+            }
+            None => format_output(value, f)?,
         }
         Ok(true)
     };
@@ -484,7 +509,24 @@ async fn watch_resources(
             .await
             .map_err(crate::ops::map_get_error)?;
         if let Some(i) = list.get("items").and_then(|i| i.as_array()) {
-            initial.extend(i.iter().cloned());
+            // List items carry no type; upstream's decoded objects do.
+            let api_version = list.get("apiVersion");
+            let item_kind = list
+                .get("kind")
+                .and_then(|k| k.as_str())
+                .and_then(|k| k.strip_suffix("List"))
+                .filter(|k| !k.is_empty());
+            initial.extend(i.iter().cloned().map(|mut item| {
+                if let (Some(object), Some(kind), Some(api_version)) =
+                    (item.as_object_mut(), item_kind, api_version)
+                {
+                    object.entry("kind").or_insert_with(|| kind.into());
+                    object
+                        .entry("apiVersion")
+                        .or_insert_with(|| api_version.clone());
+                }
+                item
+            }));
         }
         // The resourceVersion of the final page is the list's (the paged list
         // is one consistent snapshot).
@@ -505,14 +547,20 @@ async fn watch_resources(
     // `--watch-only` suppresses the initial objects (outputObjects =
     // !WatchOnly, get.go:635); `--output-watch-events` prints them as ADDED
     // events (get.go:669-672).
+    let flush = |rows: &mut String| {
+        print!("{}", crate::printers::table::tab_format(rows));
+        rows.clear();
+    };
+    let mut rows = String::new();
     if !extras.watch_only {
         for object in &initial {
-            if emit("ADDED", object)? {
+            if emit("ADDED", object, &mut rows)? {
                 continue;
             }
             print!("{}", printer.print_object(object, &human_event("ADDED"))?);
         }
     }
+    flush(&mut rows);
 
     let mut print_event = |event_type: &str, object: &serde_json::Value| -> Result<()> {
         let kind = object
@@ -527,7 +575,8 @@ async fn watch_resources(
             .pointer("/metadata/namespace")
             .and_then(|n| n.as_str())
             .unwrap_or("");
-        if emit(event_type, object)? {
+        if emit(event_type, object, &mut rows)? {
+            flush(&mut rows);
             return Ok(());
         }
         if use_printer {
@@ -920,6 +969,7 @@ pub async fn execute_enhanced_with(
                 extras,
                 &kind,
                 output,
+                no_headers,
             )
             .await
             {

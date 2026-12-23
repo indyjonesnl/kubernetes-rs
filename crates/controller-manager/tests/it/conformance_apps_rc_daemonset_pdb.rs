@@ -672,7 +672,9 @@ async fn daemonset_should_retry_creating_failed_daemon_pods() {
     storage.update(&pod_key, &p).await.unwrap();
     simulate_kubelet_cleanup(&storage, ns).await;
 
-    // Second reconcile should spawn a replacement pod.
+    // The second reconcile deletes the failed pod, the third spawns the
+    // replacement.
+    ctrl.reconcile_all().await.unwrap();
     ctrl.reconcile_all().await.unwrap();
 
     let pods_after: Vec<Pod> = storage.list(&build_prefix("pods", Some(ns))).await.unwrap();

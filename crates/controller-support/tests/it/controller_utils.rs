@@ -575,6 +575,15 @@ mod tests {
         zero.status.as_mut().unwrap().conditions.as_mut().unwrap()[0].last_transition_time = None;
         assert!(!is_pod_available(&zero, 60, now));
         assert!(is_pod_available(&zero, 0, now));
+        // Go's zero time, written out: `IsZero`, not merely long ago.
+        zero.status.as_mut().unwrap().conditions.as_mut().unwrap()[0].last_transition_time =
+            serde_json::from_value(json!("0001-01-01T00:00:00Z")).unwrap();
+        assert!(!is_pod_available(&zero, 60, now));
+        assert!(is_pod_available(&zero, 0, now));
+        // One nanosecond later is not zero.
+        zero.status.as_mut().unwrap().conditions.as_mut().unwrap()[0].last_transition_time =
+            serde_json::from_value(json!("0001-01-01T00:00:00.000000001Z")).unwrap();
+        assert!(is_pod_available(&zero, 60, now));
     }
 
     /// `GetPodFromTemplate` (controller_utils_test.go TestGetPodFromTemplate /

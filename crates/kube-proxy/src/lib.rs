@@ -276,6 +276,10 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         .with_masquerade_bit(config.masquerade_bit)
         .with_masquerade_all(config.masquerade_all),
     ));
+    kube_proxy
+        .lock()
+        .await
+        .set_sync_period(std::time::Duration::from_nanos(config.sync_period_ns));
 
     // newProxyServer's configz registration is fatal on duplicate names and
     // stores the effective component config (server.go:189-193). Serialize the

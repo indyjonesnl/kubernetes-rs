@@ -9,6 +9,7 @@ mod service_rules {
     use kubernetes_rs_common::resources::{EndpointSlice, Service};
     use kubernetes_rs_kube_proxy::endpointslice_cache::endpoints_map_from_slices;
     use kubernetes_rs_kube_proxy::iptables::IpFamily;
+    use kubernetes_rs_kube_proxy::iptables::IptablesManager;
     use kubernetes_rs_kube_proxy::localdetector::new_detect_local_by_cidr;
     use kubernetes_rs_kube_proxy::proxier_rules::{render_service_rules, RenderInput};
     use kubernetes_rs_kube_proxy::service_map::service_port_map_from_services;
@@ -71,6 +72,7 @@ mod service_rules {
             local_detector: &det,
             masquerade_all: false,
             recent_available: true,
+            large_cluster_mode: false,
         };
         let r = render_service_rules(&input, &svc_map, &ep_map);
         let mut nat: Vec<String> = r
@@ -94,6 +96,59 @@ mod service_rules {
             .collect();
         v.sort();
         v
+    }
+
+    /// `largeClusterMode` (`TestSyncProxyRulesLargeClusterMode`): the
+    /// per-endpoint rules lose their comments, the others keep them
+    /// (`appendServiceCommentLocked`, proxier.go:711-719).
+    #[test]
+    fn large_cluster_mode_drops_endpoint_comments() {
+        let services = vec![svc(
+            "ns1",
+            "svc1",
+            json!({"clusterIP": "172.30.0.41", "clusterIPs": ["172.30.0.41"],
+            "sessionAffinity": "ClientIP",
+            "ports": [{"name": "p80", "port": 80, "protocol": "TCP"}]}),
+            json!({}),
+        )];
+        let slices = vec![slice(
+            "ns1",
+            "svc1",
+            json!([{"addresses": ["10.180.0.1"]}, {"addresses": ["10.180.0.2"]}]),
+        )];
+        let svc_map = service_port_map_from_services(&services, IpFamily::V4);
+        let ep_map = endpoints_map_from_slices(NODE, "IPv4", &slices);
+        let topology = BTreeMap::new();
+        let mut manager = IptablesManager::for_testing(true);
+        manager.set_sync_period(std::time::Duration::from_secs(30));
+        let lines = |m: &IptablesManager| {
+            let (nat, _) = m.build_proxier_rules(&svc_map, &ep_map, &topology, NODE);
+            nat.lines()
+                .filter(|l| l.starts_with("-A KUBE-SEP-") || l.starts_with("-A KUBE-SVC-"))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        let per_endpoint = |l: &String| l.starts_with("-A KUBE-SEP-") || l.contains("-j KUBE-SEP-");
+
+        assert!(lines(&manager)
+            .iter()
+            .filter(|l| per_endpoint(l))
+            .all(|l| l.contains("--comment")));
+
+        manager.set_large_cluster_mode(true);
+        let large = lines(&manager);
+        assert_eq!(
+            large.iter().filter(|l| per_endpoint(l)).count(),
+            8,
+            "{large:?}"
+        );
+        assert!(
+            large
+                .iter()
+                .filter(|l| per_endpoint(l))
+                .all(|l| !l.contains("--comment")),
+            "{large:?}"
+        );
     }
 
     #[test]
@@ -351,6 +406,7 @@ mod service_rules {
             local_detector: &det,
             masquerade_all: false,
             recent_available: true,
+            large_cluster_mode: false,
         };
         let r = render_service_rules(&input, &svc_map, &ep_map);
         assert_eq!(r.no_local_endpoints_internal, 1);

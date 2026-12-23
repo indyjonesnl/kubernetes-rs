@@ -8,7 +8,7 @@
 //! `iptables.rs`; only the part that depends on the Service and Endpoints
 //! maps lives here, as a pure function over [`ServicePortMap`] /
 //! [`EndpointsMap`] so it can be tested like `TestOverallIPTablesRules`.
-//! Not ported here: `largeClusterMode` comment dropping, partial syncs
+//! Not ported here: partial syncs
 //! (`doFullSync`, every call renders everything), the nfacct
 //! localhost-nodeport counter rule.
 
@@ -89,6 +89,8 @@ pub struct RenderInput<'a> {
     /// Whether xt_recent exists; without it session affinity is not rendered
     /// (the restore would fail on the unknown match).
     pub recent_available: bool,
+    /// `proxier.largeClusterMode`: drop the per-endpoint rule comments.
+    pub large_cluster_mode: bool,
 }
 
 /// The no-local-endpoints counts published by `sync_proxy_rules_no_local_endpoints_total`.
@@ -145,7 +147,19 @@ fn probability(n: usize) -> String {
     format!("{:.10}", 1.0 / n as f64)
 }
 
+/// `appendServiceCommentLocked` (proxier.go:711-719): large clusters drop the
+/// per-endpoint comments, which shrinks the restore payload by 40%+. The
+/// returned text goes right after the chain name.
+fn service_comment(large_cluster_mode: bool, comment: &str) -> String {
+    if large_cluster_mode {
+        String::new()
+    } else {
+        format!(" -m comment --comment {comment}")
+    }
+}
+
 /// `writeServiceToEndpointRules` (proxier.go:1543-1587).
+#[allow(clippy::too_many_arguments)]
 fn write_service_to_endpoint_rules(
     out: &mut String,
     spn: &str,
@@ -154,15 +168,19 @@ fn write_service_to_endpoint_rules(
     svc_chain: &str,
     endpoints: &[EndpointInfo],
     affinity: bool,
+    large_cluster_mode: bool,
 ) {
     // First write session affinity rules, if applicable.
     if affinity {
         for ep in endpoints {
             let ep_chain = endpoint_chain_name(spn, protocol, &ep.endpoint());
+            let comment = service_comment(
+                large_cluster_mode,
+                &format!("\"{spn} -> {}\"", ep.endpoint()),
+            );
             let _ = writeln!(
                 out,
-                "-A {svc_chain} -m comment --comment \"{spn} -> {}\" -m recent --name {ep_chain} --rcheck --seconds {} --reap -j {ep_chain}",
-                ep.endpoint(),
+                "-A {svc_chain}{comment} -m recent --name {ep_chain} --rcheck --seconds {} --reap -j {ep_chain}",
                 info.sticky_max_age_seconds
             );
         }
@@ -171,11 +189,11 @@ fn write_service_to_endpoint_rules(
     let n = endpoints.len();
     for (i, ep) in endpoints.iter().enumerate() {
         let ep_chain = endpoint_chain_name(spn, protocol, &ep.endpoint());
-        let _ = write!(
-            out,
-            "-A {svc_chain} -m comment --comment \"{spn} -> {}\"",
-            ep.endpoint()
+        let comment = service_comment(
+            large_cluster_mode,
+            &format!("\"{spn} -> {}\"", ep.endpoint()),
         );
+        let _ = write!(out, "-A {svc_chain}{comment}");
         if i < n - 1 {
             // Each rule is a probabilistic match.
             let _ = write!(
@@ -466,6 +484,7 @@ pub fn render_service_rules(
                 &cluster_policy_chain,
                 cluster_endpoints,
                 affinity,
+                input.large_cluster_mode,
             );
         }
         if uses_local_policy_chain {
@@ -478,6 +497,7 @@ pub fn render_service_rules(
                 &local_policy_chain,
                 local_endpoints,
                 affinity,
+                input.large_cluster_mode,
             );
         }
 
@@ -485,12 +505,13 @@ pub fn render_service_rules(
         for ep in &categorized.all_reachable {
             let ep_chain = endpoint_chain_name(&spn, &protocol, &ep.endpoint());
             svc_chain_decl(&mut r, &ep_chain);
+            let comment = service_comment(input.large_cluster_mode, &spn);
             let _ = writeln!(
                 r.nat_rules,
-                "-A {ep_chain} -m comment --comment {spn} -s {} -j {MARK_MASQ_CHAIN}",
+                "-A {ep_chain}{comment} -s {} -j {MARK_MASQ_CHAIN}",
                 ep.ip
             );
-            let mut line = format!("-A {ep_chain} -m comment --comment {spn}");
+            let mut line = format!("-A {ep_chain}{comment}");
             if affinity {
                 let _ = write!(line, " -m recent --name {ep_chain} --set");
             }

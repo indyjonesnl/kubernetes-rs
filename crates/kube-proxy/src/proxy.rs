@@ -236,6 +236,12 @@ impl<S: Storage> KubeProxy<S> {
     }
 
     /// Flag the canary monitor sets to force a full rewrite on the next sync.
+    /// `--iptables-sync-period`: in large clusters stale chains are looked
+    /// for at most this often.
+    pub fn set_sync_period(&mut self, period: std::time::Duration) {
+        self.iptables.set_sync_period(period);
+    }
+
     pub fn force_sync_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.force_sync)
     }
@@ -485,6 +491,8 @@ impl<S: Storage> KubeProxy<S> {
             .map(|name| ep_map.get(name).map_or(0, |eps| eps.len()))
             .sum();
         self.large_cluster_mode = total_endpoints > LARGE_CLUSTER_ENDPOINTS_THRESHOLD;
+        self.iptables
+            .set_large_cluster_mode(self.large_cluster_mode);
 
         // K8s uses iptables-restore to atomically replace all NAT rules.
         // Individual iptables -F + -A creates a gap where no rules exist,

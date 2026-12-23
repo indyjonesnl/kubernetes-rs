@@ -2,10 +2,15 @@ use crate::iptables_wait::{iptables_command, IptablesLocks};
 use anyhow::{Context, Result};
 use std::net::IpAddr;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
 /// `kubeExternalServicesChain` (pkg/proxy/iptables/proxier.go:59).
 const KUBE_EXTERNAL_SERVICES_CHAIN: &str = "KUBE-EXTERNAL-SERVICES";
+
+/// `--iptables-sync-period` default (pkg/proxy/apis/config/v1alpha1/defaults.go).
+const DEFAULT_SYNC_PERIOD: Duration = Duration::from_secs(30);
 
 /// Directories searched after `$PATH`. Upstream kube-proxy execs bare command
 /// names (`cmdIPTables = "iptables"`, `cmdIPTablesRestore = "iptables-restore"`,
@@ -446,6 +451,12 @@ pub struct IptablesManager {
     nodeport_range: String,
     /// Track per-endpoint chains (KUBE-SEP-*) so we can clean them up on flush
     sep_chains: std::sync::Mutex<Vec<String>>,
+    /// `proxier.largeClusterMode` (iptables/proxier.go:188-191).
+    large_cluster_mode: AtomicBool,
+    /// `proxier.syncPeriod` (`--iptables-sync-period`).
+    sync_period: Duration,
+    /// `proxier.lastIPTablesCleanup`: when stale chains were last looked for.
+    last_cleanup: std::sync::Mutex<Option<Instant>>,
     /// `proxier.localDetector` (iptables/proxier.go:167): matches traffic from
     /// local pods; the no-op detector until [`Self::with_local_detector`].
     local_detector: crate::localdetector::DetectLocal,
@@ -622,6 +633,16 @@ impl IptablesManager {
         self
     }
 
+    /// Set at the beginning of every sync (iptables/proxier.go:912-918).
+    pub fn set_large_cluster_mode(&self, large: bool) {
+        self.large_cluster_mode.store(large, Ordering::Relaxed);
+    }
+
+    /// `--iptables-sync-period`.
+    pub fn set_sync_period(&mut self, period: Duration) {
+        self.sync_period = period;
+    }
+
     pub fn for_testing(recent_available: bool) -> Self {
         Self {
             services_chain: "KUBERNETES_RS-SERVICES".to_string(),
@@ -647,6 +668,9 @@ impl IptablesManager {
             cluster_cidr: DEFAULT_CLUSTER_CIDR.to_string(),
             nodeport_range: DEFAULT_NODEPORT_RANGE.to_string(),
             sep_chains: std::sync::Mutex::new(Vec::new()),
+            large_cluster_mode: AtomicBool::new(false),
+            sync_period: DEFAULT_SYNC_PERIOD,
+            last_cleanup: std::sync::Mutex::new(None),
             local_detector: crate::localdetector::new_no_op_local_detector(),
             masquerade_mark: MASQUERADE_MARK.to_string(),
             masquerade_all: false,
@@ -728,6 +752,9 @@ impl IptablesManager {
             cluster_cidr,
             nodeport_range,
             sep_chains: std::sync::Mutex::new(Vec::new()),
+            large_cluster_mode: AtomicBool::new(false),
+            sync_period: DEFAULT_SYNC_PERIOD,
+            last_cleanup: std::sync::Mutex::new(None),
             local_detector: crate::localdetector::new_no_op_local_detector(),
             masquerade_mark: MASQUERADE_MARK.to_string(),
             masquerade_all: false,
@@ -2554,6 +2581,7 @@ impl IptablesManager {
             local_detector: &self.local_detector,
             masquerade_all: self.masquerade_all,
             recent_available: self.recent_available,
+            large_cluster_mode: self.large_cluster_mode.load(Ordering::Relaxed),
         };
         let svc = crate::proxier_rules::render_service_rules(&input, svc_port_map, endpoints_map);
 
@@ -2769,6 +2797,11 @@ impl IptablesManager {
         else {
             return;
         };
+        // Only a successful listing counts as a cleanup (proxier.go:1381).
+        if !out.status.success() {
+            return;
+        }
+        *self.last_cleanup.lock().unwrap() = Some(Instant::now());
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let Some(chain) = line.strip_prefix("-N ") else {
                 continue;
@@ -2820,7 +2853,19 @@ impl IptablesManager {
     /// Delete the SEP and service chains the just-restored nat rules no longer
     /// reference (they are unreferenced only after a successful restore).
     fn cleanup_after_nat_restore(&self, old_sep_chains: &[String], nat_rules: &str) {
+        if !self.stale_chain_cleanup_due() {
+            // Still unreferenced next time: keep them for that cleanup.
+            self.sep_chains
+                .lock()
+                .unwrap()
+                .extend_from_slice(old_sep_chains);
+            return;
+        }
         for chain in old_sep_chains {
+            // Endpoint chain names are stable, so a tracked chain may be live.
+            if nat_rules.contains(&format!(":{chain} ")) {
+                continue;
+            }
             let _ = iptables_command(&self.iptables_cmd)
                 .args(["-t", "nat", "-F", chain.as_str()])
                 .output();
@@ -2829,6 +2874,18 @@ impl IptablesManager {
                 .output();
         }
         self.delete_stale_service_chains(nat_rules);
+    }
+
+    /// "Delete chains no longer in use" (iptables/proxier.go:1360-1364):
+    /// `iptables-save` is slow with many rules, so large clusters look for
+    /// stale chains once per `syncPeriod` rather than on every sync.
+    fn stale_chain_cleanup_due(&self) -> bool {
+        !self.large_cluster_mode.load(Ordering::Relaxed)
+            || self
+                .last_cleanup
+                .lock()
+                .unwrap()
+                .is_none_or(|at| at.elapsed() > self.sync_period)
     }
 
     /// Atomically apply NAT rules using iptables-restore --noflush.
@@ -4133,5 +4190,44 @@ mod tests {
             "expected direct DNAT fallback:\n{}",
             rules
         );
+    }
+}
+
+#[cfg(test)]
+mod stale_chain_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn large_clusters_clean_up_once_per_sync_period() {
+        let manager = IptablesManager::for_testing(true);
+        assert!(manager.stale_chain_cleanup_due());
+        *manager.last_cleanup.lock().unwrap() = Some(Instant::now());
+        assert!(manager.stale_chain_cleanup_due());
+        manager.set_large_cluster_mode(true);
+        assert!(!manager.stale_chain_cleanup_due());
+        *manager.last_cleanup.lock().unwrap() =
+            Instant::now().checked_sub(DEFAULT_SYNC_PERIOD + Duration::from_secs(1));
+        assert!(manager.stale_chain_cleanup_due());
+    }
+
+    #[test]
+    fn a_tracked_chain_the_restore_declared_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let script = dir.path().join("iptables");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho \"$@\" >> {}\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut manager = IptablesManager::for_testing(true);
+        manager.iptables_cmd = script.display().to_string();
+        let tracked = ["KUBE-SEP-LIVE".to_string(), "KUBE-SEP-GONE".to_string()];
+        manager.cleanup_after_nat_restore(&tracked, "*nat\n:KUBE-SEP-LIVE - [0:0]\nCOMMIT\n");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("-X KUBE-SEP-GONE"), "{calls}");
+        assert!(!calls.contains("KUBE-SEP-LIVE"), "{calls}");
     }
 }

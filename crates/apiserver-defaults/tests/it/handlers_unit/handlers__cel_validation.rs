@@ -527,6 +527,84 @@ mod tests {
         assert!(!rule_references_old_self("self.x > 0"));
         // Substring matches don't count.
         assert!(!rule_references_old_self("myoldSelfFoo > 0"));
+        // `UsesOldSelf` reads references, not text.
+        assert!(!rule_references_old_self("self == 'oldSelf'"));
+    }
+
+    /// apiextensions validation.go:1121-1126, 1308-1311: `oldSelf` below a list
+    /// that is not `x-kubernetes-list-type: map` cannot be correlated.
+    #[test]
+    fn old_self_is_forbidden_on_uncorrelatable_schema() {
+        let env = EnvSet::must_base_env_set(Version::major_minor(1, 35));
+        let pre = PreexistingExpressions::default();
+        for (list_type, forbidden) in [(None, true), (Some("set"), true), (Some("map"), false)] {
+            let mut schema = json!({"type": "object", "properties": {"l": {
+                "type": "array", "maxItems": 4,
+                "items": {"type": "object", "required": ["k"],
+                    "properties": {"k": {"type": "string", "maxLength": 8}},
+                    "x-kubernetes-validations": [{"rule": "self.k == oldSelf.k"}]}}}});
+            if let Some(t) = list_type {
+                schema["properties"]["l"]["x-kubernetes-list-type"] = json!(t);
+                if t == "map" {
+                    schema["properties"]["l"]["x-kubernetes-list-map-keys"] = json!(["k"]);
+                }
+            }
+            let schema: JSONSchemaProps = serde_json::from_value(schema).unwrap();
+            let errs = validate_crd_schema_rules(
+                &schema,
+                &Path::new("openAPIV3Schema"),
+                &env,
+                &pre,
+                false,
+            );
+            if forbidden {
+                assert_eq!(errs.len(), 1, "{list_type:?}: {errs:?}");
+                assert_eq!(
+                    errs[0].detail,
+                    "oldSelf cannot be used on the uncorrelatable portion of the schema within openAPIV3Schema.properties[l]"
+                );
+                assert_eq!(
+                    errs[0].field,
+                    "openAPIV3Schema.properties[l].items.x-kubernetes-validations[0].rule"
+                );
+            } else {
+                assert!(errs.is_empty(), "{errs:?}");
+            }
+        }
+    }
+
+    /// validation.go:1060-1074: `MapIsCorrelatable` restricts a map's
+    /// `properties`, not its `additionalProperties`.
+    #[test]
+    fn map_type_restricts_properties_only() {
+        let env = EnvSet::must_base_env_set(Version::major_minor(1, 35));
+        let pre = PreexistingExpressions::default();
+        let value = json!({"type": "string", "maxLength": 8,
+            "x-kubernetes-validations": [{"rule": "self == oldSelf"}]});
+        for (map, forbidden) in [
+            (json!({"additionalProperties": value}), false),
+            (json!({"properties": {"v": value}}), true),
+        ] {
+            let mut map = map;
+            map["type"] = json!("object");
+            map["maxProperties"] = json!(4);
+            // Not a supported map type, so not correlatable.
+            map["x-kubernetes-map-type"] = json!("other");
+            let schema: JSONSchemaProps =
+                serde_json::from_value(json!({"type": "object", "properties": {"m": map}}))
+                    .unwrap();
+            let errs = validate_crd_schema_rules(
+                &schema,
+                &Path::new("openAPIV3Schema"),
+                &env,
+                &pre,
+                false,
+            );
+            let old_self = errs
+                .iter()
+                .any(|e| e.detail.starts_with("oldSelf cannot be used"));
+            assert_eq!(old_self, forbidden, "{errs:?}");
+        }
     }
 
     fn crd_schema(list: serde_json::Value, rules: Vec<String>) -> JSONSchemaProps {

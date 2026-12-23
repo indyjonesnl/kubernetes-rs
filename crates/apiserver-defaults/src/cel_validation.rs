@@ -471,25 +471,17 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Return true if `rule` references the `oldSelf` identifier as a free
-/// variable. K8s treats such rules as "transition rules" and skips them on
-/// CREATE rather than evaluating against an undefined binding.
+/// Return true if `rule` references the `oldSelf` identifier. K8s treats such
+/// rules as "transition rules" and skips them on CREATE rather than evaluating
+/// against an undefined binding. `UsesOldSelf` (compilation.go:227-232) is read
+/// from the parsed expression, so `oldSelf` inside a string literal does not
+/// count.
 pub fn rule_references_old_self(rule: &str) -> bool {
-    let bytes = rule.as_bytes();
-    let needle = b"oldSelf";
-    let mut i = 0;
-    while i + needle.len() <= bytes.len() {
-        if &bytes[i..i + needle.len()] == needle {
-            let prev_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
-            let next_idx = i + needle.len();
-            let next_ok = next_idx >= bytes.len() || !is_ident_byte(bytes[next_idx]);
-            if prev_ok && next_ok {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
+    // The parser can panic on malformed input.
+    std::panic::catch_unwind(|| {
+        cel::Program::compile(rule).is_ok_and(|p| p.references().variables().contains(&"oldSelf"))
+    })
+    .unwrap_or(false)
 }
 
 /// `preexistingExpressions` (apiextensions validation.go:153-156): the rules
@@ -655,9 +647,7 @@ fn get_cost_error_message(cost_name: &str, expression_cost: u64, cost_limit: u64
 /// compile error, never costed by a guess.
 ///
 /// Rules are compiled against `env_set`; those already stored on the CRD
-/// (`pre`) in the stored environment. Not ported: `UsesOldSelf` is read
-/// lexically (`rule_references_old_self`), not from the checker's reference
-/// map.
+/// (`pre`) in the stored environment.
 pub fn validate_crd_schema_rules(
     schema: &JSONSchemaProps,
     fld_path: &Path,
@@ -672,6 +662,7 @@ pub fn validate_crd_schema_rules(
         schema,
         true,
         Some(1),
+        None,
         &mut total,
         fld_path,
         env_set,
@@ -713,6 +704,9 @@ fn compile_schema_rules(
     schema: &JSONSchemaProps,
     is_root: bool,
     max_cardinality: Option<u64>,
+    // `uncorrelatableOldSelfValidationPath` (validation.go:1446-1459): the
+    // highest ancestor whose old and new values cannot be correlated.
+    uncorrelatable: Option<&Path>,
     total: &mut TotalCost,
     fld_path: &Path,
     env_set: &EnvSet,
@@ -721,11 +715,15 @@ fn compile_schema_rules(
     errs: &mut Vec<FieldError>,
 ) -> bool {
     let mut schema_errors = false;
+    // The map's own type does not restrict `additionalProperties`: upstream
+    // recurses with the inherited `ssv` (validation.go:1060-1065) and adds
+    // `withForbidOldSelfValidations` only for `properties` (:1072-1074).
     if let Some(JSONSchemaPropsOrBool::Schema(child)) = schema.additional_properties.as_deref() {
         schema_errors |= compile_schema_rules(
             child,
             false,
             child_cardinality(schema, max_cardinality),
+            uncorrelatable,
             total,
             &fld_path.child("additionalProperties"),
             env_set,
@@ -735,6 +733,12 @@ fn compile_schema_rules(
         );
     }
     if let Some(properties) = &schema.properties {
+        // `MapIsCorrelatable` (cel/validation.go:891, validation.go:1072).
+        let correlatable = matches!(
+            schema.x_kubernetes_map_type.as_deref(),
+            None | Some("granular" | "atomic")
+        );
+        let below = uncorrelatable.or((!correlatable).then_some(fld_path));
         let mut names: Vec<&String> = properties.keys().collect();
         names.sort();
         for name in names {
@@ -742,6 +746,7 @@ fn compile_schema_rules(
                 &properties[name],
                 false,
                 child_cardinality(schema, max_cardinality),
+                below,
                 total,
                 &fld_path.child("properties").key(name.clone()),
                 env_set,
@@ -751,12 +756,17 @@ fn compile_schema_rules(
             );
         }
     }
+    // Only "map" lists correlate for CEL; "set" elements do not, and an unset
+    // list type is "atomic" (validation.go:1121-1126).
+    let below_items = uncorrelatable
+        .or((schema.x_kubernetes_list_type.as_deref() != Some("map")).then_some(fld_path));
     match schema.items.as_deref() {
         Some(JSONSchemaPropsOrArray::Schema(i)) => {
             schema_errors |= compile_schema_rules(
                 i,
                 false,
                 child_cardinality(schema, max_cardinality),
+                below_items,
                 total,
                 &fld_path.child("items"),
                 env_set,
@@ -771,6 +781,7 @@ fn compile_schema_rules(
                     item,
                     false,
                     child_cardinality(schema, max_cardinality),
+                    below_items,
                     total,
                     &fld_path.child("items").index(i),
                     env_set,
@@ -888,20 +899,6 @@ fn compile_schema_rules(
             continue;
         }
         let rule_field = rule_path(i).child("rule");
-        // validation.go:1309-1312: `optionalOldSelf` on a rule that never
-        // uses `oldSelf` (`cr.UsesOldSelf`, approximated by
-        // `rule_references_old_self`; no typed checker here) is rejected.
-        // Upstream reports it after the rule/messageExpression errors; the
-        // order is not observable beyond the error list's order.
-        if !rule_references_old_self(rule) {
-            if let Some(v) = raw.get("optionalOldSelf").filter(|v| !v.is_null()) {
-                errs.push(FieldError::invalid(
-                    &rule_path(i).child("optionalOldSelf"),
-                    v.to_string(),
-                    "may not be set if oldSelf is not used in rule",
-                ));
-            }
-        }
         // `typeInfo.DeclType` of this node (validation.go:1268-1275): CEL
         // validation needs `self` typed by the schema.
         let Some(decl) = cel_schema_types::schema_decl_type(
@@ -923,6 +920,7 @@ fn compile_schema_rules(
         // checks of `cel_versions`, then the schema-typed checker, whose
         // verdict also yields `MaxCost` (:246-251).
         let mut max_cost = 0u64;
+        let mut uses_old_self = false;
         let failure = compile_failure(rule, env_set, rule_env)
             .or_else(|| {
                 CELEvaluator::new()
@@ -939,8 +937,12 @@ fn compile_schema_rules(
                     ExpectedOutput::Bool,
                 ) {
                     cel_checker_shadow::RuleCompilation::Failed(detail) => Some(detail),
-                    cel_checker_shadow::RuleCompilation::Compiled { max_cost: c } => {
+                    cel_checker_shadow::RuleCompilation::Compiled {
+                        max_cost: c,
+                        uses_old_self: u,
+                    } => {
                         max_cost = c;
+                        uses_old_self = u;
                         None
                     }
                     cel_checker_shadow::RuleCompilation::Unparsable => None,
@@ -956,6 +958,24 @@ fn compile_schema_rules(
             ));
         }
         total.observe(rule_field.clone(), cost);
+        // validation.go:1308-1314. A rule that failed to compile has
+        // `UsesOldSelf` false. Upstream reports these after the
+        // messageExpression errors; only the list order differs.
+        if uses_old_self {
+            if let Some(path) = uncorrelatable {
+                errs.push(FieldError::invalid(
+                    &rule_field,
+                    rule,
+                    format!("oldSelf cannot be used on the uncorrelatable portion of the schema within {path}"),
+                ));
+            }
+        } else if let Some(v) = raw.get("optionalOldSelf").filter(|v| !v.is_null()) {
+            errs.push(FieldError::invalid(
+                &rule_path(i).child("optionalOldSelf"),
+                v.to_string(),
+                "may not be set if oldSelf is not used in rule",
+            ));
+        }
         if let Some(detail) = failure {
             errs.push(FieldError::invalid(&rule_field, raw.clone(), detail));
             // compileRule returns before the messageExpression (:242-246).
@@ -995,7 +1015,7 @@ fn compile_schema_rules(
                     ExpectedOutput::String,
                 ) {
                     cel_checker_shadow::RuleCompilation::Failed(detail) => Some(detail),
-                    cel_checker_shadow::RuleCompilation::Compiled { max_cost: c } => {
+                    cel_checker_shadow::RuleCompilation::Compiled { max_cost: c, .. } => {
                         me_cost = c;
                         None
                     }

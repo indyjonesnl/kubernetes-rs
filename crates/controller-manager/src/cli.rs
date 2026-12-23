@@ -907,6 +907,8 @@ pub async fn serve_secure(
     // mux, before `/metrics`, `/flagz` and `/statusz` are added. With no
     // checks yet the handler installs the ping fallback, as upstream.
     let app = healthz.install(app);
+    // `slis.SLIMetricsWithReset{}.Install(unsecuredMux)` (controllermanager.go:218).
+    let app = kubernetes_rs_middleware::slis::install(app);
     // `flagz.Install` behind the `ComponentFlagz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:219-223).
     let app = kubernetes_rs_common::flagz::install_if_enabled(
@@ -917,11 +919,15 @@ pub async fn serve_secure(
     // `statusz.Install` behind the `ComponentStatusz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:225-234), with
     // `ComponentGlobalsRegistry.EffectiveVersionFor(DefaultKubeComponent)`
-    // and the listed paths of the mux (here `/healthz`, `/metrics` and, with `ComponentFlagz`, `/flagz`).
+    // and the listed paths of the mux (here `/healthz`, `/metrics`, `/metrics/slis` and, with `ComponentFlagz`, `/flagz`).
     //
     // `unsecuredMux.ListedPaths()` includes `/flagz` exactly when
     // `flagz.Install` ran above, i.e. when `ComponentFlagz` is enabled.
-    let mut listed_paths = vec!["/healthz".to_string(), "/metrics".to_string()];
+    let mut listed_paths = vec![
+        "/healthz".to_string(),
+        "/metrics".to_string(),
+        kubernetes_rs_middleware::slis::SLIS_PATH.to_string(),
+    ];
     if kubernetes_rs_common::feature_gates::enabled(
         kubernetes_rs_common::feature_gates::Feature::ComponentFlagz,
     ) {

@@ -19,6 +19,7 @@ pub mod request_header;
 pub mod request_timeout;
 pub mod response;
 pub mod secure_serving;
+pub mod slis;
 pub mod table;
 pub mod tokenfile;
 pub mod warning;

@@ -60,6 +60,7 @@ pub mod self_signed;
 pub mod service_ip_ranges;
 pub mod serviceaccount;
 pub mod signal;
+pub mod slis;
 pub mod statusz;
 pub mod storage_value;
 pub mod strategic_diff;

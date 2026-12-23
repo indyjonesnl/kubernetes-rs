@@ -1,0 +1,36 @@
+//! The `/metrics/slis` route.
+//!
+//! Port of `SLIMetricsWithReset.Install`
+//! (`staging/src/k8s.io/component-base/metrics/prometheus/slis/routes.go`)
+//! and `HandlerWithReset` (`component-base/metrics/http.go:77-87`,
+//! release-1.35): `DELETE` resets the health metrics, anything else serves
+//! the registry.
+
+use axum::http::{header, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use axum::Router;
+use prometheus::{Encoder, TextEncoder};
+
+pub const SLIS_PATH: &str = "/metrics/slis";
+
+async fn handle(method: Method) -> Response {
+    if method == Method::DELETE {
+        kubernetes_rs_common::slis::reset();
+        return "metrics reset\n".into_response();
+    }
+    let mut buf = Vec::new();
+    let encoder = TextEncoder::new();
+    match encoder.encode(&kubernetes_rs_common::slis::registry().gather(), &mut buf) {
+        Ok(()) => (
+            [(header::CONTENT_TYPE, encoder.format_type().to_string())],
+            buf,
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub fn install(router: Router) -> Router {
+    router.route(SLIS_PATH, any(handle))
+}

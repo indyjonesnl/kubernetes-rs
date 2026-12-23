@@ -7,8 +7,7 @@
 //! `handleRootHealth`, `adaptCheckToHandler`, `getExcludedChecks`,
 //! `formatQuoted`.
 //!
-//! Deviations: the SLI metrics (`slis.ObserveHealthcheck`) and request
-//! instrumentation are not ported; `LogHealthz` is not ported (Rust logging
+//! Deviations: request instrumentation is not ported; `LogHealthz` is not ported (Rust logging
 //! has no flush that can block). Checks do not receive the request.
 
 use crate::lifecycle::LifecycleSignal;
@@ -17,6 +16,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
+use kubernetes_rs_common::slis::{observe_healthcheck, HealthcheckStatus};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -187,12 +187,16 @@ fn root_health(
         }
         match check.check() {
             Err(err) => {
+                observe_healthcheck(check.name(), name, HealthcheckStatus::Error);
                 // Public endpoint: withhold the reason from the response, log it.
                 out.push_str(&format!("[-]{} failed: reason withheld\n", check.name()));
                 failed_verbose_log.push_str(&format!("[-]{} failed: {}\n", check.name(), err));
                 failed_checks.push(check.name());
             }
-            Ok(()) => out.push_str(&format!("[+]{} ok\n", check.name())),
+            Ok(()) => {
+                observe_healthcheck(check.name(), name, HealthcheckStatus::Success);
+                out.push_str(&format!("[+]{} ok\n", check.name()));
+            }
         }
     }
     if !unknown_excluded.is_empty() {

@@ -21,7 +21,7 @@ use axum::{
     Router,
 };
 use prometheus::{
-    Encoder, GaugeVec, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry, TextEncoder,
+    Encoder, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry, TextEncoder,
 };
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -29,103 +29,7 @@ use std::time::Instant;
 /// Paths this module serves, for `/statusz` `RegisteredHandlePaths()`.
 pub const PATHS: [&str; 2] = ["/metrics/slis", "/metrics/probes"];
 
-/// `slis.HealthcheckStatus`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HealthcheckStatus {
-    Success,
-    Error,
-}
-
-/// `RegisterProcessStartTime` (`component-base/metrics/processstarttime.go`):
-/// boot time plus process start ticks, falling back to now.
-fn process_start_time_gauge() -> GaugeVec {
-    let gauge = GaugeVec::new(
-        Opts::new(
-            "process_start_time_seconds",
-            "[ALPHA] Start time of the process since unix epoch in seconds.",
-        ),
-        &[],
-    )
-    .expect("static process start time definition");
-    let started = process_start_time().unwrap_or_else(|| chrono::Utc::now().timestamp() as f64);
-    gauge.with_label_values(&[] as &[&str]).set(started);
-    gauge
-}
-
-fn process_start_time() -> Option<f64> {
-    let process = std::fs::read_to_string("/proc/self/stat").ok()?;
-    let (_, fields) = process.rsplit_once(')')?;
-    let ticks: f64 = fields.split_whitespace().nth(19)?.parse().ok()?;
-    let stat = std::fs::read_to_string("/proc/stat").ok()?;
-    let boot: f64 = stat
-        .lines()
-        .find_map(|line| line.strip_prefix("btime "))?
-        .parse()
-        .ok()?;
-    Some(boot + ticks / 100.0)
-}
-
-/// `slis.Registry` with `slis.Register` applied (`metrics.go:33-58`,
-/// `:60-65`). Both metrics are `STABLE`, so no help prefix beyond `[STABLE] `.
-struct Slis {
-    registry: Registry,
-    healthcheck: GaugeVec,
-    healthchecks_total: IntCounterVec,
-}
-
-static SLIS: LazyLock<Slis> = LazyLock::new(|| {
-    let registry = Registry::new();
-    let healthcheck = GaugeVec::new(
-        Opts::new(
-            "kubernetes_healthcheck",
-            "[STABLE] This metric records the result of a single healthcheck.",
-        ),
-        &["name", "type"],
-    )
-    .expect("static healthcheck definition");
-    let healthchecks_total = IntCounterVec::new(
-        Opts::new(
-            "kubernetes_healthchecks_total",
-            "[STABLE] This metric records the results of all healthcheck.",
-        ),
-        &["name", "type", "status"],
-    )
-    .expect("static healthchecks_total definition");
-    registry
-        .register(Box::new(healthcheck.clone()))
-        .expect("unique healthcheck");
-    registry
-        .register(Box::new(healthchecks_total.clone()))
-        .expect("unique healthchecks_total");
-    registry
-        .register(Box::new(process_start_time_gauge()))
-        .expect("unique process start time");
-    Slis {
-        registry,
-        healthcheck,
-        healthchecks_total,
-    }
-});
-
-/// `slis.ObserveHealthcheck` (`metrics.go:75-85`).
-pub fn observe_healthcheck(name: &str, healthcheck_type: &str, status: HealthcheckStatus) {
-    let slis = &*SLIS;
-    let value = if status == HealthcheckStatus::Success {
-        1.0
-    } else {
-        0.0
-    };
-    slis.healthcheck
-        .with_label_values(&[name, healthcheck_type])
-        .set(value);
-    let status = match status {
-        HealthcheckStatus::Success => "success",
-        HealthcheckStatus::Error => "error",
-    };
-    slis.healthchecks_total
-        .with_label_values(&[name, healthcheck_type, status])
-        .inc();
-}
+pub use kubernetes_rs_common::slis::{observe_healthcheck, HealthcheckStatus};
 
 /// `prober.ProbeType` strings (`prober/worker.go` `probeType.String()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +86,9 @@ static PROBER: LazyLock<Prober> = LazyLock::new(|| {
     )
     .expect("static prober_probe_duration_seconds definition");
     registry
-        .register(Box::new(process_start_time_gauge()))
+        .register(Box::new(
+            kubernetes_rs_common::slis::process_start_time_gauge(),
+        ))
         .expect("unique process start time");
     registry
         .register(Box::new(results.clone()))
@@ -244,11 +150,10 @@ fn gather(registry: &Registry) -> Response {
 /// `SLIMetricsWithReset.Install`'s handler (`http.go:77-87`).
 async fn handle_slis(method: Method) -> Response {
     if method == Method::DELETE {
-        SLIS.healthcheck.reset();
-        SLIS.healthchecks_total.reset();
+        kubernetes_rs_common::slis::reset();
         return "metrics reset\n".into_response();
     }
-    gather(&SLIS.registry)
+    gather(kubernetes_rs_common::slis::registry())
 }
 
 async fn handle_probes() -> Response {

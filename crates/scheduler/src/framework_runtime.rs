@@ -1637,6 +1637,18 @@ impl Framework {
         // Upstream sets this in a defer, so it applies on every return path
         // (framework.go:865-867, which also records the extension point).
         state.set_skip_filter_plugins(skip_plugins);
+        if out.1.is_success() {
+            for pl in &self.filter_plugin_objects.0 {
+                let has_pre_filter = self
+                    .pre_filter_plugin_objects
+                    .0
+                    .iter()
+                    .any(|p| p.name() == pl.name());
+                if !has_pre_filter {
+                    pl.pre_filter_not_run(state, pod, handle).await;
+                }
+            }
+        }
         self.observe_extension_point(crate::metrics::PRE_FILTER, out.1.code(), start);
         out
     }

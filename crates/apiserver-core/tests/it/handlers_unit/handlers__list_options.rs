@@ -11,6 +11,7 @@ mod __parent {
 mod tests {
     use super::__parent::*;
     use kubernetes_rs_apiserver_core::list_options::*;
+    use kubernetes_rs_common::feature_gates::{with_feature, Feature};
     use kubernetes_rs_storage::{MemoryStorage, StorageBackend};
 
     /// #3078: items and the collection RV must come from one read. A write
@@ -137,6 +138,25 @@ mod tests {
                 ("continue", "123"),
             ]),
             vec!["resourceVersionMatch: Forbidden: resourceVersionMatch is forbidden when continue is provided"]
+        );
+    }
+
+    /// With `WatchList` off, `SetListOptionsDefaults` defaults nothing
+    /// (defaults.go:25-28) and `validateWatchOptions` forbids
+    /// `sendInitialEvents` (validation.go:60-62).
+    #[test]
+    #[serial_test::serial]
+    fn watch_list_gate_off_forbids_send_initial_events() {
+        let _gate = with_feature(Feature::WatchList, false);
+        assert!(errs(&[("watch", "true")]).is_empty());
+        assert!(errs(&[("watch", "true"), ("resourceVersion", "0")]).is_empty());
+        assert_eq!(
+            errs(&[
+                ("watch", "true"),
+                ("sendInitialEvents", "false"),
+                ("resourceVersionMatch", "NotOlderThan"),
+            ]),
+            vec!["sendInitialEvents: Forbidden: sendInitialEvents is forbidden for watch unless the WatchList feature gate is enabled"]
         );
     }
 

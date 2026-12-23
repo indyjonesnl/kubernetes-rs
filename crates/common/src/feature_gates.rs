@@ -355,6 +355,12 @@ pub enum Feature {
     /// (`pkg/registry/core/serviceaccount/storage/token.go:108`): a TokenRequest
     /// whose `metadata.uid` is not the ServiceAccount's is a 409 when on.
     TokenRequestServiceAccountUIDValidation,
+
+    /// Upstream gate `WatchList` (1.34 Beta, on;
+    /// `staging/src/k8s.io/apiserver/pkg/features/kube_features.go:503-509`).
+    /// Off, `ValidateListOptions` forbids `sendInitialEvents` and
+    /// `SetListOptionsDefaults` defaults nothing.
+    WatchList,
 }
 
 impl Feature {
@@ -442,6 +448,7 @@ impl Feature {
             Feature::KubeletEnsureSecretPulledImages => 78,
             Feature::CoordinatedLeaderElection => 79,
             Feature::TokenRequestServiceAccountUIDValidation => 80,
+            Feature::WatchList => 81,
         }
     }
 
@@ -508,7 +515,8 @@ impl Feature {
             | Feature::EnvFiles
             | Feature::KubeletEnsureSecretPulledImages
             | Feature::CoordinatedLeaderElection
-            | Feature::TokenRequestServiceAccountUIDValidation => PreRelease::Beta,
+            | Feature::TokenRequestServiceAccountUIDValidation
+            | Feature::WatchList => PreRelease::Beta,
             Feature::NodeDeclaredFeatures
             | Feature::DRADeviceTaints
             | Feature::DRAPartitionableDevices
@@ -726,6 +734,8 @@ impl Feature {
             Feature::CoordinatedLeaderElection => false,
             // staging/src/k8s.io/apiserver/pkg/features/kube_features.go:481-483 (1.34 Beta, on)
             Feature::TokenRequestServiceAccountUIDValidation => true,
+            // apiserver kube_features.go:503-509 (1.34 Beta, on)
+            Feature::WatchList => true,
         }
     }
 }
@@ -823,6 +833,7 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::KubeletEnsureSecretPulledImages,
     Feature::CoordinatedLeaderElection,
     Feature::TokenRequestServiceAccountUIDValidation,
+    Feature::WatchList,
 ];
 
 /// Total number of feature gates. Derived from [`ALL_FEATURES`].
@@ -918,6 +929,7 @@ static STATES: [AtomicBool; NUM_FEATURES] = [
     AtomicBool::new(Feature::KubeletEnsureSecretPulledImages.default_enabled()),
     AtomicBool::new(Feature::CoordinatedLeaderElection.default_enabled()),
     AtomicBool::new(Feature::TokenRequestServiceAccountUIDValidation.default_enabled()),
+    AtomicBool::new(Feature::WatchList.default_enabled()),
 ];
 
 /// Returns whether `feature` is currently enabled in this process.

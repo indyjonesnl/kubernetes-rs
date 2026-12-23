@@ -25,6 +25,7 @@
 //!   (`etcd3/errors.go:53,68-72`). See [`list_items`] and
 //!   [`list_resource_version`].
 
+use kubernetes_rs_common::feature_gates::{enabled, Feature};
 use std::collections::HashMap;
 
 use kubernetes_rs_common::{Error, Result};
@@ -33,10 +34,9 @@ use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 
 /// `ValidateListOptions` (apimachinery
 /// `pkg/apis/meta/internalversion/validation/validation.go:28-76`) over the
-/// query parameters `ListOptions` decodes. The WatchList gate is on by
-/// default in 1.35 (kube_features.go:503-509), so `isWatchListFeatureEnabled`
-/// is true here, and `SetListOptionsDefaults` (defaults.go:25-38) is applied
-/// first: a legacy watch (rv "" or "0") defaults to sendInitialEvents=true
+/// query parameters `ListOptions` decodes. `isWatchListFeatureEnabled` is the
+/// `WatchList` gate (get.go:199-200). With it on, `SetListOptionsDefaults`
+/// (defaults.go:25-38) is applied first: a legacy watch (rv "" or "0") defaults to sendInitialEvents=true
 /// with resourceVersionMatch=NotOlderThan.
 pub fn validate_list_options(params: &HashMap<String, String>) -> Vec<FieldError> {
     let get = |k: &str| params.get(k).map(String::as_str).unwrap_or("");
@@ -50,8 +50,14 @@ pub fn validate_list_options(params: &HashMap<String, String>) -> Vec<FieldError
     let mut send_initial = params.get("sendInitialEvents").map(|v| flag(v));
     let cont = get("continue");
 
+    let watch_list = enabled(Feature::WatchList);
     // SetListOptionsDefaults.
-    if send_initial.is_none() && matched.is_empty() && watch && (rv.is_empty() || rv == "0") {
+    if watch_list
+        && send_initial.is_none()
+        && matched.is_empty()
+        && watch
+        && (rv.is_empty() || rv == "0")
+    {
         send_initial = Some(true);
         matched = "NotOlderThan";
     }
@@ -64,6 +70,12 @@ pub fn validate_list_options(params: &HashMap<String, String>) -> Vec<FieldError
             errs.push(FieldError::forbidden(
                 &rvm(),
                 "sendInitialEvents requires setting resourceVersionMatch to NotOlderThan",
+            ));
+        }
+        if send_initial.is_some() && !watch_list {
+            errs.push(FieldError::forbidden(
+                &Path::new("sendInitialEvents"),
+                "sendInitialEvents is forbidden for watch unless the WatchList feature gate is enabled",
             ));
         }
         if !matched.is_empty() {

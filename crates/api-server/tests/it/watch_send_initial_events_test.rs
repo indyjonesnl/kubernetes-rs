@@ -234,7 +234,10 @@ async fn run_case(case: &Case) -> Vec<String> {
         uri.push_str(&format!("&allowWatchBookmarks={b}"));
     }
     if let Some(b) = case.send_initial_events {
-        uri.push_str(&format!("&sendInitialEvents={b}"));
+        // `ValidateListOptions`: sendInitialEvents needs NotOlderThan.
+        uri.push_str(&format!(
+            "&sendInitialEvents={b}&resourceVersionMatch=NotOlderThan"
+        ));
     }
 
     let handle = tokio::spawn(collect_for(api.clone(), uri, Duration::from_millis(1_500)));
@@ -297,4 +300,37 @@ async fn send_initial_events_follows_the_upstream_matrix() {
         "sendInitialEvents diverges from upstream:\n{}",
         problems.join("\n")
     );
+}
+
+/// Upstream `ListResource` runs `ValidateListOptions` before it starts a watch
+/// (`apiserver/pkg/endpoints/handlers/get.go`), for every resource: typed,
+/// deprecated `/watch/` paths and custom resources alike.
+#[tokio::test]
+async fn every_watch_validates_list_options() {
+    let api = TestApiServer::new();
+    let bases = [
+        "/api/v1/namespaces/default/configmaps",
+        "/api/v1/namespaces/default/pods",
+        "/api/v1/nodes",
+        "/api/v1/watch/namespaces/default/services",
+        "/apis/apps/v1/namespaces/default/statefulsets",
+        "/apis/apps/v1/deployments",
+        "/apis/discovery.k8s.io/v1/namespaces/default/endpointslices",
+        "/apis/coordination.k8s.io/v1/namespaces/default/leases",
+        "/apis/resource.k8s.io/v1/resourceslices",
+        "/apis/rbac.authorization.k8s.io/v1/clusterroles",
+    ];
+    for base in bases {
+        for q in [
+            "watch=true&sendInitialEvents=true&resourceVersion=0",
+            "watch=true&resourceVersion=1&resourceVersionMatch=Exact",
+        ] {
+            // A regression opens a stream that never ends.
+            let (status, body) =
+                tokio::time::timeout(Duration::from_secs(10), api.get(&format!("{base}?{q}")))
+                    .await
+                    .unwrap_or_else(|_| panic!("{base}?{q} started a watch"));
+            assert_eq!(status, 422, "{base}?{q} -> {body}");
+        }
+    }
 }

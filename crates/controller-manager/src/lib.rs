@@ -232,13 +232,14 @@ pub async fn run_with_api(
 ) -> anyhow::Result<()> {
     let base = ApiStorage::new(Arc::clone(&client));
     let mut config = config;
+    // One client for the CSR controller's operations and its
+    // SubjectAccessReviews, as the approver's (certificates.go:195).
+    let certificate_client = controller_client(&client, CERTIFICATE_CONTROLLER_CLIENT);
     if config.csr_sar_reviewer.is_none() {
-        // `controllerContext.NewClient("certificate-controller")` (certificates.go:70,195).
         config.csr_sar_reviewer = Some(Arc::new(
-            crate::controllers::csr_sar_approver::ApiSubjectAccessReviewer::new(controller_client(
-                &client,
-                "certificate-controller",
-            )),
+            crate::controllers::csr_sar_approver::ApiSubjectAccessReviewer::new(
+                certificate_client.clone(),
+            ),
         ));
     }
     // Wrap each per-controller `ApiStorage` in `StorageBackend::Api` so API mode
@@ -250,9 +251,11 @@ pub async fn run_with_api(
     // upstream (Go) has no monomorphization equivalent.
     run_controllers(
         move |name| {
-            Arc::new(StorageBackend::Api(
-                base.with_client(controller_client(&client, name)),
-            ))
+            Arc::new(StorageBackend::Api(base.with_client(api_mode_client(
+                &client,
+                &certificate_client,
+                name,
+            ))))
         },
         config,
     )
@@ -278,6 +281,25 @@ pub fn controller_client(skeleton: &ApiClient, name: &str) -> Arc<ApiClient> {
         client
     })
 }
+
+/// The client of one `storage_for` name: the CSR controller's is
+/// `certificate_client`, every other controller gets its own
+/// [`controller_client`].
+pub fn api_mode_client(
+    skeleton: &ApiClient,
+    certificate_client: &Arc<ApiClient>,
+    name: &str,
+) -> Arc<ApiClient> {
+    if name == "CertificateSigningRequest" {
+        certificate_client.clone()
+    } else {
+        controller_client(skeleton, name)
+    }
+}
+
+/// `controllerContext.NewClient("certificate-controller")`
+/// (`cmd/kube-controller-manager/app/certificates.go:70,195`).
+pub const CERTIFICATE_CONTROLLER_CLIENT: &str = "certificate-controller";
 
 /// The `storage_for` name the namespace controller is built under.
 pub const NAMESPACE_CONTROLLER_CLIENT: &str = "Namespace";

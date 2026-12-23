@@ -25,7 +25,6 @@ OPENAPI2JSONSCHEMA=${OPENAPI2JSONSCHEMA:-$BIN/openapi2jsonschema.py}
 PORT=${PORT:-16443}
 WORK=${WORK:-$(mktemp -d)}
 NAME=kubeconform-krs-$$
-API=http://127.0.0.1:$PORT
 
 # Manifests that must validate. Dirs are walked recursively.
 TARGETS=(examples deploy/addons deploy/calico manifests tests/kubeconform/valid)
@@ -42,15 +41,22 @@ echo "image=$IMAGE digest=$(docker image inspect "$IMAGE" -f '{{ index .RepoDige
   "revision=$(docker image inspect "$IMAGE" -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
 docker run -d --name "$NAME" -p "127.0.0.1:$PORT:6443" "$IMAGE" \
   --disable-proxy --bind-address 0.0.0.0:6443 >/dev/null
+# The image generates its PKI and admin.conf next to its data. One published
+# before it did so serves plain HTTP and has neither.
+WORKDIR=$(docker image inspect "$IMAGE" -f '{{ .Config.WorkingDir }}')
+KC=
 for _ in $(seq 1 60); do
-  [ "$(curl -s -m2 "$API/readyz" || true)" = ok ] && break
+  if docker cp "$NAME:${WORKDIR%/}/data/pki/admin.conf" "$WORK/admin.conf" 2>/dev/null; then
+    KC="kubectl --kubeconfig=$WORK/admin.conf --server=https://127.0.0.1:$PORT"
+  elif [ "$(curl -s -m2 "http://127.0.0.1:$PORT/readyz" || true)" = ok ]; then
+    KC="kubectl --kubeconfig=/dev/null --server=http://127.0.0.1:$PORT"
+  fi
+  [ -n "$KC" ] && [ "$($KC get --raw /readyz 2>/dev/null || true)" = ok ] && break
   sleep 1
 done
-[ "$(curl -s -m2 "$API/readyz" || true)" = ok ] || { docker logs "$NAME" | tail -30; echo "image never became ready"; exit 1; }
-curl -s "$API/version"; echo
+[ -n "$KC" ] && [ "$($KC get --raw /readyz)" = ok ] || { docker logs "$NAME" | tail -30; echo "image never became ready"; exit 1; }
+$KC get --raw /version; echo
 echo "::endgroup::"
-
-KC="kubectl --server=$API"
 
 echo "::group::apply CRDs"
 python3 -I - "$WORK/crds.yaml" "${TARGETS[@]}" <<'PY'
@@ -82,7 +88,7 @@ mkdir -p "$WORK/crd-schemas" "$WORK/core-schemas"
 $KC get customresourcedefinitions -o yaml > "$WORK/served-crds.yaml"
 (cd "$WORK/crd-schemas" && FILENAME_FORMAT='{fullgroup}_{kind}_{version}' \
   python3 -I "$OPENAPI2JSONSCHEMA" "$WORK/served-crds.yaml")
-curl -sf "$API/openapi/v2" -o "$WORK/openapi-v2.json"
+$KC get --raw /openapi/v2 > "$WORK/openapi-v2.json"
 python3 -I scripts/kubeconform/openapi2kubeconform.py "$WORK/openapi-v2.json" "$WORK/core-schemas"
 echo "::endgroup::"
 

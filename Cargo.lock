@@ -2472,6 +2472,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum 0.7.9",
+ "base64",
  "clap",
  "dhat",
  "kubernetes-rs-api-server",
@@ -2484,10 +2485,16 @@ dependencies = [
  "kubernetes-rs-logging",
  "kubernetes-rs-scheduler",
  "kubernetes-rs-storage",
+ "kubernetes-rs-streamproxy",
  "mimalloc",
+ "rcgen",
+ "rsa",
+ "serde_json",
  "serial_test",
+ "time",
  "tokio",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]

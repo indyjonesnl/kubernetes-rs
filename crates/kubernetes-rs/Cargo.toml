@@ -42,12 +42,19 @@ dhat-heap = ["dep:dhat"]
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
+serde_json = { workspace = true }
 kubernetes-rs-api-server = { path = "../api-server" }
 kubernetes-rs-scheduler = { path = "../scheduler" }
 kubernetes-rs-controller-manager = { path = "../controller-manager" }
 kubernetes-rs-kubelet = { path = "../kubelet" }
 kubernetes-rs-kube-proxy = { path = "../kube-proxy" }
 kubernetes-rs-client = { path = "../client" }
+kubernetes-rs-streamproxy = { path = "../streamproxy" }
+base64 = { workspace = true }
+rcgen = { workspace = true }
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+time = "0.3"
+x509-parser = { version = "0.16", features = ["verify"] }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-common = { path = "../common" }
 kubernetes-rs-logging = { path = "../logging" }

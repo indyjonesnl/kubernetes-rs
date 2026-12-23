@@ -14,6 +14,9 @@ use kubernetes_rs_storage::{StorageBackend, StorageConfig};
 use std::sync::Arc;
 use tracing::{error, info, warn};
 
+mod admin_rbac;
+mod pki;
+
 // Heap-profiling allocator (off by default; `--features dhat-heap`). Attributes
 // the all-in-one's idle RAM by backtrace for #1138. Dumps `dhat-heap.json` when
 // the profiler guard in `main` drops on a clean (SIGINT) shutdown.
@@ -171,9 +174,16 @@ struct Args {
     #[arg(long, default_value = "kubernetes-rs-network")]
     network: String,
 
-    /// Enable TLS with self-signed certificates
+    /// Accepted for existing command lines: the api-server always serves TLS,
+    /// as kube-apiserver does.
     #[arg(long)]
     tls: bool,
+
+    /// Where the PKI and `admin.conf` are generated when `--tls-cert-file` and
+    /// `--tls-key-file` are not given (`kubeadm init --cert-dir`).
+    /// Default: `pki` next to `--data-dir`.
+    #[arg(long)]
+    cert_dir: Option<std::path::PathBuf>,
 
     /// TLS certificate file
     #[arg(long)]
@@ -461,6 +471,130 @@ fn validate_controllers(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// The command line, with kubeadm's `--authorization-mode=Node,RBAC`
+/// (cmd/kubeadm/app/phases/controlplane/manifests.go) as the default:
+/// kube-apiserver's own is `AlwaysAllow`, and this binary stands for a cluster
+/// kubeadm set up.
+fn command() -> clap::Command {
+    <Args as clap::CommandFactory>::command()
+        .mut_arg("authorization_mode", |a| a.default_value("Node,RBAC"))
+}
+
+/// Generate the PKI and `admin.conf` and point the flags that were not given at
+/// them, unless the serving certificate is the caller's.
+fn apply_generated_pki(args: &mut Args) -> Result<Option<pki::Pki>> {
+    if args.tls_cert_file.is_some() || args.tls_key_file.is_some() {
+        return Ok(None);
+    }
+    let dir = args.cert_dir.clone().unwrap_or_else(|| {
+        std::path::Path::new(&args.data_dir)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("pki")
+    });
+    let service_ip =
+        kubernetes_rs_api_server::registry::core::service::ipranges::ServiceIpRanges::parse(
+            &args.service_cluster_ip_range,
+        )
+        .map_err(|e| anyhow::anyhow!(e))?
+        .api_server_service_ip();
+    let port = args.bind_address.rsplit(':').next().unwrap_or("6443");
+    let advertise =
+        kubernetes_rs_api_server::bootstrap::AdvertiseAddress::new(None, &args.bind_address)
+            .resolve();
+    // `GetAPIServerAltNames` (cmd/kubeadm/app/util/pkiutil/pki_helpers.go),
+    // plus `--tls-san`.
+    let mut dns_names: Vec<String> = [
+        "kubernetes",
+        "kubernetes.default",
+        "kubernetes.default.svc",
+        "kubernetes.default.svc.cluster.local",
+        "localhost",
+    ]
+    .map(String::from)
+    .to_vec();
+    dns_names.push(args.node_name.clone());
+    let mut ips = vec![std::net::IpAddr::from([127, 0, 0, 1]), service_ip];
+    match &advertise {
+        Ok(ip) => ips.push(*ip),
+        Err(e) => tracing::warn!("no advertise address for the serving certificate: {e}"),
+    }
+    for san in args
+        .tls_san
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match san.parse() {
+            Ok(ip) => ips.push(ip),
+            Err(_) => dns_names.push(san.to_string()),
+        }
+    }
+    dns_names.sort();
+    dns_names.dedup();
+    ips.sort();
+    ips.dedup();
+    let pki = pki::ensure(
+        &dir,
+        &pki::PkiOptions {
+            dns_names,
+            ips,
+            server: format!("https://127.0.0.1:{port}"),
+        },
+    )?;
+
+    args.tls_cert_file = Some(pki.path("apiserver.crt"));
+    args.tls_key_file = Some(pki.path("apiserver.key"));
+    args.client_ca_file
+        .get_or_insert_with(|| pki.path("ca.crt"));
+    let sa = &mut args.service_account;
+    if sa.service_account_signing_key_file.is_none() && sa.service_account_key_file.is_empty() {
+        sa.service_account_signing_key_file = Some(pki.path("sa.key"));
+        sa.service_account_key_file = vec![pki.path("sa.pub")];
+        // Required with a signing key; kubeadm's value (manifests.go).
+        if sa.service_account_issuer.is_empty() {
+            sa.service_account_issuer = vec!["https://kubernetes.default.svc.cluster.local".into()];
+        }
+    }
+    // The front proxy, with kubeadm's header names (manifests.go).
+    let rh = &mut args.request_header;
+    if rh.client_ca_file.is_empty() {
+        rh.client_ca_file = pki.path("front-proxy-ca.crt");
+        rh.allowed_names = vec!["front-proxy-client".into()];
+        rh.username_headers = vec!["X-Remote-User".into()];
+        rh.group_headers = vec!["X-Remote-Group".into()];
+        rh.extra_headers_prefix = vec!["X-Remote-Extra-".into()];
+    }
+    if args.proxy_client_cert_file.is_none() && args.proxy_client_key_file.is_none() {
+        args.proxy_client_cert_file = Some(pki.path("front-proxy-client.crt"));
+        args.proxy_client_key_file = Some(pki.path("front-proxy-client.key"));
+    }
+    // Unless the environment names a kubelet client identity.
+    if matches!(kubernetes_rs_streamproxy::kubelet_client_paths(), Ok(None)) {
+        kubernetes_rs_streamproxy::set_kubelet_client_paths(
+            pki.path("apiserver-kubelet-client.crt").into(),
+            pki.path("apiserver-kubelet-client.key").into(),
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+    }
+    info!("Administrator kubeconfig: {}", pki.path("admin.conf"));
+    Ok(Some(pki))
+}
+
+/// A client for the kubeconfig `pki::ensure` wrote at `path`.
+fn kubeconfig_client(path: &str) -> Result<kubernetes_rs_client::http::ApiClient> {
+    let config = kubernetes_rs_client::kubeconfig::KubeConfig::load_from_file_resolved(path)?;
+    kubernetes_rs_client::http::ApiClient::with_tls(
+        &config.get_server()?,
+        false,
+        config.get_ca_cert_pem()?,
+        config.get_client_cert_pem()?.map(String::into_bytes),
+        config.get_client_key_pem()?.map(String::into_bytes),
+        None,
+    )
+}
+
 fn main() -> Result<()> {
     // Hold the dhat profiler for the whole process; it writes dhat-heap.json
     // when dropped (after block_on returns on a SIGINT shutdown).
@@ -625,11 +759,12 @@ fn shutdown_config(args: &Args) -> Result<kubernetes_rs_api_server::lifecycle::S
 
 async fn async_main() -> Result<()> {
     // `fs.Changed` for the legacy authorization flags needs the raw matches.
-    let matches = <Args as clap::CommandFactory>::command().get_matches();
+    let matches = command().get_matches();
     let mut args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())
         .unwrap();
     args.authorization.mark_legacy_flags_set(&matches);
+    args.tls = true;
     args.admission
         .validate_and_install()
         .map_err(|e| anyhow::anyhow!("invalid admission flags: {e}"))?;
@@ -649,6 +784,7 @@ async fn async_main() -> Result<()> {
 
     let _log_flush =
         kubernetes_rs_logging::init_from_flags("kubernetes-rs", &args.log_level, &args.logging)?;
+    let generated_pki = apply_generated_pki(&mut args)?;
 
     kubernetes_rs_common::dump::install_panic_hook("kubernetes-rs");
 
@@ -720,10 +856,8 @@ async fn async_main() -> Result<()> {
     // The embedded components authenticate to the embedded api-server with its
     // loopback token (`system:apiserver`, `system:masters`): they are one
     // process and one trust domain with it, like upstream's in-process
-    // controllers on `LoopbackClientConfig`. Upstream issues it only over TLS,
-    // so without `--tls` they are anonymous, which only an
-    // `--authorization-mode` of AlwaysAllow admits.
-    let loopback_token = args.tls.then(kubernetes_rs_api_server::new_loopback_token);
+    // controllers on `LoopbackClientConfig`.
+    let loopback_token = Some(kubernetes_rs_api_server::new_loopback_token());
     let mut api_config = kubernetes_rs_api_server::ApiServerConfig {
         bind_address: args.bind_address.clone(),
         loopback_token: loopback_token.clone(),
@@ -778,8 +912,19 @@ async fn async_main() -> Result<()> {
         .next()
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(6443);
-    let loopback_scheme = if args.tls { "https" } else { "http" };
-    let loopback_url = format!("{loopback_scheme}://127.0.0.1:{api_port}");
+    let loopback_url = format!("https://127.0.0.1:{api_port}");
+
+    // `kubeadm init`'s bindings for the generated administrator and kubelet
+    // client certificates.
+    if let Some(pki) = &generated_pki {
+        let admin = kubeconfig_client(&pki.path("admin.conf"))?;
+        let super_admin = kubeconfig_client(&pki.path("super-admin.conf"))?;
+        tokio::spawn(async move {
+            if let Err(e) = admin_rbac::ensure(&admin, &super_admin).await {
+                error!("Administrator RBAC: {e}");
+            }
+        });
+    }
 
     // --- Scheduler ---
     let sched_client = Arc::new(
@@ -1521,5 +1666,24 @@ mod selinux_warning_controller_flag_tests {
     fn flag_opts_in() {
         let a = Args::try_parse_from(["kubernetes-rs", "--selinux-warning-controller"]).unwrap();
         assert!(a.selinux_warning_controller);
+    }
+}
+
+#[cfg(test)]
+mod default_authorization_tests {
+    use super::*;
+
+    fn parse(argv: &[&str]) -> Args {
+        let matches = command().try_get_matches_from(argv).unwrap();
+        <Args as clap::FromArgMatches>::from_arg_matches(&matches).unwrap()
+    }
+
+    /// kubeadm's chain unless told otherwise.
+    #[test]
+    fn node_and_rbac_by_default() {
+        let args = parse(&["kubernetes-rs"]);
+        assert_eq!(args.authorization.authorization_mode, ["Node", "RBAC"]);
+        let args = parse(&["kubernetes-rs", "--authorization-mode=AlwaysAllow"]);
+        assert_eq!(args.authorization.authorization_mode, ["AlwaysAllow"]);
     }
 }

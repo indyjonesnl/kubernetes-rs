@@ -454,6 +454,7 @@ sudo ./target/release/kubernetes-rs \
   --volume-dir /var/lib/kubernetes-rs/volumes \
   --tls
 # API on https://<host>:6443
+# kubeconfig: /var/lib/kubernetes-rs/pki/admin.conf (server 127.0.0.1)
 ```
 
 If the host has no iptables (or you don't want NodePort/LoadBalancer routing),

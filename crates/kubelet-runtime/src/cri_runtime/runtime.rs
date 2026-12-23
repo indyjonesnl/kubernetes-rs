@@ -3909,6 +3909,43 @@ impl CriContainerRuntime {
         true
     }
 
+    /// The kill of a `RestartContainer` resize (`computePodResizeAction`,
+    /// kuberuntime_manager.go:756-771): `killContainer` with its preStop hook
+    /// and the pod's grace period. A container that is already gone or no
+    /// longer running needs no kill.
+    pub async fn kill_container_for_resize(
+        &self,
+        pod: &Pod,
+        container_name: &str,
+        container_id: Option<&str>,
+    ) -> std::result::Result<(), String> {
+        let newest = self
+            .newest_container(&self.pod_uid(pod), container_name)
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(c) = newest.filter(|c| {
+            c.state == v1::ContainerState::ContainerRunning as i32
+                && container_id.is_none_or(|id| c.id == id)
+        }) else {
+            return Ok(());
+        };
+        self.emit_event(
+            pod,
+            Some(container_name),
+            crate::events::KILLING_CONTAINER,
+            kubernetes_rs_common::resources::EventType::Normal,
+            &format!("Container {container_name} resize requires restart"),
+        )
+        .await;
+        // `setTerminationGracePeriod` (kuberuntime_container.go:1415-1433).
+        let grace = pod
+            .metadata
+            .deletion_grace_period_seconds
+            .or_else(|| pod.spec.as_ref()?.termination_grace_period_seconds)
+            .unwrap_or(MINIMUM_GRACE_PERIOD_SECONDS);
+        self.kill_container(pod, &c, grace, None).await
+    }
+
     /// The probe half of `computePodActions` (kuberuntime_manager.go): the
     /// runtime's current instance of the container is killed if it is running and
     /// a `Failure` result is stored for its id.
@@ -5220,6 +5257,16 @@ impl crate::allocation::actuation::ContainerResizer for CriContainerRuntime {
         CriContainerRuntime::update_container_resources(self, pod, container, container_id)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    async fn kill_container_for_resize(
+        &self,
+        pod: &Pod,
+        container_name: &str,
+        container_id: Option<&str>,
+    ) -> std::result::Result<(), String> {
+        CriContainerRuntime::kill_container_for_resize(self, pod, container_name, container_id)
+            .await
     }
 
     async fn container_memory_usage(

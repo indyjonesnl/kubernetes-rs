@@ -15,9 +15,8 @@
 //! how an accepted-but-unapplied resize is recognised.
 //!
 //! Not ported here (see the PR body): the pod-level cgroup steps of
-//! `doPodResizeAction` (the Rust kubelet has no `PodContainerManager`),
-//! pod-level resources (`InPlacePodLevelResourcesVerticalScaling`) and the
-//! `RestartContainer` resize policy.
+//! `doPodResizeAction` (the Rust kubelet has no `PodContainerManager`) and
+//! pod-level resources (`InPlacePodLevelResourcesVerticalScaling`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -156,7 +155,7 @@ pub struct ResizeActions {
     pub memory: Vec<ContainerToUpdate>,
     pub cpu: Vec<ContainerToUpdate>,
     /// Containers whose `RestartContainer` resize policy requires a restart
-    /// (`ContainersToKill` + `ContainersToStart`). Not actuated yet.
+    /// (`ContainersToKill` + `ContainersToStart`).
     pub restart: Vec<String>,
 }
 
@@ -371,6 +370,14 @@ pub trait ContainerResizer: Send + Sync {
         &self,
         pod: &Pod,
         container: &Container,
+        container_id: Option<&str>,
+    ) -> Result<(), String>;
+    /// `killContainer` of a running container whose `RestartContainer` resize
+    /// policy requires a restart; the caller starts it again.
+    async fn kill_container_for_resize(
+        &self,
+        pod: &Pod,
+        container_name: &str,
         container_id: Option<&str>,
     ) -> Result<(), String>;
     /// `PodCPUAndMemoryStats`: memory usage in bytes per container name.

@@ -5266,6 +5266,135 @@ mod sync_pod_fake_cri_tests {
         });
     }
 
+    /// `computePodResizeAction` (kuberuntime_manager.go:756-771): a resource
+    /// with `resizePolicy: RestartContainer` kills and starts the container,
+    /// whatever the pod's restart policy would say about its exit code, and
+    /// the restart records the new size as actuated.
+    #[test]
+    #[serial_test::serial]
+    fn a_restart_container_resize_restarts_the_container_once() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            let sized = |memory: &str| {
+                restart_pod(
+                    serde_json::json!({
+                        "nodeName": "node-test",
+                        "restartPolicy": "OnFailure",
+                        "containers": [{
+                            "name": "app", "image": "busybox", "imagePullPolicy": "Never",
+                            "resizePolicy": [{"resourceName": "memory", "restartPolicy": "RestartContainer"}],
+                            "resources": {"requests": {"memory": memory}, "limits": {"memory": memory}}
+                        }]
+                    }),
+                    "Running",
+                )
+            };
+            let p = sized("64Mi");
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["app"]).await;
+            // Records 64Mi as actuated.
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+            assert_eq!(t.fake.containers().len(), 1);
+
+            let p = sized("128Mi");
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            // `setTerminationGracePeriod` (kuberuntime_container.go:1415-1433):
+            // neither a deletion nor a pod grace period leaves the minimum.
+            assert_eq!(t.fake.stop_timeouts(), [2]);
+            assert_eq!(
+                state_of(&t, &ids[0]),
+                Some(v1::ContainerState::ContainerExited)
+            );
+            let containers = t.fake.containers();
+            assert_eq!(containers.len(), 2, "{containers:?}");
+            assert_eq!(containers[1].1, v1::ContainerState::ContainerRunning);
+
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+            assert_eq!(t.fake.containers(), containers, "restarted once");
+        });
+    }
+
+    /// `SyncPod` returns when a kill fails (kuberuntime_manager.go:1466-1475),
+    /// so neither the resize nor any container start happens in that sync.
+    #[test]
+    #[serial_test::serial]
+    fn a_failed_resize_kill_starts_nothing() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            let sized = |memory: &str| {
+                restart_pod(
+                    serde_json::json!({
+                        "nodeName": "node-test",
+                        "containers": [{
+                            "name": "app", "image": "busybox", "imagePullPolicy": "Never",
+                            "resizePolicy": [{"resourceName": "memory", "restartPolicy": "RestartContainer"}],
+                            "resources": {"requests": {"memory": memory}, "limits": {"memory": memory}}
+                        }, {"name": "other", "image": "busybox", "imagePullPolicy": "Never"}]
+                    }),
+                    "Running",
+                )
+            };
+            let p = sized("64Mi");
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["app", "other"]).await;
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+            exit(&t, &ids[1], 1).await;
+            t.fake.fail_stop_container("cannot kill");
+
+            Box::pin(t.kubelet.sync_pod(&sized("128Mi"))).await.unwrap();
+
+            let containers = t.fake.containers();
+            assert_eq!(containers.len(), 2, "{containers:?}");
+            assert_eq!(
+                state_of(&t, &ids[0]),
+                Some(v1::ContainerState::ContainerRunning)
+            );
+        });
+    }
+
+    /// `startContainer` fails when the actuated resources cannot be recorded
+    /// (kuberuntime_container.go:265-269), so nothing is created.
+    #[test]
+    #[serial_test::serial]
+    fn a_restart_is_not_created_when_actuated_resources_cannot_be_recorded() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            let sized = |memory: &str| {
+                restart_pod(
+                    serde_json::json!({
+                        "nodeName": "node-test",
+                        "containers": [{
+                            "name": "app", "image": "busybox", "imagePullPolicy": "Never",
+                            "resizePolicy": [{"resourceName": "memory", "restartPolicy": "RestartContainer"}],
+                            "resources": {"requests": {"memory": memory}, "limits": {"memory": memory}}
+                        }]
+                    }),
+                    "Running",
+                )
+            };
+            let p = sized("64Mi");
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["app"]).await;
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+            // A directory in place of the checkpoint file makes writing fail.
+            let checkpoint = t.kubelet.eviction_root_dir.join("actuated_pods_state");
+            std::fs::remove_file(&checkpoint).unwrap();
+            std::fs::create_dir_all(checkpoint.join("occupied")).unwrap();
+
+            Box::pin(t.kubelet.sync_pod(&sized("128Mi"))).await.unwrap();
+
+            assert_eq!(
+                state_of(&t, &ids[0]),
+                Some(v1::ContainerState::ContainerExited)
+            );
+            assert_eq!(t.fake.containers().len(), 1);
+        });
+    }
+
     /// An `OnFailure` pod whose app containers all exited restarts them one by
     /// one; tearing the sandbox down would take the dead containers with it.
     #[test]

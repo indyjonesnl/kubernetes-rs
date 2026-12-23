@@ -38,9 +38,8 @@
 //! * `namespaceObject`- the Namespace object (callers supply when available)
 //!
 //! `authorizer` is bound by [`bind_authorizer`] (activation.go:52-55) when the
-//! caller has a request authorizer; request-options (`dryRun`, `options`) are **not** populated
-//! by these evaluators; callers that need them should layer them on top of the
-//! [`CELContext`] returned from [`build_context`] before invoking the evaluator.
+//! caller has a request authorizer. [`build_context`] binds a projection of
+//! `request`; the VAP path replaces it with [`request_variable`].
 //!
 //! # Out of scope (tracked separately)
 //!
@@ -56,7 +55,9 @@ use kubernetes_rs_cel::cel_cost::{
     MAX_EVALUATED_MESSAGE_EXPRESSION_SIZE_BYTES, RUNTIME_CEL_COST_BUDGET,
     RUNTIME_CEL_COST_BUDGET_MATCH_CONDITIONS,
 };
-use kubernetes_rs_common::admission::AdmissionRequest;
+use kubernetes_rs_common::admission::{
+    AdmissionRequest, GroupVersionKind, GroupVersionResource, Operation,
+};
 use kubernetes_rs_common::resources::MatchCondition;
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -609,6 +610,89 @@ pub struct VapAuthorizer {
     pub authorizer: std::sync::Arc<dyn kubernetes_rs_common::authz::Authorizer>,
     /// `versionedAttr.GetSubresource()`.
     pub subresource: String,
+    /// `attr.GetResource()`: the resource of the original request.
+    pub resource: kubernetes_rs_common::admission::GroupVersionResource,
+    /// `attr.IsDryRun()`.
+    pub dry_run: bool,
+}
+
+/// What [`request_variable`] reads of the admission attributes and of the
+/// kind and resource the policy matched.
+pub struct RequestAttributes<'a> {
+    pub kind: &'a GroupVersionKind,
+    pub resource: &'a GroupVersionResource,
+    /// `attr.GetKind()`.
+    pub request_kind: &'a GroupVersionKind,
+    /// `attr.GetResource()`.
+    pub request_resource: &'a GroupVersionResource,
+    pub name: &'a str,
+    pub namespace: Option<&'a str>,
+    pub operation: &'a Operation,
+    /// The user, subresource and dry-run of the request. `None` is a caller
+    /// without attributes, which is `system:admin`.
+    pub authz: Option<&'a VapAuthorizer>,
+}
+
+/// The CEL `request` variable: `CreateAdmissionRequest`
+/// (admission/plugin/cel/condition.go:124-193) converted to unstructured
+/// (activation.go:64), so `omitempty` fields are absent when empty. `uid`,
+/// `object` and `oldObject` are not declared (`BuildRequestType`,
+/// compile.go:44-47). `options` is the operation's options object, `null`
+/// without one.
+pub fn request_variable(attrs: &RequestAttributes<'_>) -> Value {
+    let mut user_info = serde_json::Map::new();
+    let (username, uid, groups, extra) = match attrs.authz {
+        Some(a) => (
+            a.user.username.clone(),
+            a.user.uid.clone(),
+            a.user.groups.clone(),
+            Some(&a.user.extra),
+        ),
+        None => (
+            "system:admin".to_string(),
+            String::new(),
+            vec![
+                "system:masters".to_string(),
+                "system:authenticated".to_string(),
+            ],
+            None,
+        ),
+    };
+    if !username.is_empty() {
+        user_info.insert("username".into(), username.into());
+    }
+    if !uid.is_empty() {
+        user_info.insert("uid".into(), uid.into());
+    }
+    if !groups.is_empty() {
+        user_info.insert("groups".into(), groups.into());
+    }
+    if let Some(extra) = extra.filter(|e| !e.is_empty()) {
+        user_info.insert("extra".into(), serde_json::json!(extra));
+    }
+
+    let mut request = serde_json::json!({
+        "kind": attrs.kind,
+        "resource": attrs.resource,
+        "requestKind": attrs.request_kind,
+        "requestResource": attrs.request_resource,
+        "operation": operation_as_str(attrs.operation),
+        "userInfo": user_info,
+        "dryRun": attrs.authz.is_some_and(|a| a.dry_run),
+        "options": crate::operation_options::current(),
+    });
+    let subresource = attrs.authz.map_or("", |a| a.subresource.as_str());
+    for (key, value) in [
+        ("subResource", subresource),
+        ("requestSubResource", subresource),
+        ("name", attrs.name),
+        ("namespace", attrs.namespace.unwrap_or("")),
+    ] {
+        if !value.is_empty() {
+            request[key] = value.into();
+        }
+    }
+    request
 }
 
 /// Bind `authorizer` and `authorizer.requestResource` (activation.go:52-55):
@@ -729,7 +813,7 @@ fn resolve_message(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kubernetes_rs_common::admission::{Operation, UserInfo};
+    use kubernetes_rs_common::admission::UserInfo;
 
     fn req(namespace: Option<&str>) -> AdmissionRequest {
         AdmissionRequest {

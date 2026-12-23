@@ -31,6 +31,8 @@ mod vap_authorizer_tests;
 mod vap_cost_budget_tests;
 #[cfg(test)]
 mod vap_metrics_tests;
+#[cfg(test)]
+mod vap_request_tests;
 
 use cancellation::{current_request_cancellation, RequestCancellation};
 use kubernetes_rs_common::latency_trackers::latency_trackers_from_context;
@@ -3320,12 +3322,18 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("{}s", gvk.kind.to_lowercase()));
 
-        let op_str = match operation {
-            Operation::Create => "CREATE",
-            Operation::Update => "UPDATE",
-            Operation::Delete => "DELETE",
-            _ => "",
-        };
+        // `attr.GetKind()`, `GetResource()`: the original request's, which a
+        // `matchPolicy: Equivalent` conversion below does not change. A caller
+        // without attributes (no authorizer) has the resource of its kind.
+        let request_kind = gvk;
+        let request_resource =
+            authz
+                .map(|a| a.resource.clone())
+                .unwrap_or_else(|| GroupVersionResource {
+                    group: gvk.group.clone(),
+                    version: gvk.version.clone(),
+                    resource: derived_resource.clone(),
+                });
 
         // `Dispatch` runs every binding of a policy (`for _, binding := range
         // hook.Bindings`, policy_dispatcher.go:Dispatch), each with its own
@@ -3514,11 +3522,24 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 
             // Check matchConditions from the policy spec.
             // Source of truth: `crate::cel_evaluators::MatchConditionEvaluator`.
-            let authz_user = authz.map(|a| UserInfo {
-                username: a.user.username.clone(),
-                uid: a.user.uid.clone(),
-                groups: a.user.groups.clone(),
-            });
+            // The `request` variable of this binding's matchConditions and
+            // validations: `CreateAdmissionRequest(versionedAttr,
+            // GroupVersionResource(matchResource), GroupVersionKind(matchKind))`
+            // (validating/dispatcher.go).
+            let request_value = crate::cel_evaluators::request_variable(
+                &crate::cel_evaluators::RequestAttributes {
+                    kind: gvk,
+                    resource: vap_equivalent
+                        .as_ref()
+                        .map_or(&request_resource, |eq| &eq.gvr),
+                    request_kind,
+                    request_resource: &request_resource,
+                    name: request_name,
+                    namespace,
+                    operation,
+                    authz,
+                },
+            );
             let match_outcome = self.evaluate_match_conditions(
                 policy,
                 object,
@@ -3527,7 +3548,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 gvk,
                 namespace,
                 request_name,
-                authz_user.as_ref(),
+                &request_value,
                 authz.map(|a| (a, derived_resource.as_str(), request_name)),
             );
             let mut match_error = None;
@@ -3561,34 +3582,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 let _ = context.add_json_variable("oldObject", &serde_json::Value::Null);
             }
 
-            // Add request context (K8s conformance tests access request.operation, etc.)
-            let request_val = serde_json::json!({
-                "operation": op_str,
-                "kind": {
-                    "group": gvk.group,
-                    "version": gvk.version,
-                    "kind": gvk.kind,
-                },
-                "resource": {
-                    "group": gvk.group,
-                    "version": gvk.version,
-                    "resource": derived_resource,
-                },
-                "namespace": namespace.unwrap_or(""),
-                "name": request_name,
-                "userInfo": match &authz_user {
-                    Some(u) => serde_json::json!({
-                        "username": u.username,
-                        "uid": u.uid,
-                        "groups": u.groups,
-                    }),
-                    None => serde_json::json!({
-                        "username": "system:admin",
-                        "groups": ["system:masters", "system:authenticated"],
-                    }),
-                },
-            });
-            let _ = context.add_json_variable("request", &request_val);
+            let _ = context.add_json_variable("request", &request_value);
 
             // `CollectParams` (policy/generic/policy_dispatcher.go:267-380): the
             // params this binding evaluates with; an error is a config error
@@ -4085,7 +4079,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         gvk: &GroupVersionKind,
         namespace: Option<&str>,
         name: &str,
-        user_info: Option<&UserInfo>,
+        request_value: &Value,
         authz: Option<(&crate::cel_evaluators::VapAuthorizer, &str, &str)>,
     ) -> crate::cel_evaluators::MatchOutcome {
         let raw_conditions = match policy
@@ -4106,7 +4100,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         }
 
         let request = build_admission_request_for_match(
-            operation, gvk, namespace, name, object, old_object, user_info,
+            operation, gvk, namespace, name, object, old_object, None,
         );
 
         let mut evaluator = crate::cel_evaluators::MatchConditionEvaluator::new();
@@ -4118,6 +4112,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 ))
             }
         };
+        // The whole `CreateAdmissionRequest`, not the projection
+        // `build_context` makes of the fields above.
+        if let Err(e) = context.add_json_variable("request", request_value) {
+            return crate::cel_evaluators::MatchOutcome::Error(format!(
+                "failed to build CEL context: {e}"
+            ));
+        }
         // matcher.go:80-86: `Match`'s `authz` becomes
         // `OptionalVariableBindings.Authorizer`.
         if let Some((a, resource, request_name)) = authz {
@@ -4139,11 +4140,8 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 /// (VAP, validating webhook, mutating webhook) to feed
 /// [`crate::cel_evaluators::MatchConditionEvaluator`].
 ///
-/// `user_info` is optional because VAP runs in-server (no remote webhook) and
-/// the original `run_validating_admission_policies_ext` does not propagate the
-/// caller's identity yet — upstream's policy plugin synthesises a system-admin
-/// identity in the same situation. The dummy here matches what the inline VAP
-/// code was already publishing into the `request.userInfo` activation variable.
+/// `user_info` is optional because VAP replaces the `request` variable with
+/// its own ([`crate::cel_evaluators::request_variable`]).
 fn build_admission_request_for_match(
     operation: &Operation,
     gvk: &GroupVersionKind,

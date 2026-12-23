@@ -490,19 +490,15 @@ pub async fn forward_to_aggregator_with_dialer(
                 client_builder.resolve(url_host, std::net::SocketAddr::new(ip, target.port));
         }
     }
-    match apply_ca_trust(client_builder, target) {
-        Ok(b) => client_builder = b,
+    let (tls, certificates) = match proxy_tls_config(target) {
+        Ok(t) => t,
         // `transportBuildingError` -> 500 (handler_proxy.go:127-130).
         Err(e) => return proxy_error_response(&format!("aggregator client error: {e}")),
-    }
-    // No caBundle and not insecure: reqwest's default verifier (host roots,
-    // matching `rootCertPool`'s empty-CAData path) is kept.
-    // Present the front-proxy client cert so the backend's requestheader
+    };
+    // It carries the front-proxy client cert, so the backend's requestheader
     // authenticator trusts our X-Remote-* identity headers (upstream
     // --proxy-client-cert-file).
-    if let Some(identity) = proxy_client_identity() {
-        client_builder = client_builder.identity(identity);
-    }
+    client_builder = client_builder.use_preconfigured_tls(tls).tls_info(true);
 
     let client = match client_builder.build() {
         Ok(c) => c,
@@ -532,7 +528,11 @@ pub async fn forward_to_aggregator_with_dialer(
         req_builder = req_builder.body(body_bytes);
     }
 
-    match req_builder.send().await {
+    let sent = req_builder.send().await;
+    certificates
+        .of_reqwest(&sent)
+        .report_aggregator(&target_url);
+    match sent {
         Ok(resp) => {
             let status = StatusCode::from_u16(resp.status().as_u16())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -633,23 +633,28 @@ pub async fn legacy_api_proxy(
 /// the request fails rather than falling back to insecure
 /// (upstream `rootCertPool` + `tlsCache.get`, and the reqwest path below
 /// mirrors the same guarantee).
-pub(crate) fn proxy_tls_config(target: &AggregatorTarget) -> anyhow::Result<rustls::ClientConfig> {
-    // Same decision (and errors) as the reqwest path: insecure + CA data is
+pub(crate) fn proxy_tls_config(
+    target: &AggregatorTarget,
+) -> anyhow::Result<(rustls::ClientConfig, Certificates)> {
+    // Same decision (and errors) as `apply_ca_trust`: insecure + CA data is
     // rejected as in `TLSConfigFor`.
     ca_trust(target)?;
-    if target.insecure_skip_tls_verify {
-        return kubernetes_rs_apiserver_core::egress_http::tls_client_config(
-            None,
-            true,
-            proxy_client_identity_pem().as_deref(),
-        );
-    }
-    kubernetes_rs_apiserver_core::egress_http::tls_client_config(
-        target.ca_bundle.as_deref(),
-        false,
+    let ca = target
+        .ca_bundle
+        .as_deref()
+        .filter(|_| !target.insecure_skip_tls_verify);
+    // The transport of `updateAPIService`, wrapped for the deprecated serving
+    // certificates (handler_proxy.go:232-235).
+    kubernetes_rs_apiserver_core::egress_http::webhook_tls_client_config(
+        ca,
+        target.insecure_skip_tls_verify,
         proxy_client_identity_pem().as_deref(),
     )
 }
+
+/// The deprecated certificates a proxy transport's handshakes showed.
+pub(crate) type Certificates =
+    std::sync::Arc<kubernetes_rs_apiserver_core::x509_metrics::DeprecatedCertificates>;
 
 /// The proxy transport with a selected dialer: the TLS config of the
 /// `transport.Config` built in handler_proxy.go:221-230 (`Insecure`,
@@ -666,7 +671,7 @@ async fn forward_via_dialer(
     request_headers: &HeaderMap,
     body_bytes: Vec<u8>,
 ) -> Response {
-    let tls = match proxy_tls_config(target) {
+    let (tls, certificates) = match proxy_tls_config(target) {
         Ok(t) => t,
         // `transportBuildingError` -> 500 (handler_proxy.go:127-130).
         Err(e) => return proxy_error_response(&format!("aggregator client error: {e}")),
@@ -698,10 +703,11 @@ async fn forward_via_dialer(
         .collect();
     let hyper_method =
         hyper::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(hyper::Method::GET);
-    match client
+    let sent = client
         .send(hyper_method, &connect_url, &headers, body_bytes)
-        .await
-    {
+        .await;
+    certificates.of_egress(&sent).report_aggregator(target_url);
+    match sent {
         Ok(resp) => {
             let status =
                 StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);

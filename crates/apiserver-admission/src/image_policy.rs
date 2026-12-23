@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use super::builtin_plugins::{attr_name, new_forbidden};
 use kubernetes_rs_apiserver_core::authorization_webhook::{
-    is_connection_reset, WebhookClientConfig,
+    is_connection_reset, Certificates, WebhookClientConfig,
 };
 
 /// `PluginName`.
@@ -244,6 +244,7 @@ pub fn mark_failed_open(pod: &mut Pod) {
 pub struct ImagePolicyWebhook {
     config: WebhookClientConfig,
     client: reqwest::Client,
+    certificates: Certificates,
     retry_backoff: Backoff,
     response_cache: LruExpireCache<ImageReviewStatus>,
     allow_ttl: Duration,
@@ -266,8 +267,10 @@ impl ImagePolicyWebhook {
             steps: 5,
             cap: Duration::ZERO,
         };
+        let (client, certificates) = client_config.build_client()?;
         Ok(Self {
-            client: client_config.build_client()?,
+            client,
+            certificates,
             config: client_config,
             retry_backoff,
             response_cache: LruExpireCache::new(1024),
@@ -406,16 +409,14 @@ impl ImagePolicyWebhook {
             spec,
             status: ImageReviewStatus::default(),
         };
-        let resp = self
-            .config
-            .post(&self.client)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| CallError {
-                retry: is_connection_reset(&e),
-                message: e.to_string(),
-            })?;
+        let resp = self.config.post(&self.client).json(&body).send().await;
+        self.certificates
+            .of_reqwest(&resp)
+            .report(self.config.server());
+        let resp = resp.map_err(|e| CallError {
+            retry: is_connection_reset(&e),
+            message: e.to_string(),
+        })?;
         let status = resp.status();
         if status.is_client_error() || status.is_server_error() {
             // DefaultShouldRetry (webhook.go:47-56): internal error, timeout,

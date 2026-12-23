@@ -460,6 +460,10 @@ const IDLE_CONNS_PER_HOST: usize = 25;
 /// `utilnet.SetTransportDefaults`' `IdleConnTimeout` (`http.DefaultTransport`).
 const IDLE_CONN_TIMEOUT: Duration = Duration::from_secs(90);
 
+use crate::aggregator::Certificates;
+use kubernetes_rs_apiserver_core::egress_http::PeerCertificate;
+use kubernetes_rs_apiserver_core::x509_metrics::Deprecations;
+
 type PooledClient = hyper_util::client::legacy::Client<TimedConnector, Body>;
 
 /// `tlsCacheKey` (client-go `transport/cache.go`): `insecure`, `caData`,
@@ -479,8 +483,9 @@ struct TransportKey {
     dialer: usize,
 }
 
-static TRANSPORTS: std::sync::LazyLock<std::sync::Mutex<HashMap<TransportKey, PooledClient>>> =
-    std::sync::LazyLock::new(Default::default);
+static TRANSPORTS: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<TransportKey, (PooledClient, Certificates)>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// The egress connector bounded by [`DIAL_TIMEOUT`] (the transport's dialer
 /// `Timeout`).
@@ -517,7 +522,7 @@ impl tower::Service<hyper::Uri> for TimedConnector {
 fn pooled_client(
     target: &AggregatorTarget,
     dialer: Option<Dialer>,
-) -> Result<PooledClient, String> {
+) -> Result<(PooledClient, Certificates), String> {
     let identity = crate::aggregator::current_proxy_client_identity_pem();
     let key = TransportKey {
         server_name: target.server_name.clone(),
@@ -533,7 +538,8 @@ fn pooled_client(
     if let Some(c) = cache.get(&key) {
         return Ok(c.clone());
     }
-    let tls = crate::aggregator::proxy_tls_config(target).map_err(|e| e.to_string())?;
+    let (tls, certificates) =
+        crate::aggregator::proxy_tls_config(target).map_err(|e| e.to_string())?;
     let connector = TimedConnector(
         kubernetes_rs_apiserver_core::egress_http::EgressConnector::new(
             dialer.unwrap_or(Dialer::Direct),
@@ -546,8 +552,8 @@ fn pooled_client(
         .pool_max_idle_per_host(IDLE_CONNS_PER_HOST)
         .pool_timer(hyper_util::rt::TokioTimer::new())
         .build(connector);
-    cache.insert(key, client.clone());
-    Ok(client)
+    cache.insert(key, (client.clone(), certificates.clone()));
+    Ok((client, certificates))
 }
 
 /// Live transports in the cache (test seam).
@@ -572,7 +578,7 @@ async fn reverse_proxy(
     // `errors.NewServiceUnavailable("error trying to reach service: ...")`,
     // written by `responder.Error`.
     let unreachable = |e: String| responder_error(&format!("error trying to reach service: {e}"));
-    let client = match pooled_client(target, dialer) {
+    let (client, certificates) = match pooled_client(target, dialer) {
         Ok(c) => c,
         Err(e) => {
             warn!("aggregator proxy: {e}");
@@ -588,7 +594,18 @@ async fn reverse_proxy(
         Err(e) => return unreachable(e.to_string()),
     };
     *out.headers_mut() = headers;
-    let resp = match client.request(out).await {
+    let url = out.uri().to_string();
+    let sent = client.request(out).await;
+    match &sent {
+        Ok(r) => certificates.of_leaf(
+            r.extensions()
+                .get::<PeerCertificate>()
+                .map(|p| p.0.as_slice()),
+        ),
+        Err(e) => Deprecations::of_error(e),
+    }
+    .report_aggregator(&url);
+    let resp = match sent {
         Ok(r) => r,
         Err(e) => {
             warn!("aggregator proxy: {e}");
@@ -655,8 +672,10 @@ async fn try_upgrade(
     // A transport that cannot be built (`transportBuildingError`) is reported
     // by `proxyHandler.ServeHTTP` as a 500 before any dial
     // (handler_proxy.go:127-130), not as an unreachable backend.
+    // An upgrade dial is not a round trip of the wrapped transport
+    // (`DialForUpgrade`), so what it shows is not reported.
     let tls = match crate::aggregator::proxy_tls_config(target) {
-        Ok(t) => t,
+        Ok((t, _)) => t,
         Err(e) => return transport_building_error(&e),
     };
     let mut sender = match connect(target, host, dialer, tls).await {

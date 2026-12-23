@@ -8,12 +8,12 @@
 //! gate is on; it is alpha and off by default in v1.35 (kube_features.go:1372),
 //! so a pod with pod-level resources is then refused as upstream does.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::field::{Error, ErrorList, Path};
 use crate::objectmeta::{name_is_dns_subdomain, validate_object_meta, validate_object_meta_update};
-use crate::pod::{validate_container, validate_pod_create_with_options};
-use crate::pod_options::{get_validation_options_from_pod_spec_and_meta, PodValidationOptions};
+use crate::pod::validate_pod_create_with_options;
+use crate::pod_options::get_validation_options_from_pod_spec_and_meta;
 use crate::pod_status::validate_pod_metadata_annotations_with_opts;
 use kubernetes_rs_common::equality::semantic_equal;
 use kubernetes_rs_common::feature_gates::{enabled, Feature};
@@ -45,8 +45,7 @@ fn validate_pod_metadata_and_spec(
         old,
         run_annotation_updates,
     ));
-    // `ValidatePodSpec` (validation.go:4643) validates the ephemeral
-    // containers; "cannot be set on create" belongs to `ValidatePodCreate`
+    // "cannot be set on create" belongs to `ValidatePodCreate`
     // (validation.go:5605-5608), not to `validatePodMetadataAndSpec`.
     // `GetValidationOptionsFromPodSpecAndMeta(&pod.Spec, &oldPod.Spec, ...)`
     // (strategy.go) - derived from the old pod when there is one.
@@ -62,143 +61,7 @@ fn validate_pod_metadata_and_spec(
                 !(e.field == "spec.ephemeralContainers" && e.detail == "cannot be set on create")
             }),
     );
-    if let Some(spec) = pod.spec.as_ref() {
-        errs.extend(validate_ephemeral_containers(
-            spec,
-            &Path::new("spec").child("ephemeralContainers"),
-            &opts,
-        ));
-    }
     errs
-}
-
-/// `validateEphemeralContainers` (validation.go:3727-3783), less the
-/// duplicate-name check that `validate_pod_spec` already makes across all
-/// container kinds.
-fn validate_ephemeral_containers(
-    spec: &PodSpec,
-    fld_path: &Path,
-    opts: &PodValidationOptions,
-) -> ErrorList {
-    let mut errs = Vec::new();
-    let ecs = spec.ephemeral_containers.as_deref().unwrap_or(&[]);
-    if ecs.is_empty() {
-        return errs;
-    }
-    let other_names: HashSet<&str> = spec
-        .containers
-        .iter()
-        .chain(spec.init_containers.iter().flatten())
-        .map(|c| c.name.as_str())
-        .collect();
-    let volume_names: HashSet<&str> = spec
-        .volumes
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .map(|v| v.name.as_str())
-        .collect();
-
-    let pod_claim_names =
-        crate::pod::gather_pod_resource_claim_names(spec.resource_claims.as_deref().unwrap_or(&[]));
-    for (i, ec) in ecs.iter().enumerate() {
-        let idx_path = fld_path.index(i);
-        // `validateContainerCommon`, on the `EphemeralContainerCommon` seen as
-        // a `Container`.
-        errs.extend(validate_container(
-            &ephemeral_as_container(ec),
-            false,
-            &volume_names,
-            &pod_claim_names,
-            spec.termination_grace_period_seconds,
-            spec.os.as_ref(),
-            spec.restart_policy.as_deref(),
-            spec.host_users.unwrap_or(true),
-            &idx_path,
-            opts,
-        ));
-
-        // The target container name must exist and be non-ephemeral.
-        if let Some(target) = ec
-            .target_container_name
-            .as_deref()
-            .filter(|t| !t.is_empty())
-        {
-            if !other_names.contains(target) {
-                errs.push(Error::not_found(
-                    &idx_path.child("targetContainerName"),
-                    target.to_string(),
-                ));
-            }
-        }
-
-        // `validateFieldAllowList(ec.EphemeralContainerCommon,
-        // allowedEphemeralContainerFields, ...)` (validation.go:93-115): only
-        // the allowed fields may be set.
-        const MSG: &str = "cannot be set for an Ephemeral Container";
-        let set = |is_set: bool, name: &str, errs: &mut ErrorList| {
-            if is_set {
-                errs.push(Error::forbidden(&idx_path.child(name), MSG));
-            }
-        };
-        set(ec.ports.is_some(), "ports", &mut errs);
-        set(
-            // `reflect.DeepEqual(field, zero)` (validation.go:3799): a present
-            // but empty map counts as set; only nil is the zero value.
-            ec.resources
-                .as_ref()
-                .is_some_and(|r| r.limits.is_some() || r.requests.is_some() || r.claims.is_some()),
-            "resources",
-            &mut errs,
-        );
-        set(ec.liveness_probe.is_some(), "livenessProbe", &mut errs);
-        set(ec.readiness_probe.is_some(), "readinessProbe", &mut errs);
-        set(ec.startup_probe.is_some(), "startupProbe", &mut errs);
-        set(ec.lifecycle.is_some(), "lifecycle", &mut errs);
-        set(ec.resize_policy.is_some(), "resizePolicy", &mut errs);
-        set(ec.restart_policy.is_some(), "restartPolicy", &mut errs);
-        set(
-            ec.restart_policy_rules.is_some(),
-            "restartPolicyRules",
-            &mut errs,
-        );
-
-        // VolumeMount subpaths leak bind mounts until the pod exits, so they
-        // are disallowed entirely.
-        for (j, vm) in ec.volume_mounts.iter().flatten().enumerate() {
-            let vm_path = idx_path.child("volumeMounts").index(j);
-            if vm.sub_path.as_deref().is_some_and(|s| !s.is_empty()) {
-                errs.push(Error::forbidden(&vm_path.child("subPath"), MSG));
-            }
-            if vm.sub_path_expr.as_deref().is_some_and(|s| !s.is_empty()) {
-                errs.push(Error::forbidden(&vm_path.child("subPathExpr"), MSG));
-            }
-        }
-    }
-    errs
-}
-
-/// `(*core.Container)(&ec.EphemeralContainerCommon)`.
-fn ephemeral_as_container(ec: &EphemeralContainer) -> Container {
-    Container {
-        name: ec.name.clone(),
-        image: ec.image.clone(),
-        command: ec.command.clone(),
-        args: ec.args.clone(),
-        working_dir: ec.working_dir.clone(),
-        env: ec.env.clone(),
-        volume_mounts: ec.volume_mounts.clone(),
-        image_pull_policy: ec.image_pull_policy.clone(),
-        security_context: ec.security_context.clone(),
-        stdin: ec.stdin,
-        stdin_once: ec.stdin_once,
-        tty: ec.tty,
-        termination_message_path: ec.termination_message_path.clone(),
-        termination_message_policy: ec.termination_message_policy.clone(),
-        env_from: ec.env_from.clone(),
-        volume_devices: ec.volume_devices.clone(),
-        ..Default::default()
-    }
 }
 
 fn is_mirror_pod(pod: &Pod) -> bool {

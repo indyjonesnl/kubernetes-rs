@@ -59,6 +59,8 @@ fn make_template(labels: &[(&str, &str)]) -> PodTemplateSpec {
             containers: vec![Container {
                 name: "c".to_string(),
                 image: "nginx".to_string(),
+                image_pull_policy: Some("IfNotPresent".to_string()),
+                termination_message_policy: Some("File".to_string()),
                 ..Default::default()
             }],
             ..PodSpec::default()

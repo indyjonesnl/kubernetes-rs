@@ -44,7 +44,8 @@ mod tests {
         let mut body = serde_json::json!({
             "apiVersion": "v1", "kind": "Pod",
             "metadata": {"name": "p", "namespace": "default"},
-            "spec": {"containers": [{"name": "c", "image": "busybox"}]}
+            "spec": {"containers": [{"name": "c", "image": "busybox",
+                "imagePullPolicy": "Always", "terminationMessagePolicy": "File"}]}
         });
         for (k, v) in extra.as_object().unwrap() {
             body["spec"][k] = v.clone();

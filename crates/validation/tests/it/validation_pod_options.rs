@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 fn pod(spec: Value) -> Pod {
     let mut s = json!({
-        "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "img"}],
+        "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "img", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}],
         "serviceAccountName": "default",
     });
     for (k, v) in spec.as_object().unwrap() {

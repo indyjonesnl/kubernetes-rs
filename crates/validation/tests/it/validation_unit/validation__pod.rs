@@ -1339,13 +1339,13 @@ mod tests {
         )
         .iter()
         .any(|e| e.contains("imagePullPolicy")));
-        // valid + unset both pass.
         assert!(!cerrs(
             serde_json::json!({"name": "c", "image": "i", "imagePullPolicy": "IfNotPresent"})
         )
         .iter()
         .any(|e| e.contains("imagePullPolicy")));
-        assert!(!cerrs(serde_json::json!({"name": "c", "image": "i"}))
+        // validatePullPolicy: unset is Required (defaulting runs first).
+        assert!(cerrs(serde_json::json!({"name": "c", "image": "i"}))
             .iter()
             .any(|e| e.contains("imagePullPolicy")));
     }

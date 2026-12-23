@@ -192,9 +192,26 @@ pub fn split_subsets_by_node(subsets: Vec<EndpointSubset>) -> Vec<EndpointSubset
         .collect()
 }
 
-/// Workers draining this controller's queue: upstream `ConcurrentEndpointSyncs` default,
-/// pkg/controller/endpoint/config/v1alpha1/defaults.go:33-34, launched at cmd/kube-controller-manager/app/core.go:524.
-const CONCURRENT_ENDPOINT_SYNCS: usize = 5;
+/// `EndpointControllerConfiguration`; the defaults are
+/// pkg/controller/endpoint/config/v1alpha1/defaults.go:33-34.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    /// `--concurrent-endpoint-syncs`: workers draining the queue
+    /// (cmd/kube-controller-manager/app/core.go:524).
+    pub concurrent_syncs: usize,
+    /// `--endpoint-updates-batch-period`: the delay of syncs triggered by pod
+    /// changes (`AddAfter`, endpoints_controller.go:606).
+    pub batch_period: std::time::Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            concurrent_syncs: 5,
+            batch_period: std::time::Duration::ZERO,
+        }
+    }
+}
 
 /// EndpointsController watches Services and Pods to automatically maintain Endpoints resources.
 /// It creates/updates Endpoints based on:
@@ -208,11 +225,17 @@ pub struct EndpointsController<S: Storage> {
     /// `e.triggerTimeTracker` (endpoints_controller.go:177,122): computes the
     /// `endpoints.kubernetes.io/last-change-trigger-time` annotation.
     trigger_time_tracker: TriggerTimeTracker,
+    options: Options,
 }
 
 impl<S: Storage + 'static> EndpointsController<S> {
     pub fn new(storage: Arc<S>) -> Self {
+        Self::with_options(storage, Options::default())
+    }
+
+    pub fn with_options(storage: Arc<S>, options: Options) -> Self {
         Self {
+            options,
             storage,
             stale_endpoints_tracker: StaleEndpointsTracker::new(),
             trigger_time_tracker: TriggerTimeTracker::new(),
@@ -235,7 +258,7 @@ impl<S: Storage + 'static> EndpointsController<S> {
         // Upstream launches `ConcurrentEndpointSyncs` workers over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
         // a key in flight is never handed to a second worker.
-        spawn_workers(CONCURRENT_ENDPOINT_SYNCS, &queue, |worker_queue| {
+        spawn_workers(self.options.concurrent_syncs, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.worker(worker_queue).await;
@@ -342,9 +365,11 @@ impl<S: Storage + 'static> EndpointsController<S> {
                     for svc in &services {
                         if let Some(ref selector) = svc.spec.selector {
                             if Self::labels_match(selector, &pod.metadata.labels) {
-                                queue
-                                    .add(format!("services/{}/{}", ns, svc.metadata.name))
-                                    .await;
+                                self.enqueue_after_pod_change(
+                                    queue,
+                                    format!("services/{}/{}", ns, svc.metadata.name),
+                                )
+                                .await;
                             }
                         }
                     }
@@ -353,12 +378,24 @@ impl<S: Storage + 'static> EndpointsController<S> {
                     // Pod was deleted -- enqueue all services in this namespace
                     // since we don't know which ones matched
                     for svc in &services {
-                        queue
-                            .add(format!("services/{}/{}", ns, svc.metadata.name))
-                            .await;
+                        self.enqueue_after_pod_change(
+                            queue,
+                            format!("services/{}/{}", ns, svc.metadata.name),
+                        )
+                        .await;
                     }
                 }
             }
+        }
+    }
+
+    /// `e.queue.AddAfter(service, e.endpointUpdatesBatchPeriod)`
+    /// (endpoints_controller.go:606).
+    async fn enqueue_after_pod_change(&self, queue: &WorkQueue, key: String) {
+        if self.options.batch_period.is_zero() {
+            queue.add(key).await;
+        } else {
+            queue.add_after(key, self.options.batch_period).await;
         }
     }
 

@@ -28,6 +28,46 @@ mod tests {
     use kubernetes_rs_controller_endpoints::endpointslice::*;
     use kubernetes_rs_storage::MemoryStorage;
 
+    /// `processNextPodWorkItem` queues the services of a pod change with
+    /// `AddAfter(service, endpointUpdatesBatchPeriod)`
+    /// (endpointslice_controller.go:503).
+    #[tokio::test]
+    async fn pod_changes_are_delayed_by_the_batch_period() {
+        let storage = Arc::new(MemoryStorage::new());
+        let service: Service = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": {"name": "web", "namespace": "default"},
+            "spec": {"selector": {"app": "web"}}
+        }))
+        .unwrap();
+        storage
+            .create(&build_key("services", Some("default"), "web"), &service)
+            .await
+            .unwrap();
+        let controller = EndpointSliceController::with_options(
+            storage,
+            Options {
+                batch_period: std::time::Duration::from_millis(200),
+                ..Default::default()
+            },
+        );
+        let queue = WorkQueue::new();
+        let key = PodProjectionKey {
+            namespace: "default".to_string(),
+            labels: [("app".to_string(), "web".to_string())]
+                .into_iter()
+                .collect(),
+            old_labels: None,
+            pod_changed: true,
+        };
+
+        let started = std::time::Instant::now();
+        controller.sync_pod(&key, &queue).await.unwrap();
+        assert_eq!(queue.len().await, 0);
+        assert_eq!(queue.get().await.as_deref(), Some("services/default/web"));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(200));
+    }
+
     /// The key of the Service's IPv4 slice; its name comes from `generateName`.
     async fn key_of_slice<S: Storage>(storage: &S, ns: &str, service: &str) -> String {
         let slices: Vec<EndpointSlice> = storage

@@ -193,6 +193,10 @@ struct Args {
 
     /// Upstream component-base logging flags (`-v`, `--vmodule`,
     /// `--logging-format`, `--log-flush-frequency`, `--log-*`).
+    /// Endpoints, EndpointSlice and mirroring controller flags.
+    #[command(flatten)]
+    endpoint_flags: kubernetes_rs_controller_manager::flags_endpoint::EndpointFlags,
+
     #[command(flatten)]
     logging: kubernetes_rs_logging::LoggingArgs,
 
@@ -412,6 +416,19 @@ struct Args {
     proxy_client_key_file: Option<String>,
 }
 
+/// The Endpoints, EndpointSlice and mirroring option validation, as in the
+/// standalone controller-manager.
+fn validate_endpoint_flags(args: &Args) -> Result<()> {
+    let errs = args.endpoint_flags.validate();
+    if !errs.is_empty() {
+        anyhow::bail!("invalid flags: {}", errs.join("; "));
+    }
+    for flag in args.endpoint_flags.given() {
+        warn!("flag {flag} is accepted but ignored");
+    }
+    Ok(())
+}
+
 /// `Validate` (controller-manager/options/generic.go:114-122): an unknown
 /// controller name fails startup.
 fn validate_controllers(args: &Args) -> Result<()> {
@@ -581,6 +598,7 @@ async fn async_main() -> Result<()> {
     apply_allow_privileged(&args);
     apply_min_request_timeout(&args)?;
     validate_controllers(&args)?;
+    validate_endpoint_flags(&args)?;
     // Gates first: the StorageCapacityScoring default for VolumeBinding args reads them.
     let sched_config = scheduler_config_from_args(&args)?;
     // Built before `args` is partially moved below.
@@ -774,7 +792,9 @@ async fn async_main() -> Result<()> {
         enable_garbage_collector: true,
         csr_sar_reviewer: None,
         sync_interval: args.sync_interval,
-        endpointslice_mirroring: Default::default(),
+        endpoints: args.endpoint_flags.endpoints_options(),
+        endpointslice: args.endpoint_flags.endpointslice_options(),
+        endpointslice_mirroring: args.endpoint_flags.mirroring_options(),
         // `newPersistentVolumeBinderController` (core.go:322-325): a bad
         // recycler template aborts startup.
         pv_recycler,
@@ -1002,6 +1022,24 @@ fn recycler_config_from_args(
 #[cfg(test)]
 mod pv_recycler_flag_tests {
     use super::*;
+
+    #[test]
+    fn endpoint_flags_reach_the_controller_options() {
+        let a = Args::try_parse_from([
+            "kubernetes-rs",
+            "--concurrent-endpoint-syncs=7",
+            "--endpoint-updates-batch-period=2s",
+            "--concurrent-service-endpoint-syncs=9",
+            "--endpointslice-updates-batch-period=3s",
+        ])
+        .unwrap();
+        let endpoints = a.endpoint_flags.endpoints_options();
+        assert_eq!(endpoints.concurrent_syncs, 7);
+        assert_eq!(endpoints.batch_period, std::time::Duration::from_secs(2));
+        let slices = a.endpoint_flags.endpointslice_options();
+        assert_eq!(slices.concurrent_syncs, 9);
+        assert_eq!(slices.batch_period, std::time::Duration::from_secs(3));
+    }
 
     /// `persistentvolumebindercontroller.go:37-42` names; defaults
     /// `config/v1alpha1/defaults.go:81-92` (hostPath increment flag is

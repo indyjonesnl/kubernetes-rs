@@ -6,12 +6,13 @@
 //! Defaults come from `pkg/controller/{endpoint,endpointslice,endpointslicemirroring}/config/v1alpha1/defaults.go`.
 //!
 //! The `--mirroring-*` flags configure the EndpointSlice mirroring controller
-//! (`mirroring_options`). The other controllers still run with hard-coded
-//! values; one of their flags that differs from its default is reported as
-//! accepted-but-ignored (see `given`).
+//! (`mirroring_options`), as do the concurrency and batch period flags of the
+//! Endpoints and EndpointSlice controllers. `--max-endpoints-per-slice` is
+//! reported as accepted-but-ignored (see `given`).
 
 use clap::Args;
 use kubernetes_rs_controller_endpoints::endpointslicemirroring::Options;
+use kubernetes_rs_controller_endpoints::{endpoints, endpointslice};
 
 const MIN_CONCURRENT_SERVICE_ENDPOINT_SYNCS: i32 = 1;
 const MAX_CONCURRENT_SERVICE_ENDPOINT_SYNCS: i32 = 50;
@@ -126,6 +127,31 @@ impl EndpointFlags {
         errs
     }
 
+    /// `EndpointControllerOptions.ApplyTo` (options/endpointcontroller.go:40-49).
+    pub fn endpoints_options(&self) -> endpoints::Options {
+        endpoints::Options {
+            // EndpointControllerOptions.Validate() checks nothing and Run starts
+            // `for i := 0; i < workers; i++` (endpoints_controller.go:207):
+            // zero or negative means no workers.
+            concurrent_syncs: self.concurrent_endpoint_syncs.max(0) as usize,
+            batch_period: std::time::Duration::from_nanos(
+                self.endpoint_updates_batch_period.max(0) as u64,
+            ),
+        }
+    }
+
+    /// `EndpointSliceControllerOptions.ApplyTo`
+    /// (options/endpointslicecontroller.go). `--max-endpoints-per-slice` needs
+    /// the slice reconciler's packing, which is not ported yet (#5700).
+    pub fn endpointslice_options(&self) -> endpointslice::Options {
+        endpointslice::Options {
+            concurrent_syncs: self.concurrent_service_endpoint_syncs.max(1) as usize,
+            batch_period: std::time::Duration::from_nanos(
+                self.endpointslice_updates_batch_period.max(0) as u64,
+            ),
+        }
+    }
+
     /// The configuration of the EndpointSlice mirroring controller. A negative
     /// batch period delays nothing, as `AddAfter` with one does.
     pub fn mirroring_options(&self) -> Options {
@@ -141,30 +167,10 @@ impl EndpointFlags {
     /// Flags set to a non-default value that no controller honours yet.
     pub fn given(&self) -> Vec<&'static str> {
         let d = Self::default();
-        [
-            (
-                self.concurrent_endpoint_syncs != d.concurrent_endpoint_syncs,
-                "--concurrent-endpoint-syncs",
-            ),
-            (
-                self.endpoint_updates_batch_period != d.endpoint_updates_batch_period,
-                "--endpoint-updates-batch-period",
-            ),
-            (
-                self.concurrent_service_endpoint_syncs != d.concurrent_service_endpoint_syncs,
-                "--concurrent-service-endpoint-syncs",
-            ),
-            (
-                self.max_endpoints_per_slice != d.max_endpoints_per_slice,
-                "--max-endpoints-per-slice",
-            ),
-            (
-                self.endpointslice_updates_batch_period != d.endpointslice_updates_batch_period,
-                "--endpointslice-updates-batch-period",
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(g, n)| g.then_some(n))
-        .collect()
+        if self.max_endpoints_per_slice != d.max_endpoints_per_slice {
+            vec!["--max-endpoints-per-slice"]
+        } else {
+            Vec::new()
+        }
     }
 }

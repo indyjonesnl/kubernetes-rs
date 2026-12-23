@@ -617,8 +617,13 @@ pub fn select_proxy_mode_for(mode: &str, windows: bool) -> Result<&'static str, 
     }
     match mode {
         PROXY_MODE_IPTABLES => Ok(PROXY_MODE_IPTABLES),
-        other => Err(format!(
-            "proxy mode {other:?} is valid but its proxier is not implemented yet; only {PROXY_MODE_IPTABLES:?} is supported (tracked in #4455)"
+        // On Windows the one valid mode is the one that is missing, so naming
+        // iptables there would point at a mode the validator rejects.
+        _ if windows => Err(format!(
+            "proxy mode {mode:?} is valid but the kernelspace proxier is not implemented"
+        )),
+        _ => Err(format!(
+            "proxy mode {mode:?} is valid but its proxier is not implemented yet; only the iptables proxier is implemented (tracked in #4455)"
         )),
     }
 }
@@ -939,6 +944,21 @@ mod proxy_mode_tests {
         assert!(e.contains("not implemented"), "{e}");
         let e = select_proxy_mode_for("iptables", true).unwrap_err();
         assert!(e.contains("must be kernelspace or blank"), "{e}");
+    }
+
+    #[test]
+    fn unimplemented_error_names_the_platform_proxiers() {
+        let e = select_proxy_mode_for("kernelspace", true).unwrap_err();
+        assert!(
+            e.ends_with("the kernelspace proxier is not implemented"),
+            "{e}"
+        );
+        assert!(!e.contains("iptables"), "{e}");
+        let e = select_proxy_mode_for("ipvs", false).unwrap_err();
+        assert!(
+            e.contains("only the iptables proxier is implemented"),
+            "{e}"
+        );
     }
 
     #[test]

@@ -1232,24 +1232,25 @@ pub async fn run_cli() -> Result<()> {
         admission::policy_install::new_mutating_policy_plugin(storage.clone(), authorizer.clone())
             .await;
 
+    let state = ApiServerState::new(storage, token_manager, authorizer, metrics)
+        .with_apf_debug(apf_debug)
+        .with_mutating_admission_policy(mutating_admission_policy)
+        .with_service_cluster_ip_ranges(&service_ranges)
+        .with_ca_cert(ca_cert_pem)
+        .with_extension(crd_controllers)
+        .with_service_node_port_range(registry::core::service::portallocator::PortRange {
+            base: args.service_node_port_range.base,
+            size: args.service_node_port_range.size,
+        })
+        .with_event_ttl(args.event_ttl)
+        .with_etcd_check_timeouts(args.etcd_healthcheck_timeout, args.etcd_readycheck_timeout)
+        .with_profiling_enabled(args.upstream.profiling_enabled())
+        .with_contention_profiling_enabled(args.upstream.contention_profiling_enabled())
+        .with_anonymous_enabled(args.upstream.anonymous_enabled());
     let state = Arc::new(
-        ApiServerState::new(storage, token_manager, authorizer, metrics)
-            .with_apf_debug(apf_debug)
-            .with_mutating_admission_policy(mutating_admission_policy)
-            .with_service_cluster_ip_ranges(&service_ranges)
-            .with_ca_cert(ca_cert_pem)
-            .with_extension(crd_controllers)
-            .with_service_node_port_range(registry::core::service::portallocator::PortRange {
-                base: args.service_node_port_range.base,
-                size: args.service_node_port_range.size,
-            })
-            .with_event_ttl(args.event_ttl)
-            .with_etcd_check_timeouts(args.etcd_healthcheck_timeout, args.etcd_readycheck_timeout)
-            .with_profiling_enabled(args.upstream.profiling_enabled())
-            .with_contention_profiling_enabled(args.upstream.contention_profiling_enabled())
-            .with_anonymous_enabled(args.upstream.anonymous_enabled())
-            .with_cors(args.upstream.cors().map_err(anyhow::Error::msg)?)
-            .with_hsts(args.upstream.hsts().map_err(anyhow::Error::msg)?),
+        args.upstream
+            .apply_cors_and_hsts(state)
+            .map_err(anyhow::Error::msg)?,
     );
     state
         .watch_cache

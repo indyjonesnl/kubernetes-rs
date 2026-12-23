@@ -7,10 +7,10 @@
 //!
 //! Install with `axum::middleware::from_fn_with_state(cors, with_cors)`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use regex::Regex;
@@ -131,8 +131,41 @@ pub fn compile_regexps(patterns: &[String]) -> Result<Vec<Regex>, regex::Error> 
     patterns.iter().map(|p| Regex::new(p)).collect()
 }
 
+/// The headers `WithCORS` has set on the response before the handler runs
+/// (`w.Header().Set`, cors.go:69-73), as a request extension.
+///
+/// Upstream has one header map that the filter and the handler share. Here the
+/// handler builds its own: a header it sets there replaces the filter's, and
+/// to delete or add to a filter header (`w.Header().Del`, `Add`) it first
+/// takes them into that map with [`Self::move_into`], so that its operations
+/// apply in the order it makes them.
+#[derive(Clone, Debug, Default)]
+pub struct CorsResponseHeaders(Arc<Mutex<HeaderMap>>);
+
+impl CorsResponseHeaders {
+    pub fn get(&self, name: &str) -> Option<HeaderValue> {
+        self.lock().get(name).cloned()
+    }
+
+    /// Hands the filter's headers over to the handler's own response headers,
+    /// keeping any the handler has already set. Afterwards that map is the
+    /// only one: the filter adds nothing more. Call it before deleting from or
+    /// appending to these headers.
+    pub fn move_into(&self, headers: &mut HeaderMap) {
+        for (name, value) in std::mem::take(&mut *self.lock()).iter() {
+            if !headers.contains_key(name) {
+                headers.insert(name, value.clone());
+            }
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HeaderMap> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The handler `WithCORS` returns, as axum middleware.
-pub async fn with_cors(State(cors): State<Arc<Cors>>, req: Request, next: Next) -> Response {
+pub async fn with_cors(State(cors): State<Arc<Cors>>, mut req: Request, next: Next) -> Response {
     let origin = match req
         .headers()
         .get("origin")
@@ -146,32 +179,31 @@ pub async fn with_cors(State(cors): State<Arc<Cors>>, req: Request, next: Next) 
         return next.run(req).await;
     }
 
-    let is_preflight = req.method() == axum::http::Method::OPTIONS;
-    let mut resp = if is_preflight {
+    let pending = CorsResponseHeaders::default();
+    for (name, value) in [
+        ("access-control-allow-origin", &origin),
+        ("access-control-allow-methods", &cors.allow_methods),
+        ("access-control-allow-headers", &cors.allow_headers),
+        ("access-control-expose-headers", &cors.expose_headers),
+        ("access-control-allow-credentials", &cors.allow_credentials),
+    ] {
+        if let Ok(v) = HeaderValue::from_str(value) {
+            pending.lock().insert(HeaderName::from_static(name), v);
+        }
+    }
+
+    let mut resp = if req.method() == axum::http::Method::OPTIONS {
         // Stop here if it's a preflight OPTIONS request.
         let mut r = Response::new(axum::body::Body::empty());
         *r.status_mut() = StatusCode::NO_CONTENT;
         r
     } else {
         // Dispatch to the next handler.
+        req.extensions_mut().insert(pending.clone());
         next.run(req).await
     };
-    // cors.go sets these BEFORE calling the handler, so a header the handler
-    // sets itself wins: insert only when absent.
-    let h = resp.headers_mut();
-    let mut set = |name: &'static str, value: &str| {
-        if let Ok(v) = HeaderValue::from_str(value) {
-            let name = HeaderName::from_static(name);
-            if !h.contains_key(&name) {
-                h.insert(name, v);
-            }
-        }
-    };
-    set("access-control-allow-origin", &origin);
-    set("access-control-allow-methods", &cors.allow_methods);
-    set("access-control-allow-headers", &cors.allow_headers);
-    set("access-control-expose-headers", &cors.expose_headers);
-    set("access-control-allow-credentials", &cors.allow_credentials);
+    // What the handler did not take over itself.
+    pending.move_into(resp.headers_mut());
     resp
 }
 

@@ -77,6 +77,34 @@ async fn no_cors_or_hsts_without_flags() {
     assert!(resp.headers().get("strict-transport-security").is_none());
 }
 
+/// The startup path: the parsed flags, applied to the state as `cli.rs` does.
+#[tokio::test]
+async fn serving_flags_reach_the_router() {
+    use clap::Parser;
+    let args = kubernetes_rs_api_server::cli::Args::parse_from([
+        "api-server",
+        "--cors-allowed-origins=^https://example\\.com$",
+        "--strict-transport-security-directives=max-age=1,includeSubDomains",
+    ]);
+    let state = ApiServerState::new(
+        Arc::new(StorageBackend::new_memory()),
+        Arc::new(TokenManager::new(b"test-secret")),
+        Arc::new(AlwaysAllowAuthorizer),
+        Arc::new(MetricsRegistry::new()),
+    );
+    let state = args.upstream.apply_cors_and_hsts(state).unwrap();
+    let r = build_router(Arc::new(state));
+    let resp = get(r, Method::GET, Some("https://example.com")).await;
+    assert_eq!(
+        resp.headers().get("access-control-allow-origin").unwrap(),
+        "https://example.com"
+    );
+    assert_eq!(
+        resp.headers().get("strict-transport-security").unwrap(),
+        "max-age=1; includeSubDomains"
+    );
+}
+
 #[tokio::test]
 async fn hsts_header_joins_directives() {
     let r = router(&[], &["max-age=31536000", "includeSubDomains"]);

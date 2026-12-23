@@ -495,3 +495,43 @@ async fn proxy_request_retries_cluster_dial_failures_then_502() {
     assert_eq!(resp.status(), axum::http::StatusCode::BAD_GATEWAY);
     assert_eq!(seen.lock().unwrap().len(), 4);
 }
+
+/// `corsRemovingTransport` (upgradeaware.go): a backend's CORS headers are
+/// stripped from the proxied response; `Expose-Headers` is not in the list.
+#[tokio::test]
+async fn proxy_request_removes_backend_cors_headers() {
+    const REMOVED: [&str; 4] = [
+        "access-control-allow-credentials",
+        "access-control-allow-headers",
+        "access-control-allow-methods",
+        "access-control-allow-origin",
+    ];
+    let route = axum::Router::new().fallback(|| async {
+        let mut h = axum::http::HeaderMap::new();
+        for name in REMOVED.into_iter().chain(["access-control-expose-headers"]) {
+            h.insert(name, axum::http::HeaderValue::from_static("backend"));
+        }
+        h
+    });
+    let (addr, _h) = kubernetes_rs_test_support::mock_http::serve_graceful_handle(
+        route,
+        std::future::pending::<()>(),
+    );
+    let uri: axum::http::Uri = "/api/v1/namespaces/ns/pods/p/proxy/".parse().unwrap();
+    let resp = kubernetes_rs_api_server::handlers::proxy::proxy_request_with_dialer(
+        format!("http://{addr}/"),
+        &uri,
+        axum::http::Method::GET,
+        axum::http::HeaderMap::new(),
+        axum::body::Body::empty(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    for name in REMOVED {
+        assert!(!resp.headers().contains_key(name), "{name}");
+    }
+    assert_eq!(resp.headers()["access-control-expose-headers"], "backend");
+}

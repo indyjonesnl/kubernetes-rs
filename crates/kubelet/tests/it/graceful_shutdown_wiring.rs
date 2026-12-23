@@ -14,6 +14,7 @@ use std::time::Duration;
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_cri::fake::FakeCri;
+use kubernetes_rs_cri::v1;
 use kubernetes_rs_kubelet::config::ShutdownGracePeriodByPodPriority;
 use kubernetes_rs_kubelet::kubelet::Kubelet;
 use kubernetes_rs_kubelet::nodeshutdown::{Manager, PodAdmitAttributes, PodAdmitResult};
@@ -1039,4 +1040,52 @@ async fn register_node_appends_external_cloud_taint_after_register_with_taints()
     let labels = node.metadata.labels.unwrap();
     assert_eq!(labels["node.kubernetes.io/pool"], "edge");
     assert!(labels.contains_key("kubernetes.io/hostname"));
+}
+
+/// `evictContainers` and `evictSandboxes` ask `ShouldPodContentBeRemoved`, not
+/// whether the pod object still exists (kuberuntime_gc.go:236-244, :312-323):
+/// an evicted pod that is terminated keeps no dead container and no sandbox.
+#[test]
+#[serial_test::serial]
+fn container_gc_removes_the_content_of_a_terminated_evicted_pod() {
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let mut p = pod("default", "web-0", "uid-evicted");
+        p.status = Some(
+            serde_json::from_value(serde_json::json!({"phase": "Failed", "reason": "Evicted"}))
+                .unwrap(),
+        );
+        store(&t, &p).await;
+        t.kubelet.sync_pod(&p).await.unwrap();
+
+        t.fake.add_pod_sandbox(v1::PodSandbox {
+            id: "sb-evicted".to_string(),
+            state: v1::PodSandboxState::SandboxNotready as i32,
+            metadata: Some(v1::PodSandboxMetadata {
+                uid: "uid-evicted".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        t.fake.add_container_created_at(
+            "c-evicted",
+            "sb-evicted",
+            &[
+                ("io.kubernetes.pod.uid", "uid-evicted"),
+                ("io.kubernetes.container.name", "app"),
+            ],
+            v1::ContainerState::ContainerExited,
+            1,
+        );
+
+        // Not all sources ready: no evict unit is removed whole (:236-244).
+        t.kubelet.container_gc().await;
+        assert_eq!(t.fake.containers().len(), 1);
+
+        t.kubelet.set_pods_synced_for_test();
+        t.kubelet.container_gc().await;
+
+        assert!(t.fake.containers().is_empty(), "{:?}", t.fake.containers());
+        assert!(t.fake.sandboxes().is_empty(), "{:?}", t.fake.sandboxes());
+    });
 }

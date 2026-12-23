@@ -282,31 +282,40 @@ impl crate::volume_manager::populator::PodStateProvider for KubeletPodStateProvi
 /// all sources are ready, which the caller checks. `state` is the pod's
 /// `pod_states` entry, `pod` the object a source still holds.
 pub fn pod_content_removable(state: Option<&PodWorkerState>, pod: Option<&Pod>) -> bool {
+    let evicted_or_deleted = |p: &Pod| {
+        p.metadata.deletion_timestamp.is_some()
+            || p.status.as_ref().and_then(|s| s.reason.as_deref()) == Some("Evicted")
+    };
     match state {
         Some(PodWorkerState::SyncPod | PodWorkerState::TerminatingPod) => false,
-        Some(PodWorkerState::TerminatedPod) => pod.is_none_or(|p| {
-            p.metadata.deletion_timestamp.is_some()
-                || p.status.as_ref().and_then(|s| s.reason.as_deref()) == Some("Evicted")
-        }),
-        None => pod.is_none(),
+        Some(PodWorkerState::TerminatedPod) => pod.is_none_or(evicted_or_deleted),
+        // `pod_states` drops a finished pod (and starts empty after a
+        // restart) while upstream keeps its status as long as the pod is
+        // configured, so the object answers: nothing runs and it is terminal.
+        None => pod.is_none_or(|p| pod_volumes_released(p) && evicted_or_deleted(p)),
     }
 }
 
 /// The `podSyncStatuses[uid]` view for [`pod_content_removable`]. `pod_states`
 /// only holds pods that left `SyncPod`, so a pod that a live worker last synced
 /// (`worker_uids`: worker key -> UID) has no entry but is in `SyncPod`.
+/// A `TerminatingPod` entry whose worker is gone (the object was deleted while
+/// it was being killed) is left over: upstream drops the status of such a pod
+/// (`removeTerminatedWorker`), so it is unknown.
 pub fn known_pod_state(
     uid: &str,
     pod_states: &HashMap<String, PodWorkerState>,
     worker_uids: &HashMap<String, String>,
     live_workers: impl Fn(&str) -> bool,
 ) -> Option<PodWorkerState> {
-    pod_states.get(uid).cloned().or_else(|| {
-        worker_uids
-            .iter()
-            .any(|(key, synced)| synced == uid && live_workers(key))
-            .then_some(PodWorkerState::SyncPod)
-    })
+    let live = worker_uids
+        .iter()
+        .any(|(key, synced)| synced == uid && live_workers(key));
+    match pod_states.get(uid) {
+        Some(PodWorkerState::TerminatedPod) => Some(PodWorkerState::TerminatedPod),
+        state if live => Some(state.cloned().unwrap_or(PodWorkerState::SyncPod)),
+        _ => None,
+    }
 }
 
 /// Whether a pod still in the API no longer wants its volumes mounted: its
@@ -1902,6 +1911,12 @@ impl Kubelet {
     /// Interval of the dedicated NodeStatus heartbeat in `run`.
     pub fn node_status_heartbeat_interval(&self) -> Duration {
         self.node_status_update_frequency
+    }
+
+    /// Test hook: every pod source has delivered (`podsSynced`), which the
+    /// first `sync_loop` pass sets.
+    pub fn set_pods_synced_for_test(&self) {
+        self.pods_synced.store(true, Ordering::SeqCst);
     }
 
     /// Test hook: pretend the last report went out `ago` ago with no delay.
@@ -3800,20 +3815,23 @@ impl Kubelet {
     /// 4. Remove stale "created" containers that were never started
     ///
     /// K8s ref: pkg/kubelet/kuberuntime/kuberuntime_gc.go — GarbageCollect
-    async fn container_gc(&self) {
+    pub async fn container_gc(&self) {
         // Snapshot before the pod list (see `pod_log_directories`).
         let log_dirs = self.runtime.pod_log_directories().unwrap_or_else(|e| {
             error!("Container GC: failed to read podLogsDirectory: {e}");
             Vec::new()
         });
-        // The pods that still exist, by UID, to tell deleted pods from live ones.
-        // K8s ref: kuberuntime_gc.go GarbageCollect(allSourcesReady): the dead
-        // containers of deleted pods are only evicted once every pod source has
-        // synced. A failed list is NOT "no pods exist" (it used to be, through
-        // unwrap_or_default, and every sandbox on the node was removed when the
-        // API server went away), so the pass still runs (the container limits and
-        // the redundant-sandbox cleanup do not need the pod set) but with
-        // `allSourcesReady` false: nothing is evicted as "deleted".
+        // `sourcesReady.AllReady()`: the sync loop has listed every pod and each
+        // configured static pod source has delivered its set. Read before the
+        // pods are collected, so a source that delivers meanwhile does not have
+        // its pods taken for deleted ones.
+        let all_sources_ready = self.pods_synced.load(Ordering::SeqCst)
+            && (self.pod_manifest_path.is_none()
+                || self.static_pod_file_delivered.load(Ordering::SeqCst))
+            && (self.static_pod_url_source.is_none()
+                || self.static_pod_url_delivered.load(Ordering::SeqCst));
+        // The pod objects the sources hold, by UID. A failed list is NOT "no
+        // pods exist" (#5560): nothing is evicted as removed then.
         let existing_pods: Option<HashMap<String, Pod>> =
             match self.storage.list::<Pod>("/registry/pods/").await {
                 Ok(pods) => {
@@ -3832,18 +3850,34 @@ impl Kubelet {
                     Some(by_uid)
                 }
                 Err(e) => {
-                    warn!(
-                    "Container GC: the pod sources are not ready, not evicting deleted pods: {e}"
-                );
+                    warn!("Container GC: failed to list pods, not evicting removed pods: {e}");
                     None
                 }
             };
-        let existing_pod_uids: Option<HashSet<String>> =
-            existing_pods.as_ref().map(|p| p.keys().cloned().collect());
+        // `podStateProvider.ShouldPodContentBeRemoved`: a pod the workers do not
+        // know is only removable once all sources are ready (`podsSynced`,
+        // pod_workers.go:709-718).
+        let should_remove_content = |uid: &str| {
+            let Some(pods) = existing_pods.as_ref() else {
+                return false;
+            };
+            let state = known_pod_state(
+                uid,
+                &self.pod_states.lock().unwrap(),
+                &self.worker_uids.lock().unwrap(),
+                |key| self.pod_workers.lock().unwrap().contains_key(key),
+            );
+            (state.is_some() || all_sources_ready)
+                && pod_content_removable(state.as_ref(), pods.get(uid))
+        };
 
         match self
             .runtime
-            .garbage_collect_containers(&self.container_gc_policy, existing_pod_uids.as_ref())
+            .garbage_collect_containers(
+                &self.container_gc_policy,
+                all_sources_ready,
+                should_remove_content,
+            )
             .await
         {
             Ok(removed) => {
@@ -3856,23 +3890,9 @@ impl Kubelet {
             }
         }
         // `GarbageCollect` runs this whatever the two steps above returned.
-        // `allSourcesReady`: the sync loop has listed every pod and each
-        // configured static pod source has delivered its set.
-        let all_sources_ready = self.pods_synced.load(Ordering::SeqCst)
-            && (self.pod_manifest_path.is_none()
-                || self.static_pod_file_delivered.load(Ordering::SeqCst))
-            && (self.static_pod_url_source.is_none()
-                || self.static_pod_url_delivered.load(Ordering::SeqCst));
-        if let Some(pods) = existing_pods.filter(|_| all_sources_ready) {
-            self.runtime.evict_pod_logs_directories(&log_dirs, |uid| {
-                let state = known_pod_state(
-                    uid,
-                    &self.pod_states.lock().unwrap(),
-                    &self.worker_uids.lock().unwrap(),
-                    |key| self.pod_workers.lock().unwrap().contains_key(key),
-                );
-                pod_content_removable(state.as_ref(), pods.get(uid))
-            });
+        if all_sources_ready {
+            self.runtime
+                .evict_pod_logs_directories(&log_dirs, should_remove_content);
         }
     }
 

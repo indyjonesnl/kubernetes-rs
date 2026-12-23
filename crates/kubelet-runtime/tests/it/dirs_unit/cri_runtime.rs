@@ -397,9 +397,9 @@ mod fake_cri_tests {
         run_pod_with_container(&mut cri, &pod("ns", "gone", "uid-gone")).await;
 
         // No pod exists at all: the worst case an empty list used to produce.
-        let none = std::collections::HashSet::new();
+        let none = std::collections::HashSet::<String>::new();
         assert_eq!(
-            rt.garbage_collect_containers(&Default::default(), Some(&none))
+            rt.garbage_collect_containers(&Default::default(), true, |uid| !none.contains(uid))
                 .await
                 .unwrap(),
             0
@@ -424,7 +424,7 @@ mod fake_cri_tests {
 
         let existing = std::collections::HashSet::from(["uid-keep".to_string()]);
         assert_eq!(
-            rt.garbage_collect_containers(&Default::default(), Some(&existing))
+            rt.garbage_collect_containers(&Default::default(), true, |uid| !existing.contains(uid))
                 .await
                 .unwrap(),
             2 // the dead container, then its now inactive sandbox
@@ -486,7 +486,7 @@ mod fake_cri_tests {
 
         let existing = std::collections::HashSet::from(["uid-new".to_string()]);
         assert_eq!(
-            rt.garbage_collect_containers(&Default::default(), Some(&existing))
+            rt.garbage_collect_containers(&Default::default(), true, |uid| !existing.contains(uid))
                 .await
                 .unwrap(),
             2 // the dead container, then its now inactive sandbox
@@ -546,9 +546,9 @@ mod fake_cri_tests {
             "uid-gone",
             ContainerState::ContainerRunning,
         );
-        let existing = std::collections::HashSet::new();
+        let existing = std::collections::HashSet::<String>::new();
 
-        rt.garbage_collect_containers(&Default::default(), Some(&existing))
+        rt.garbage_collect_containers(&Default::default(), true, |uid| !existing.contains(uid))
             .await
             .unwrap();
 
@@ -571,13 +571,13 @@ mod fake_cri_tests {
             ContainerState::ContainerExited,
             10,
         );
-        let existing = std::collections::HashSet::new();
+        let existing = std::collections::HashSet::<String>::new();
         let policy = kubernetes_rs_kubelet_runtime::cri_runtime::runtime::ContainerGcPolicy {
             min_age: std::time::Duration::from_secs(3600),
             ..Default::default()
         };
 
-        rt.garbage_collect_containers(&policy, Some(&existing))
+        rt.garbage_collect_containers(&policy, true, |uid| !existing.contains(uid))
             .await
             .unwrap();
 
@@ -606,7 +606,7 @@ mod fake_cri_tests {
         let existing = std::collections::HashSet::from(["uid-live".to_string()]);
 
         let n = rt
-            .garbage_collect_containers(&Default::default(), Some(&existing))
+            .garbage_collect_containers(&Default::default(), true, |uid| !existing.contains(uid))
             .await
             .unwrap();
 
@@ -636,7 +636,7 @@ mod fake_cri_tests {
             ..Default::default()
         };
 
-        rt.garbage_collect_containers(&policy, Some(&existing))
+        rt.garbage_collect_containers(&policy, true, |uid| !existing.contains(uid))
             .await
             .unwrap();
 
@@ -667,7 +667,7 @@ mod fake_cri_tests {
             ..Default::default()
         };
 
-        rt.garbage_collect_containers(&policy, Some(&existing))
+        rt.garbage_collect_containers(&policy, true, |uid| !existing.contains(uid))
             .await
             .unwrap();
 
@@ -683,9 +683,9 @@ mod fake_cri_tests {
         let fake = FakeCri::new();
         let (_cri, rt, _tmp) = setup_client(&fake).await;
         fake.add_sandbox("sb-ready", &[(labels::POD_UID, "uid-gone")]);
-        let existing = std::collections::HashSet::new();
+        let existing = std::collections::HashSet::<String>::new();
 
-        rt.garbage_collect_containers(&Default::default(), Some(&existing))
+        rt.garbage_collect_containers(&Default::default(), true, |uid| !existing.contains(uid))
             .await
             .unwrap();
 
@@ -707,9 +707,9 @@ mod fake_cri_tests {
             .iter()
             .filter(|c| *c == "StopPodSandbox")
             .count();
-        let existing = std::collections::HashSet::new();
+        let existing = std::collections::HashSet::<String>::new();
 
-        rt.garbage_collect_containers(&Default::default(), Some(&existing))
+        rt.garbage_collect_containers(&Default::default(), true, |uid| !existing.contains(uid))
             .await
             .unwrap();
 
@@ -729,7 +729,7 @@ mod fake_cri_tests {
     }
 
     /// GarbageCollect with allSourcesReady false (:411-430): the dead
-    /// containers of "deleted" pods stay, but the per-container limit still runs.
+    /// containers of removable pods stay, but the per-container limit still runs.
     #[tokio::test]
     async fn gc_without_pod_set_skips_deleted_pod_eviction_only() {
         let fake = FakeCri::new();
@@ -747,7 +747,7 @@ mod fake_cri_tests {
         }
 
         let n = rt
-            .garbage_collect_containers(&Default::default(), None)
+            .garbage_collect_containers(&Default::default(), false, |_| true)
             .await
             .unwrap();
 
@@ -755,6 +755,39 @@ mod fake_cri_tests {
         assert_eq!(n, 1);
         let left: Vec<String> = fake.containers().into_iter().map(|(id, _)| id).collect();
         assert_eq!(left, vec!["c-2".to_string()]);
+    }
+
+    /// `evictSandboxes` (:281-326) is not gated on `allSourcesReady`: a pod the
+    /// provider reports removable (an evicted one) loses every inactive sandbox,
+    /// one it does not loses all but the newest.
+    #[tokio::test]
+    async fn gc_evicts_sandboxes_by_the_pod_state_provider_alone() {
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        for (id, uid, created_at) in [
+            ("evicted-old", "uid-evicted", 1),
+            ("evicted-new", "uid-evicted", 2),
+            ("kept-old", "uid-kept", 1),
+            ("kept-new", "uid-kept", 2),
+        ] {
+            fake.add_pod_sandbox(kubernetes_rs_cri::v1::PodSandbox {
+                id: id.to_string(),
+                state: kubernetes_rs_cri::v1::PodSandboxState::SandboxNotready as i32,
+                created_at,
+                metadata: Some(kubernetes_rs_cri::v1::PodSandboxMetadata {
+                    uid: uid.to_string(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        }
+
+        rt.garbage_collect_containers(&Default::default(), false, |uid| uid == "uid-evicted")
+            .await
+            .unwrap();
+
+        let left: Vec<String> = fake.sandboxes().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(left, vec!["kept-new".to_string()]);
     }
 
     // ---- start_container against the fake (#3884) ------------------------------

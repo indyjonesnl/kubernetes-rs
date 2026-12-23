@@ -5316,6 +5316,9 @@ fn pod_content_is_kept_until_the_worker_terminated_the_pod() {
     assert!(!pod_content_removable(terminated, Some(&running)));
     assert!(pod_content_removable(None, None));
     assert!(!pod_content_removable(None, Some(&running)));
+    // Finished and dropped from `pod_states`: the object answers.
+    assert!(pod_content_removable(None, Some(&evicted)));
+    assert!(!pod_content_removable(None, Some(&deleted)));
 }
 
 /// Upstream's `podSyncStatuses` holds pods in `SyncPod` too: one whose API
@@ -5332,6 +5335,14 @@ fn a_pod_its_worker_still_syncs_is_known() {
     // Its worker is gone, or now syncs a replacement: unknown.
     assert_eq!(known_pod_state("uid-1", &states, &workers, |_| false), None);
     assert_eq!(known_pod_state("uid-0", &states, &workers, |_| true), None);
+    // Deleted while being killed, and the worker has since exited: the entry
+    // left behind does not keep the pod known.
+    states.insert("uid-1".to_string(), PodWorkerState::TerminatingPod);
+    assert_eq!(
+        known_pod_state("uid-1", &states, &workers, |_| true),
+        Some(PodWorkerState::TerminatingPod)
+    );
+    assert_eq!(known_pod_state("uid-1", &states, &workers, |_| false), None);
     states.insert("uid-1".to_string(), PodWorkerState::TerminatedPod);
     assert_eq!(
         known_pod_state("uid-1", &states, &workers, |_| true),

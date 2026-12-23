@@ -3879,22 +3879,23 @@ impl CriContainerRuntime {
     /// `evictContainers`, then `evictSandboxes`; the third step is
     /// [`Self::evict_pod_logs_directories`].
     ///
-    /// `existing_pod_uids` is the set of pods that still exist
-    /// (`podStateProvider.ShouldPodContentBeRemoved` is false for them), or
-    /// `None` when it could not be read: upstream's `allSourcesReady` is false
-    /// then and the dead containers of "deleted" pods are not evicted (:236-244).
-    /// A failed pod list must never read as "no pods exist" (#5560). Returns the
-    /// number of containers and sandboxes removed.
+    /// `should_remove_content` is `podStateProvider.ShouldPodContentBeRemoved`
+    /// by pod UID. `all_sources_ready` is `sourcesReady.AllReady()`: without it
+    /// no unit is evicted whole (:236-244). Returns the number of containers
+    /// and sandboxes removed.
     pub async fn garbage_collect_containers(
         &self,
         policy: &ContainerGcPolicy,
-        existing_pod_uids: Option<&std::collections::HashSet<String>>,
+        all_sources_ready: bool,
+        should_remove_content: impl Fn(&str) -> bool,
     ) -> Result<usize> {
         let mut cri = self.cri.clone();
         let mut removed = self
-            .evict_containers(&mut cri, policy, existing_pod_uids)
+            .evict_containers(&mut cri, policy, all_sources_ready, &should_remove_content)
             .await?;
-        removed += self.evict_sandboxes(&mut cri, existing_pod_uids).await?;
+        removed += self
+            .evict_sandboxes(&mut cri, &should_remove_content)
+            .await?;
         Ok(removed)
     }
 
@@ -3953,7 +3954,8 @@ impl CriContainerRuntime {
         &self,
         cri: &mut CriClient,
         policy: &ContainerGcPolicy,
-        existing_pod_uids: Option<&std::collections::HashSet<String>>,
+        all_sources_ready: bool,
+        should_remove_content: &impl Fn(&str) -> bool,
     ) -> Result<usize> {
         use std::collections::HashMap;
         // evictableContainers (:192-227): every container that is not running
@@ -3993,10 +3995,10 @@ impl CriContainerRuntime {
 
         let mut removed = 0;
         // Remove deleted pod containers if all sources are ready (:236-244).
-        if let Some(existing) = existing_pod_uids {
+        if all_sources_ready {
             let deleted: Vec<(String, String)> = units
                 .keys()
-                .filter(|(uid, _)| !existing.contains(uid))
+                .filter(|(uid, _)| should_remove_content(uid))
                 .cloned()
                 .collect();
             for key in deleted {
@@ -4101,8 +4103,8 @@ impl CriContainerRuntime {
     /// sandbox is *active* when it is `SANDBOX_READY` or still holds a container,
     /// and `removeOldestNSandboxes` (:197-212) only ever removes inactive ones: a
     /// deleted pod loses all of its inactive sandboxes, a pod that still exists
-    /// keeps its newest one. With no pod set to judge by (`None`) every pod is
-    /// treated as existing, so only the redundant older sandboxes can go.
+    /// keeps its newest one. Like upstream this step has no `allSourcesReady`
+    /// parameter: the provider answers false for a pod it does not know yet.
     ///
     /// Stopping the runtime pods of deleted pods is not GC's job (that is
     /// `HandlePodCleanups`, see `Kubelet::cleanup_orphaned_containers`), so a live
@@ -4110,7 +4112,7 @@ impl CriContainerRuntime {
     async fn evict_sandboxes(
         &self,
         cri: &mut CriClient,
-        existing_pod_uids: Option<&std::collections::HashSet<String>>,
+        should_remove_content: &impl Fn(&str) -> bool,
     ) -> Result<usize> {
         use std::collections::{HashMap, HashSet};
         let containers = cri.list_containers(None).await?;
@@ -4141,8 +4143,7 @@ impl CriContainerRuntime {
             // Note that the latest dead sandbox is also removed if there is
             // already an active one." / "Keep latest one if the pod still
             // exists." (:314-323)
-            let pod_removed = existing_pod_uids.is_some_and(|e| !e.contains(&uid));
-            let to_remove = if pod_removed {
+            let to_remove = if should_remove_content(&uid) {
                 group.len()
             } else {
                 group.len() - 1

@@ -4,17 +4,17 @@ use crate::controller_ref_manager::{
     StoragePatchControl,
 };
 use crate::deployment_util::{
-    new_deployment_condition, resolve_fenceposts, set_deployment_condition,
+    deployment_complete, deployment_progressing, deployment_timed_out, get_deployment_condition,
+    has_progress_deadline, new_deployment_condition, remove_deployment_condition,
+    replica_set_condition, resolve_fenceposts, set_deployment_condition, FAILED_RS_CREATE_REASON,
+    FOUND_NEW_RS_REASON, NEW_REPLICA_SET_REASON, NEW_RS_AVAILABLE_REASON, PAUSED_DEPLOY_REASON,
+    REPLICA_SET_UPDATED_REASON, RESUMED_DEPLOY_REASON, TIMED_OUT_REASON,
 };
-use chrono::Utc;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::policy::IntOrString;
 use kubernetes_rs_common::types::label_selector_as_selector;
 use kubernetes_rs_common::{
-    resources::{
-        Deployment, DeploymentCondition, DeploymentStatus, Pod, PodTemplateSpec, ReplicaSet,
-        ReplicaSetSpec,
-    },
+    resources::{Deployment, DeploymentStatus, Pod, PodTemplateSpec, ReplicaSet, ReplicaSetSpec},
     types::{ObjectMeta, TypeMeta},
 };
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
@@ -23,6 +23,15 @@ use std::{sync::Arc, time::Duration};
 use tracing::{debug, error, info, warn};
 
 /// `ReplicaSetsByCreationTimestamp` (controller_utils.go:1232-1237).
+fn deployment_key(deployment: &Deployment) -> String {
+    let namespace = deployment.metadata.namespace.as_deref();
+    build_key(
+        "deployments",
+        namespace.or(Some("default")),
+        &deployment.metadata.name,
+    )
+}
+
 fn sort_by_creation_timestamp(sets: &mut [ReplicaSet]) {
     sets.sort_by(|a, b| {
         a.metadata
@@ -510,6 +519,17 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 }
             }
 
+            // A paused Deployment already has a `Progressing` condition by now
+            // upstream (`checkPausedConditions` runs first).
+            let found_new_rs = new_rs.filter(|_| {
+                !deployment.spec.paused.unwrap_or(false)
+                    && deployment
+                        .status
+                        .as_ref()
+                        .and_then(|s| get_deployment_condition(s, "Progressing"))
+                        .is_none()
+            });
+
             // Update deployment annotation
             let current_dep_rev = deployment
                 .metadata
@@ -536,6 +556,11 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 let written = self.storage.update(&key, &updated).await?;
                 self.remember_own_write(&key, written);
             }
+            if let Some(rs) = found_new_rs {
+                let message = format!("Found new replica set {:?}", rs.metadata.name);
+                self.set_progressing(deployment, "True", FOUND_NEW_RS_REASON, &message)
+                    .await?;
+            }
         }
 
         debug!(
@@ -549,8 +574,12 @@ impl<S: Storage + 'static> DeploymentController<S> {
         // a Deployment being deleted gets `syncStatusOnly` (sync.go), after its
         // ReplicaSets are claimed and their revision synced.
         if deployment.metadata.deletion_timestamp.is_some() {
-            return self.sync_status_only(deployment, &owned_replicasets).await;
+            return self
+                .sync_deployment_status(deployment, &owned_replicasets)
+                .await;
         }
+
+        self.check_paused_conditions(deployment).await?;
 
         // Paused deployments freeze all rollout activity: no new ReplicaSet
         // creation, no scaling of existing RSes (up or down). Status is still
@@ -680,7 +709,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
                         namespace,
                     )
                     .await;
-                    return self.update_deployment_status(deployment).await;
+                    return self.update_status(deployment, false).await;
                 }
             }
         }
@@ -794,7 +823,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
 
                 if !updates.is_empty() {
                     // Status will be updated at end of reconcile
-                    return self.update_deployment_status(deployment).await;
+                    return self.update_status(deployment, false).await;
                 }
             }
         }
@@ -1419,10 +1448,19 @@ impl<S: Storage + 'static> DeploymentController<S> {
                     "Created ReplicaSet {}/{} with {} replicas for deployment {}",
                     namespace, rs_name, replicas, deployment.metadata.name
                 );
+                let message = format!("Created new replica set {rs_name:?}");
+                self.set_progressing(deployment, "True", NEW_REPLICA_SET_REASON, &message)
+                    .await?;
             }
             Err(e) => {
                 // `case errors.IsAlreadyExists(err):` — deployment/sync.go:235.
-                if !kubernetes_rs_controller_support::controller_helpers::is_already_exists(&e) {
+                use kubernetes_rs_controller_support::controller_helpers;
+                if !controller_helpers::is_already_exists(&e) {
+                    let message = format!("Failed to create new replica set {rs_name:?}: {e}");
+                    // The create error is the one to report.
+                    let _ = self
+                        .set_progressing(deployment, "False", FAILED_RS_CREATE_REASON, &message)
+                        .await;
                     return Err(e);
                 }
                 self.resolve_name_collision(deployment, &key, e).await?;
@@ -1750,25 +1788,47 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .count() as i32
     }
 
-    /// `syncStatusOnly` -> `syncDeploymentStatus` -> `calculateStatus`
-    /// (pkg/controller/deployment/sync.go): the counts come from the
-    /// ReplicaSets' own specs and statuses, existing conditions are kept and
-    /// only `Available` is set.
-    async fn sync_status_only(
+    /// The Deployment as this sync last saw it: its own earlier write, or the
+    /// object it read.
+    fn latest(&self, key: &str, deployment: &Deployment) -> Deployment {
+        match self.take_own_write(key) {
+            Some(written) => {
+                self.remember_own_write(key, written.clone());
+                written
+            }
+            None => deployment.clone(),
+        }
+    }
+
+    /// `UpdateStatus` on the object this sync read, so a Deployment changed
+    /// since is a Conflict that the workqueue retries (#2160). A re-read would
+    /// clobber that change with a status computed from the stale one.
+    async fn write_status(
         &self,
-        deployment: &Deployment,
-        replicasets: &[ReplicaSet],
+        key: &str,
+        updated: &Deployment,
     ) -> kubernetes_rs_common::Result<()> {
+        let written = self.storage.update_status_cas(key, updated).await?;
+        self.remember_own_write(key, written);
+        Ok(())
+    }
+
+    /// `calculateStatus` (pkg/controller/deployment/sync.go): counts come from
+    /// ReplicaSet status, conditions other than `Available` are kept.
+    fn calculate_status(
+        &self,
+        replicasets: &[ReplicaSet],
+        deployment: &Deployment,
+    ) -> DeploymentStatus {
         let status_of = |rs: &ReplicaSet| rs.status.clone().unwrap_or_default();
-        let new_rs = replicasets
-            .iter()
-            .find(|rs| self.replicaset_matches_template(rs, deployment));
+        let new_rs = self.find_new_replicaset(replicasets, deployment);
         let old = deployment.status.clone().unwrap_or_default();
 
         let available: i32 = replicasets
             .iter()
             .map(|rs| status_of(rs).available_replicas)
             .sum();
+        // `GetReplicaCountForReplicaSets`: what was asked for, not what runs.
         let desired_total: i32 = replicasets.iter().map(|rs| rs.spec.replicas).sum();
         // `GetTerminatingReplicaCountForReplicaSets`: unknown when a synced
         // ReplicaSet does not report it.
@@ -1844,27 +1904,199 @@ impl<S: Storage + 'static> DeploymentController<S> {
             )
         };
         set_deployment_condition(&mut status, condition);
-
-        if deployment.status.as_ref() == Some(&status) {
-            return Ok(());
-        }
-        let key = build_key(
-            "deployments",
-            deployment.metadata.namespace.as_deref().or(Some("default")),
-            &deployment.metadata.name,
-        );
-        // The object this sync read, or what it wrote since (#2160).
-        let mut updated = self
-            .take_own_write(&key)
-            .unwrap_or_else(|| deployment.clone());
-        updated.status = Some(status);
-        self.storage.update_status_cas(&key, &updated).await?;
-        Ok(())
+        status
     }
 
+    /// `syncDeploymentStatus` (sync.go): used when paused, scaling or being
+    /// deleted, where progress is not estimated.
+    async fn sync_deployment_status(
+        &self,
+        deployment: &Deployment,
+        replicasets: &[ReplicaSet],
+    ) -> kubernetes_rs_common::Result<()> {
+        let key = deployment_key(deployment);
+        let mut updated = self.latest(&key, deployment);
+        let status = self.calculate_status(replicasets, &updated);
+        if updated.status.as_ref() == Some(&status) {
+            return Ok(());
+        }
+        updated.status = Some(status);
+        self.write_status(&key, &updated).await
+    }
+
+    /// `syncRolloutStatus` (pkg/controller/deployment/progress.go). Upstream
+    /// also queues a check for the deadline (`requeueStuckDeployment`); the
+    /// periodic resync does that here.
+    async fn sync_rollout_status(
+        &self,
+        deployment: &Deployment,
+        replicasets: &[ReplicaSet],
+    ) -> kubernetes_rs_common::Result<()> {
+        let key = deployment_key(deployment);
+        let mut updated = self.latest(&key, deployment);
+        let mut status = self.calculate_status(replicasets, &updated);
+        let new_rs = self.find_new_replicaset(replicasets, &updated);
+
+        let has_deadline = has_progress_deadline(&updated);
+        if !has_deadline {
+            remove_deployment_condition(&mut status, "Progressing");
+        }
+        let old = updated.status.clone().unwrap_or_default();
+        let current = get_deployment_condition(&old, "Progressing");
+        let complete = status.replicas == status.updated_replicas
+            && current.is_some_and(|c| c.reason.as_deref() == Some(NEW_RS_AVAILABLE_REASON));
+        if has_deadline && !complete {
+            let subject = match new_rs {
+                Some(rs) => format!("ReplicaSet {:?}", rs.metadata.name),
+                None => format!("Deployment {:?}", updated.metadata.name),
+            };
+            if deployment_complete(&updated, &status) {
+                set_deployment_condition(
+                    &mut status,
+                    new_deployment_condition(
+                        "Progressing",
+                        "True",
+                        NEW_RS_AVAILABLE_REASON,
+                        &format!("{subject} has successfully progressed."),
+                    ),
+                );
+            } else if deployment_progressing(&old, &status) {
+                let mut condition = new_deployment_condition(
+                    "Progressing",
+                    "True",
+                    REPLICA_SET_UPDATED_REASON,
+                    &format!("{subject} is progressing."),
+                );
+                // Same reason, but `lastUpdateTime` must move: replace it,
+                // keeping `lastTransitionTime` if it was already True.
+                if let Some(cur) = current {
+                    if cur.status == "True" {
+                        condition.last_transition_time = cur.last_transition_time;
+                    }
+                    remove_deployment_condition(&mut status, "Progressing");
+                }
+                set_deployment_condition(&mut status, condition);
+            } else if deployment_timed_out(&updated, &status) {
+                set_deployment_condition(
+                    &mut status,
+                    new_deployment_condition(
+                        "Progressing",
+                        "False",
+                        TIMED_OUT_REASON,
+                        &format!("{subject} has timed out progressing."),
+                    ),
+                );
+            }
+        }
+
+        // `getReplicaFailures`: the new ReplicaSet's failure before the others'.
+        let failure = new_rs
+            .into_iter()
+            .chain(replicasets)
+            .filter_map(|rs| rs.status.as_ref()?.conditions.as_ref())
+            .flatten()
+            .find(|c| c.condition_type == "ReplicaFailure");
+        match failure {
+            Some(c) => set_deployment_condition(&mut status, replica_set_condition(c)),
+            None => remove_deployment_condition(&mut status, "ReplicaFailure"),
+        }
+
+        if updated.status.as_ref() == Some(&status) {
+            return Ok(());
+        }
+        updated.status = Some(status);
+        self.write_status(&key, &updated).await
+    }
+
+    /// `checkPausedConditions` (sync.go): records pause and resume, so a
+    /// resumed Deployment is not reported as timed out.
+    async fn check_paused_conditions(
+        &self,
+        deployment: &Deployment,
+    ) -> kubernetes_rs_common::Result<()> {
+        if !has_progress_deadline(deployment) {
+            return Ok(());
+        }
+        let key = deployment_key(deployment);
+        let mut updated = self.latest(&key, deployment);
+        let reason = updated
+            .status
+            .as_ref()
+            .and_then(|s| get_deployment_condition(s, "Progressing"))
+            .and_then(|c| c.reason.clone());
+        // Lack of progress, once reported, is not overwritten.
+        if reason.as_deref() == Some(TIMED_OUT_REASON) {
+            return Ok(());
+        }
+        let was_paused = reason.as_deref() == Some(PAUSED_DEPLOY_REASON);
+        let paused = deployment.spec.paused.unwrap_or(false);
+        let condition = match (paused, was_paused) {
+            (true, false) => new_deployment_condition(
+                "Progressing",
+                "Unknown",
+                PAUSED_DEPLOY_REASON,
+                "Deployment is paused",
+            ),
+            (false, true) => new_deployment_condition(
+                "Progressing",
+                "Unknown",
+                RESUMED_DEPLOY_REASON,
+                "Deployment is resumed",
+            ),
+            _ => return Ok(()),
+        };
+        set_deployment_condition(
+            updated.status.get_or_insert_with(Default::default),
+            condition,
+        );
+        self.write_status(&key, &updated).await
+    }
+
+    /// Record a `Progressing` condition from `getNewReplicaSet` (sync.go).
+    async fn set_progressing(
+        &self,
+        deployment: &Deployment,
+        status: &str,
+        reason: &str,
+        message: &str,
+    ) -> kubernetes_rs_common::Result<()> {
+        if !has_progress_deadline(deployment) {
+            return Ok(());
+        }
+        let key = deployment_key(deployment);
+        let mut updated = self.latest(&key, deployment);
+        set_deployment_condition(
+            updated.status.get_or_insert_with(Default::default),
+            new_deployment_condition("Progressing", status, reason, message),
+        );
+        self.write_status(&key, &updated).await
+    }
+
+    /// `FindNewReplicaSet`: the list is sorted oldest first.
+    fn find_new_replicaset<'a>(
+        &self,
+        replicasets: &'a [ReplicaSet],
+        deployment: &Deployment,
+    ) -> Option<&'a ReplicaSet> {
+        replicasets
+            .iter()
+            .find(|rs| self.replicaset_matches_template(rs, deployment))
+    }
+
+    /// Status after a rollout step: `syncRolloutStatus`, or
+    /// `syncDeploymentStatus` for a paused Deployment.
     pub async fn update_deployment_status(
         &self,
         deployment: &Deployment,
+    ) -> kubernetes_rs_common::Result<()> {
+        let estimate_progress = !deployment.spec.paused.unwrap_or(false);
+        self.update_status(deployment, estimate_progress).await
+    }
+
+    async fn update_status(
+        &self,
+        deployment: &Deployment,
+        estimate_progress: bool,
     ) -> kubernetes_rs_common::Result<()> {
         let namespace = deployment
             .metadata
@@ -1872,200 +2104,17 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .as_deref()
             .unwrap_or("default");
 
-        // Get all ReplicaSets owned by this deployment
+        // Listed again: this sync may have created or scaled ReplicaSets.
         let rs_prefix = build_prefix("replicasets", Some(namespace));
         let all_replicasets: Vec<ReplicaSet> = self.storage.list(&rs_prefix).await?;
-
         let mut owned_replicasets: Vec<ReplicaSet> = all_replicasets
             .into_iter()
             .filter(|rs| self.is_owned_by_deployment(rs, deployment))
             .collect();
         sort_by_creation_timestamp(&mut owned_replicasets);
 
-        // Aggregate status from all ReplicaSets.
-        // If a ReplicaSet has no status yet (controller hasn't run), fall back to
-        // counting its pods directly so the deployment status is never stuck at 0.
-        let mut total_replicas = 0;
-        let mut ready_replicas = 0;
-        let mut available_replicas = 0;
-        let mut updated_replicas = 0;
-
-        let new_rs_name = owned_replicasets
-            .iter()
-            .find(|rs| self.replicaset_matches_template(rs, deployment))
-            .map(|rs| rs.metadata.name.clone());
-
-        for rs in &owned_replicasets {
-            // Always count pods directly for the most accurate status.
-            // RS status may be stale if the RS controller hasn't run recently.
-            let (pod_total, pod_ready, pod_available) = self.count_pods_for_replicaset(rs).await;
-
-            // Use the higher of RS status or direct pod count
-            if let Some(status) = &rs.status {
-                total_replicas += std::cmp::max(status.replicas, pod_total);
-                ready_replicas += std::cmp::max(status.ready_replicas, pod_ready);
-                available_replicas += std::cmp::max(status.available_replicas, pod_available);
-            } else {
-                total_replicas += pod_total;
-                ready_replicas += pod_ready;
-                available_replicas += pod_available;
-            }
-
-            if new_rs_name.as_ref() == Some(&rs.metadata.name) {
-                if let Some(status) = &rs.status {
-                    updated_replicas += std::cmp::max(status.replicas, pod_total);
-                } else {
-                    updated_replicas += pod_total;
-                }
-            }
-        }
-
-        let desired_replicas = deployment.spec.replicas.unwrap_or(1);
-
-        let unavailable = if total_replicas > available_replicas {
-            total_replicas - available_replicas
-        } else {
-            0
-        };
-
-        // Build status conditions — merge with existing, preserving unknown types
-        let mut conditions = deployment
-            .status
-            .as_ref()
-            .and_then(|s| s.conditions.clone())
-            .unwrap_or_default();
-
-        // Remove only the types we manage, then add our computed ones
-        conditions.retain(|c| {
-            c.condition_type != "Available"
-                && c.condition_type != "Progressing"
-                && c.condition_type != "ReplicaFailure"
-        });
-
-        // Available condition
-        if available_replicas >= desired_replicas {
-            conditions.push(DeploymentCondition {
-                condition_type: "Available".to_string(),
-                status: "True".to_string(),
-                last_transition_time: Some(Utc::now()),
-                last_update_time: Some(Utc::now()),
-                reason: Some("MinimumReplicasAvailable".to_string()),
-                message: Some("Deployment has minimum availability.".to_string()),
-            });
-        } else {
-            conditions.push(DeploymentCondition {
-                condition_type: "Available".to_string(),
-                status: "False".to_string(),
-                last_transition_time: Some(Utc::now()),
-                last_update_time: Some(Utc::now()),
-                reason: Some("MinimumReplicasUnavailable".to_string()),
-                message: Some(format!(
-                    "Deployment does not have minimum availability. {} of {} available.",
-                    available_replicas, desired_replicas
-                )),
-            });
-        }
-
-        // Progressing condition — check progressDeadlineSeconds
-        let progress_deadline = deployment.spec.progress_deadline_seconds.unwrap_or(600);
-        let deadline_exceeded = if available_replicas < desired_replicas {
-            // Check if the deployment has been progressing long enough to exceed the deadline
-            deployment
-                .metadata
-                .creation_timestamp
-                .map(|ct| {
-                    let elapsed = Utc::now().signed_duration_since(ct).num_seconds();
-                    elapsed > progress_deadline as i64
-                })
-                .unwrap_or(false)
-        } else {
-            false
-        };
-
-        if deadline_exceeded {
-            conditions.push(DeploymentCondition {
-                condition_type: "Progressing".to_string(),
-                status: "False".to_string(),
-                last_transition_time: Some(Utc::now()),
-                last_update_time: Some(Utc::now()),
-                reason: Some("ProgressDeadlineExceeded".to_string()),
-                message: Some(format!(
-                    "ReplicaSet \"{}\" has timed out progressing.",
-                    owned_replicasets
-                        .first()
-                        .map(|rs| rs.metadata.name.as_str())
-                        .unwrap_or("unknown")
-                )),
-            });
-        } else if updated_replicas == desired_replicas && available_replicas >= desired_replicas {
-            conditions.push(DeploymentCondition {
-                condition_type: "Progressing".to_string(),
-                status: "True".to_string(),
-                last_transition_time: Some(Utc::now()),
-                last_update_time: Some(Utc::now()),
-                reason: Some("NewReplicaSetAvailable".to_string()),
-                message: Some(format!(
-                    "ReplicaSet \"{}\" has successfully progressed.",
-                    owned_replicasets
-                        .first()
-                        .map(|rs| rs.metadata.name.as_str())
-                        .unwrap_or("unknown")
-                )),
-            });
-        } else {
-            conditions.push(DeploymentCondition {
-                condition_type: "Progressing".to_string(),
-                status: "True".to_string(),
-                last_transition_time: Some(Utc::now()),
-                last_update_time: Some(Utc::now()),
-                reason: Some("ReplicaSetUpdated".to_string()),
-                message: Some(format!(
-                    "ReplicaSet \"{}\" is progressing.",
-                    owned_replicasets
-                        .first()
-                        .map(|rs| rs.metadata.name.as_str())
-                        .unwrap_or("unknown")
-                )),
-            });
-        }
-
-        // Surface ReplicaFailure from owned ReplicaSets. Upstream
-        // (pkg/controller/deployment/sync.go calculateStatus) copies the RS
-        // ReplicaFailure condition onto the Deployment so callers see the
-        // underlying pod-creation failure (e.g. quota exceeded).
-        if let Some((reason, message)) = owned_replicasets.iter().find_map(|rs| {
-            rs.status
-                .as_ref()
-                .and_then(|s| s.conditions.as_ref())
-                .and_then(|cs| {
-                    cs.iter()
-                        .find(|c| c.condition_type == "ReplicaFailure" && c.status == "True")
-                })
-                .map(|c| (c.reason.clone(), c.message.clone()))
-        }) {
-            conditions.push(DeploymentCondition {
-                condition_type: "ReplicaFailure".to_string(),
-                status: "True".to_string(),
-                last_transition_time: Some(Utc::now()),
-                last_update_time: Some(Utc::now()),
-                reason,
-                message,
-            });
-        }
-
-        let new_status = DeploymentStatus {
-            replicas: Some(total_replicas),
-            ready_replicas: Some(ready_replicas),
-            available_replicas: Some(available_replicas),
-            unavailable_replicas: Some(unavailable),
-            updated_replicas: Some(updated_replicas),
-            conditions: Some(conditions),
-            collision_count: deployment.status.as_ref().and_then(|s| s.collision_count),
-            observed_generation: deployment.metadata.generation,
-            terminating_replicas: None,
-        };
-
-        // Check if the revision annotation needs updating
+        // The revision annotation is metadata (a normal PUT); the status is
+        // written to its subresource, over the object this write returned.
         let max_revision = owned_replicasets
             .iter()
             .filter_map(|rs| {
@@ -2076,191 +2125,27 @@ impl<S: Storage + 'static> DeploymentController<S> {
                     .and_then(|v| v.parse::<i64>().ok())
             })
             .max();
-
-        // Compare old status (ignoring condition timestamps) with new status counts.
-        // For deployments, we compare the numeric fields to decide if an update is needed,
-        // since condition timestamps always change.
-        let old_status = &deployment.status;
-        let status_changed = match old_status {
-            Some(old) => {
-                old.replicas != new_status.replicas
-                    || old.ready_replicas != new_status.ready_replicas
-                    || old.available_replicas != new_status.available_replicas
-                    || old.unavailable_replicas != new_status.unavailable_replicas
-                    || old.updated_replicas != new_status.updated_replicas
-                    || old.observed_generation != new_status.observed_generation
-                    || old.conditions.as_ref().map(|c| {
-                        c.iter()
-                            .map(|cond| (&cond.condition_type, &cond.status, &cond.reason))
-                            .collect::<Vec<_>>()
-                    }) != new_status.conditions.as_ref().map(|c| {
-                        c.iter()
-                            .map(|cond| (&cond.condition_type, &cond.status, &cond.reason))
-                            .collect::<Vec<_>>()
-                    })
-            }
-            None => true,
-        };
-
-        let revision_changed = max_revision.is_some_and(|rev| {
-            let current = deployment
+        if let Some(rev) = max_revision {
+            let key = deployment_key(deployment);
+            let mut updated = self.latest(&key, deployment);
+            let rev = rev.to_string();
+            let annotations = updated
                 .metadata
                 .annotations
-                .as_ref()
-                .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                .and_then(|v| v.parse::<i64>().ok());
-            current != Some(rev)
-        });
-
-        // Only write if status or revision annotation actually changed
-        if status_changed || revision_changed {
-            let key = build_key("deployments", Some(namespace), &deployment.metadata.name);
-            // Upstream writes status on the object this sync read, never on a
-            // re-read: `syncRolloutStatus` does `newDeployment := d;
-            // newDeployment.Status = newStatus; dc.client.AppsV1().
-            // Deployments(d.Namespace).UpdateStatus(ctx, newDeployment, ...)`
-            // (pkg/controller/deployment/progress.go:113-116, sync.go:487-490) and the registry's
-            // Update enforces the resourceVersion, so a Deployment changed
-            // since the read is a Conflict that the workqueue retries
-            // (#2160). A re-read here would clobber that change with a status
-            // computed from the stale one.
-            let mut updated_deployment: Deployment = self
-                .take_own_write(&key)
-                .unwrap_or_else(|| deployment.clone());
-
-            // The revision annotation is metadata (a normal PUT); the replica
-            // counts/conditions are status (the /status subresource — a full PUT
-            // strips `.status` through the api-server). Write each to its own
-            // path so both persist in API mode. The status write carries the
-            // object the metadata write returned: our own first write must not
-            // make the status write's resourceVersion stale.
-            if let Some(rev) = max_revision {
-                let rev = rev.to_string();
-                let annotations = updated_deployment
-                    .metadata
-                    .annotations
-                    .get_or_insert_with(std::collections::HashMap::new);
-                // This sync may already have written it (own_writes).
-                if annotations.get("deployment.kubernetes.io/revision") != Some(&rev) {
-                    annotations.insert("deployment.kubernetes.io/revision".to_string(), rev);
-                    updated_deployment = self.storage.update(&key, &updated_deployment).await?;
-                }
-            }
-            if status_changed {
-                updated_deployment.status = Some(new_status);
-                self.storage
-                    .update_status_cas(&key, &updated_deployment)
-                    .await?;
+                .get_or_insert_with(std::collections::HashMap::new);
+            if annotations.get("deployment.kubernetes.io/revision") != Some(&rev) {
+                annotations.insert("deployment.kubernetes.io/revision".to_string(), rev);
+                let written = self.storage.update(&key, &updated).await?;
+                self.remember_own_write(&key, written);
             }
         }
 
-        debug!(
-            "Updated status for deployment {}/{}: total={}, ready={}, available={}, updated={}",
-            namespace,
-            deployment.metadata.name,
-            total_replicas,
-            ready_replicas,
-            available_replicas,
-            updated_replicas
-        );
-
-        Ok(())
-    }
-
-    /// Count pods owned by a ReplicaSet directly from storage.
-    /// Returns (total, ready, available).
-    /// Used as a fallback when the RS has no status yet.
-    async fn count_pods_for_replicaset(&self, rs: &ReplicaSet) -> (i32, i32, i32) {
-        let namespace = rs.metadata.namespace.as_deref().unwrap_or("default");
-        let pods_prefix = build_prefix("pods", Some(namespace));
-        let all_pods: Vec<Pod> = self.storage.list(&pods_prefix).await.unwrap_or_default();
-
-        let mut total = 0i32;
-        let mut ready = 0i32;
-        let mut available = 0i32;
-
-        for pod in &all_pods {
-            // Skip terminated or deleting pods
-            if pod.metadata.deletion_timestamp.is_some() {
-                continue;
-            }
-            if let Some(ref status) = pod.status {
-                if let Some(ref phase) = status.phase {
-                    if matches!(
-                        phase,
-                        kubernetes_rs_common::types::Phase::Failed
-                            | kubernetes_rs_common::types::Phase::Succeeded
-                    ) {
-                        continue;
-                    }
-                }
-            }
-
-            // Check if pod is owned by this RS
-            let owned = pod
-                .metadata
-                .owner_references
-                .as_ref()
-                .map(|refs| {
-                    refs.iter()
-                        .any(|r| r.kind == "ReplicaSet" && r.name == rs.metadata.name)
-                })
-                .unwrap_or(false);
-
-            if !owned {
-                // Fallback: check label selector match
-                let labels_match = if let Some(match_labels) = rs
-                    .spec
-                    .selector
-                    .as_ref()
-                    .and_then(|s| s.match_labels.as_ref())
-                {
-                    if let Some(pod_labels) = &pod.metadata.labels {
-                        match_labels
-                            .iter()
-                            .all(|(k, v)| pod_labels.get(k) == Some(v))
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                if !labels_match {
-                    continue;
-                }
-            }
-
-            total += 1;
-
-            // Check readiness
-            let is_ready = pod
-                .status
-                .as_ref()
-                .and_then(|s| s.conditions.as_ref())
-                .map(|conds| {
-                    conds
-                        .iter()
-                        .any(|c| c.condition_type == "Ready" && c.status == "True")
-                })
-                .unwrap_or(false);
-
-            if is_ready {
-                ready += 1;
-                // Check availability (minReadySeconds)
-                let min_ready = rs.spec.min_ready_seconds.unwrap_or(0);
-                if min_ready > 0 {
-                    if let Some(creation) = pod.metadata.creation_timestamp {
-                        let elapsed = chrono::Utc::now().signed_duration_since(creation);
-                        if elapsed.num_seconds() >= min_ready as i64 {
-                            available += 1;
-                        }
-                    }
-                } else {
-                    available += 1;
-                }
-            }
+        if estimate_progress {
+            self.sync_rollout_status(deployment, &owned_replicasets)
+                .await
+        } else {
+            self.sync_deployment_status(deployment, &owned_replicasets)
+                .await
         }
-
-        (total, ready, available)
     }
 }

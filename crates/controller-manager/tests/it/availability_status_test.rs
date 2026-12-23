@@ -291,18 +291,11 @@ fn make_deployment(name: &str, namespace: &str, replicas: i32) -> Deployment {
     }
 }
 
-/// Regression test for 36ff92b.
-///
-/// Setup:
-///   - Deployment owns an RS.
-///   - RS has `status.available_replicas = 0`  (stale / not yet updated).
-///   - 3 pods owned by that RS are in storage with `Ready=True`.
-///
-/// After reconciling the Deployment, `Deployment.status.available_replicas`
-/// must equal 3 (pod truth wins over stale RS status).
-/// Reverting the fix makes the Deployment trust the stale RS field → reports 0.
+/// `calculateStatus` (pkg/controller/deployment/sync.go) reads ReplicaSet
+/// status only: the Deployment follows what the ReplicaSet controller reports,
+/// not the pods.
 #[tokio::test]
-async fn test_deployment_available_replicas_ignores_stale_rs_status() {
+async fn test_deployment_status_follows_replicaset_status() {
     let storage = Arc::new(MemoryStorage::new());
     let dep_controller = DeploymentController::new(storage.clone(), 10);
 
@@ -330,7 +323,7 @@ async fn test_deployment_available_replicas_ignores_stale_rs_status() {
     rs.status = Some(ReplicaSetStatus {
         replicas: 3,
         ready_replicas: 3,
-        available_replicas: 0, // stale
+        available_replicas: 0, // not reported yet
         fully_labeled_replicas: Some(3),
         observed_generation: None,
         conditions: None,
@@ -346,22 +339,20 @@ async fn test_deployment_available_replicas_ignores_stale_rs_status() {
         storage.create(&pod_key, &pod).await.unwrap();
     }
 
-    // Reconcile the Deployment — it must count pods directly, not trust RS.status
     dep_controller.reconcile_all().await.unwrap();
-
     let updated_dep: Deployment = storage.get(&dep_key).await.unwrap();
-    let status = updated_dep
-        .status
-        .expect("Deployment must have status after reconcile");
-
-    println!(
-        "36ff92b regression: dep available_replicas={:?}",
-        status.available_replicas
+    assert_eq!(
+        updated_dep.status.and_then(|s| s.available_replicas),
+        Some(0)
     );
 
+    let mut rs: ReplicaSet = storage.get(&rs_key).await.unwrap();
+    rs.status.as_mut().unwrap().available_replicas = 3;
+    storage.update(&rs_key, &rs).await.unwrap();
+    dep_controller.reconcile_all().await.unwrap();
+    let updated_dep: Deployment = storage.get(&dep_key).await.unwrap();
     assert_eq!(
-        status.available_replicas,
-        Some(3),
-        "Deployment must report 3 available replicas from direct pod count, not stale RS status=0 (36ff92b)"
+        updated_dep.status.and_then(|s| s.available_replicas),
+        Some(3)
     );
 }

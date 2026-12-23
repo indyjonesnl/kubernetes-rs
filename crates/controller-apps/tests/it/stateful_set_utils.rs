@@ -46,3 +46,13 @@ fn ascending_ordinal_sorts_numerically() {
     sort_ascending_ordinal(&mut pods);
     assert_eq!(pods, ["w-0", "w-1", "w-2", "w-10"]);
 }
+
+#[test]
+fn descending_ordinal_sorts_numerically() {
+    let mut pods: Vec<String> = ["w-1", "w-10", "w-0", "w-2"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    sort_descending_ordinal_by(&mut pods, |n| n);
+    assert_eq!(pods, ["w-10", "w-2", "w-1", "w-0"]);
+}

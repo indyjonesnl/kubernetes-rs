@@ -55,8 +55,7 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------------
 
 /// Returns `(router, storage)` backed by a fresh `MemoryStorage` with
-/// `skip_auth=true` so tests can drive requests without bearer tokens,
-/// exactly as the upstream Ginkgo suite uses an admin client.
+/// `AlwaysAllow`, so tests can drive requests without bearer tokens.
 fn spawn_router() -> (TestApiServer, Arc<MemoryStorage>) {
     let api = TestApiServer::new();
     let mem = api.storage.clone();

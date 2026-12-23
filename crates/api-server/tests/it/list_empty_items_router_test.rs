@@ -15,7 +15,7 @@
 //!
 //! Harness mirrors `integration_configmap_lifecycle.rs`:
 //!   * `Arc<MemoryStorage>` backend.
-//!   * `AlwaysAllowAuthorizer` + `skip_auth=true` so no bearer token is needed.
+//!   * anonymous requests + `AlwaysAllowAuthorizer` so no bearer token is needed.
 //!   * `tower::ServiceExt::oneshot` per request.
 
 use axum::http::StatusCode;
@@ -23,7 +23,7 @@ use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::{json, Value};
 
 // Harness: `TestApiServer` (kubernetes-rs-test-support) — `build_router` on
-// `MemoryStorage` with `--skip-auth`, driven via `tower::oneshot`. `send_raw`
+// `MemoryStorage` with no credentials (anonymous, `AlwaysAllow`), driven via `tower::oneshot`. `send_raw`
 // returns the raw bytes for the wire-level `"items":` substring check below.
 
 /// Assert the parsed list body has `items` present, as an array, and empty.

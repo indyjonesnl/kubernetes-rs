@@ -3,7 +3,7 @@
 //! the privilege-escalation checks of `pkg/registry/rbac/<kind>/policybased/`.
 //!
 //! Escalation tests run as an impersonated user (`Impersonate-User`): the
-//! default `skip_auth` identity is `system:masters`, which
+//! test client's identity is in `system:masters`, which
 //! `rbacregistry.EscalationAllowed` (escalation_check.go:33-47) always lets
 //! through.
 

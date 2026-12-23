@@ -409,44 +409,23 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
         desired_replicas: i32,
     ) -> Result<()> {
-        match target_ref.kind.as_str() {
-            "Deployment" => {
-                let key = build_key("deployments", Some(namespace), &target_ref.name);
-                let mut deployment: Deployment = self.storage.get(&key).await?;
-                deployment.spec.replicas = Some(desired_replicas);
-                self.storage.update(&key, &deployment).await?;
-                info!(
-                    "Scaled Deployment {}/{} to {} replicas",
-                    namespace, target_ref.name, desired_replicas
-                );
-            }
-            "ReplicaSet" => {
-                let key = build_key("replicasets", Some(namespace), &target_ref.name);
-                let mut replicaset: ReplicaSet = self.storage.get(&key).await?;
-                replicaset.spec.replicas = desired_replicas;
-                self.storage.update(&key, &replicaset).await?;
-                info!(
-                    "Scaled ReplicaSet {}/{} to {} replicas",
-                    namespace, target_ref.name, desired_replicas
-                );
-            }
-            "StatefulSet" => {
-                let key = build_key("statefulsets", Some(namespace), &target_ref.name);
-                let mut statefulset: StatefulSet = self.storage.get(&key).await?;
-                statefulset.spec.replicas = Some(desired_replicas);
-                self.storage.update(&key, &statefulset).await?;
-                info!(
-                    "Scaled StatefulSet {}/{} to {} replicas",
-                    namespace, target_ref.name, desired_replicas
-                );
-            }
+        let resource = match target_ref.kind.as_str() {
+            "Deployment" => "deployments",
+            "ReplicaSet" => "replicasets",
+            "StatefulSet" => "statefulsets",
             _ => {
                 return Err(anyhow::anyhow!(
                     "Unsupported scale target kind: {}",
                     target_ref.kind
                 ));
             }
-        }
+        };
+        let key = build_key(resource, Some(namespace), &target_ref.name);
+        self.storage.update_scale(&key, desired_replicas).await?;
+        info!(
+            "Scaled {} {}/{} to {} replicas",
+            target_ref.kind, namespace, target_ref.name, desired_replicas
+        );
         Ok(())
     }
 

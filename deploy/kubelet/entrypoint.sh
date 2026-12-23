@@ -81,5 +81,12 @@ case " $* " in
         ;;
 esac
 
+# The in-container kubectl uses this kubelet's own credential (--kubeconfig).
+prev=""
+for a in "$@"; do
+    case "$prev" in --kubeconfig) mkdir -p /root/.kube && ln -sfn "$a" /root/.kube/config ;; esac
+    prev="$a"
+done
+
 # shellcheck disable=SC2086
 exec /app/kubelet "$@" $RESOLV_ARGS $TLS_ARGS

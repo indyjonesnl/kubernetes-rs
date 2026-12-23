@@ -20,7 +20,6 @@ fn router() -> Router {
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     build_router(Arc::new(state))
 }

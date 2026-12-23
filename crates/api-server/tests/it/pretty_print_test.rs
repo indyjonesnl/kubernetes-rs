@@ -26,7 +26,6 @@ async fn get_accept(path: &str, user_agent: &str, accept: &str) -> (String, Vec<
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     let resp = build_router(Arc::new(state))
         .oneshot(

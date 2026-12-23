@@ -54,8 +54,8 @@ if [[ -z "$PID" ]]; then
   echo "booting $BIN ..." >&2
   WORK=$(mktemp -d)
   LOG="$WORK/bench-idle-memory.log"
-  (cd "$WORK" && exec "$(realpath "$BIN")" --skip-auth --disable-proxy \
-    --dns-bind 127.0.0.1:5353 --bind-address 127.0.0.1:16443 \
+  (cd "$WORK" && exec "$(realpath "$BIN")" --disable-proxy \
+    --bind-address 127.0.0.1:16443 \
     --data-dir "$WORK/kubernetes-rs.db" --volume-dir "$WORK/volumes" \
     "${EXTRA[@]}") >"$LOG" 2>&1 &
   PID=$!

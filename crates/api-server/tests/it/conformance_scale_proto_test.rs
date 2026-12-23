@@ -177,7 +177,7 @@ fn test_scale_full_proto_decode_with_spec_and_status() {
 // ---------------------------------------------------------------------------
 //
 // Mirrors the harness used by `decoder_accept_header_test.rs`: build a
-// router over `MemoryStorage` with `skip_auth = true`, seed a Deployment
+// router over `MemoryStorage` with anonymous requests, seed a Deployment
 // with `spec.replicas`, and drive a real HTTP request via `oneshot`.
 
 fn spawn_router() -> (Arc<MemoryStorage>, TestApiServer) {

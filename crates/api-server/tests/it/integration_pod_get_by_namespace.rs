@@ -21,7 +21,7 @@ fn spawn_router() -> TestApiServer {
 }
 
 // Thin shim over the shared harness, preserving this file's (Method, Option<&Value>)
-// call sites. `TestApiServer` boots build_router on MemoryStorage with --skip-auth.
+// call sites. `TestApiServer` boots build_router on MemoryStorage with no credentials (anonymous, `AlwaysAllow`).
 async fn send(
     api: &TestApiServer,
     method: Method,

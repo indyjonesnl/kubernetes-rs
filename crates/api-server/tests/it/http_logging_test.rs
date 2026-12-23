@@ -28,7 +28,6 @@ async fn requests_are_logged_at_v3() {
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     )));
     let mut req = Request::builder()
         .uri("https://example.test/api/v1/namespaces?limit=1")
@@ -68,7 +67,6 @@ async fn the_watch_verb_is_read_from_the_decoded_query() {
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     )));
     for (query, verb) in [("%77atch=true", "WATCH"), ("watch=%30", "LIST")] {
         let req = Request::builder()

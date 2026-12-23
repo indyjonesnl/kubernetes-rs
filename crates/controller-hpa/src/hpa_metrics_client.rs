@@ -228,8 +228,8 @@ pub struct HttpMetricsConfig {
     /// in-cluster static pod, which authenticates with `token` instead.
     pub client_cert_path: Option<String>,
     pub client_key_path: Option<String>,
-    /// Bearer token for api-server auth (in-cluster path). `None` when the
-    /// api-server runs `--skip-auth` or when mTLS is used.
+    /// Bearer token for api-server auth (in-cluster path). `None` when mTLS
+    /// is used.
     pub token: Option<String>,
     /// Skip server-certificate chain verification. The cluster ships a
     /// self-signed api-server cert (the CA file is a copy of the leaf), which

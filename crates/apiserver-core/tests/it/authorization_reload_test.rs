@@ -73,7 +73,6 @@ fn write(path: &std::path::Path, body: &str) {
 fn build(cfg: &std::path::Path) -> Arc<dyn Authorizer> {
     build_authorizer_with_config(
         Arc::new(MemoryStorage::new()),
-        false,
         &[],
         "",
         &Default::default(),

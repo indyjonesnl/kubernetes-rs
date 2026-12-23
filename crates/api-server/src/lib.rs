@@ -32,7 +32,7 @@ pub use kubernetes_rs_apiserver_plumbing::{
     peer_cert_acceptor, request_header_authentication, request_timeout, storage_readiness_hook,
     streaming, trace_provider, tracing_config, watcher_bookmark, webhook_transport,
 };
-pub use kubernetes_rs_middleware::cbor;
+pub use kubernetes_rs_middleware::{cbor, set_loopback_token};
 #[doc(hidden)]
 pub mod cli;
 pub mod handlers;
@@ -173,6 +173,10 @@ pub fn prepare_tls_for_config(
 /// Configuration for the API server component.
 pub struct ApiServerConfig {
     pub bind_address: String,
+    /// The bearer token of the loopback client (`LoopbackClientConfig`),
+    /// installed only with TLS. `None`: a random per-process one. The
+    /// all-in-one binary sets it so its in-process components can use it.
+    pub loopback_token: Option<String>,
     /// `--advertise-address`: the IP the `kubernetes` Endpoints advertise.
     /// Unset -> resolved from `bind_address` (`utilnet.ResolveBindAddress`).
     pub advertise_address: Option<std::net::IpAddr>,
@@ -188,7 +192,6 @@ pub struct ApiServerConfig {
     pub tls_key_file: Option<String>,
     pub tls_self_signed: bool,
     pub tls_san: String,
-    pub skip_auth: bool,
     /// `--anonymous-auth` (authentication.go:359, :600): when false,
     /// unauthenticated requests are rejected with 401 instead of being
     /// admitted as `system:anonymous`. Upstream default: true.
@@ -368,6 +371,7 @@ impl Default for ApiServerConfig {
     fn default() -> Self {
         Self {
             bind_address: "0.0.0.0:6443".to_string(),
+            loopback_token: None,
             advertise_address: None,
             external_hostname: None,
             jwt_secret: "kubernetes-rs-secret-change-in-production".to_string(),
@@ -377,7 +381,6 @@ impl Default for ApiServerConfig {
             tls_key_file: None,
             tls_self_signed: false,
             tls_san: "localhost,127.0.0.1".to_string(),
-            skip_auth: true,
             anonymous_enabled: true,
             authorization_mode: Vec::new(),
             authorization_policy_file: String::new(),
@@ -429,6 +432,16 @@ pub fn serve_service(
     app.into_make_service_with_connect_info::<std::net::SocketAddr>()
 }
 
+/// A fresh loopback bearer token (`NewLoopbackClientConfig`'s `uuid.NewString()`,
+/// server/config_selfclient.go).
+pub fn new_loopback_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
 /// The process-wide options both entry points (this crate's `run` and the
 /// standalone `api-server` binary) install before serving, so a flag cannot
 /// take effect in one and be ignored in the other:
@@ -468,11 +481,10 @@ pub fn install_server_options(config: &ApiServerConfig) -> anyhow::Result<()> {
     // :80-82). The token is only ever issued with TLS to verify.
     if config.tls {
         let loopback_ca = kubernetes_rs_common::tls::install_loopback_cert()?;
-        let loopback_token = format!(
-            "{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
+        let loopback_token = config
+            .loopback_token
+            .clone()
+            .unwrap_or_else(new_loopback_token);
         kubernetes_rs_middleware::set_loopback_token(loopback_token.clone());
         kubernetes_rs_admission_webhook::auth_info::set_loopback_credentials(
             kubernetes_rs_admission_webhook::auth_info::ClientCredentials {
@@ -534,12 +546,8 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
         },
     ));
 
-    if config.skip_auth {
-        warn!("Authentication and authorization disabled - insecure mode");
-    }
     let authorizer = authorizer::build_authorizer_with_config(
         storage.clone(),
-        config.skip_auth,
         &config.authorization_mode,
         &config.authorization_policy_file,
         &config.authorization_webhook,
@@ -625,20 +633,14 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     .await;
 
     let state = Arc::new(
-        ApiServerState::new(
-            storage,
-            token_manager,
-            authorizer,
-            metrics,
-            config.skip_auth,
-        )
-        .with_mutating_admission_policy(mutating_admission_policy)
-        .with_service_cluster_ip_ranges(&service_ranges)
-        .with_ca_cert(ca_cert_pem)
-        .with_extension(crd_controllers)
-        .with_service_node_port_range(config.service_node_port_range)
-        .with_event_ttl(config.event_ttl)
-        .with_anonymous_enabled(config.anonymous_enabled),
+        ApiServerState::new(storage, token_manager, authorizer, metrics)
+            .with_mutating_admission_policy(mutating_admission_policy)
+            .with_service_cluster_ip_ranges(&service_ranges)
+            .with_ca_cert(ca_cert_pem)
+            .with_extension(crd_controllers)
+            .with_service_node_port_range(config.service_node_port_range)
+            .with_event_ttl(config.event_ttl)
+            .with_anonymous_enabled(config.anonymous_enabled),
     );
 
     // The ClusterIP and NodePort repair loops; startup waits for their

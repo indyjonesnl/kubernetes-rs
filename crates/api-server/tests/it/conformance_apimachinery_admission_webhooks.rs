@@ -81,8 +81,8 @@ fn denial_response(
 // ---------------------------------------------------------------------------
 
 /// Build a fully-wired `ApiServerState` backed by an in-memory storage. The
-/// authorizer is `AlwaysAllow` and `skip_auth=true` so the router uses
-/// `skip_auth_middleware` and no token is needed (mirrors the
+/// authorizer is `AlwaysAllow` and anonymous requests are served, so no
+/// token is needed (mirrors the
 /// `patch_cas_retry_test.rs` helper exactly).
 /// `(storage, router)` factory used by every HTTP-driven test. Each test
 /// owns its own storage so the tests are trivially parallel.

@@ -17,7 +17,7 @@ fn auth_server() -> TestApiServer {
     TestApiServer::builder()
         .secret(SECRET)
         .rbac()
-        .skip_auth(false)
+        .no_client_credentials()
         .build()
 }
 

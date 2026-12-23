@@ -125,7 +125,6 @@ async fn gap_events_between_subscribe_and_list_are_not_duplicated() {
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     let key = |n: &str| format!("/registry/pods/ns/{n}");
     let pod = |n: &str| json!({"metadata": {"name": n, "namespace": "ns"}});

@@ -8,8 +8,8 @@
 //!
 //! The harness wires `ApiServerState` with the real
 //! `kubernetes_rs_common::authz::RBACAuthorizer` backed by a fresh
-//! `MemoryStorage`. `skip_auth = true` injects the calling identity
-//! `admin`/`system:masters`; a pre-seeded `ClusterRoleBinding` named
+//! `MemoryStorage`. The test client calls as
+//! `system:apiserver`/`system:masters`; a pre-seeded `ClusterRoleBinding` named
 //! `test-bootstrap-admin` grants that identity `cluster-admin`-equivalent
 //! `*/*/*` rules so that the SAR endpoint's caller-side authorize check
 //! succeeds. The *interesting* authorization decision is then the inner
@@ -52,8 +52,8 @@ use std::sync::Arc;
 
 /// Build an `ApiServerState` wired with the real `RBACAuthorizer`, plus a
 /// `StorageBackend::Memory` (returned alongside as the typed
-/// `Arc<MemoryStorage>` for direct seeding). `skip_auth = true` injects the
-/// `admin`/`system:masters` calling identity into every request; a
+/// `Arc<MemoryStorage>` for direct seeding). The test client
+/// calls as `system:apiserver`/`system:masters`; a
 /// `ClusterRoleBinding` granting `system:masters` wildcard access is seeded
 /// so that the SAR endpoint's caller-side `authorize(create
 /// subjectaccessreviews)` does not 403 before the *interesting* decision
@@ -248,7 +248,7 @@ async fn spawn_state_rbac_admin_only() -> (TestApiServer, Arc<MemoryStorage>, Ar
 }
 
 /// The identity that holds the RBAC-admin rules but, unlike the default
-/// `skip_auth` caller, is not in `system:masters`. Upstream's
+/// test client, is not in `system:masters`. Upstream's
 /// `EscalationAllowed` (pkg/registry/rbac/escalation_check.go:33) lets
 /// `system:masters` through the escalation check, so the escalation tests must
 /// not run as it.
@@ -492,8 +492,7 @@ async fn rolebinding_create_blocked_when_caller_lacks_escalate() {
     //
     // The request runs as RBAC_ADMIN_USER: it can manage RBAC objects but
     // holds neither the `secret-master` rules nor `escalate`/`bind`, so the
-    // `policybased` storage layer must answer 403 (the default skip_auth
-    // caller is in `system:masters` and would be let through).
+    // `policybased` storage layer must answer 403 (the test client is in `system:masters` and would be let through).
     let rb_body = json!({
         "apiVersion": "rbac.authorization.k8s.io/v1",
         "kind": "RoleBinding",

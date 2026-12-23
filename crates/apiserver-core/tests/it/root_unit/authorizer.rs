@@ -45,7 +45,7 @@ mod tests {
     }
 
     fn build(m: &[&str]) -> anyhow::Result<Arc<dyn Authorizer>> {
-        build_authorizer(Arc::new(MemoryStorage::new()), false, &modes(m), "")
+        build_authorizer(Arc::new(MemoryStorage::new()), &modes(m), "")
     }
 
     /// A kubelet reads its own Node through the Node authorizer even with an
@@ -64,13 +64,6 @@ mod tests {
         let a = build(&["Node", "RBAC"]).unwrap();
         assert!(allowed(&a, pods(user("admin", &["system:masters"]))).await);
         assert!(!allowed(&a, pods(user("alice", &[]))).await);
-    }
-
-    #[tokio::test]
-    async fn skip_auth_allows_everything() {
-        let a = build_authorizer(Arc::new(MemoryStorage::new()), true, &[], "").unwrap();
-        let attrs = RequestAttributes::new(user("alice", &[]), "delete", "nodes");
-        assert!(allowed(&a, attrs).await);
     }
 
     // TestAuthzValidate (pkg/kubeapiserver/options/authorization_test.go:34-).
@@ -207,7 +200,6 @@ mod tests {
         );
         let a = build_authorizer(
             Arc::new(MemoryStorage::new()),
-            false,
             &modes(&["ABAC"]),
             p.to_str().unwrap(),
         )
@@ -222,8 +214,7 @@ mod tests {
 
     #[test]
     fn abac_mode_fails_on_missing_or_bad_policy_file() {
-        let b =
-            |f: &str| build_authorizer(Arc::new(MemoryStorage::new()), false, &modes(&["ABAC"]), f);
+        let b = |f: &str| build_authorizer(Arc::new(MemoryStorage::new()), &modes(&["ABAC"]), f);
         assert!(b("/nonexistent/policy.jsonl").is_err());
         let p = policy_file("not json\n");
         let e = b(p.to_str().unwrap()).err().unwrap().to_string();
@@ -261,7 +252,6 @@ mod tests {
     fn build_cfg(cfg: &str, modes_: &[&str], legacy: bool) -> anyhow::Result<Arc<dyn Authorizer>> {
         build_authorizer_with_config(
             Arc::new(MemoryStorage::new()),
-            false,
             &modes(modes_),
             "",
             &Default::default(),
@@ -360,7 +350,6 @@ mod tests {
         let f = config_file("- type: ABAC\n  name: abac\n");
         let a = build_authorizer_with_config(
             Arc::new(MemoryStorage::new()),
-            false,
             &[],
             policy.to_str().unwrap(),
             &Default::default(),

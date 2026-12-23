@@ -132,52 +132,14 @@ done
 
 # --- write the per-agent kubeconfig ------------------------------------------
 agent_banner "writing kubeconfig → ${AGENT_KUBECONFIG}"
-cat > "$AGENT_KUBECONFIG" <<EOF
-apiVersion: v1
-kind: Config
-clusters:
-  - name: kubernetes-rs-agent-${AGENT_ID}
-    cluster:
-      insecure-skip-tls-verify: true
-      server: https://127.0.0.1:${API_HOST_PORT}
-contexts:
-  - name: kubernetes-rs-agent-${AGENT_ID}
-    context:
-      cluster: kubernetes-rs-agent-${AGENT_ID}
-      user: admin
-current-context: kubernetes-rs-agent-${AGENT_ID}
-users:
-  - name: admin
-    user:
-      token: anonymous
-EOF
+docker exec "$DIND_NAME" cat /workspace/.kubernetes-rs/certs/admin.conf \
+  | sed "s#server: .*#server: https://127.0.0.1:${API_HOST_PORT}#" > "$AGENT_KUBECONFIG"
 
 # --- bootstrap CoreDNS, services, SA tokens ----------------------------------
 agent_banner "bootstrap-cluster.sh"
 docker exec -w /workspace \
-  -e KUBECONFIG=/workspace/.kubernetes-rs/agents/${AGENT_ID}/kubeconfig-internal \
-  "$DIND_NAME" bash -c "
-    cat > /workspace/.kubernetes-rs/agents/${AGENT_ID}/kubeconfig-internal <<INNER
-apiVersion: v1
-kind: Config
-clusters:
-  - name: kubernetes-rs
-    cluster:
-      insecure-skip-tls-verify: true
-      server: https://localhost:6443
-contexts:
-  - name: kubernetes-rs
-    context:
-      cluster: kubernetes-rs
-      user: admin
-current-context: kubernetes-rs
-users:
-  - name: admin
-    user:
-      token: anonymous
-INNER
-    bash scripts/bootstrap-cluster.sh docker
-  "
+  -e KUBECONFIG=/workspace/.kubernetes-rs/certs/admin.conf \
+  "$DIND_NAME" bash scripts/bootstrap-cluster.sh docker
 
 agent_banner "up. kubectl --kubeconfig=${AGENT_KUBECONFIG} get nodes"
 kubectl --kubeconfig="$AGENT_KUBECONFIG" get nodes || true

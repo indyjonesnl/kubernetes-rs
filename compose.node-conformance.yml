@@ -122,7 +122,14 @@ services:
       - "X-Remote-Group"
       - "--requestheader-extra-headers-prefix"
       - "X-Remote-Extra-"
-      - "--skip-auth"
+      # kubeadm's default chain (cmd/kubeadm/app/apis/kubeadm, AuthorizationModes
+      # Node,RBAC); kube-apiserver's own default is AlwaysAllow.
+      - "--authorization-mode=Node,RBAC"
+      # The identity the api-server presents to the kubelets (kubeadm manifests.go).
+      - "--kubelet-client-certificate"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.crt"
+      - "--kubelet-client-key"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.key"
       - "--log-level"
       - "info"
 

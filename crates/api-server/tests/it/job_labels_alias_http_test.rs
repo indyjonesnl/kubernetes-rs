@@ -26,7 +26,7 @@ use kubernetes_rs_api_server::admission::policy_mutating::{
     MutatingEvaluator, NamespaceObjects, PatchError, PatchRequest, Patcher, TypeConverters,
 };
 use kubernetes_rs_api_server::admission::policy_plugin::{HookSource, MutatingPolicyPlugin};
-use kubernetes_rs_api_server::{router::build_router, state::ApiServerState};
+use kubernetes_rs_api_server::state::ApiServerState;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
 use kubernetes_rs_common::auth::TokenManager;
 use kubernetes_rs_common::authz::AlwaysAllowAuthorizer;
@@ -63,16 +63,11 @@ fn server(plugin: Option<Arc<MutatingPolicyPlugin>>) -> TestApiServer {
         Arc::new(TokenManager::new(b"secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     if let Some(p) = plugin {
         state = state.with_mutating_admission_policy(p);
     }
-    TestApiServer {
-        storage: mem,
-        router: build_router(Arc::new(state)),
-        seed_namespaces: true,
-    }
+    TestApiServer::from_state(mem, state)
 }
 
 fn jobs() -> String {

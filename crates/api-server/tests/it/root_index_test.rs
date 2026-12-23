@@ -135,7 +135,6 @@ async fn api_services_add_their_group_and_version_paths() {
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     ));
     for version in ["v1beta1", "v1alpha1"] {
         aggregator

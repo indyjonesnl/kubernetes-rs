@@ -389,10 +389,6 @@ struct Args {
     #[arg(long, default_value = kubernetes_rs_kube_proxy::iptables::DEFAULT_NODEPORT_RANGE)]
     node_port_range: String,
 
-    /// Skip authentication (insecure, for development)
-    #[arg(long, default_value = "true")]
-    skip_auth: bool,
-
     /// Disable kube-proxy (useful when iptables is not available)
     #[arg(long)]
     disable_proxy: bool,
@@ -721,14 +717,21 @@ async fn async_main() -> Result<()> {
     // Thread --event-ttl to every in-process EventRecorder (#3026).
     kubernetes_rs_storage::event_recorder::set_process_event_ttl(args.event_ttl);
     let api_storage = storage.clone();
+    // The embedded components authenticate to the embedded api-server with its
+    // loopback token (`system:apiserver`, `system:masters`): they are one
+    // process and one trust domain with it, like upstream's in-process
+    // controllers on `LoopbackClientConfig`. Upstream issues it only over TLS,
+    // so without `--tls` they are anonymous, which only an
+    // `--authorization-mode` of AlwaysAllow admits.
+    let loopback_token = args.tls.then(kubernetes_rs_api_server::new_loopback_token);
     let mut api_config = kubernetes_rs_api_server::ApiServerConfig {
         bind_address: args.bind_address.clone(),
+        loopback_token: loopback_token.clone(),
         tls: args.tls,
         tls_cert_file: args.tls_cert_file.clone(),
         tls_key_file: args.tls_key_file.clone(),
         tls_self_signed: args.tls,
         tls_san: args.tls_san.clone(),
-        skip_auth: args.skip_auth,
         client_ca_file: args.client_ca_file.clone(),
         service_cluster_ip_range: args.service_cluster_ip_range.clone(),
         enable_aggregator_routing: args.enable_aggregator_routing,
@@ -767,9 +770,8 @@ async fn async_main() -> Result<()> {
     // Embedded clients (scheduler, controller-manager, DNS) reach the
     // api-server over loopback, matching the trust boundary the compose path
     // enforces: only the api-server touches storage (#1128). The self-signed
-    // loopback cert is skipped when TLS is on; skip_auth is the all-in-one
-    // default, so no bearer token is needed (real authn tracked in #1129). The
-    // port is derived from the api-server bind address; fall back to 6443.
+    // loopback cert is not verified. The port is derived from the api-server
+    // bind address; fall back to 6443.
     let api_port = args
         .bind_address
         .rsplit(':')
@@ -781,11 +783,15 @@ async fn async_main() -> Result<()> {
 
     // --- Scheduler ---
     let sched_client = Arc::new(
-        kubernetes_rs_client::http::ApiClient::new(&loopback_url, args.tls, None)?
-            // `rest.SetKubernetesDefaults`: the component's default User-Agent.
-            .with_default_user_agent(
-                kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-            ),
+        kubernetes_rs_client::http::ApiClient::new(
+            &loopback_url,
+            args.tls,
+            loopback_token.clone(),
+        )?
+        // `rest.SetKubernetesDefaults`: the component's default User-Agent.
+        .with_default_user_agent(
+            kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
+        ),
     );
     info!("Scheduler reading cluster state from embedded api-server at {loopback_url}");
     tokio::spawn(async move {
@@ -796,23 +802,19 @@ async fn async_main() -> Result<()> {
 
     // --- Controller Manager ---
     // The HPA metrics client talks to the in-process api-server over loopback
-    // using client-cert mTLS (only when cert+key are configured).
-    let metrics_config = args
-        .tls_cert_file
-        .as_ref()
-        .zip(args.tls_key_file.as_ref())
-        .map(|(cert, key)| {
-            kubernetes_rs_controller_manager::controllers::hpa_metrics_client::HttpMetricsConfig {
-                api_server_url: format!("https://127.0.0.1:{api_port}"),
-                ca_pem: None,
-                ca_cert_path: Some(args.client_ca_file.clone().unwrap_or_else(|| cert.clone())),
-                client_cert_path: Some(cert.clone()),
-                client_key_path: Some(key.clone()),
-                token: None,
-                insecure_skip_tls_verify: true,
-                api_client: None,
-            }
-        });
+    // with the same credential as the other embedded clients.
+    let metrics_config = Some(
+        kubernetes_rs_controller_manager::controllers::hpa_metrics_client::HttpMetricsConfig {
+            api_server_url: loopback_url.clone(),
+            ca_pem: None,
+            ca_cert_path: None,
+            client_cert_path: None,
+            client_key_path: None,
+            token: loopback_token.clone(),
+            insecure_skip_tls_verify: true,
+            api_client: None,
+        },
+    );
     // `--csi-attacher DRIVER=SOCKET`, same spec as the standalone binary (#3128).
     let csi_attachers = args
         .csi_attachers
@@ -873,16 +875,20 @@ async fn async_main() -> Result<()> {
     // api-server over the same loopback client as scheduler/DNS (#1128),
     // rather than the StorageBackend directly.
     let cm_client = Arc::new(
-        kubernetes_rs_client::http::ApiClient::new(&loopback_url, args.tls, None)?
-            // The SKELETON: `run_with_api` clones it once per controller and
-            // each clone gets its own limiter at this QPS/burst
-            // (`clientbuilder/client_builder.go:40-47`).
-            .with_rate_limit(args.kube_api_qps, args.kube_api_burst)
-            // `rest.SetKubernetesDefaults`; each controller's clone appends
-            // its name (`AddUserAgent`).
-            .with_default_user_agent(
-                kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-            ),
+        kubernetes_rs_client::http::ApiClient::new(
+            &loopback_url,
+            args.tls,
+            loopback_token.clone(),
+        )?
+        // The SKELETON: `run_with_api` clones it once per controller and
+        // each clone gets its own limiter at this QPS/burst
+        // (`clientbuilder/client_builder.go:40-47`).
+        .with_rate_limit(args.kube_api_qps, args.kube_api_burst)
+        // `rest.SetKubernetesDefaults`; each controller's clone appends
+        // its name (`AddUserAgent`).
+        .with_default_user_agent(
+            kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
+        ),
     );
     info!("Controller manager reading cluster state from embedded api-server at {loopback_url}");
     spawn_controller_manager_metrics(args.controller_manager_metrics_port);

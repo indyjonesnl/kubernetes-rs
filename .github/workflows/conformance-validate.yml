@@ -100,6 +100,10 @@ on:
       - 'manifests/control-plane/kube-controller-manager.yaml'
       - 'scripts/bootstrap-cluster.sh'
       - 'ci/actions/bring-up-cluster/action.yml'
+      # kubeadm's administrator identities and the binding behind admin.conf
+      - 'scripts/generate-certs.sh'
+      - 'scripts/ensure-admin-rbac.sh'
+      - 'scripts/tests/test-admin-credentials.sh'
       - 'compose.ghcr.yml'
       - 'compose.ghcr.node-conformance.yml'
       - 'compose.sqlite.yml'
@@ -142,6 +146,8 @@ jobs:
         run: bash scripts/tests/test-badge-publish-guard.sh
       - name: SIG coverage (sample fixture)
         run: bash scripts/tests/test-target-coverage.sh
+      - name: Administrator credentials (kubeadm identities and bindings)
+        run: bash scripts/tests/test-admin-credentials.sh
       - name: Addon image list sync test
         run: bash scripts/tests/test-addon-images.sh
       - name: GHCR overlay sync test

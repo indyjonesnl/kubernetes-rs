@@ -5,9 +5,9 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 export CARGO_INCREMENTAL=1; unset RUSTC_WRAPPER
 
-[ -f "$ROOT/.kubernetes-rs/certs/ca.crt" ] || bash "$ROOT/scripts/generate-certs.sh"
-# front-proxy PKI is part of the api-server flag set
-[ -f "$ROOT/.kubernetes-rs/certs/front-proxy-ca.crt" ] || bash "$ROOT/scripts/generate-certs.sh"
+# Idempotent: keeps the CA and serving cert, (re)issues the client kubeconfigs,
+# one kubelet identity per VM for the Node authorizer.
+KUBELET_NODE_NAMES="${NODES[*]}" bash "$ROOT/scripts/generate-certs.sh"
 
 if [ -z "${SKIP_BUILD:-}" ]; then
   for spec in "kubernetes-rs-api-server api-server" "kubernetes-rs-scheduler scheduler" \

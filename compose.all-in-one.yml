@@ -75,7 +75,9 @@ services:
       - "X-Remote-Group"
       - "--requestheader-extra-headers-prefix"
       - "X-Remote-Extra-"
-      - "--skip-auth"
+      # kubeadm's default chain (cmd/kubeadm/app/apis/kubeadm, AuthorizationModes
+      # Node,RBAC); kube-apiserver's own default is AlwaysAllow.
+      - "--authorization-mode=Node,RBAC"
       # CSI attach/detach (#3128), off by default. Uncomment together with the
       # driver socket-dir mount in `volumes:` above (#3746); SOCKET's directory
       # must be the mounted one:

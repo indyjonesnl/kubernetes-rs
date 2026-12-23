@@ -55,7 +55,6 @@ async fn make_sqlite_state() -> (Arc<ApiServerState>, String) {
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     ));
     (state, db_path)
 }

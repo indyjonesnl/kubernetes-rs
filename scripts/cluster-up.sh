@@ -283,6 +283,7 @@ if [[ "$DO_BOOTSTRAP" == 1 ]]; then
         bash "$SCRIPT_DIR/bootstrap-cluster.sh"
 else
     step "Skipping bootstrap (--no-bootstrap)"
+    KUBECTL="$KUBECTL_BIN" KUBECONFIG="$KUBECONFIG_PATH" bash "$SCRIPT_DIR/ensure-admin-rbac.sh"
 fi
 
 printf "\n${GREEN}✓${NC} ${BOLD}Cluster is up.${NC}\n"

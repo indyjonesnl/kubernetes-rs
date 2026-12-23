@@ -17,7 +17,7 @@
 //! `/apis/events.k8s.io/v1/events`.
 //!
 //! Harness mirrors `list_empty_items_router_test.rs`: `Arc<MemoryStorage>`,
-//! `AlwaysAllowAuthorizer` + `skip_auth=true`, one `oneshot` per request.
+//! anonymous requests + `AlwaysAllowAuthorizer`, one `oneshot` per request.
 //!
 //! ---------------------------------------------------------------------------
 //! Mirror audit (#1749, 2026-08-27)

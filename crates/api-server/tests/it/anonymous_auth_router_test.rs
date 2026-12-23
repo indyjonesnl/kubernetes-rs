@@ -33,7 +33,6 @@ fn build_router_for(
         token_manager.clone(),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        false, // skip_auth OFF — exercise auth_middleware
     );
     if let Some(enabled) = anonymous_enabled {
         state = state.with_anonymous_enabled(enabled);

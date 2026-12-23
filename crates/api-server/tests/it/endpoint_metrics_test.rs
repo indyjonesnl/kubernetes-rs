@@ -23,7 +23,6 @@ fn app() -> axum::Router {
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     )))
 }
 

@@ -728,6 +728,19 @@ impl Storage for ApiStorage {
         serde_json::from_value(updated).map_err(Error::Serialization)
     }
 
+    async fn update_scale(&self, key: &str, replicas: i32) -> Result<()> {
+        let path = format!("{}/scale", self.object_path(key).await?);
+        // The scale client's Get is not an informer read.
+        let mut scale: Value = self.client.get(&path).await.map_err(map_get_err)?;
+        scale["spec"]["replicas"] = replicas.into();
+        let _: Value = self
+            .client
+            .put(&path, &scale)
+            .await
+            .map_err(map_write_err)?;
+        Ok(())
+    }
+
     async fn update_status<T>(&self, key: &str, value: &T) -> Result<T>
     where
         T: Serialize + DeserializeOwned + Send + Sync,

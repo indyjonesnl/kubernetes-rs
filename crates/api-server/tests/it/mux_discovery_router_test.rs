@@ -30,7 +30,6 @@ async fn real_router_unknown_paths_are_503_until_complete() {
         Arc::new(TokenManager::new(b"test-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     let l: &'static ApiServerLifecycle = Box::leak(Box::new(ApiServerLifecycle::new()));
     let router = build_router_with_lifecycle(Arc::new(state), l);

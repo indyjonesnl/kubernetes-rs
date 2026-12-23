@@ -103,6 +103,9 @@ services:
       - "10.96.0.10"
       - "--volume-dir"
       - "${KUBELET_VOLUMES_PATH}"
+      # kubeadm's default chain (cmd/kubeadm/app/apis/kubeadm, AuthorizationModes
+      # Node,RBAC); kube-apiserver's own default is AlwaysAllow.
+      - "--authorization-mode=Node,RBAC"
 
   # CRI runtime: containerd (CRI plugin) + Youki, bundled exactly like the
   # `containerd` service in compose.sqlite.yml. The all-in-one binary talks CRI

@@ -187,10 +187,6 @@ pub struct Args {
     #[arg(long, default_value = "localhost,127.0.0.1")]
     pub tls_san: String,
 
-    /// Skip authentication and authorization (INSECURE - development only)
-    #[arg(long)]
-    pub skip_auth: bool,
-
     /// Storage backend: "etcd" or "sqlite"
     #[arg(long, default_value = "etcd")]
     pub storage_backend: String,
@@ -1073,14 +1069,8 @@ pub async fn run_cli() -> Result<()> {
     })?;
 
     // Authorizer chain, shared with the all-in-one entry point (#2679).
-    if args.skip_auth {
-        warn!("⚠️  AUTHENTICATION AND AUTHORIZATION DISABLED - INSECURE MODE");
-        warn!("⚠️  Using AlwaysAllowAuthorizer - all requests will be permitted");
-        warn!("⚠️  This should ONLY be used in development/testing environments");
-    }
     let authorizer = crate::authorizer::build_authorizer_with_config(
         storage.clone(),
-        args.skip_auth,
         &args.authorization.authorization_mode,
         &args.authorization.authorization_policy_file,
         &args.authorization.webhook,
@@ -1101,7 +1091,6 @@ pub async fn run_cli() -> Result<()> {
         tls_key_file: args.tls_key_file.clone(),
         tls_self_signed: args.tls_self_signed,
         tls_san: args.tls_san.clone(),
-        skip_auth: args.skip_auth,
         client_ca_file: args.client_ca_file.clone(),
         service_node_port_range: args.service_node_port_range,
         service_account,
@@ -1234,7 +1223,7 @@ pub async fn run_cli() -> Result<()> {
             .await;
 
     let state = Arc::new(
-        ApiServerState::new(storage, token_manager, authorizer, metrics, args.skip_auth)
+        ApiServerState::new(storage, token_manager, authorizer, metrics)
             .with_apf_debug(apf_debug)
             .with_mutating_admission_policy(mutating_admission_policy)
             .with_service_cluster_ip_ranges(&service_ranges)

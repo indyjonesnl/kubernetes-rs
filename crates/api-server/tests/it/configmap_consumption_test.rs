@@ -32,7 +32,7 @@
 //!
 //! Harness mirrors `integration_namespace_conditions.rs::spawn_router()` —
 //! `Arc<MemoryStorage>` + `build_router(...)` + `tower::ServiceExt::oneshot`,
-//! `skip_auth=true` + `AlwaysAllowAuthorizer`.
+//! anonymous requests + `AlwaysAllowAuthorizer`.
 
 use axum::http::{Method, StatusCode};
 use futures::StreamExt;

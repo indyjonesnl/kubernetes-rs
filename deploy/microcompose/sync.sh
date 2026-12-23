@@ -33,7 +33,8 @@ set -e
 mkdir -p /etc/kubernetes-rs/pki
 cd /tmp
 mv -f *.crt *.key *.conf sa.pub /etc/kubernetes-rs/pki/ 2>/dev/null || true
-chmod 600 /etc/kubernetes-rs/pki/*.key
+chmod 600 /etc/kubernetes-rs/pki/*.key /etc/kubernetes-rs/pki/*.conf
+cp -p /etc/kubernetes-rs/pki/kubelet-$n.conf /etc/kubernetes-rs/pki/kubelet.conf
 grep -q ' api-server\$' /etc/hosts || echo '10.72.0.2 api-server' >> /etc/hosts
 echo 'NODE_IP=$ip' > /etc/kubernetes-rs/node.env
 for f in ${stage[@]+"${stage[@]##*/}"}; do install -m755 /tmp/\$f /usr/local/bin/\$f; rm -f /tmp/\$f; done

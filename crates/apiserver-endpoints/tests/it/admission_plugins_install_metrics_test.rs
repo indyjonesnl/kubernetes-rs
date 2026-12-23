@@ -56,7 +56,6 @@ async fn node_restriction_delete_is_observed_only_when_enabled() {
         Arc::new(TokenManager::new(b"secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        true,
     );
     let kind = GroupVersionKind {
         group: String::new(),

@@ -25,7 +25,7 @@ use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::{json, Value};
 
 // HTTP harness: `TestApiServer` (kubernetes-rs-test-support) boots the real
-// `build_router` on `MemoryStorage` with `--skip-auth` and drives it via
+// `build_router` on `MemoryStorage` with no credentials (anonymous, `AlwaysAllow`) and drives it via
 // `tower::oneshot`, replacing the per-file make_state/send/post/get/... helpers
 // these tests used to duplicate.
 

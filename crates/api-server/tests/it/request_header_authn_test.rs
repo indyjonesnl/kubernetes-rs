@@ -3,7 +3,7 @@
 //! A REAL TLS handshake against the production serving path:
 //! `TlsConfig::into_mtls_server_config_for_cas([--client-ca-file,
 //! --requestheader-client-ca-file])` served through
-//! `PeerCertAcceptor::with_request_header`, `skip_auth = false`. Identity is
+//! `PeerCertAcceptor::with_request_header`. Identity is
 //! read back through `SelfSubjectReview`.
 //!
 //! Upstream behaviour pinned here (every point is a rule in
@@ -129,7 +129,6 @@ async fn start(allowed_names: &[&str]) -> Harness {
         Arc::new(TokenManager::new(b"rh-e2e-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        false,
     ));
     let app = build_router(state);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

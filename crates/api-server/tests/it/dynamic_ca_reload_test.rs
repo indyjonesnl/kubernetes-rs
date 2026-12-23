@@ -118,7 +118,6 @@ async fn start(client_ca: &TestCa, proxy_ca: &TestCa) -> Harness {
         Arc::new(TokenManager::new(b"dyn-ca-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         Arc::new(MetricsRegistry::new()),
-        false,
     ));
     let app = build_router(state);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -17,14 +17,13 @@ use kubernetes_rs_storage::memory::MemoryStorage;
 use kubernetes_rs_storage::StorageBackend;
 use tower::ServiceExt;
 
-fn app(profiling: bool, skip_auth: bool, anonymous: bool) -> (axum::Router, Arc<MetricsRegistry>) {
+fn app(profiling: bool, anonymous: bool) -> (axum::Router, Arc<MetricsRegistry>) {
     let metrics = Arc::new(MetricsRegistry::new().with_api_server_metrics().unwrap());
     let state = ApiServerState::new(
         Arc::new(StorageBackend::Memory(Arc::new(MemoryStorage::new()))),
         Arc::new(TokenManager::new(b"metrics-reset-secret")),
         Arc::new(AlwaysAllowAuthorizer),
         metrics.clone(),
-        skip_auth,
     )
     .with_profiling_enabled(profiling)
     .with_anonymous_enabled(anonymous);
@@ -49,7 +48,7 @@ const SERIES: &str = "kubernetes_rs_api_errors_total{type=\"boom\"} 1";
 
 #[tokio::test]
 async fn delete_metrics_resets_vec_metrics_when_profiling_is_enabled() {
-    let (app, metrics) = app(true, true, true);
+    let (app, metrics) = app(true, true);
     metrics
         .api_server
         .as_ref()
@@ -70,7 +69,7 @@ async fn delete_metrics_resets_vec_metrics_when_profiling_is_enabled() {
 
 #[tokio::test]
 async fn delete_metrics_is_not_routed_when_profiling_is_disabled() {
-    let (app, metrics) = app(false, true, true);
+    let (app, metrics) = app(false, true);
     metrics
         .api_server
         .as_ref()
@@ -89,7 +88,7 @@ async fn delete_metrics_is_not_routed_when_profiling_is_disabled() {
 async fn delete_metrics_requires_authentication() {
     // `--anonymous-auth=false`: an unauthenticated DELETE must hit the chain's
     // 401 (with anonymous on, AlwaysAllowAuthorizer would admit it).
-    let (app, _) = app(true, false, false);
+    let (app, _) = app(true, false);
     let (s, _) = call(&app, "DELETE").await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
@@ -101,7 +100,7 @@ async fn delete_metrics_requires_authentication() {
 /// is not `Resettable` and survives.
 #[tokio::test]
 async fn delete_metrics_resets_process_global_vec_and_keeps_plain_counters() {
-    let (app, _metrics) = app(true, true, true);
+    let (app, _metrics) = app(true, true);
     let vec = prometheus::IntCounterVec::new(
         prometheus::Opts::new("test_global_resettable_total", "test"),
         &["l"],
@@ -132,7 +131,7 @@ async fn delete_metrics_resets_process_global_vec_and_keeps_plain_counters() {
 /// part of the process-global reset list: `DELETE /metrics` leaves it alone.
 #[tokio::test]
 async fn delete_metrics_does_not_reset_private_registry_vecs() {
-    let (app, _metrics) = app(true, true, true);
+    let (app, _metrics) = app(true, true);
     let private = prometheus::Registry::new();
     let vec = prometheus::IntCounterVec::new(
         prometheus::Opts::new("test_private_registry_total", "test"),
@@ -151,7 +150,7 @@ async fn delete_metrics_does_not_reset_private_registry_vecs() {
 /// `kubeRegistry`, so `DELETE /metrics` clears their series.
 #[tokio::test]
 async fn delete_metrics_resets_flow_control_series() {
-    let (app, _metrics) = app(true, true, true);
+    let (app, _metrics) = app(true, true);
     kubernetes_rs_api_server::flow_control_metrics::register_all();
     kubernetes_rs_api_server::flow_control_metrics::add_reject(
         "pl-reset-test",
@@ -180,7 +179,7 @@ async fn delete_metrics_resets_flow_control_series() {
 /// members.
 #[tokio::test]
 async fn delete_metrics_resets_timing_ratio_histogram_vec() {
-    let (app, _metrics) = app(true, true, true);
+    let (app, _metrics) = app(true, true);
     kubernetes_rs_api_server::flow_control_metrics::register_all();
     kubernetes_rs_api_server::flow_control_metrics::set_seat_demand("pl-timing-reset", 3.0);
     let (_, b) = call(&app, "GET").await;

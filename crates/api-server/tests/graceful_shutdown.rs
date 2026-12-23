@@ -84,7 +84,7 @@ async fn run_with(
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_api-server"));
-    cmd.args(["--storage-backend=sqlite", "--skip-auth"])
+    cmd.args(["--storage-backend=sqlite"])
         .arg(format!("--request-timeout={request_timeout_secs}s"))
         .arg(format!("--data-dir={}", dir.path().join("db").display()))
         .arg(format!("--bind-address=127.0.0.1:{port}"))
@@ -181,7 +181,7 @@ async fn sigterm_during_startup_exits_cleanly() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = Guard(
         Command::new(env!("CARGO_BIN_EXE_api-server"))
-            .args(["--storage-backend=sqlite", "--skip-auth"])
+            .args(["--storage-backend=sqlite"])
             .arg("--request-timeout=3s")
             .arg(format!("--data-dir={}", dir.path().join("db").display()))
             .arg(format!("--bind-address=127.0.0.1:{}", free_port()))

@@ -81,7 +81,9 @@ podman run -d \
   --requestheader-username-headers X-Remote-User \
   --requestheader-group-headers X-Remote-Group \
   --requestheader-extra-headers-prefix X-Remote-Extra- \
-  --skip-auth \
+  --authorization-mode=Node,RBAC \
+  --kubelet-client-certificate /etc/kubernetes/pki/apiserver-kubelet-client.crt \
+  --kubelet-client-key /etc/kubernetes/pki/apiserver-kubelet-client.key \
   --log-level info
 
 # Wait for api-server to start
@@ -93,9 +95,11 @@ echo "Starting scheduler..."
 podman run -d \
   --name kubernetes-rs-scheduler \
   --network kubernetes-rs-network \
+  -v ./.kubernetes-rs/certs:/etc/kubernetes/pki:ro \
   -e RUST_LOG=info \
   localhost/kubernetes_rs_scheduler \
-  --etcd-servers http://etcd:2379 \
+  --api-server-url https://api-server:6443 \
+  --kubeconfig /etc/kubernetes/pki/scheduler.conf \
   --interval 1
 
 # Start controller-manager
@@ -106,7 +110,9 @@ podman run -d \
   -v ./.kubernetes-rs/certs:/etc/kubernetes/pki:ro \
   -e RUST_LOG=info \
   localhost/kubernetes_rs_controller-manager \
-  --etcd-servers http://etcd:2379 \
+  --api-server-url https://api-server:6443 \
+  --kubeconfig /etc/kubernetes/pki/controller-manager.conf \
+  --use-service-account-credentials=true \
   --sync-interval 1
 
 # Start kubelets
@@ -125,7 +131,8 @@ podman run -d \
   localhost/kubernetes_rs_kubelet \
   --hostname-override node-1 \
   --fail-swap-on=false \
-  --etcd-servers http://etcd:2379 \
+  --api-server-url https://api-server:6443 \
+  --kubeconfig /root/.kubernetes-rs/certs/kubelet-node-1.conf \
   --cluster-dns 10.96.0.10 \
   --cluster-domain cluster.local \
   --metrics-port 10250 \
@@ -146,7 +153,8 @@ podman run -d \
   localhost/kubernetes_rs_kubelet \
   --hostname-override node-2 \
   --fail-swap-on=false \
-  --etcd-servers http://etcd:2379 \
+  --api-server-url https://api-server:6443 \
+  --kubeconfig /root/.kubernetes-rs/certs/kubelet-node-2.conf \
   --cluster-dns 10.96.0.10 \
   --cluster-domain cluster.local \
   --metrics-port 10250 \
@@ -162,10 +170,12 @@ podman run -d \
   --cap-add NET_ADMIN \
   --cap-add NET_RAW \
   --cap-add SYS_ADMIN \
+  -v ./.kubernetes-rs/certs:/etc/kubernetes/pki:ro \
   -e RUST_LOG=info \
   localhost/kubernetes_rs_kube-proxy \
   --node-name node-1 \
-  --etcd-servers http://localhost:2379
+  --api-server-url https://localhost:6443 \
+  --kubeconfig /etc/kubernetes/pki/kube-proxy.conf
 
 echo ""
 echo "Cluster started successfully!"

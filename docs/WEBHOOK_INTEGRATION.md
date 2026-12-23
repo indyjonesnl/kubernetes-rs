@@ -19,7 +19,6 @@ pub struct ApiServerState {
     pub token_manager: Arc<TokenManager>,
     pub authorizer: Arc<dyn Authorizer>,
     pub metrics: Arc<MetricsRegistry>,
-    pub skip_auth: bool,
     pub ip_allocator: Arc<ClusterIPAllocator>,
     pub webhook_manager: Arc<AdmissionWebhookManager<EtcdStorage>>,  // NEW
 }

@@ -4,7 +4,7 @@
 #
 # This script sets up a local development environment for kubernetes-rs on Fedora/RHEL/CentOS.
 # Unlike the production installer, this script:
-# - Uses --skip-auth for easier development
+# - Authentication and Node,RBAC authorization are on (.kubernetes-rs/certs/admin.conf)
 # - Sets up convenient aliases and environment variables
 # - Configures Podman in rootful mode for development
 # - Creates development-friendly systemd services (optional)
@@ -361,6 +361,7 @@ build_images() {
     # Set volumes path
     export KUBELET_VOLUMES_PATH="$PROJECT_DIR/.kubernetes-rs/volumes"
     mkdir -p "$KUBELET_VOLUMES_PATH"
+    bash "$PROJECT_DIR/scripts/generate-certs.sh"
     chown -R "$CURRENT_USER:$CURRENT_USER" "$PROJECT_DIR/.kubernetes-rs"
 
     # Choose compose file
@@ -448,7 +449,7 @@ echo "=== Container Status ==="
 ${COMPOSE_SUDO}KUBELET_VOLUMES_PATH=\$KUBELET_VOLUMES_PATH $COMPOSE_CMD -f $COMPOSE_FILE ps
 echo
 echo "=== Cluster Resources ==="
-KUBECONFIG=/dev/null ./target/release/kubectl --insecure-skip-tls-verify get nodes,pods,svc -A
+KUBECONFIG=.kubernetes-rs/certs/admin.conf ./target/release/kubectl get nodes,pods,svc -A
 EOF
 
     # Clean script
@@ -522,7 +523,7 @@ export KUBELET_VOLUMES_PATH="$PROJECT_DIR/.kubernetes-rs/volumes"
 export COMPOSE_FILE="$([ "$USE_HA" == "true" ] && echo "docker-compose.ha.yml" || echo "docker-compose.yml")"
 
 # Kubectl alias (skip TLS and kubeconfig)
-alias k='KUBECONFIG=/dev/null $PROJECT_DIR/target/release/kubectl --insecure-skip-tls-verify'
+alias k='KUBECONFIG=$PROJECT_DIR/.kubernetes-rs/certs/admin.conf $PROJECT_DIR/target/release/kubectl'
 
 # Convenience functions
 cluster-start() {
@@ -669,7 +670,7 @@ display_completion() {
         echo
     fi
     echo -e "${CYAN}Development Features:${NC}"
-    echo "  • Authentication disabled (--skip-auth)"
+    echo "  • Node,RBAC authorization (admin: .kubernetes-rs/certs/admin.conf)"
     echo "  • TLS self-signed certificates"
     echo "  • SELinux in permissive mode"
     echo "  • Firewall configured for development ports"

@@ -113,7 +113,7 @@ async fn routes_are_authorized_not_exempt() {
 async fn anonymous_is_refused_under_rbac() {
     let api = TestApiServer::builder()
         .apf_debug(Arc::new(Fixed("a")))
-        .skip_auth(false)
+        .no_client_credentials()
         .rbac()
         .build();
     let (status, _, _) = api

@@ -75,7 +75,6 @@ fn config(kubeconfig: &str, extra: &str, tail: &str) -> String {
 fn build(cfg: &str) -> anyhow::Result<Arc<dyn Authorizer>> {
     build_authorizer_with_config(
         Arc::new(MemoryStorage::new()),
-        false,
         &[],
         "",
         &Default::default(),

@@ -50,7 +50,6 @@ async fn router_with_rbac(anonymous: bool) -> (axum::Router, Arc<TokenManager>) 
         token_manager.clone(),
         Arc::new(RBACAuthorizer::new(backend)),
         Arc::new(MetricsRegistry::new()),
-        false, // skip_auth OFF: the real filter chain
     )
     .with_anonymous_enabled(anonymous);
     (build_router(Arc::new(state)), token_manager)

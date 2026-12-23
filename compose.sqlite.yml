@@ -154,7 +154,14 @@ services:
       - "X-Remote-Group"
       - "--requestheader-extra-headers-prefix"
       - "X-Remote-Extra-"
-      - "--skip-auth"
+      # kubeadm's default chain (cmd/kubeadm/app/apis/kubeadm, AuthorizationModes
+      # Node,RBAC); kube-apiserver's own default is AlwaysAllow.
+      - "--authorization-mode=Node,RBAC"
+      # The identity the api-server presents to the kubelets (kubeadm manifests.go).
+      - "--kubelet-client-certificate"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.crt"
+      - "--kubelet-client-key"
+      - "/etc/kubernetes/pki/apiserver-kubelet-client.key"
       - "--log-level"
       - "info"
 
@@ -307,7 +314,7 @@ services:
       # `containerd` would send node-2's exec tokens to node-1's runtime, which
       # answers "404 page not found" (crates/cri/src/stream.rs stream_target).
       - CONTAINERD_STREAM_HOST=localhost
-    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--metrics-port", "10250", "--sync-interval", "3", "--pod-manifest-path", "/etc/kubernetes-rs/manifests"]
+    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-1.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--metrics-port", "10250", "--sync-interval", "3", "--pod-manifest-path", "/etc/kubernetes-rs/manifests"]
 
   # Kubelet 2
   kubelet2:
@@ -342,7 +349,7 @@ services:
       - KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH}/node-2
       # Loopback — see the note on node-1's kubelet.
       - CONTAINERD_STREAM_HOST=localhost
-    command: ["--hostname-override", "node-2", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--metrics-port", "10250", "--sync-interval", "3"]
+    command: ["--hostname-override", "node-2", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-2.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--metrics-port", "10250", "--sync-interval", "3"]
 
   # Kube-proxy runs INSIDE the containerd service's network namespace
   # (network_mode: service:containerd) so its iptables Service rules live where

@@ -132,6 +132,19 @@ pub trait Storage: Send + Sync {
         self.update(key, value).await
     }
 
+    /// Set the replica count of a scalable resource, as a scale client's
+    /// `Scales(ns).Update` does (pkg/controller/podautoscaler/horizontal.go:903):
+    /// only the `scale` subresource changes, which is all the HPA's role may
+    /// write (`*/scale`, rbac/bootstrappolicy/controller_policy.go).
+    ///
+    /// Direct storage backends have no HTTP subresources, so their default
+    /// behavior sets `spec.replicas` on the object, under its resourceVersion.
+    async fn update_scale(&self, key: &str, replicas: i32) -> Result<()> {
+        let mut current: serde_json::Value = self.get(key).await?;
+        current["spec"]["replicas"] = replicas.into();
+        self.update(key, &current).await.map(drop)
+    }
+
     /// Atomically update ONLY the `.status` subobject of the stored resource,
     /// preserving the currently-stored spec and metadata.
     ///
@@ -1318,6 +1331,10 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         (**self).update_subresource(key, subresource, value).await
     }
 
+    async fn update_scale(&self, key: &str, replicas: i32) -> Result<()> {
+        (**self).update_scale(key, replicas).await
+    }
+
     // Must forward (not inherit the trait default), or the inner type's
     // `update_status` override is bypassed. Notably `ApiStorage` routes status
     // to the api-server's `/status` subresource — without this, an
@@ -2094,6 +2111,18 @@ impl Storage for StorageBackend {
             }
         })
         .await
+    }
+
+    /// The `Api` variant writes the `scale` subresource; the other backends do
+    /// what the trait default does.
+    async fn update_scale(&self, key: &str, replicas: i32) -> Result<()> {
+        #[cfg(feature = "api-client")]
+        if let StorageBackend::Api(s) = self {
+            return Storage::update_scale(s, key, replicas).await;
+        }
+        let mut current: serde_json::Value = Storage::get(self, key).await?;
+        current["spec"]["replicas"] = replicas.into();
+        Storage::update(self, key, &current).await.map(drop)
     }
 
     /// Status writes must reach the inner backend's `update_status` — for the

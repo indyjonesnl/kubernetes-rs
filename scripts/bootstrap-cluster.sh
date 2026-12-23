@@ -411,6 +411,11 @@ fi
 # Determine kubectl flags
 KUBECTL_FLAGS="--insecure-skip-tls-verify"
 if [ -z "$KUBECONFIG" ] || [ "$KUBECONFIG" = "/dev/null" ]; then
+    # The api-server authenticates and authorizes every request: default to the
+    # administrator kubeconfig generate-certs.sh wrote.
+    if [ -f "$PROJECT_ROOT/.kubernetes-rs/certs/admin.conf" ]; then
+        export KUBECONFIG="$PROJECT_ROOT/.kubernetes-rs/certs/admin.conf"
+    fi
     KUBECTL_FLAGS="$KUBECTL_FLAGS --server https://localhost:6443"
 fi
 
@@ -418,6 +423,10 @@ print_step "Bootstrapping kubernetes-rs cluster..."
 echo "Using kubectl: $KUBECTL"
 echo "Kubectl flags: $KUBECTL_FLAGS"
 echo ""
+
+# admin.conf is authorized by the kubeadm:cluster-admins binding: create it (and
+# the api-server's kubelet binding) before anything else uses the administrator.
+KUBECTL="$KUBECTL" KUBECTL_FLAGS="$KUBECTL_FLAGS" bash "$SCRIPT_DIR/ensure-admin-rbac.sh"
 
 # Step 0: Template control-plane static pod manifests.
 #
@@ -432,14 +441,7 @@ echo ""
 # kubelet's --pod-manifest-path actually mounts. The loop below globs every
 # manifest, so new control-plane pods are picked up automatically.
 #
-# RBAC for system:kube-scheduler (ClusterRole + ClusterRoleBinding) is seeded by
-# bootstrap-cluster.yaml (applied below). It is inert while the api-server runs
-# with --skip-auth (the authorizer is bypassed), but is honored the moment
-# --skip-auth is dropped and --client-ca-file is set — the api-server then
-# authenticates the scheduler's CN=system:kube-scheduler client cert as that user
-# (x509 authn, #1129). The controller-manager equivalent
-# (system:kube-controller-manager) is still TODO. See scripts/generate-certs.sh
-# for the full authn notes.
+# Their RBAC is the upstream bootstrap policy the api-server seeds.
 CERTS_PATH="$PROJECT_ROOT/.kubernetes-rs/certs"
 export CERTS_PATH
 if [ -d "$PROJECT_ROOT/manifests/control-plane" ]; then

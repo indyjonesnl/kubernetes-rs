@@ -128,27 +128,9 @@ for i in $(seq 1 60); do
 done
 
 if [ ! -f "${KUBECONFIG_FILE}" ]; then
-    echo "Writing kubeconfig at ${KUBECONFIG_FILE} (api-server has --skip-auth, any bearer token works)..."
-    mkdir -p "$(dirname "${KUBECONFIG_FILE}")"
-    cat > "${KUBECONFIG_FILE}" <<'EOF'
-apiVersion: v1
-kind: Config
-clusters:
-  - name: kubernetes-rs
-    cluster:
-      insecure-skip-tls-verify: true
-      server: https://localhost:6443
-contexts:
-  - name: kubernetes-rs
-    context:
-      cluster: kubernetes-rs
-      user: admin
-current-context: kubernetes-rs
-users:
-  - name: admin
-    user:
-      token: anonymous
-EOF
+    echo "Writing the administrator kubeconfig to ${KUBECONFIG_FILE}..."
+    [ -f .kubernetes-rs/certs/admin.conf ] || bash scripts/generate-certs.sh
+    install -D -m 600 .kubernetes-rs/certs/admin.conf "${KUBECONFIG_FILE}"
 fi
 export KUBECONFIG="${KUBECONFIG_FILE}"
 

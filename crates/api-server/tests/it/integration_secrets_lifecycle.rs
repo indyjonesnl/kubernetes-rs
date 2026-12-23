@@ -36,7 +36,7 @@
 //! `immutable: true` flag on round-trip — will trip an assertion here.
 //!
 //! HTTP layer: `Arc<MemoryStorage>` → `StorageBackend::Memory` → `ApiServerState`
-//! (`skip_auth=true`, `AlwaysAllowAuthorizer`) → `build_router(...)` → tower
+//! (anonymous requests, `AlwaysAllowAuthorizer`) → `build_router(...)` → tower
 //! `oneshot`, identical to the pattern in
 //! `tests/conformance_apimachinery_admission_webhooks.rs` and
 //! `tests/patch_cas_retry_test.rs`.

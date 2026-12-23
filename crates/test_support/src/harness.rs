@@ -1,7 +1,10 @@
 //! In-process api-server test harness.
 //!
 //! Boots the real Axum router (`build_router`) on a `MemoryStorage` backend
-//! with auth skipped, and drives it via `tower::oneshot` — no sockets, no TLS.
+//! and drives it via `tower::oneshot` — no sockets, no TLS. Requests carry the
+//! loopback client's bearer token (`system:apiserver`, `system:masters`), as
+//! upstream integration tests talk to their test api-server with
+//! `LoopbackClientConfig` (test/integration/framework).
 //! Extracted from the `spawn_router`/`oneshot` pattern duplicated across
 //! `crates/api-server/tests/`.
 
@@ -34,29 +37,68 @@ pub struct TestApiServer {
     /// Auto-create the namespace of a namespaced POST (see
     /// [`TestApiServerBuilder::strict_namespaces`]).
     pub seed_namespaces: bool,
+    /// Send [`CLIENT_TOKEN`] with requests that name no `authorization` header
+    /// (see [`TestApiServerBuilder::no_client_credentials`]).
+    client_credentials: bool,
 }
 
+/// The loopback bearer token of the test client.
+const CLIENT_TOKEN: &str = "test-apiserver-loopback-client-token";
+
 impl TestApiServer {
-    /// Build a fresh api-server with empty in-memory storage and `--skip-auth`.
+    /// Build a fresh api-server with empty in-memory storage and an allow-all authorizer.
     pub fn new() -> Self {
         Self::builder().build()
     }
 
     /// Start a [`TestApiServerBuilder`] for the non-default cases: a real RBAC
-    /// authorizer, `skip_auth=false` (exercise the auth middleware), a custom
+    /// authorizer, a custom
     /// token-signing secret, or an injected CA cert (so the namespace handler
     /// seeds `kube-root-ca.crt`). The default build is identical to [`new`].
     pub fn builder() -> TestApiServerBuilder {
         TestApiServerBuilder::default()
     }
 
-    fn from_parts(mem: Arc<MemoryStorage>, state: ApiServerState, seed_namespaces: bool) -> Self {
+    /// Serve a hand-built `state` whose storage is `mem`, with the default
+    /// client credentials.
+    pub fn from_state(mem: Arc<MemoryStorage>, state: ApiServerState) -> Self {
+        Self::from_parts(mem, state, true, true)
+    }
+
+    fn from_parts(
+        mem: Arc<MemoryStorage>,
+        state: ApiServerState,
+        seed_namespaces: bool,
+        client_credentials: bool,
+    ) -> Self {
+        // `AuthorizeClientBearerToken` (apiserver/pkg/server/config.go).
+        kubernetes_rs_api_server::set_loopback_token(CLIENT_TOKEN.to_string());
         let router = build_router(Arc::new(state));
         Self {
             storage: mem,
             router,
             seed_namespaces,
+            client_credentials,
         }
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+    ) -> axum::http::request::Builder {
+        let mut builder = Request::builder().method(method).uri(uri);
+        for (k, v) in headers {
+            builder = builder.header(*k, *v);
+        }
+        let has_authorization = headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+        if self.client_credentials && !has_authorization {
+            builder = builder.header("authorization", format!("Bearer {CLIENT_TOKEN}"));
+        }
+        builder
     }
 
     /// NamespaceLifecycle admission answers NotFound for a create into a
@@ -195,10 +237,11 @@ impl TestApiServer {
     ) -> axum::response::Response {
         self.seed_namespace_for(method, uri);
         self.seed_default_service_account_for(method, uri);
-        let mut builder = Request::builder().method(method).uri(uri);
-        if let Some(ct) = content_type {
-            builder = builder.header("content-type", ct);
-        }
+        let headers: Vec<(&str, &str)> = content_type
+            .iter()
+            .map(|ct| ("content-type", *ct))
+            .collect();
+        let builder = self.request(method, uri, &headers);
         let req = match body {
             Some(b) => builder.body(Body::from(b)).expect("build request"),
             None => builder.body(Body::empty()).expect("build request"),
@@ -223,10 +266,7 @@ impl TestApiServer {
     ) -> (StatusCode, HeaderMap, Vec<u8>, Value) {
         self.seed_namespace_for(method, uri);
         self.seed_default_service_account_for(method, uri);
-        let mut builder = Request::builder().method(method).uri(uri);
-        for (k, v) in headers {
-            builder = builder.header(*k, *v);
-        }
+        let builder = self.request(method, uri, headers);
         let req = match body {
             Some(b) => builder.body(Body::from(b)).expect("build request"),
             None => builder.body(Body::empty()).expect("build request"),
@@ -325,17 +365,17 @@ impl Default for TestApiServer {
 
 /// Builder for the non-default [`TestApiServer`] shapes — see
 /// [`TestApiServer::builder`]. Defaults match [`TestApiServer::new`]:
-/// `skip_auth=true`, `AlwaysAllowAuthorizer`, token secret `b"test-secret"`,
+/// `AlwaysAllowAuthorizer`, token secret `b"test-secret"`,
 /// no CA cert.
 pub struct TestApiServerBuilder {
     backend: Option<Arc<StorageBackend>>,
-    skip_auth: bool,
     rbac: bool,
     authorizer: Option<Arc<dyn Authorizer>>,
     secret: Vec<u8>,
     ca_cert_pem: Option<String>,
     service_cluster_ip_range: String,
     strict_namespaces: bool,
+    no_client_credentials: bool,
     token_manager: Option<TokenManager>,
     authorizer_wrapper: Option<AuthorizerWrapper>,
     apf_debug: Option<Arc<dyn kubernetes_rs_api_server::flow_control_debug::ApfDebug>>,
@@ -348,13 +388,13 @@ impl Default for TestApiServerBuilder {
     fn default() -> Self {
         Self {
             backend: None,
-            skip_auth: true,
             rbac: false,
             authorizer: None,
             secret: b"test-secret".to_vec(),
             ca_cert_pem: None,
             service_cluster_ip_range: String::new(),
             strict_namespaces: false,
+            no_client_credentials: false,
             token_manager: None,
             authorizer_wrapper: None,
             apf_debug: None,
@@ -377,10 +417,10 @@ impl TestApiServerBuilder {
         self
     }
 
-    /// Toggle the auth middleware. `false` exercises the real bearer-token /
-    /// authorizer pipeline instead of the skip-auth shortcut.
-    pub fn skip_auth(mut self, skip_auth: bool) -> Self {
-        self.skip_auth = skip_auth;
+    /// Send requests exactly as written: one without an `authorization` header
+    /// is anonymous.
+    pub fn no_client_credentials(mut self) -> Self {
+        self.no_client_credentials = true;
         self
     }
 
@@ -472,11 +512,10 @@ impl TestApiServerBuilder {
                 &self.service_cluster_ip_range,
             )
             .expect("a valid --service-cluster-ip-range");
-        let state =
-            ApiServerState::new(backend, token_manager, authorizer, metrics, self.skip_auth)
-                .with_service_cluster_ip_ranges(&ranges)
-                .with_apf_debug(self.apf_debug)
-                .with_ca_cert(self.ca_cert_pem);
+        let state = ApiServerState::new(backend, token_manager, authorizer, metrics)
+            .with_service_cluster_ip_ranges(&ranges)
+            .with_apf_debug(self.apf_debug)
+            .with_ca_cert(self.ca_cert_pem);
         if !custom_backend {
             // The `kubernetes` ServiceCIDR the ClusterIP allocator draws from:
             // the api-server seeds it before serving (default_servicecidr
@@ -498,7 +537,12 @@ impl TestApiServerBuilder {
             .expect("the initial NodePort repair on MemoryStorage completes without waiting")
             .expect("the initial NodePort repair succeeds");
         }
-        TestApiServer::from_parts(mem, state, !self.strict_namespaces && !custom_backend)
+        TestApiServer::from_parts(
+            mem,
+            state,
+            !self.strict_namespaces && !custom_backend,
+            !self.no_client_credentials,
+        )
     }
 }
 

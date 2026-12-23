@@ -27,10 +27,11 @@ KUBECONFIG_OUT="${1:-${KUBECONFIG_OUT:-$HOME/.kube/kubernetes-rs-config}}"
 API_SERVER="${API_SERVER:-https://localhost:6443}"
 CLUSTER_NAME="${CLUSTER_NAME:-kubernetes-rs}"
 USER_NAME="${USER_NAME:-admin}"
-USER_TOKEN="${USER_TOKEN:-anonymous}"
+ADMIN_CERT="${PROJECT_ROOT}/.kubernetes-rs/certs/admin.crt"
+ADMIN_KEY="${PROJECT_ROOT}/.kubernetes-rs/certs/admin.key"
 
-if [ ! -f "$CA_CERT" ]; then
-    echo "error: CA cert not found at $CA_CERT" >&2
+if [ ! -f "$CA_CERT" ] || [ ! -f "$ADMIN_CERT" ] || [ ! -f "$ADMIN_KEY" ]; then
+    echo "error: CA or administrator certificate not found next to $CA_CERT" >&2
     echo "       run \`bash scripts/generate-certs.sh\` first" >&2
     exit 1
 fi
@@ -40,10 +41,16 @@ fi
 CA_DATA="$(base64 < "$CA_CERT" | tr -d '\n')"
 mkdir -p "$(dirname "$KUBECONFIG_OUT")"
 
+# The file embeds the administrator key: 0600, as client-go's clientcmd
+# WriteToFile creates it. umask does not restrict a file that already exists, so
+# that one and its backup are restricted explicitly.
+umask 077
+
 # Back up an existing kubeconfig so a user can recover if they ran this
 # against the wrong path.
 if [ -f "$KUBECONFIG_OUT" ]; then
     cp "$KUBECONFIG_OUT" "${KUBECONFIG_OUT}.bak"
+    chmod 600 "$KUBECONFIG_OUT" "${KUBECONFIG_OUT}.bak"
     echo "Backed up existing kubeconfig to ${KUBECONFIG_OUT}.bak"
 fi
 
@@ -64,13 +71,14 @@ current-context: ${CLUSTER_NAME}
 users:
 - name: ${USER_NAME}
   user:
-    token: ${USER_TOKEN}
+    client-certificate-data: $(base64 < "$ADMIN_CERT" | tr -d '\n')
+    client-key-data: $(base64 < "$ADMIN_KEY" | tr -d '\n')
 EOF
 
 echo "Wrote kubeconfig to $KUBECONFIG_OUT"
 echo "  Cluster:  ${CLUSTER_NAME} -> ${API_SERVER}"
 echo "  CA:       embedded ($(wc -c < "$CA_CERT") bytes from $CA_CERT)"
-echo "  User:     ${USER_NAME} (token=${USER_TOKEN})"
+echo "  User:     ${USER_NAME} (client certificate $ADMIN_CERT)"
 echo
 echo "Usage:"
 echo "  export KUBECONFIG=${KUBECONFIG_OUT}"

@@ -175,12 +175,6 @@
             <td>Comma-separated Subject Alternative Names for self-signed cert</td>
           </tr>
           <tr>
-            <td><code>--skip-auth</code></td>
-            <td>bool</td>
-            <td><code>false</code></td>
-            <td>Disable authentication and authorization (insecure, dev only). Enabled by default in all-in-one mode.</td>
-          </tr>
-          <tr>
             <td><code>--storage-backend</code></td>
             <td>String</td>
             <td><code>etcd</code></td>
@@ -220,8 +214,7 @@ kubernetes-rs-api-server \
 <span class="comment"># Development with self-signed cert</span>
 kubernetes-rs-api-server \
   <span class="flag">--tls</span> \
-  <span class="flag">--tls-self-signed</span> \
-  <span class="flag">--skip-auth</span>
+  <span class="flag">--tls-self-signed</span>
 
 <span class="comment"># SQLite backend (no external dependencies)</span>
 kubernetes-rs-api-server \
@@ -349,7 +342,7 @@ kubernetes-rs-api-server \
       <ul>
         <li>Connects to the storage backend (etcd, SQLite, or Redis)</li>
         <li>Initializes the TokenManager with RS256 keys or HMAC fallback</li>
-        <li>Sets up the authorizer chain from <code>--authorization-mode</code> (default <code>AlwaysAllow</code>, like upstream; pass <code>Node,RBAC</code> to enforce RBAC). <code>--skip-auth</code> forces AlwaysAllow</li>
+        <li>Sets up the authorizer chain from <code>--authorization-mode</code> (default <code>AlwaysAllow</code>, like upstream; pass <code>Node,RBAC</code> to enforce RBAC).</li>
         <li>Bootstraps the <code>kubernetes</code> Service Endpoints with the server's IP</li>
         <li>Creates the default ServiceCIDR (<code>10.96.0.0/12</code>)</li>
         <li>Pre-allocates ClusterIPs from existing services to prevent collisions</li>

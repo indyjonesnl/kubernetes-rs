@@ -25,7 +25,7 @@ fn spawn_state() -> TestApiServer {
     TestApiServer::builder()
         .secret(TOKEN_SECRET)
         .rbac()
-        .skip_auth(false)
+        .no_client_credentials()
         .build()
 }
 

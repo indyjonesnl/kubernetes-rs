@@ -15,7 +15,7 @@ tests into idiomatic Rust. It is wired into other crates **only** under
   deliberately invalid) inputs validation tests need.
 - **Harness** (`kubernetes_rs_test_support::harness`, feature
   `apiserver-harness`) — `TestApiServer` boots the real `build_router` on
-  `MemoryStorage` with `--skip-auth` and drives it via `tower::oneshot`. It is the
+  `MemoryStorage` and drives it via `tower::oneshot`. It is the
   canonical in-process api-server harness: every MemoryStorage-backed test file
   under `crates/api-server/tests/` drives it (the sole exception,
   `watch_delivery_rhino_test.rs`, deliberately exercises the SQLite/Rhino backend
@@ -70,12 +70,13 @@ concurrent requests / spawn a background watcher while mutating on the main task
 
 ```rust
 // real bearer-token + RBAC pipeline
-let api = TestApiServer::builder().rbac().skip_auth(false).secret(b"my-secret").build();
+let api = TestApiServer::builder().rbac().no_client_credentials().secret(b"my-secret").build();
 // inject a CA cert so the namespace handler seeds kube-root-ca.crt
 let api = TestApiServer::builder().ca_cert_pem(pem).build();
 ```
 
-`.skip_auth(bool)` · `.rbac()` (real `RBACAuthorizer` over the same storage) ·
+`.no_client_credentials()` (by default every request carries the loopback client's
+`system:masters` token) · `.rbac()` (real `RBACAuthorizer` over the same storage) ·
 `.secret(&[u8])` (token-signing secret — match a test's own `TokenManager`) ·
 `.ca_cert_pem(..)`.
 

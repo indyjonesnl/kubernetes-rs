@@ -33,7 +33,6 @@ pub struct ApiServerState {
     /// the filter's metrics.
     pub unfiltered_authorizer: Arc<dyn Authorizer>,
     pub metrics: Arc<MetricsRegistry>,
-    pub skip_auth: bool,
     /// The API Priority and Fairness controller behind
     /// `/debug/api_priority_and_fairness/*` (`cfgCtlr.Install`); `None` when
     /// flow control is off.
@@ -111,7 +110,6 @@ impl ApiServerState {
         token_manager: Arc<TokenManager>,
         authorizer: Arc<dyn Authorizer>,
         metrics: Arc<MetricsRegistry>,
-        skip_auth: bool,
     ) -> Self {
         // `GetObjectDefaulter()` for the webhook dispatcher's defaulting of a patched
         // object (webhook/mutating/dispatcher.go:390).
@@ -173,7 +171,6 @@ impl ApiServerState {
             ),
             unfiltered_authorizer: authorizer,
             metrics,
-            skip_auth,
             apf_debug: None,
             anonymous_enabled: true,
             profiling_enabled: true,

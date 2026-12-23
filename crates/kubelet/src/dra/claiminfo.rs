@@ -32,16 +32,31 @@ pub struct Device {
     pub device_name: String,
     #[serde(rename = "ShareID", default)]
     pub share_id: Option<String>,
-    #[serde(rename = "RequestNames", default, deserialize_with = "null_default")]
+    #[serde(
+        rename = "RequestNames",
+        default,
+        deserialize_with = "null_default",
+        serialize_with = "nil_if_empty"
+    )]
     pub request_names: Vec<String>,
-    #[serde(rename = "CDIDeviceIDs", default, deserialize_with = "null_default")]
+    #[serde(
+        rename = "CDIDeviceIDs",
+        default,
+        deserialize_with = "null_default",
+        serialize_with = "nil_if_empty"
+    )]
     pub cdi_device_ids: Vec<String>,
 }
 
 /// `state.DriverState`: per-driver claim info state in a checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DriverState {
-    #[serde(rename = "Devices", default, deserialize_with = "null_default")]
+    #[serde(
+        rename = "Devices",
+        default,
+        deserialize_with = "null_default",
+        serialize_with = "nil_if_empty"
+    )]
     pub devices: Vec<Device>,
 }
 
@@ -92,6 +107,13 @@ where
     T: Deserialize<'de> + Default,
 {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// These slices are nil in Go whenever they are empty (they come from protobuf
+/// repeated fields, `append`, or `Devices = nil`), and nil marshals as `null`.
+/// Writing the same bytes keeps the checkpoint CRC equal to the kubelet's.
+fn nil_if_empty<T: Serialize, S: Serializer>(v: &Vec<T>, s: S) -> Result<S::Ok, S::Error> {
+    (!v.is_empty()).then_some(v).serialize(s)
 }
 
 /// `state.ClaimInfoState`.
@@ -500,6 +522,53 @@ mod tests {
     const CLAIM_NAME: &str = "test-claim";
     const CLAIM_UID: &str = "test-claim-uid";
     const POD_UID: &str = "test-pod-uid";
+
+    /// The two-claim case of `state/checkpointer_test.go`
+    /// `TestCheckpointGetOrCreate`: nil slices are `null`, byte for byte.
+    #[test]
+    fn nil_slices_are_written_as_null() {
+        const GO: &str = r#"{"Data":"{\"kind\":\"DRACheckpoint\",\"apiVersion\":\"checkpoint.dra.kubelet.k8s.io/v1\",\"ClaimInfoStateList\":[{\"ClaimUID\":\"067798be-454e-4be4-9047-1aa06aea63f7\",\"ClaimName\":\"example-1\",\"Namespace\":\"default\",\"PodUIDs\":{\"139cdb46-f989-4f17-9561-ca10cfb509a6\":{}},\"DriverState\":{\"test-driver.cdi.k8s.io\":{\"Devices\":[{\"PoolName\":\"worker-1\",\"DeviceName\":\"dev-1\",\"ShareID\":null,\"RequestNames\":[\"test request\"],\"CDIDeviceIDs\":[\"example.com/example=cdi-example\"]}]}}},{\"ClaimUID\":\"4cf8db2d-06c0-7d70-1a51-e59b25b2c16c\",\"ClaimName\":\"example-2\",\"Namespace\":\"default\",\"PodUIDs\":{\"139cdb46-f989-4f17-9561-ca10cfb509a6\":{}},\"DriverState\":{\"test-driver.cdi.k8s.io\":{\"Devices\":[{\"PoolName\":\"worker-1\",\"DeviceName\":\"dev-2\",\"ShareID\":null,\"RequestNames\":null,\"CDIDeviceIDs\":null}]}}}]}","Checksum":2820117767}"#;
+        let state = |claim_uid: &str, claim_name: &str, device: Device| ClaimInfoState {
+            claim_uid: claim_uid.into(),
+            claim_name: claim_name.into(),
+            namespace: "default".into(),
+            pod_uids: StringSet::from(["139cdb46-f989-4f17-9561-ca10cfb509a6"]),
+            driver_state: BTreeMap::from([(
+                "test-driver.cdi.k8s.io".to_string(),
+                DriverState {
+                    devices: vec![device],
+                },
+            )]),
+        };
+        let cp = Checkpoint::new(vec![
+            state(
+                "067798be-454e-4be4-9047-1aa06aea63f7",
+                "example-1",
+                Device {
+                    pool_name: "worker-1".into(),
+                    device_name: "dev-1".into(),
+                    share_id: None,
+                    request_names: vec!["test request".into()],
+                    cdi_device_ids: vec!["example.com/example=cdi-example".into()],
+                },
+            ),
+            state(
+                "4cf8db2d-06c0-7d70-1a51-e59b25b2c16c",
+                "example-2",
+                Device {
+                    pool_name: "worker-1".into(),
+                    device_name: "dev-2".into(),
+                    ..Default::default()
+                },
+            ),
+        ])
+        .unwrap();
+        assert_eq!(serde_json::to_string(&cp).unwrap(), GO);
+        assert_eq!(
+            serde_json::to_string(&DriverState::default()).unwrap(),
+            r#"{"Devices":null}"#
+        );
+    }
 
     fn device() -> Device {
         Device {

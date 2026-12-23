@@ -15,6 +15,7 @@ use axum::http::header;
 use axum::middleware::Next;
 use axum::response::Response;
 
+use crate::accept::{negotiate_serving, Wire};
 use crate::negotiated_error::{is_pretty_print, negotiate_media_type_options};
 
 /// Marks a response a proxy relays from a backend, which upstream never runs
@@ -47,11 +48,28 @@ fn wants_pretty_json(req: &Request) -> bool {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let human = || is_pretty_print(req.headers(), req.uri().query());
-    match negotiate_media_type_options(accept) {
-        Some((serializer, option)) => serializer.pretty && (option || human()),
-        // Only clauses these restrictions refuse (e.g. `as=Table`).
-        None => human(),
+    // `mediaType` is the clause accepted under the endpoint's restrictions.
+    if is_resource_path(req.uri().path()) {
+        // Only a resource endpoint has a table convertor, so `as=Table` is
+        // accepted here (`AllowsMediaTypeTransform`, rest.go). The answer
+        // being made pretty is JSON, so a protobuf clause was not the accepted
+        // one: custom resources have no protobuf serializer.
+        negotiate_serving(accept, |wire| wire != Wire::Protobuf)
+            .is_some_and(|n| n.wire == Wire::Json && (n.pretty || human()))
+    } else {
+        match negotiate_media_type_options(accept) {
+            Some((serializer, option)) => serializer.pretty && (option || human()),
+            // Only clauses these restrictions refuse (discovery transforms).
+            None => human(),
+        }
     }
+}
+
+/// `RequestInfo.IsResourceRequest` (requestinfo.go): a path below
+/// `/api/{version}` or `/apis/{group}/{version}`.
+fn is_resource_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    matches!(parts.as_slice(), ["api", _, _, ..] | ["apis", _, _, _, ..])
 }
 
 /// A successful, fully buffered JSON body that one of our serializers wrote.

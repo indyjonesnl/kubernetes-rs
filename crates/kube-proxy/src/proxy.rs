@@ -73,6 +73,21 @@ fn record_sync_success(no_local: crate::proxier_rules::NoLocalEndpoints) {
     );
 }
 
+/// `proxyutil.FullSyncPeriod` (pkg/proxy/util/utils.go:41).
+const FULL_SYNC_PERIOD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// `largeClusterEndpointsThreshold` (iptables/proxier.go:87).
+const LARGE_CLUSTER_ENDPOINTS_THRESHOLD: usize = 1000;
+
+/// `doFullSync` (iptables/proxier.go:740-742); `since_last_full_sync` is
+/// `None` while `needFullSync` is set.
+fn full_sync_due(
+    since_last_full_sync: Option<std::time::Duration>,
+    large_cluster_mode: bool,
+) -> bool {
+    since_last_full_sync.is_none_or(|elapsed| elapsed > FULL_SYNC_PERIOD && !large_cluster_mode)
+}
+
 /// KubeProxy manages service networking through iptables rules.
 ///
 /// Generic over the storage seam so the SAME proxy runs against either a real
@@ -90,6 +105,10 @@ pub struct KubeProxy<S: Storage> {
     /// `forceSyncProxyRules`: set by the iptables canary monitor after a flush
     /// so the next sync rewrites everything even when state is unchanged.
     force_sync: Arc<std::sync::atomic::AtomicBool>,
+    /// `proxier.lastFullSync`; `None` is `proxier.needFullSync`.
+    last_full_sync: Option<std::time::Instant>,
+    /// `proxier.largeClusterMode`, as of the last sync that had changes.
+    large_cluster_mode: bool,
     /// `proxier.serviceHealthServer` (iptables/proxier.go:171). `None` until
     /// the diagnostics listeners are set up.
     service_health_server: Option<Arc<dyn ServiceHealthServer>>,
@@ -135,7 +154,7 @@ impl<S: Storage> KubeProxy<S> {
     ) -> Result<Self> {
         let iptables = IptablesManager::new(cluster_cidr, nodeport_range)
             .with_nodeport_addresses(nodeport_addresses, localhost_nodeports);
-        iptables.initialize()?;
+        iptables.initialize();
 
         Ok(Self {
             storage,
@@ -143,6 +162,8 @@ impl<S: Storage> KubeProxy<S> {
             node_name,
             last_sync_hash: 0,
             force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            last_full_sync: None,
+            large_cluster_mode: false,
             service_health_server: None,
             conntrack: Some(Arc::new(std::sync::Mutex::new(Box::new(new_conntracker())))),
             last_udp_endpoints: None,
@@ -416,6 +437,9 @@ impl<S: Storage> KubeProxy<S> {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             topology_labels.hash(&mut h);
             node_ip.hash(&mut h);
+            // proxier.go:1389-1427 reads the interface addresses on every
+            // sync, so a change to them alone must not be skipped.
+            self.iptables.nodeport_jump_destinations().hash(&mut h);
             current_hash ^= h.finish();
         }
 
@@ -425,15 +449,42 @@ impl<S: Storage> KubeProxy<S> {
             .force_sync
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            self.last_sync_hash = 0;
+            self.last_full_sync = None;
         }
-        if current_hash == self.last_sync_hash {
+        let do_full_sync = full_sync_due(
+            self.last_full_sync.map(|t| t.elapsed()),
+            self.large_cluster_mode,
+        );
+        if !do_full_sync && current_hash == self.last_sync_hash {
             debug!("Kube-proxy: state unchanged, skipping sync");
             // The previous sync succeeded; upstream re-reports health state
             // on every sync (iptables/proxier.go:1527-1535).
             self.sync_service_health(&services, &all_endpointslices);
             return Ok(());
         }
+
+        // proxier.go:785-810: the jumps are ensured on a full sync only, and a
+        // failure leaves a full sync pending (:769-779).
+        if do_full_sync {
+            if let Err(e) = self.iptables.ensure_top_level_rules() {
+                error!("Failed to ensure iptables chains and jump rules: {}", e);
+                self.last_full_sync = None;
+                return Err(e);
+            }
+        }
+
+        if let Err(e) = self.iptables.sync_nodeport_jumps() {
+            error!("Failed to sync node port jump rules: {}", e);
+            self.last_full_sync = None;
+            return Err(e);
+        }
+
+        // proxier.go:912-918.
+        let total_endpoints: usize = svc_port_map
+            .keys()
+            .map(|name| ep_map.get(name).map_or(0, |eps| eps.len()))
+            .sum();
+        self.large_cluster_mode = total_endpoints > LARGE_CLUSTER_ENDPOINTS_THRESHOLD;
 
         // K8s uses iptables-restore to atomically replace all NAT rules.
         // Individual iptables -F + -A creates a gap where no rules exist,
@@ -475,6 +526,7 @@ impl<S: Storage> KubeProxy<S> {
             // Upstream returns on RestoreAll failure before Healthz.Updated
             // (iptables/proxier.go:1497-1506,1521-1522).
             record_restore_failure();
+            self.last_full_sync = None;
             return Err(e);
         }
 
@@ -482,6 +534,9 @@ impl<S: Storage> KubeProxy<S> {
         // (iptables/proxier.go:1497-1506,1521-1522). Cache only successful
         // state, so a failed retry cannot masquerade as a successful no-op.
         self.last_sync_hash = current_hash;
+        if do_full_sync {
+            self.last_full_sync = Some(std::time::Instant::now());
+        }
 
         // iptables/proxier.go:1519-1524: the no-local-endpoints gauges and the
         // last-sync timestamp are only updated after a successful restore.
@@ -526,6 +581,8 @@ mod tests {
             node_name: "n".into(),
             last_sync_hash: 0,
             force_sync: Default::default(),
+            last_full_sync: None,
+            large_cluster_mode: false,
             service_health_server: None,
             conntrack: None,
             last_udp_endpoints: None,
@@ -536,6 +593,19 @@ mod tests {
         let before = latency.get_sample_count();
         assert!(proxy.sync().await.is_err());
         assert!(latency.get_sample_count() > before);
+    }
+
+    /// proxier.go:740-742: the periodic full sync is skipped in large cluster
+    /// mode, a pending one (`needFullSync`) is not.
+    #[test]
+    fn periodic_full_sync_is_skipped_in_large_cluster_mode() {
+        let hour = super::FULL_SYNC_PERIOD;
+        let after = hour + std::time::Duration::from_secs(1);
+        assert!(super::full_sync_due(None, false));
+        assert!(super::full_sync_due(None, true));
+        assert!(!super::full_sync_due(Some(hour), false));
+        assert!(super::full_sync_due(Some(after), false));
+        assert!(!super::full_sync_due(Some(after), true));
     }
 
     use super::{record_restore_failure, record_rule_counts, record_sync_success, IP_FAMILY_LABEL};

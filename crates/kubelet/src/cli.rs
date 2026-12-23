@@ -84,6 +84,13 @@ pub struct Args {
     #[arg(long, value_name = "BOOL", action = clap::ArgAction::Set)]
     pub fail_swap_on: Option<bool>,
 
+    /// Enable local ephemeral storage isolation (upstream
+    /// `--local-storage-capacity-isolation`, default true). An explicit flag
+    /// overrides `localStorageCapacityIsolation` in `--config`.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true",
+          require_equals = true, action = clap::ArgAction::Set)]
+    pub local_storage_capacity_isolation: Option<bool>,
+
     /// Root directory for managing kubelet files (volume data, plugin state, etc.)
     #[arg(long, value_name = "DIR")]
     pub root_dir: Option<String>,
@@ -1096,6 +1103,10 @@ pub async fn run_cli() -> Result<()> {
         )
         .with_volume_stats_agg_period(volume_stats_agg_period)
         .with_node_status_max_images(node_status_max_images)
+        .with_local_storage_capacity_isolation(config::resolve_local_storage_capacity_isolation(
+            args.local_storage_capacity_isolation,
+            config_file.as_ref(),
+        ))
         .with_shutdown_grace_periods(
             config_file.as_ref().and_then(|c| c.shutdown_grace_period),
             config_file

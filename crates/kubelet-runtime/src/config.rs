@@ -637,6 +637,11 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fail_swap_on: Option<bool>,
 
+    /// `localStorageCapacityIsolation` (v1beta1/types.go:894-903): local
+    /// ephemeral storage isolation. Defaults to true (v1beta1/defaults.go:301).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_storage_capacity_isolation: Option<bool>,
+
     /// `memorySwap` (v1beta1/types.go:649, NodeSwap feature gate): swap memory
     /// available to container workloads. Zero value (unset) means never set.
     /// A value type upstream (`json:"memorySwap,omitempty"`): Go's omitempty
@@ -1198,6 +1203,7 @@ impl Default for KubeletConfiguration {
             server_tls_bootstrap: false,
             run_once: false,
             fail_swap_on: None,
+            local_storage_capacity_isolation: None,
             memory_swap: MemorySwapConfiguration::default(),
             system_reserved: None,
             kube_reserved: None,
@@ -2246,6 +2252,15 @@ impl RuntimeConfig {
             self.etcd_endpoints.join(", ")
         )
     }
+}
+
+/// `--local-storage-capacity-isolation` over `localStorageCapacityIsolation`.
+pub fn resolve_local_storage_capacity_isolation(
+    flag: Option<bool>,
+    file: Option<&KubeletConfiguration>,
+) -> bool {
+    flag.or_else(|| file.and_then(|c| c.local_storage_capacity_isolation))
+        .unwrap_or(true)
 }
 
 /// Effective `failSwapOn`: an explicit `--fail-swap-on` flag overrides the

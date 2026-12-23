@@ -996,6 +996,7 @@ mod local_storage_eviction_tests {
 
     fn usage(volume: u64, containers: &[(&str, u64, u64)]) -> LocalStorageUsage {
         LocalStorageUsage {
+            etc_hosts_bytes: 0,
             volumes: HashMap::from([("scratch".to_string(), volume)]),
             containers: containers
                 .iter()

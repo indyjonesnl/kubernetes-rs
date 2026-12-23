@@ -384,3 +384,25 @@ mod dns_config_file_tests {
         );
     }
 }
+
+/// `kubeletConfigFlagPrecedence`: the flag wins over the file, default true.
+#[test]
+fn local_storage_capacity_isolation_flag_overrides_the_file() {
+    use kubernetes_rs_kubelet::config::resolve_local_storage_capacity_isolation as resolve;
+    let file: KubeletConfiguration = serde_yaml::from_str(
+        "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n\
+         localStorageCapacityIsolation: false\n",
+    )
+    .unwrap();
+    let flag = |argv: &[&str]| {
+        Args::try_parse_from(argv)
+            .unwrap()
+            .local_storage_capacity_isolation
+    };
+    assert!(resolve(flag(&["kubelet"]), None));
+    assert!(!resolve(flag(&["kubelet"]), Some(&file)));
+    let on = flag(&["kubelet", "--local-storage-capacity-isolation"]);
+    assert!(resolve(on, Some(&file)));
+    let off = flag(&["kubelet", "--local-storage-capacity-isolation=false"]);
+    assert!(!resolve(off, None));
+}

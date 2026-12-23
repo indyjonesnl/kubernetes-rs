@@ -1349,6 +1349,8 @@ pub struct LocalStorageUsage {
     /// Used bytes per ephemeral (not PVC backed) volume name.
     pub volumes: HashMap<String, u64>,
     pub containers: Vec<ContainerDiskUsage>,
+    /// Bytes of the kubelet-managed `etc-hosts` file.
+    pub etc_hosts_bytes: u64,
 }
 
 /// One container's writable layer and log file bytes.
@@ -1426,6 +1428,8 @@ pub fn local_storage_eviction(
             .iter()
             .flat_map(|c| [c.rootfs_bytes, c.log_bytes])
             .chain(usage.volumes.values().copied())
+            // `calcEphemeralStorage` (stats/helper.go) adds the managed hosts file.
+            .chain([usage.etc_hosts_bytes])
             .fold(0u64, u64::saturating_add);
         if exceeds(total, limit) {
             return Some(format!(

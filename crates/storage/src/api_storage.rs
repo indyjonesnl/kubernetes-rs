@@ -498,6 +498,23 @@ pub fn build_collection_for_prefix(
     }
 }
 
+/// Build the REST path of a watch: the collection, narrowed by a
+/// `metadata.name` field selector when the key names one object, so the
+/// api-server streams that object alone (client-go's single-object informers,
+/// e.g. `pkg/proxy/node.go:75-78`).
+fn build_watch_path(root: &str, namespaced: bool, rt: &str, rest: &[String]) -> Result<String> {
+    let (collection, name) = match (namespaced, rest) {
+        (true, [ns, name]) => (std::slice::from_ref(ns), name),
+        (false, [name]) => (&[] as &[String], name),
+        _ => return build_collection_for_prefix(root, namespaced, rt, rest),
+    };
+    let path = build_collection_for_prefix(root, namespaced, rt, collection)?;
+    Ok(format!(
+        "{path}?fieldSelector=metadata.name%3D{}",
+        percent_encode(name)
+    ))
+}
+
 impl ApiStorage {
     /// Async REST path for a single object key (resolves the GVR first).
     async fn object_path(&self, key: &str) -> Result<String> {
@@ -1158,7 +1175,7 @@ impl ApiStorage {
             // relist also returns empty).
             return Ok(futures::stream::pending().boxed());
         };
-        let path = build_collection_for_prefix(&root, namespaced, &rt, &rest)?;
+        let path = build_watch_path(&root, namespaced, &rt, &rest)?;
 
         if let Some(rv) = rv {
             return Ok(dedicated_watch(
@@ -1215,7 +1232,13 @@ impl ApiStorage {
 /// `AllowWatchBookmarks: true` on every watch, as the reflector does
 /// (`reflector.go:534`): the server then sends BOOKMARK frames whose
 /// resourceVersion lets a restarted watch resume instead of relisting.
-const WATCH_BOOKMARKS_QUERY: &str = "?allowWatchBookmarks=true";
+const WATCH_BOOKMARKS_QUERY: &str = "allowWatchBookmarks=true";
+
+/// `path` (which may carry a selector query) with [`WATCH_BOOKMARKS_QUERY`].
+fn watch_url(path: &str) -> String {
+    let separator = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{separator}{WATCH_BOOKMARKS_QUERY}")
+}
 
 /// The resourceVersion an event's object carries (`meta.GetResourceVersion()`
 /// in `watchHandler`, `reflector.go`). For a BOOKMARK this is the whole
@@ -1276,7 +1299,7 @@ fn dedicated_watch(
 ) -> WatchStream {
     let (out, rx) = tokio::sync::mpsc::channel::<Result<WatchEvent>>(SHARED_WATCH_BUFFER);
     tokio::spawn(async move {
-        let url = format!("{path}{WATCH_BOOKMARKS_QUERY}");
+        let url = watch_url(&path);
         let raw = match watch_stream::<Value>(&client, &url, Some(&rv)).await {
             Ok(s) => s,
             Err(e) => {
@@ -1326,7 +1349,7 @@ async fn shared_upstream(
     tx: broadcast::Sender<Arc<WatchEvent>>,
     registry: SharedWatches,
 ) {
-    let url = format!("{path}{WATCH_BOOKMARKS_QUERY}");
+    let url = watch_url(&path);
     let mut last_rv: Option<String> = None;
     'connect: loop {
         let raw = match watch_stream::<Value>(&client, &url, last_rv.as_deref()).await {

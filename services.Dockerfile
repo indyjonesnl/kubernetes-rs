@@ -504,6 +504,7 @@ COPY crates/apiserver-handlers-core/tests ./crates/apiserver-handlers-core/tests
 COPY crates/apiserver-handlers-admissionregistration/tests ./crates/apiserver-handlers-admissionregistration/tests
 COPY crates/apiserver-handlers-core-misc/tests ./crates/apiserver-handlers-core-misc/tests
 COPY crates/apiserver-handlers-openapi/tests ./crates/apiserver-handlers-openapi/tests
+COPY crates/apiserver-bootstrap/tests ./crates/apiserver-bootstrap/tests
 COPY crates/apiserver-handlers-ops/tests ./crates/apiserver-handlers-ops/tests
 COPY crates/apiserver-aggregator/tests ./crates/apiserver-aggregator/tests
 COPY crates/apiserver-handlers-apiextensions/tests ./crates/apiserver-handlers-apiextensions/tests

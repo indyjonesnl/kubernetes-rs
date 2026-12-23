@@ -416,6 +416,7 @@ COPY kubernetes-rs/crates/apiserver-handlers-core/tests ./crates/apiserver-handl
 COPY kubernetes-rs/crates/apiserver-handlers-admissionregistration/tests ./crates/apiserver-handlers-admissionregistration/tests
 COPY kubernetes-rs/crates/apiserver-handlers-core-misc/tests ./crates/apiserver-handlers-core-misc/tests
 COPY kubernetes-rs/crates/apiserver-handlers-openapi/tests ./crates/apiserver-handlers-openapi/tests
+COPY kubernetes-rs/crates/apiserver-bootstrap/tests ./crates/apiserver-bootstrap/tests
 COPY kubernetes-rs/crates/apiserver-handlers-ops/tests ./crates/apiserver-handlers-ops/tests
 COPY kubernetes-rs/crates/apiserver-aggregator/tests ./crates/apiserver-aggregator/tests
 COPY kubernetes-rs/crates/apiserver-handlers-apiextensions/tests ./crates/apiserver-handlers-apiextensions/tests

@@ -118,6 +118,62 @@ mod tests {
         assert!(s.get::<Lease>(&lease_key("apiserver-x")).await.is_err());
     }
 
+    /// `stop-kube-apiserver-identity-lease-controller` (server.go:298-301):
+    /// the lease is deleted and no later heartbeat brings it back.
+    #[tokio::test]
+    async fn the_pre_shutdown_hook_deletes_the_lease_for_good() {
+        let s = Arc::new(StorageBackend::new_memory());
+        let prefix = build_key("leases", Some(LEASE_NAMESPACE), "");
+        spawn_identity_lease_controller(s.clone(), "h".into());
+        for _ in 0..100 {
+            if !s.list::<Lease>(&prefix).await.unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(s.list::<Lease>(&prefix).await.unwrap().len(), 1);
+        kubernetes_rs_apiserver_core::pre_shutdown_hooks::global()
+            .run()
+            .await
+            .unwrap();
+        assert!(s.list::<Lease>(&prefix).await.unwrap().is_empty());
+
+        let c = LeaseController::new(s.clone(), "apiserver-x".into(), "h_u".into(), "h".into());
+        let cancel = c.cancel_signal();
+        let c = tokio::sync::Mutex::new(c);
+        c.lock().await.sync(Utc::now).await;
+        LeaseController::stop(&c, &cancel).await;
+        c.lock().await.sync(Utc::now).await;
+        assert!(s.list::<Lease>(&prefix).await.unwrap().is_empty());
+    }
+
+    /// A heartbeat that retries for as long as storage fails must not hold up
+    /// `Stop`: `backoffEnsureLease` ends on `ctx.Done()` (controller.go:203-206).
+    #[tokio::test]
+    async fn stop_cancels_a_sync_that_keeps_failing() {
+        let s = Arc::new(StorageBackend::new_memory());
+        let key = lease_key("apiserver-x");
+        // Not a Lease: every read of it fails to decode.
+        s.create(&key, &serde_json::json!({"spec": "broken"}))
+            .await
+            .unwrap();
+        let c = LeaseController::new(s.clone(), "apiserver-x".into(), "h_u".into(), "h".into());
+        let cancel = c.cancel_signal();
+        let c = Arc::new(tokio::sync::Mutex::new(c));
+        let run = tokio::spawn(LeaseController::run(c.clone()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(c.try_lock().is_err(), "the sync is retrying");
+
+        tokio::time::timeout(Duration::from_secs(5), LeaseController::stop(&c, &cancel))
+            .await
+            .expect("stop returns");
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("run ends")
+            .unwrap();
+        assert!(s.get::<serde_json::Value>(&key).await.is_err());
+    }
+
     #[tokio::test]
     async fn spawning_registers_both_hooks_and_they_finish() {
         let s = Arc::new(StorageBackend::new_memory());

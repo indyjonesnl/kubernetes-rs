@@ -349,8 +349,8 @@ impl ApiServerLifecycle {
     /// the future of the sequence. `listener_stopped` must be signaled by the
     /// caller once the HTTP server stopped listening.
     ///
-    /// There are no pre-shutdown hooks in this server, so
-    /// `PreShutdownHooksStopped` is signaled as soon as `stop` is.
+    /// The pre-shutdown hooks run as soon as `stop` is signaled, while the
+    /// server still serves (genericapiserver.go:545-556).
     pub fn graceful_termination(
         &self,
         cfg: &ShutdownConfig,
@@ -369,8 +369,10 @@ impl ApiServerLifecycle {
         let requests = self.non_long_running_requests.clone();
         let watches = self.watch_requests.clone();
         let grace = cfg.watch_termination_grace_period;
-        let hooks = ShutdownHooks::<()> {
-            run_pre_shutdown_hooks: Box::pin(async { Ok(()) }),
+        let hooks = ShutdownHooks::<String> {
+            run_pre_shutdown_hooks: Box::pin(
+                kubernetes_rs_apiserver_core::pre_shutdown_hooks::global().run(),
+            ),
             non_long_running_requests_drained: Box::pin(async move { requests.wait().await }),
             active_watches_drained: Box::pin(async move {
                 if grace.is_zero() {
@@ -389,7 +391,9 @@ impl ApiServerLifecycle {
             listener_stopped: Box::pin(async move { listener_stopped.signaled().await }),
         };
         let fut = async move {
-            let _ = seq.run(stop, hooks).await;
+            if let Err(e) = seq.run(stop, hooks).await {
+                tracing::error!("{e}");
+            }
         };
         (stop_http, fut)
     }
@@ -670,6 +674,32 @@ mod tests {
         // refuses with 503 (waitgroup.go:92-99).
         let resp = app(l).oneshot(req("/api/v1/pods")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// `RunPreShutdownHooks` runs inside `[graceful-termination]`
+    /// (genericapiserver.go:545-556), before the server stops accepting.
+    #[tokio::test]
+    async fn graceful_termination_runs_the_pre_shutdown_hooks() {
+        let l: &'static ApiServerLifecycle = Box::leak(Box::new(ApiServerLifecycle::new()));
+        let ran = LifecycleSignal::new("hook");
+        let in_hook = ran.clone();
+        let not_accepting = l.signals.not_accepting_new_request.clone();
+        kubernetes_rs_apiserver_core::pre_shutdown_hooks::global()
+            .add("test-hook", move || async move {
+                assert!(!not_accepting.is_signaled());
+                in_hook.signal();
+                Ok(())
+            })
+            .unwrap();
+        let cfg = ShutdownConfig::from_flags(0, false, 0, Duration::from_secs(60));
+        let stop = LifecycleSignal::new("stop");
+        let listener = LifecycleSignal::new("listener");
+        let (_stop_http, run) = l.graceful_termination(&cfg, stop.clone(), listener.clone());
+        let task = tokio::spawn(run);
+        stop.signal();
+        listener.signal();
+        task.await.unwrap();
+        assert!(ran.is_signaled());
     }
 
     /// `ShutdownSendRetryAfter` keeps the listener until drained and uses a 2s timeout.

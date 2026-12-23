@@ -420,3 +420,43 @@
 {"expr": "s.replace('a', 'b', 2.0)", "vars": {"s": "string"}}
 {"expr": "s.replace(s.replace(s, s), s)", "vars": {"s": "string"}}
 {"expr": "s.replace('a', 'b').replace('c', 'd', 3)", "vars": {"s": "string"}}
+{"expr":"[1].map(1, x)"}
+{"expr":"[1].map(1, true, x)"}
+{"expr":"[1].filter(1, true)"}
+{"expr":"[1].all(1, true)"}
+{"expr":"[1].exists(1, true)"}
+{"expr":"[1].exists_one(1, true)"}
+{"expr":"[1].existsOne(1, true)"}
+{"expr":"[1].sortBy(1, x)"}
+{"expr":"[1].sortBy(a.b, 1)"}
+{"expr":"[1].all(1, x, true)"}
+{"expr":"[1].all(x, 1, true)"}
+{"expr":"[1].exists(1, x, true)"}
+{"expr":"[1].existsOne(x, 1, true)"}
+{"expr":"[1].exists_one(1, x, true)"}
+{"expr":"[1].transformList(1, x, 1)"}
+{"expr":"[1].transformList(x, 1, true, 1)"}
+{"expr":"{1:2}.transformMap(1, x, 1)"}
+{"expr":"{1:2}.transformMapEntry(x, 1, {1:1})"}
+{"expr":"optional.of(1).optMap(1, 2)"}
+{"expr":"optional.of(1).optFlatMap(a.b, optional.of(2))"}
+{"expr":"cel.bind(1, 2, 3)"}
+{"expr":"[1].map(__result__, 1)"}
+{"expr":"[1].filter(__result__, true)"}
+{"expr":"[1].all(__result__, true)"}
+{"expr":"[1].exists(__result__, true)"}
+{"expr":"[1].exists_one(__result__, true)"}
+{"expr":"[1].sortBy(__result__, 1)"}
+{"expr":"[1].all(__result__, x, true)"}
+{"expr":"[1].optMap(__result__, 1)"}
+{"expr":"[1].map(x.y, true, 1)"}
+{"expr":"\"a\".sortBy(1, 1)"}
+{"expr":"{}.sortBy(1, 1)"}
+{"expr":"1.sortBy(x.y, 1)"}
+{"expr":"[1].all(x, x, true)"}
+{"expr":"[1].existsOne(x, true)"}
+{"expr":"[1].map(a.b, __result__)"}
+{"expr":"[1].map(1, x) + [1].filter(2, true)"}
+{"expr":"[1].map(x, x > 0, x * 2)"}
+{"expr":"[1].exists_one(x, x > 0)"}
+{"expr":"has(1)"}

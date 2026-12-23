@@ -358,7 +358,7 @@ fn compile_failure_in(expression: &str, execute: bool) -> Option<String> {
     // returning `Err`.
     let source = expression.to_string();
     let program = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cel::Program::compile(&source)
+        crate::cel_struct::compile_program(&source)
     })) {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => {

@@ -3,17 +3,19 @@
 //! parsing (`parser/macro.go`, and the `cel.Macros(..)` options of the
 //! libraries).
 //!
-//! * the standard macros (`has`, `all`, `exists`, `exists_one`, `existsOne`,
-//!   `map`, `filter`), which the `cel` crate expands on its own;
+//! * the standard macros (`has`, `all`, `exists`, `exists_one`, `map`,
+//!   `filter`: `parser/macro.go`);
+//! * `optMap` and `optFlatMap` of `cel.OptionalTypes()` (`cel/library.go`);
 //! * `sortBy`, from `ext.Lists(ext.ListsVersion(3))` (`ext/lists.go`
-//!   `sortByMacro`), which the `cel` crate ships as [`cel::extensions::lists`]
-//!   (introduced at 1.34, `environment/base.go`);
+//!   `sortByMacro`, introduced at 1.34, `environment/base.go`);
 //! * the two-variable comprehensions of `ext.TwoVarComprehensions()`
 //!   (`ext/comprehensions.go`: `all`, `exists`, `existsOne` / `exists_one`
 //!   with two variables, `transformList`, `transformMap`, `transformMapEntry`,
-//!   introduced at 1.32), which the `cel` crate (0.15) does not expand: they
-//!   are written here with its public [`Macro`] API, the expansions of
-//!   `comprehensions.go` one for one.
+//!   introduced at 1.32).
+//!
+//! All of them are written here with the public [`Macro`] API: the errors of
+//! the `cel` crate's (0.15) own expanders are not cel-go's, and they cannot be
+//! replaced one by one in an environment that has them.
 //!
 //! A macro of a library the environment does not enable is not expanded, so
 //! the call is checked as the plain member call it then is
@@ -27,9 +29,18 @@ use cel::parser::{Macro, MacroExprHelper, ParseError, Parser};
 use cel::Env;
 use std::sync::{Arc, OnceLock};
 
-/// `parser.AccumulatorName`-style accumulator the standard macros use in
-/// the `cel` crate (`parser/macros.rs`).
+/// The accumulator the `cel` crate's own comprehensions use
+/// (`parser/macros.rs`); `__result__` is cel-go's `parser.AccumulatorName`.
 const ACCU: &str = "@result";
+
+/// The variable `optMap` and `optFlatMap` bind a target that isn't an
+/// identifier to.
+const OPT_TARGET: &str = "@target";
+
+/// `sortByMacro`'s `@__sortBy_input__` and its `@sortByAssociatedKeys`
+/// overload (`ext/lists.go`).
+const SORT_BY_INPUT: &str = "@__sortBy_input__";
+const SORT_BY_KEYS: &str = "@sortByAssociatedKeys";
 
 /// `cel.@mapInsert` (`ext/comprehensions.go` `mapInsert`).
 pub const MAP_INSERT: &str = "cel.@mapInsert";
@@ -58,19 +69,42 @@ pub fn parser(lists: bool, two_var: bool) -> Parser {
         OnceLock::new(),
     ];
     let env = ENVS[usize::from(lists) * 2 + usize::from(two_var)].get_or_init(|| {
-        let mut env = Env::stdlib();
-        if lists {
-            env.add_extension(cel::extensions::lists)
-                .expect("lists extension");
-        }
-        if two_var {
-            for m in two_var_macros() {
-                env.add_macro(m).expect("two-variable macro");
-            }
+        // Only the parser is used, so no declarations, and none of the
+        // crate's macros.
+        let mut env = Env::default();
+        for m in macros(lists, two_var) {
+            env.add_macro(m).expect("distinct macros");
         }
         Arc::new(env)
     });
     env.parser().enable_optional_syntax(true)
+}
+
+/// The macros of [`parser`], for an environment that also compiles programs.
+pub fn macros(lists: bool, two_var: bool) -> Vec<Macro> {
+    let mut macros = standard_macros();
+    if lists {
+        macros.push(Macro::receiver("sortBy", 2, sort_by));
+    }
+    if two_var {
+        macros.extend(two_var_macros());
+    }
+    macros
+}
+
+/// `StandardMacros` (`parser/macro.go`) and the two of `OptionalTypes()`.
+fn standard_macros() -> Vec<Macro> {
+    vec![
+        Macro::global(operators::HAS, 1, has),
+        Macro::receiver(operators::ALL, 2, quantifier(Quantifier::All)),
+        Macro::receiver(operators::EXISTS, 2, quantifier(Quantifier::Exists)),
+        Macro::receiver(operators::EXISTS_ONE, 2, quantifier(Quantifier::ExistsOne)),
+        Macro::receiver(operators::MAP, 2, map),
+        Macro::receiver(operators::MAP, 3, map),
+        Macro::receiver(operators::FILTER, 2, filter),
+        Macro::receiver("optMap", 2, opt_map("optMap", true)),
+        Macro::receiver("optFlatMap", 2, opt_map("optFlatMap", false)),
+    ]
 }
 
 fn two_var_macros() -> Vec<Macro> {
@@ -108,6 +142,189 @@ fn literal(h: &mut MacroExprHelper<'_>, l: LiteralValue) -> IdedExpr {
     h.next_expr(Expr::Literal(l))
 }
 
+/// `MakeHas`.
+fn has(h: &mut MacroExprHelper<'_>, _: &mut Target, args: &mut Args) -> Expansion {
+    let arg = args.pop().expect("one argument");
+    match arg.expr {
+        Expr::Select(mut select) => {
+            select.test = true;
+            Ok(Some(h.next_expr(Expr::Select(select))))
+        }
+        _ => Err(h.new_error(arg.id, "invalid argument to has() macro")),
+    }
+}
+
+fn is_accu(v: &str) -> bool {
+    // `AccuIdentName()` and `parser.AccumulatorName`.
+    v == ACCU || v == "__result__"
+}
+
+/// The iteration variable of a one-variable macro (`extractIdent` and the
+/// accumulator check of `MakeMap`, `MakeFilter` and `makeQuantifier`).
+/// cel-go words `not_ident` differently per macro.
+fn iter_var(h: &MacroExprHelper<'_>, e: &IdedExpr, not_ident: &str) -> Result<String, ParseError> {
+    match &e.expr {
+        Expr::Ident(v) if is_accu(v) => {
+            Err(h.new_error(e.id, "iteration variable overwrites accumulator variable"))
+        }
+        Expr::Ident(v) => Ok(v.clone()),
+        _ => Err(h.new_error(e.id, not_ident)),
+    }
+}
+
+/// `accu + [body]`, kept as it is where `filter` is false.
+fn append(h: &mut MacroExprHelper<'_>, body: IdedExpr, filter: Option<IdedExpr>) -> IdedExpr {
+    let a = accu(h);
+    let one = h.next_expr(Expr::List(ListExpr::new(vec![body])));
+    let step = call(h, operators::ADD, vec![a, one]);
+    keep_if(h, filter, step)
+}
+
+fn keep_if(h: &mut MacroExprHelper<'_>, filter: Option<IdedExpr>, step: IdedExpr) -> IdedExpr {
+    match filter {
+        Some(f) => {
+            let a = accu(h);
+            call(h, operators::CONDITIONAL, vec![f, step, a])
+        }
+        None => step,
+    }
+}
+
+/// The list comprehension of `map`, `filter` and `sortBy`'s keys.
+fn list_comprehension(
+    h: &mut MacroExprHelper<'_>,
+    range: IdedExpr,
+    v: String,
+    body: IdedExpr,
+    filter: Option<IdedExpr>,
+) -> IdedExpr {
+    let init = h.next_expr(Expr::List(ListExpr::new(Vec::new())));
+    let step = append(h, body, filter);
+    let cond = literal(h, LiteralValue::Boolean(true.into()));
+    let result = accu(h);
+    comprehension(h, range, v, None, init, cond, step, result)
+}
+
+/// `MakeMap`.
+fn map(h: &mut MacroExprHelper<'_>, target: &mut Target, args: &mut Args) -> Expansion {
+    let v = iter_var(h, &args[0], "argument is not an identifier")?;
+    let body = args.pop().expect("transform");
+    let filter = (args.len() == 2).then(|| args.pop().expect("filter"));
+    let range = target.take().expect("receiver macro");
+    Ok(Some(list_comprehension(h, range, v, body, filter)))
+}
+
+/// `MakeFilter`.
+fn filter(h: &mut MacroExprHelper<'_>, target: &mut Target, args: &mut Args) -> Expansion {
+    let v = iter_var(h, &args[0], "argument is not an identifier")?;
+    let pred = args.pop().expect("predicate");
+    let element = args.pop().expect("variable");
+    let range = target.take().expect("receiver macro");
+    Ok(Some(list_comprehension(h, range, v, element, Some(pred))))
+}
+
+/// `sortByMacro` (`ext/lists.go`): `cel.bind(@__sortBy_input__, list,
+/// @__sortBy_input__.@sortByAssociatedKeys(@__sortBy_input__.map(e, key)))`.
+/// The keys are `MakeMap`'s, errors included.
+fn sort_by(h: &mut MacroExprHelper<'_>, target: &mut Target, args: &mut Args) -> Expansion {
+    let list = target.take().expect("receiver macro");
+    if matches!(list.expr, Expr::Literal(_) | Expr::Map(_) | Expr::Struct(_)) {
+        return Err(h.new_error(
+            list.id,
+            "sortBy can only be applied to a list, identifier, comprehension, call or select expression",
+        ));
+    }
+    let mut keys_range = Some(ident(h, SORT_BY_INPUT));
+    let keys = map(h, &mut keys_range, args)?.expect("map expands");
+    let receiver = ident(h, SORT_BY_INPUT);
+    let sorted = member_call(h, receiver, SORT_BY_KEYS, vec![keys]);
+    Ok(Some(bind(h, SORT_BY_INPUT, list, sorted)))
+}
+
+/// `optMap`, `optFlatMap` (`cel/library.go`):
+/// `t.hasValue() ? optional.of(<e with v = t.value()>) : optional.none()`,
+/// without the `optional.of` for `optFlatMap`.
+fn opt_map(
+    name: &'static str,
+    wrap: bool,
+) -> impl Fn(&mut MacroExprHelper<'_>, &mut Target, &mut Args) -> Expansion {
+    move |h, target, args| {
+        let var = match &args[0].expr {
+            Expr::Ident(v) => v.clone(),
+            _ => {
+                return Err(h.new_error(
+                    args[0].id,
+                    format!("{name}() variable name must be a simple identifier"),
+                ))
+            }
+        };
+        let mapping = args.pop().expect("mapping");
+        let target = target.take().expect("receiver macro");
+        // The `cel` crate's expansion: a target that isn't an identifier is
+        // bound once. cel-go copies it into both calls (`meh.Copy(target)`),
+        // which the public macro API cannot do with new ids and the target's
+        // positions, so the estimated cost of such a call differs.
+        let (input, bound) = match &target.expr {
+            Expr::Ident(n) => (n.clone(), None),
+            _ => (OPT_TARGET.to_string(), Some(target)),
+        };
+        let receiver = ident(h, &input);
+        let has_value = member_call(h, receiver, "hasValue", vec![]);
+        let receiver = ident(h, &input);
+        let value = member_call(h, receiver, "value", vec![]);
+        let mapped = bind(h, &var, value, mapping);
+        let some = if wrap {
+            let optional = ident(h, "optional");
+            member_call(h, optional, "of", vec![mapped])
+        } else {
+            mapped
+        };
+        let optional = ident(h, "optional");
+        let none = member_call(h, optional, "none", vec![]);
+        let result = call(h, operators::CONDITIONAL, vec![has_value, some, none]);
+        Ok(Some(match bound {
+            Some(target) => bind(h, OPT_TARGET, target, result),
+            None => result,
+        }))
+    }
+}
+
+fn ident(h: &mut MacroExprHelper<'_>, name: &str) -> IdedExpr {
+    h.next_expr(Expr::Ident(name.to_string()))
+}
+
+/// `<target>.<f>(<args>)`.
+fn member_call(
+    h: &mut MacroExprHelper<'_>,
+    target: IdedExpr,
+    f: &str,
+    args: Vec<IdedExpr>,
+) -> IdedExpr {
+    h.next_expr(Expr::Call(CallExpr {
+        func_name: f.to_string(),
+        target: Some(Box::new(target)),
+        args,
+    }))
+}
+
+/// `var` bound to `init` in `result`: a comprehension over no elements, whose
+/// accumulator is `var`.
+fn bind(h: &mut MacroExprHelper<'_>, var: &str, init: IdedExpr, result: IdedExpr) -> IdedExpr {
+    let iter_range = h.next_expr(Expr::List(ListExpr::new(Vec::new())));
+    let loop_cond = literal(h, LiteralValue::Boolean(false.into()));
+    let loop_step = ident(h, var);
+    h.next_expr(Expr::Comprehension(Box::new(ComprehensionExpr {
+        iter_range,
+        iter_var: "#unused".to_string(),
+        iter_var2: None,
+        accu_var: var.to_string(),
+        accu_init: init,
+        loop_cond,
+        loop_step,
+        result,
+    })))
+}
+
 /// `extractIterVars` (`comprehensions.go`).
 fn iter_vars(
     h: &mut MacroExprHelper<'_>,
@@ -123,8 +340,6 @@ fn iter_vars(
     if v1 == v2 {
         return Err(h.new_error(a1.id, format!("duplicate variable name: {v1}")));
     }
-    // `mef.AccuIdentName()` and `parser.AccumulatorName`.
-    let is_accu = |v: &str| v == ACCU || v == "__result__";
     if is_accu(&v1) {
         return Err(h.new_error(a0.id, "iteration variable overwrites accumulator variable"));
     }
@@ -141,13 +356,22 @@ enum Quantifier {
     ExistsOne,
 }
 
-/// `quantifierAll`, `quantifierExists`, `quantifierExistsOne`.
+/// `makeQuantifier` (`parser/macro.go`) with one variable, `quantifierAll`,
+/// `quantifierExists`, `quantifierExistsOne` (`comprehensions.go`) with two.
 fn quantifier(
     q: Quantifier,
 ) -> impl Fn(&mut MacroExprHelper<'_>, &mut Target, &mut Args) -> Expansion {
     move |h, target, args| {
-        let (v1, v2) = iter_vars(h, &args[0], &args[1])?;
-        let pred = args.pop().expect("three arguments");
+        let (v1, v2) = if args.len() == 3 {
+            let (v1, v2) = iter_vars(h, &args[0], &args[1])?;
+            (v1, Some(v2))
+        } else {
+            (
+                iter_var(h, &args[0], "argument must be a simple name")?,
+                None,
+            )
+        };
+        let pred = args.pop().expect("predicate");
         let (init, cond, step, result) = match q {
             Quantifier::All => {
                 let init = literal(h, LiteralValue::Boolean(true.into()));
@@ -213,28 +437,21 @@ fn transform(k: Kind) -> impl Fn(&mut MacroExprHelper<'_>, &mut Target, &mut Arg
         let (init, step) = match k {
             Kind::List => {
                 let init = h.next_expr(Expr::List(ListExpr::new(Vec::new())));
-                let a = accu(h);
-                let one = h.next_expr(Expr::List(ListExpr::new(vec![body])));
-                (init, call(h, operators::ADD, vec![a, one]))
+                (init, append(h, body, filter))
             }
             Kind::Map => {
                 let init = h.next_expr(Expr::Map(MapExpr { entries: vec![] }));
                 let a = accu(h);
-                let key = h.next_expr(Expr::Ident(v1.clone()));
-                (init, call(h, MAP_INSERT, vec![a, key, body]))
+                let key = ident(h, &v1);
+                let step = call(h, MAP_INSERT, vec![a, key, body]);
+                (init, keep_if(h, filter, step))
             }
             Kind::MapEntry => {
                 let init = h.next_expr(Expr::Map(MapExpr { entries: vec![] }));
                 let a = accu(h);
-                (init, call(h, MAP_INSERT, vec![a, body]))
+                let step = call(h, MAP_INSERT, vec![a, body]);
+                (init, keep_if(h, filter, step))
             }
-        };
-        let step = match filter {
-            Some(f) => {
-                let a = accu(h);
-                call(h, operators::CONDITIONAL, vec![f, step, a])
-            }
-            None => step,
         };
         let cond = literal(h, LiteralValue::Boolean(true.into()));
         let result = accu(h);
@@ -242,7 +459,7 @@ fn transform(k: Kind) -> impl Fn(&mut MacroExprHelper<'_>, &mut Target, &mut Arg
             h,
             target.take().expect("receiver macro"),
             v1,
-            v2,
+            Some(v2),
             init,
             cond,
             step,
@@ -251,13 +468,13 @@ fn transform(k: Kind) -> impl Fn(&mut MacroExprHelper<'_>, &mut Target, &mut Arg
     }
 }
 
-/// `NewComprehensionTwoVar`.
+/// `NewComprehension`, and `NewComprehensionTwoVar` with `v2`.
 #[allow(clippy::too_many_arguments)]
 fn comprehension(
     h: &mut MacroExprHelper<'_>,
     range: IdedExpr,
     v1: String,
-    v2: String,
+    v2: Option<String>,
     init: IdedExpr,
     cond: IdedExpr,
     step: IdedExpr,
@@ -266,7 +483,7 @@ fn comprehension(
     h.next_expr(Expr::Comprehension(Box::new(ComprehensionExpr {
         iter_range: range,
         iter_var: v1,
-        iter_var2: Some(v2),
+        iter_var2: v2,
         accu_var: ACCU.to_string(),
         accu_init: init,
         loop_cond: cond,

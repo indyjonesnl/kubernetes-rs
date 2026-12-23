@@ -6,6 +6,7 @@ mod daemonset;
 mod daemonset_util;
 mod deployment;
 mod deployment_claim;
+mod deployment_sync;
 mod deployment_util;
 mod pod_control;
 mod replicaset;

@@ -3,6 +3,7 @@ use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, ControllerKind, ControllerRefManager,
     StoragePatchControl,
 };
+use crate::deployment_sync::is_scaling_event;
 use crate::deployment_util::{
     deployment_complete, deployment_progressing, deployment_timed_out, get_deployment_condition,
     has_progress_deadline, new_deployment_condition, remove_deployment_condition,
@@ -121,7 +122,7 @@ const CONCURRENT_DEPLOYMENT_SYNCS: usize = 5;
 /// DeploymentController reconciles Deployment resources by creating and managing ReplicaSets
 /// This follows the Kubernetes pattern: Deployment -> ReplicaSet -> Pods
 pub struct DeploymentController<S: Storage> {
-    storage: Arc<S>,
+    pub(crate) storage: Arc<S>,
     interval: Duration,
     /// The Deployment as this sync's own metadata write left it, by key.
     /// Upstream threads the object `Update` returns into the later
@@ -583,17 +584,12 @@ impl<S: Storage + 'static> DeploymentController<S> {
 
         self.check_paused_conditions(deployment).await?;
 
-        // Paused deployments freeze all rollout activity: no new ReplicaSet
-        // creation, no scaling of existing RSes (up or down). Status is still
-        // refreshed so callers see current replica counts.
-        // K8s ref: pkg/controller/deployment/deployment_controller.go — syncDeployment
-        // delegates to sync() (status-only path) when d.Spec.Paused is true.
-        if deployment.spec.paused.unwrap_or(false) {
-            debug!(
-                "Deployment {}/{} is paused; skipping rollout (status only)",
-                namespace, deployment.metadata.name
-            );
-            return self.update_deployment_status(deployment).await;
+        // `syncDeployment`: paused Deployments and scaling events are scaled,
+        // not rolled out.
+        if deployment.spec.paused.unwrap_or(false)
+            || is_scaling_event(deployment, &owned_replicasets)
+        {
+            return self.sync(deployment).await;
         }
 
         // Find the active ReplicaSet (matches current pod template)
@@ -653,183 +649,6 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .map(|rs| rs.spec.replicas)
             .sum();
 
-        // Proportional scaling: only runs during scaling events (when
-        // deployment.spec.replicas changes while a rolling update is in progress).
-        // K8s ref: pkg/controller/deployment/sync.go — scale() + isScalingEvent()
-        //
-        // A scaling event is detected by checking the "deployment.kubernetes.io/desired-replicas"
-        // annotation on active ReplicaSets. If the annotation differs from the deployment's
-        // desired replicas, this is a scaling event that requires proportional distribution.
-        // During normal rolling updates (template change only), this block is skipped.
-        let is_scaling_event = if is_rolling_update && old_rs_total > 0 {
-            let active_rs_list: Vec<&ReplicaSet> = owned_replicasets
-                .iter()
-                .filter(|rs| rs.spec.replicas > 0)
-                .collect();
-            active_rs_list.iter().any(|rs| {
-                rs.metadata
-                    .annotations
-                    .as_ref()
-                    .and_then(|a| a.get("deployment.kubernetes.io/desired-replicas"))
-                    .and_then(|v| v.parse::<i32>().ok())
-                    .map(|annotated_desired| annotated_desired != desired_replicas)
-                    .unwrap_or(false) // No annotation = not a scaling event
-            })
-        } else {
-            false
-        };
-
-        // K8s scale() (sync.go:308-316) — FindActiveOrLatest short-circuit.
-        // "If there is only one active replica set then we should scale that up
-        // to the full count of the deployment." With a single active RS the
-        // proportional distribution below has nothing to distribute *between*,
-        // and its allowed_size (desired + maxSurge) overshoots: a 1 -> 2 scale
-        // with maxSurge 1 handed the whole delta to that one RS and produced 3.
-        // FindActiveOrLatest (deployment_util.go:357-377) counts RSes with
-        // spec.replicas > 0, i.e. controller.FilterActiveReplicaSets.
-        let single_active_rs: Option<ReplicaSet> = {
-            let active: Vec<&ReplicaSet> = owned_replicasets
-                .iter()
-                .filter(|rs| rs.spec.replicas > 0)
-                .collect();
-            match active.as_slice() {
-                [only] => Some((*only).clone()),
-                _ => None,
-            }
-        };
-        if is_scaling_event {
-            if let Some(only) = &single_active_rs {
-                // Upstream returns early without touching the annotations when
-                // the RS is already at the deployment's count (sync.go:311-313).
-                if only.spec.replicas != desired_replicas {
-                    self.update_replicaset_replicas(only, desired_replicas)
-                        .await?;
-                    self.set_desired_replicas_annotation(
-                        only,
-                        desired_replicas,
-                        max_surge,
-                        namespace,
-                    )
-                    .await;
-                    return self.update_status(deployment, false).await;
-                }
-            }
-        }
-
-        if is_scaling_event && single_active_rs.is_none() {
-            let all_rs_replicas: i32 = owned_replicasets.iter().map(|rs| rs.spec.replicas).sum();
-            let allowed_size = desired_replicas + max_surge;
-            let replicas_to_add = allowed_size - all_rs_replicas;
-
-            if replicas_to_add != 0 {
-                // K8s proportional scaling formula (deployment_util.go:getReplicaSetFraction):
-                //   newSize = rs.Replicas * (newMaxTotal / oldMaxTotal)
-                //   fraction = round(newSize) - rs.Replicas
-                // where oldMaxTotal comes from the RS "max-replicas" annotation.
-                // K8s ref: pkg/controller/deployment/util/deployment_util.go
-                //
-                // K8s sorts the RS list before distributing the delta so that
-                // the bigger RS rounds first and absorbs its proportional share
-                // before "allowed" narrows for the smaller one. Sort by
-                // spec.replicas DESC; on ties break by creation timestamp:
-                // older-first when scaling down (ReplicaSetsBySizeOlder),
-                // newer-first when scaling up (ReplicaSetsBySizeNewer).
-                // K8s ref: pkg/controller/controller_utils.go.
-                let mut sorted_rss: Vec<&ReplicaSet> = owned_replicasets.iter().collect();
-                let scaling_up = replicas_to_add > 0;
-                sorted_rss.sort_by(|a, b| {
-                    b.spec.replicas.cmp(&a.spec.replicas).then_with(|| {
-                        let primary = a
-                            .metadata
-                            .creation_timestamp
-                            .cmp(&b.metadata.creation_timestamp); // older first
-                        if scaling_up {
-                            primary.reverse() // newer first when scaling up
-                        } else {
-                            primary
-                        }
-                        .then_with(|| a.metadata.name.cmp(&b.metadata.name))
-                    })
-                });
-
-                let mut added = 0i32;
-                let mut updates: Vec<(String, i32)> = Vec::new();
-
-                for rs in sorted_rss.iter().copied() {
-                    if rs.spec.replicas == 0 {
-                        continue;
-                    }
-                    // Read oldMaxTotal from RS annotation (set during previous scale)
-                    let old_max = rs
-                        .metadata
-                        .annotations
-                        .as_ref()
-                        .and_then(|a| a.get("deployment.kubernetes.io/max-replicas"))
-                        .and_then(|v| v.parse::<i32>().ok())
-                        .unwrap_or(all_rs_replicas); // fallback if no annotation
-
-                    let fraction = if old_max > 0 {
-                        let new_size =
-                            (rs.spec.replicas as f64) * (allowed_size as f64) / (old_max as f64);
-                        new_size.round() as i32 - rs.spec.replicas
-                    } else {
-                        0
-                    };
-
-                    let allowed = replicas_to_add - added;
-                    let proportion = if replicas_to_add > 0 {
-                        fraction.min(allowed).max(0)
-                    } else {
-                        fraction.max(allowed).min(0)
-                    };
-
-                    let new_replicas = (rs.spec.replicas + proportion).max(0);
-                    if new_replicas != rs.spec.replicas {
-                        updates.push((rs.metadata.name.clone(), new_replicas));
-                    }
-                    added += proportion;
-                }
-
-                // Apply leftover to first RS (K8s assigns leftover to largest/newest)
-                if !updates.is_empty() && replicas_to_add != added {
-                    let leftover = replicas_to_add - added;
-                    updates[0].1 = (updates[0].1 + leftover).max(0);
-                }
-
-                for (rs_name, new_replicas) in &updates {
-                    if let Some(rs) = owned_replicasets
-                        .iter()
-                        .find(|r| &r.metadata.name == rs_name)
-                    {
-                        info!(
-                            "Proportional scaling: {}/{} {} -> {}",
-                            namespace, rs_name, rs.spec.replicas, new_replicas
-                        );
-                        self.update_replicaset_replicas(rs, *new_replicas).await?;
-                    }
-                }
-
-                // Update desired-replicas annotation on all active RSes after scaling.
-                // K8s SetReplicasAnnotations sets max-replicas = desired + maxSurge.
-                for rs in owned_replicasets.iter() {
-                    if rs.spec.replicas > 0 {
-                        self.set_desired_replicas_annotation(
-                            rs,
-                            desired_replicas,
-                            max_surge,
-                            namespace,
-                        )
-                        .await;
-                    }
-                }
-
-                if !updates.is_empty() {
-                    // Status will be updated at end of reconcile
-                    return self.update_status(deployment, false).await;
-                }
-            }
-        }
-
         if let Some(active) = active_rs {
             let active_name = active.metadata.name.clone();
             let active_replicas = active.spec.replicas;
@@ -842,44 +661,9 @@ impl<S: Storage + 'static> DeploymentController<S> {
                     "Scaling active ReplicaSet {}/{} from {} to {} (no old RSes)",
                     namespace, active_name, active_replicas, desired_replicas
                 );
-                self.update_replicaset_replicas(active, desired_replicas)
+                self.scale_if_resized(deployment, active, desired_replicas)
                     .await?;
                 return self.update_deployment_status(deployment).await;
-            }
-
-            // Also handle the case where the new RS has the right count but old
-            // RSes still have pods — need to scale them down even without a
-            // rolling update in progress.
-            // K8s ref: sync.go:320-327 — IsSaturated check.
-            //
-            // IsSaturated requires the new RS to be fully scaled up AND every
-            // replica available, not merely spec.replicas == desired:
-            //   Spec.Replicas == Status.Replicas == Status.AvailableReplicas == desired
-            // (deployment_util.go::IsSaturated). Scaling old RSes to 0 on the
-            // spec count alone tears down the running old pods while the new
-            // ones are still unavailable — violating maxUnavailable. The
-            // conformance "deployment should support rollover" creates a new RS
-            // on a nonexistent image (never available) and asserts the old RS
-            // stays at 1; the spec-only check wrongly scaled it to 0.
-            let active_available = if let Some(status) = &active.status {
-                status.available_replicas
-            } else {
-                self.count_available_pods_for_rs(&active_name, namespace)
-                    .await
-            };
-            let new_rs_saturated =
-                active_replicas == desired_replicas && active_available == desired_replicas;
-            if new_rs_saturated && old_rs_total > 0 && !is_scaling_event {
-                // New RS is saturated (fully available) — scale all old RSes to 0.
-                for rs in owned_replicasets.iter() {
-                    if rs.metadata.name != active_name && rs.spec.replicas > 0 {
-                        info!(
-                            "Saturated new RS: scaling down old ReplicaSet {}/{} to 0",
-                            namespace, rs.metadata.name
-                        );
-                        self.update_replicaset_replicas(rs, 0).await?;
-                    }
-                }
             }
 
             if is_rolling_update && active_replicas < desired_replicas && old_rs_total > 0 {
@@ -905,7 +689,8 @@ impl<S: Storage + 'static> DeploymentController<S> {
                         "Rolling update: scaling new ReplicaSet {}/{} from {} to {} (max_total={}, current_total={})",
                         namespace, active_name, active_replicas, new_active_replicas, max_total, current_pod_count
                     );
-                    self.update_replicaset_replicas(
+                    self.scale_if_resized(
+                        deployment,
                         &owned_replicasets
                             .iter()
                             .find(|rs| rs.metadata.name == active_name)
@@ -921,12 +706,12 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 // with the active>=desired path so both use lag-free,
                 // minReadySeconds-aware availability.
                 self.reconcile_old_replicasets(
+                    deployment,
                     &owned_replicasets,
                     &active_name,
                     new_active_replicas,
                     desired_replicas,
                     max_unavailable,
-                    namespace,
                 )
                 .await?;
             } else {
@@ -936,7 +721,8 @@ impl<S: Storage + 'static> DeploymentController<S> {
                         "Updating ReplicaSet {}/{} replicas from {} to {}",
                         namespace, active_name, active_replicas, desired_replicas
                     );
-                    self.update_replicaset_replicas(
+                    self.scale_if_resized(
+                        deployment,
                         &owned_replicasets
                             .iter()
                             .find(|rs| rs.metadata.name == active_name)
@@ -956,12 +742,12 @@ impl<S: Storage + 'static> DeploymentController<S> {
                     // minReadySeconds window (conformance "deployment should
                     // support rollover").
                     self.reconcile_old_replicasets(
+                        deployment,
                         &owned_replicasets,
                         &active_name,
                         desired_replicas,
                         desired_replicas,
                         max_unavailable,
-                        namespace,
                     )
                     .await?;
                 } else {
@@ -977,7 +763,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
                                     "Scaling down old ReplicaSet {}/{} to 0 (new RS available={})",
                                     namespace, rs.metadata.name, new_rs_available
                                 );
-                                self.update_replicaset_replicas(rs, 0).await?;
+                                self.scale_if_resized(deployment, rs, 0).await?;
                             }
                         }
                     }
@@ -998,7 +784,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
                             "Recreate: scaling down old ReplicaSet {}/{} to 0",
                             namespace, rs.metadata.name
                         );
-                        self.update_replicaset_replicas(rs, 0).await?;
+                        self.scale_if_resized(deployment, rs, 0).await?;
                     }
                 }
                 // Wait for old pods to actually be gone before creating new RS.
@@ -1068,69 +854,32 @@ impl<S: Storage + 'static> DeploymentController<S> {
             }
         }
 
-        // Clean up old ReplicaSets beyond revisionHistoryLimit.
-        // K8s ref: pkg/controller/deployment/deployment_controller.go — cleanupDeployment()
-        // After a rollout completes, delete old RSes (replicas=0) that exceed the history limit.
-        // Re-fetch owned RSes since they may have changed during reconcile.
-        let cleanup_rs_prefix = build_prefix("replicasets", Some(namespace));
-        let cleanup_all_rs: Vec<ReplicaSet> = self
-            .storage
-            .list(&cleanup_rs_prefix)
-            .await
-            .unwrap_or_default();
-        let cleanup_owned: Vec<ReplicaSet> = cleanup_all_rs
-            .into_iter()
-            .filter(|rs| self.is_owned_by_deployment(rs, deployment))
+        // Listed again: this sync may have created or scaled ReplicaSets.
+        let replica_sets = self.list_owned_replicasets(deployment).await?;
+        let old: Vec<&ReplicaSet> = replica_sets
+            .iter()
+            .filter(|rs| !self.replicaset_matches_template(rs, deployment))
             .collect();
-
-        let revision_history_limit = deployment.spec.revision_history_limit.unwrap_or(10);
-        if revision_history_limit >= 0 {
-            // Collect old RSes (those that don't match current template AND have 0 replicas)
-            let mut old_rses: Vec<ReplicaSet> = cleanup_owned
-                .iter()
-                .filter(|rs| {
-                    !self.replicaset_matches_template(rs, deployment) && rs.spec.replicas == 0
-                })
-                .cloned()
-                .collect();
-
-            // Sort by revision (ascending) so we delete the oldest first
-            old_rses.sort_by(|a, b| {
-                let rev_a = a
-                    .metadata
-                    .annotations
-                    .as_ref()
-                    .and_then(|ann| ann.get("deployment.kubernetes.io/revision"))
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(0);
-                let rev_b = b
-                    .metadata
-                    .annotations
-                    .as_ref()
-                    .and_then(|ann| ann.get("deployment.kubernetes.io/revision"))
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(0);
-                rev_a.cmp(&rev_b)
-            });
-
-            // Delete old RSes that exceed the history limit
-            let to_delete = old_rses.len() as i32 - revision_history_limit;
-            if to_delete > 0 {
-                for rs in old_rses.iter().take(to_delete as usize) {
-                    let rs_key = build_key("replicasets", Some(namespace), &rs.metadata.name);
-                    info!(
-                        "Cleaning up old ReplicaSet {}/{} (revisionHistoryLimit={})",
-                        namespace, rs.metadata.name, revision_history_limit
-                    );
-                    let _ = self.storage.delete(&rs_key).await;
-                }
-            }
-        }
+        self.cleanup_deployment(deployment, &old).await?;
 
         // Update deployment status
         self.update_deployment_status(deployment).await?;
 
         Ok(())
+    }
+
+    /// The Deployment's ReplicaSets as stored now, oldest first, without
+    /// claiming.
+    pub(crate) async fn list_owned_replicasets(
+        &self,
+        deployment: &Deployment,
+    ) -> kubernetes_rs_common::Result<Vec<ReplicaSet>> {
+        let namespace = deployment.metadata.namespace.as_deref();
+        let prefix = build_prefix("replicasets", Some(namespace.unwrap_or("default")));
+        let mut owned: Vec<ReplicaSet> = self.storage.list(&prefix).await?;
+        owned.retain(|rs| self.is_owned_by_deployment(rs, deployment));
+        sort_by_creation_timestamp(&mut owned);
+        Ok(owned)
     }
 
     fn is_owned_by_deployment(&self, rs: &ReplicaSet, deployment: &Deployment) -> bool {
@@ -1494,77 +1243,6 @@ impl<S: Storage + 'static> DeploymentController<S> {
         Err(create_err)
     }
 
-    /// Set the desired-replicas and max-replicas annotations on a ReplicaSet.
-    /// K8s ref: pkg/controller/deployment/util/deployment_util.go — SetReplicasAnnotations
-    /// desired-replicas: the deployment's spec.replicas
-    /// max-replicas: desired + maxSurge (the maximum total pods allowed during rollout)
-    async fn set_desired_replicas_annotation(
-        &self,
-        rs: &ReplicaSet,
-        desired: i32,
-        max_surge: i32,
-        namespace: &str,
-    ) {
-        let key = build_key("replicasets", Some(namespace), &rs.metadata.name);
-        if let Ok(mut fresh_rs) = self.storage.get::<ReplicaSet>(&key).await {
-            let annotations = fresh_rs
-                .metadata
-                .annotations
-                .get_or_insert_with(std::collections::HashMap::new);
-            let desired_str = desired.to_string();
-            // K8s: max-replicas = desired + maxSurge (from deployment strategy)
-            // K8s ref: pkg/controller/deployment/util/deployment_util.go — SetReplicasAnnotations
-            let max_replicas_str = (desired + max_surge).to_string();
-            let mut changed = false;
-            if annotations.get("deployment.kubernetes.io/desired-replicas") != Some(&desired_str) {
-                annotations.insert(
-                    "deployment.kubernetes.io/desired-replicas".to_string(),
-                    desired_str,
-                );
-                changed = true;
-            }
-            if annotations.get("deployment.kubernetes.io/max-replicas") != Some(&max_replicas_str) {
-                annotations.insert(
-                    "deployment.kubernetes.io/max-replicas".to_string(),
-                    max_replicas_str,
-                );
-                changed = true;
-            }
-            if changed {
-                let _ = self.storage.update(&key, &fresh_rs).await;
-            }
-        }
-    }
-
-    async fn update_replicaset_replicas(
-        &self,
-        rs: &ReplicaSet,
-        replicas: i32,
-    ) -> kubernetes_rs_common::Result<()> {
-        let namespace = rs.metadata.namespace.as_deref().unwrap_or("default");
-        let key = build_key("replicasets", Some(namespace), &rs.metadata.name);
-
-        // Re-read from storage for fresh resourceVersion to avoid CAS conflicts
-        let mut updated_rs: ReplicaSet = match self.storage.get(&key).await {
-            Ok(fresh) => fresh,
-            Err(_) => rs.clone(),
-        };
-
-        if updated_rs.spec.replicas == replicas {
-            return Ok(()); // Already at desired count
-        }
-
-        updated_rs.spec.replicas = replicas;
-        self.storage.update(&key, &updated_rs).await?;
-
-        info!(
-            "Updated ReplicaSet {}/{} replicas to {}",
-            namespace, rs.metadata.name, replicas
-        );
-
-        Ok(())
-    }
-
     /// Count pods that are Ready for a given ReplicaSet
     /// reconcileOldReplicaSets (pkg/controller/deployment/rolling.go) — the
     /// single, correct old-ReplicaSet scale-down used by every rolling-update
@@ -1581,13 +1259,18 @@ impl<S: Storage + 'static> DeploymentController<S> {
     /// after this round's scale-up.
     async fn reconcile_old_replicasets(
         &self,
+        deployment: &Deployment,
         owned_replicasets: &[ReplicaSet],
         active_name: &str,
         new_active_replicas: i32,
         desired_replicas: i32,
         max_unavailable: i32,
-        namespace: &str,
     ) -> kubernetes_rs_common::Result<()> {
+        let namespace = deployment
+            .metadata
+            .namespace
+            .as_deref()
+            .unwrap_or("default");
         let min_available = (desired_replicas - max_unavailable).max(0);
         let old_rs_list: Vec<ReplicaSet> = owned_replicasets
             .iter()
@@ -1680,7 +1363,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
                     namespace, rs.metadata.name, rs.spec.replicas, target,
                     old_available.get(&rs.metadata.name).copied().unwrap_or(0)
                 );
-                self.update_replicaset_replicas(rs, target).await?;
+                self.scale_if_resized(deployment, rs, target).await?;
             }
         }
         Ok(())
@@ -1892,7 +1575,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
 
     /// `syncDeploymentStatus` (sync.go): used when paused, scaling or being
     /// deleted, where progress is not estimated.
-    async fn sync_deployment_status(
+    pub(crate) async fn sync_deployment_status(
         &self,
         deployment: &Deployment,
         replicasets: &[ReplicaSet],
@@ -2056,7 +1739,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
     }
 
     /// `FindNewReplicaSet`: the list is sorted oldest first.
-    fn find_new_replicaset<'a>(
+    pub(crate) fn find_new_replicaset<'a>(
         &self,
         replicasets: &'a [ReplicaSet],
         deployment: &Deployment,
@@ -2081,20 +1764,8 @@ impl<S: Storage + 'static> DeploymentController<S> {
         deployment: &Deployment,
         estimate_progress: bool,
     ) -> kubernetes_rs_common::Result<()> {
-        let namespace = deployment
-            .metadata
-            .namespace
-            .as_deref()
-            .unwrap_or("default");
-
         // Listed again: this sync may have created or scaled ReplicaSets.
-        let rs_prefix = build_prefix("replicasets", Some(namespace));
-        let all_replicasets: Vec<ReplicaSet> = self.storage.list(&rs_prefix).await?;
-        let mut owned_replicasets: Vec<ReplicaSet> = all_replicasets
-            .into_iter()
-            .filter(|rs| self.is_owned_by_deployment(rs, deployment))
-            .collect();
-        sort_by_creation_timestamp(&mut owned_replicasets);
+        let owned_replicasets = self.list_owned_replicasets(deployment).await?;
 
         if estimate_progress {
             self.sync_rollout_status(deployment, &owned_replicasets)

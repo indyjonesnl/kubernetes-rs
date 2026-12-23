@@ -7,6 +7,7 @@ pub mod controller_ref_manager;
 pub mod daemonset;
 pub mod daemonset_util;
 pub mod deployment;
+mod deployment_sync;
 pub mod deployment_util;
 pub mod pod_control;
 pub mod replicaset;

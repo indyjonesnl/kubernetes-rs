@@ -194,6 +194,15 @@ impl std::io::Write for LogBuf {
 /// unwinding (at the catch site) would not.
 #[test]
 fn panic_log_carries_the_panic_site_stacktrace() {
+    // The other panic tests reach the same `tracing::error!` with no
+    // subscriber, and a callsite first registered by one of them while the
+    // scoped subscriber below is being installed stays cached as "never". A
+    // global subscriber that discards everything is always interested.
+    let _ = tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .finish(),
+    );
     let buf = LogBuf::default();
     let writer = buf.clone();
     let subscriber = tracing_subscriber::fmt()

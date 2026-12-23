@@ -270,6 +270,26 @@ pub fn watch_params_from_query(params: &std::collections::HashMap<String, String
 pub type WatchObjectConverter =
     Arc<dyn Fn(serde_json::Value) -> BoxFuture<'static, serde_json::Value> + Send + Sync>;
 
+/// A [`WatchObjectConverter`] that runs `decode`, the storage codec's
+/// defaulting and conversion, on every watched object. Upstream's storage
+/// codec decodes watch events as it does GETs
+/// (staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go, `decodeObj`).
+pub fn decoding_converter<T>(decode: fn(&mut T)) -> WatchObjectConverter
+where
+    T: Serialize + DeserializeOwned + Send + 'static,
+{
+    Arc::new(move |value| {
+        let decoded = serde_json::from_value::<T>(value.clone())
+            .ok()
+            .and_then(|mut object| {
+                decode(&mut object);
+                serde_json::to_value(object).ok()
+            })
+            .unwrap_or(value);
+        Box::pin(futures::future::ready(decoded))
+    })
+}
+
 /// Deserialize a raw JSON string into `T`, first running it through `converter`
 /// when present. Returns `None` if any stage (parse → convert → deserialize)
 /// fails — callers treat that exactly like the previous `from_str` failure.

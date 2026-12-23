@@ -340,7 +340,7 @@ pub async fn list_replicationcontrollers(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
             ReplicationController,
         >(
             state,
@@ -349,6 +349,10 @@ pub async fn list_replicationcontrollers(
             "replicationcontrollers",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                replicationcontroller::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -378,6 +382,9 @@ pub async fn list_replicationcontrollers(
             &params,
         )
         .await?;
+    // The storage codec converts every object it decodes, list items included.
+    rcs.iter_mut()
+        .for_each(replicationcontroller::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -429,9 +436,19 @@ pub async fn list_all_replicationcontrollers(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             ReplicationController,
-        >(state, auth_ctx, "replicationcontrollers", "", watch_params)
+        >(
+            state,
+            auth_ctx,
+            "replicationcontrollers",
+            "",
+            watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                replicationcontroller::convert_to_internal,
+            ),
+            None,
+        )
         .await;
     }
 
@@ -459,6 +476,9 @@ pub async fn list_all_replicationcontrollers(
             &params,
         )
         .await?;
+    // The storage codec converts every object it decodes, list items included.
+    rcs.iter_mut()
+        .for_each(replicationcontroller::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

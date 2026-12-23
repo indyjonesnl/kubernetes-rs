@@ -717,13 +717,17 @@ pub async fn list(
         // Parse WatchParams from the query parameters
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Pod>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<Pod>(
             state,
             auth_ctx,
             namespace,
             "pods",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                pod::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -749,6 +753,8 @@ pub async fn list(
     let mut pods: Vec<Pod> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec converts every object it decodes, list items included.
+    pods.iter_mut().for_each(pod::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -856,12 +862,14 @@ pub async fn list_all_pods(
         // Parse WatchParams from the query parameters
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Pod>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<Pod>(
             state,
             auth_ctx,
             "pods",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(pod::convert_to_internal),
+            None,
         )
         .await;
     }
@@ -888,6 +896,8 @@ pub async fn list_all_pods(
         &params,
     )
     .await?;
+    // The storage codec converts every object it decodes, list items included.
+    pods.iter_mut().for_each(pod::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

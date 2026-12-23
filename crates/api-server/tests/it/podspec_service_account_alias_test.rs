@@ -119,3 +119,74 @@ async fn a_stored_object_is_converted_on_read() {
         assert_eq!(got["spec"]["serviceAccount"], "foo", "{got}");
     }
 }
+
+/// `Convert_core_PodSpec_To_v1_PodSpec` applies to every object served, so
+/// objects stored without the alias carry it in LIST and watch too.
+#[tokio::test]
+async fn list_and_watch_convert_stored_objects() {
+    let s = server().await;
+    let spec = json!({"serviceAccountName": "foo",
+                      "containers": [{"name": "c", "image": "busybox"}]});
+    let template = json!({"metadata": {"labels": {"a": "b"}}, "spec": spec});
+    let selector = json!({"matchLabels": {"a": "b"}});
+    for (resource, object) in [
+        (
+            "pods",
+            json!({"apiVersion": "v1", "kind": "Pod", "spec": spec}),
+        ),
+        (
+            "podtemplates",
+            json!({"apiVersion": "v1", "kind": "PodTemplate", "template": template}),
+        ),
+        (
+            "replicationcontrollers",
+            json!({"apiVersion": "v1", "kind": "ReplicationController",
+                   "spec": {"selector": {"a": "b"}, "template": template}}),
+        ),
+        (
+            "deployments",
+            json!({"apiVersion": "apps/v1", "kind": "Deployment",
+                   "spec": {"selector": selector, "template": template}}),
+        ),
+    ] {
+        let mut object = object;
+        object["metadata"] = json!({"name": "old", "namespace": "ns", "uid": resource});
+        s.storage
+            .create(&build_key(resource, Some("ns"), "old"), &object)
+            .await
+            .unwrap();
+    }
+
+    for (prefix, resource, path) in [
+        ("/api/v1", "pods", "/spec"),
+        ("/api/v1", "podtemplates", "/template/spec"),
+        ("/api/v1", "replicationcontrollers", "/spec/template/spec"),
+        ("/apis/apps/v1", "deployments", "/spec/template/spec"),
+    ] {
+        for uri in [
+            format!("{prefix}/namespaces/ns/{resource}"),
+            format!("{prefix}/{resource}"),
+        ] {
+            let (st, list) = s.get(&uri).await;
+            assert_eq!(st.as_u16(), 200, "{uri}: {list}");
+            let spec = list["items"][0].pointer(path).unwrap();
+            assert_eq!(spec["serviceAccount"], "foo", "{uri}: {list}");
+
+            let (st, _, bytes, _) = s
+                .send_full(
+                    "GET",
+                    &format!("{uri}?watch=true&timeoutSeconds=1"),
+                    None,
+                    None,
+                    None,
+                )
+                .await;
+            assert_eq!(st.as_u16(), 200, "{uri}");
+            let first = bytes.split(|b| *b == b'\n').next().unwrap();
+            let event: Value = serde_json::from_slice(first).unwrap();
+            assert_eq!(event["type"], "ADDED", "{uri}: {event}");
+            let spec = event["object"].pointer(path).unwrap();
+            assert_eq!(spec["serviceAccount"], "foo", "{uri}: {event}");
+        }
+    }
+}

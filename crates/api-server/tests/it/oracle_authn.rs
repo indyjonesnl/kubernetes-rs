@@ -356,3 +356,79 @@ fn continue_push(failures: &mut Vec<Value>, id: &str, parts: Vec<(&str, Value, V
         failures.push(json!({"id": key, "upstream": u, "rust": r}));
     }
 }
+
+/// The other direction of the ES512 cases above (#5973): tokens signed by
+/// `sa_keys::Signer::Es512` are committed in `cases.json` (`rustSigned`) and
+/// authenticated by upstream (`expected.json`). ECDSA is randomised, so what is
+/// pinned to the current signer is `header.payload`; the signature is covered by
+/// upstream's verdict. `ORACLE_SIGN_ES512=1` re-signs them; then run
+/// `conformance/oracle/regen.sh authn`.
+#[test]
+fn es512_tokens_we_sign_are_the_ones_upstream_verified() {
+    use base64::Engine as _;
+    use kubernetes_rs_common::sa_keys::{signing_key_from_pem, verify_es512};
+    let mut input = read("cases.json");
+    let key = signing_key_from_pem(input["keys"]["ec521"].as_str().unwrap().as_bytes()).unwrap();
+    let claims = json!({
+        "aud": ["https://kubernetes.default.svc"],
+        "exp": 4102444800u64,
+        "iss": "https://kubernetes.default.svc",
+        "kubernetes.io": {
+            "namespace": "default",
+            "serviceaccount": {"name": "app", "uid": "sa-uid"},
+        },
+        "sub": "system:serviceaccount:default:app",
+    });
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let sign = |kid: Option<&str>| key.signer.sign(None, kid, &claims).unwrap();
+
+    if std::env::var_os("ORACLE_SIGN_ES512").is_some() {
+        // `r` and `s` are 66 bytes each, their top byte 0 or 1: keep one token
+        // of each combination so both paddings reach upstream.
+        let mut signed = serde_json::Map::new();
+        while signed.len() < 4 {
+            let token = sign(Some(&key.key_id));
+            let signature = b64.decode(token.rsplit('.').next().unwrap()).unwrap();
+            let name = format!("r{}-s{}", signature[0], signature[66]);
+            signed.insert(name, json!(token));
+        }
+        signed.insert("no-kid".into(), json!(sign(None)));
+        input["rustSigned"] = Value::Object(signed);
+        std::fs::write(
+            dir().join("cases.json"),
+            serde_json::to_string_pretty(&input).unwrap(),
+        )
+        .unwrap();
+        return;
+    }
+
+    let expected = read("expected.json");
+    let signed = input["rustSigned"].as_object().expect("rustSigned");
+    assert_eq!(signed.len(), 5);
+    for (name, token) in signed {
+        let token = token.as_str().unwrap();
+        let kid = (name != "no-kid").then_some(key.key_id.as_str());
+        let signing_input = |t: &str| t.rsplit_once('.').unwrap().0.to_string();
+        let fresh = sign(kid);
+        assert_eq!(signing_input(&fresh), signing_input(token), "{name}");
+        // The signature we make today, under the verifier the cases above
+        // hold to upstream's.
+        let (input, signature) = fresh.rsplit_once('.').unwrap();
+        assert!(
+            verify_es512(
+                key.public.es512.as_ref().unwrap(),
+                input.as_bytes(),
+                &b64.decode(signature).unwrap()
+            ),
+            "{name}"
+        );
+        let verdict = |id: String| {
+            let x = expected.as_array().unwrap().iter().find(|x| x["id"] == id);
+            let x = x.unwrap_or_else(|| panic!("no upstream verdict for {id}"));
+            assert_eq!(x["token"], token, "{id}: stale expected.json");
+            x["authenticated"].as_bool().unwrap()
+        };
+        assert!(verdict(format!("rust-es512-{name}")), "{name}");
+        assert!(!verdict(format!("rust-es512-{name}-wrong-key")), "{name}");
+    }
+}

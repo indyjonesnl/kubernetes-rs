@@ -13749,6 +13749,446 @@
     "ec256",
     "ec384"
    ]
+  },
+  {
+   "id": "rust-es512-no-kid",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "raw": "eyJhbGciOiJFUzUxMiJ9.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AH4nDNlZ_VsOXamUBLjBgYNcbL1hXZq3MGeZqIfPYiB4AcIh07CmIqTnL7fzEMPEH3Ot2lu_uV7FIdxdRhggdI9bABMt6F4bBJi1XxBKaXgMw9GB_eU55OPglHvdxs-JgTzVPuG7kCY3AdRY6H_z_qIByMfQK0jjNfkqE4CeTp-n760s"
+   },
+   "verifyKeys": [
+    "ec521"
+   ]
+  },
+  {
+   "id": "rust-es512-no-kid-wrong-key",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "raw": "eyJhbGciOiJFUzUxMiJ9.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AH4nDNlZ_VsOXamUBLjBgYNcbL1hXZq3MGeZqIfPYiB4AcIh07CmIqTnL7fzEMPEH3Ot2lu_uV7FIdxdRhggdI9bABMt6F4bBJi1XxBKaXgMw9GB_eU55OPglHvdxs-JgTzVPuG7kCY3AdRY6H_z_qIByMfQK0jjNfkqE4CeTp-n760s"
+   },
+   "verifyKeys": [
+    "ec521b"
+   ]
+  },
+  {
+   "id": "rust-es512-r0-s0",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "raw": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AAG7UymIiQ1-UbUL12909YsHIltdrURqqda61C5g53v7LeWUKm1ZbXMEEXDrvuyLeE8nRE1C6jxp_NM_nHJaC0jVAPQSglQw_IYHJRTDJhjlFLgjUwp2jKVhVN-up8BQxgYfiNxc3moaz_KaWO-Cvr8FWYnUkaTNoOlR4Kep1B59jOpE"
+   },
+   "verifyKeys": [
+    "ec521"
+   ]
+  },
+  {
+   "id": "rust-es512-r0-s0-wrong-key",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "raw": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AAG7UymIiQ1-UbUL12909YsHIltdrURqqda61C5g53v7LeWUKm1ZbXMEEXDrvuyLeE8nRE1C6jxp_NM_nHJaC0jVAPQSglQw_IYHJRTDJhjlFLgjUwp2jKVhVN-up8BQxgYfiNxc3moaz_KaWO-Cvr8FWYnUkaTNoOlR4Kep1B59jOpE"
+   },
+   "verifyKeys": [
+    "ec521b"
+   ]
+  },
+  {
+   "id": "rust-es512-r0-s1",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "raw": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AH0_lwuO5Ooy2BGrXsqyjb1wAziAPzCua96q5LQoecT1QC3rf8Va8lO1Ffjbn33yirFeo7yWl4MexD-3VHhgJuYPAUsbP03j-NF07F1YCC4GLQoAUVZe1SJRxXCnmtmEtHMyqY_n9UzlmuE2w5UH9Kxb8HsvpaaVH3Cz903WPcjzefG1"
+   },
+   "verifyKeys": [
+    "ec521"
+   ]
+  },
+  {
+   "id": "rust-es512-r0-s1-wrong-key",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "raw": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AH0_lwuO5Ooy2BGrXsqyjb1wAziAPzCua96q5LQoecT1QC3rf8Va8lO1Ffjbn33yirFeo7yWl4MexD-3VHhgJuYPAUsbP03j-NF07F1YCC4GLQoAUVZe1SJRxXCnmtmEtHMyqY_n9UzlmuE2w5UH9Kxb8HsvpaaVH3Cz903WPcjzefG1"
+   },
+   "verifyKeys": [
+    "ec521b"
+   ]
+  },
+  {
+   "id": "rust-es512-r1-s0",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "raw": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AWClbdq3FbdD5XiGTe-OyH_tUfQGQjKWAcnEU_H68LDoELsgIewoRYwU5OWhGqM2rO7arSTGReG4kkhcEjC_BNSiAMjAFxhD0oUfYLhDtkvrYjTreFpboomiXisv4rzPV2SHTcZlRCIcQe-E9otjNAR5eYuYWnh_CMIkK-Fd028inygK"
+   },
+   "verifyKeys": [
+    "ec521"
+   ]
+  },
+  {
+   "id": "rust-es512-r1-s0-wrong-key",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "raw": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AWClbdq3FbdD5XiGTe-OyH_tUfQGQjKWAcnEU_H68LDoELsgIewoRYwU5OWhGqM2rO7arSTGReG4kkhcEjC_BNSiAMjAFxhD0oUfYLhDtkvrYjTreFpboomiXisv4rzPV2SHTcZlRCIcQe-E9otjNAR5eYuYWnh_CMIkK-Fd028inygK"
+   },
+   "verifyKeys": [
+    "ec521b"
+   ]
+  },
+  {
+   "id": "rust-es512-r1-s1",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "raw": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AYkGE2MYhPH8GW9hNLKOxuIoR_vr62TwzuEQHkT8Oo3kFJFdtmQfJEz-flV8kgEjq96l7I2_ZJGnypEVd4Qbk9wlAUBXRMSs2do5O67tVJjTcMadv76Cuzj2e5Dg7rfEz6u4dcYKCBcRS7r6VojLTEx4Wvha_88CY8stL6injk6aAkp9"
+   },
+   "verifyKeys": [
+    "ec521"
+   ]
+  },
+  {
+   "id": "rust-es512-r1-s1-wrong-key",
+   "implicitAuds": [
+    "https://kubernetes.default.svc"
+   ],
+   "issuers": [
+    "https://kubernetes.default.svc"
+   ],
+   "nodes": [
+    {
+     "name": "n1",
+     "namespace": "",
+     "uid": "node-uid"
+    }
+   ],
+   "pods": [
+    {
+     "name": "app-pod",
+     "namespace": "default",
+     "uid": "pod-uid"
+    }
+   ],
+   "requestedAuds": null,
+   "secrets": [
+    {
+     "name": "app-secret",
+     "namespace": "default",
+     "uid": "secret-uid"
+    }
+   ],
+   "serviceAccounts": [
+    {
+     "name": "app",
+     "namespace": "default",
+     "uid": "sa-uid"
+    }
+   ],
+   "token": {
+    "raw": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AYkGE2MYhPH8GW9hNLKOxuIoR_vr62TwzuEQHkT8Oo3kFJFdtmQfJEz-flV8kgEjq96l7I2_ZJGnypEVd4Qbk9wlAUBXRMSs2do5O67tVJjTcMadv76Cuzj2e5Dg7rfEz6u4dcYKCBcRS7r6VojLTEx4Wvha_88CY8stL6injk6aAkp9"
+   },
+   "verifyKeys": [
+    "ec521b"
+   ]
   }
  ],
  "keys": {
@@ -13768,5 +14208,12 @@
   "main": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxBvNSaZcvdvAw5mBuRkO\nJfTPRHZLpHFnmaMv8v77E4u9TdU2rrZf+QJneoH3h4ScQjYWYSDbN4E0M56URb58\n1D6FK4NhaRFpiWQ2rdT+fPUOPCc9aIY1byJK6WGv8igW2xBXWZOvbBOcTI+BHXBM\nTiPpomlIE3Tza0G1A5MmduKDM8gT1LHeIPfIUvNCS+Dy98aBxFoM5RODbYWC+j8t\nqprUoHTM+buV3T31EBFdAKVGIa/3iX1XbrnSO3146+FnBGGlF8e2AAhKholXgHAD\nyzh7MoMXbdXKDfJslzkcHiOXC0P5+aW4UB3Gapb8h3D2ztlGTGVR43lD5Xlwk590\n8QIDAQAB\n-----END PUBLIC KEY-----\n",
   "main2": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzK+YPxqqtVOGRKDqQO2y\n1lG9R6pEJvm/iDUszhmT0oaB3GPKDY5GOe3vIIgNFWunWduXBGFagtaaebCghE2o\n4Uh31Gc2T9meCJsiiVrJ1PK6Y30Om8fwtVednM0f0gnlW2MAI+FZ93AWfJWlthV+\nfh6gitYptBdIjBtC+Yr0UNQkiy1PgqLaTF1OjPhLL504yVZEw0Y2nUpGX+0DFfQ5\nlLFBctmfIofH+xlnzYccx/m0TxzEyFYK5YqHhwHm9n9TYDWfIZMAbtJyNev+8g4J\nR2OUoqvzmsN5gD1a3FoIGeOXra8t/xGlVvGNOjASK4Fx5TlHplmuYL6WT1f8EKCq\naQIDAQAB\n-----END PUBLIC KEY-----\n",
   "other": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzuEaTtYWnSJySRs4Diex\nd2fgKGWCgs9xHrK2oLev2PrfBA45K4jYGQmCGIfHYcX3iyD8qX5isPzzX0lnfwW8\nxDrrI6YkahFeyZcbiFbXVmJcyyY92pib2oT+wLbkaalHcOjr/Q6mcE0Decf64VtC\njs1qJsrNmsqc5YULUDM2kI8bxnH0D/plNI918YufTzTlmNsZHeNdJguVlEa4qewi\n6eva84SZa45l5bwrQTso00xpcXahfMcLG7tuxf62sDcn9V6/cRaW2rsX53/adGRx\nsDWexKyPB4mKZaDSe0GT780/M65FPrkUs7xC/PX5jIhF9k3qtfrj6xJF08MxkxIN\nqQIDAQAB\n-----END PUBLIC KEY-----\n"
+ },
+ "rustSigned": {
+  "no-kid": "eyJhbGciOiJFUzUxMiJ9.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AH4nDNlZ_VsOXamUBLjBgYNcbL1hXZq3MGeZqIfPYiB4AcIh07CmIqTnL7fzEMPEH3Ot2lu_uV7FIdxdRhggdI9bABMt6F4bBJi1XxBKaXgMw9GB_eU55OPglHvdxs-JgTzVPuG7kCY3AdRY6H_z_qIByMfQK0jjNfkqE4CeTp-n760s",
+  "r0-s0": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AAG7UymIiQ1-UbUL12909YsHIltdrURqqda61C5g53v7LeWUKm1ZbXMEEXDrvuyLeE8nRE1C6jxp_NM_nHJaC0jVAPQSglQw_IYHJRTDJhjlFLgjUwp2jKVhVN-up8BQxgYfiNxc3moaz_KaWO-Cvr8FWYnUkaTNoOlR4Kep1B59jOpE",
+  "r0-s1": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AH0_lwuO5Ooy2BGrXsqyjb1wAziAPzCua96q5LQoecT1QC3rf8Va8lO1Ffjbn33yirFeo7yWl4MexD-3VHhgJuYPAUsbP03j-NF07F1YCC4GLQoAUVZe1SJRxXCnmtmEtHMyqY_n9UzlmuE2w5UH9Kxb8HsvpaaVH3Cz903WPcjzefG1",
+  "r1-s0": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AWClbdq3FbdD5XiGTe-OyH_tUfQGQjKWAcnEU_H68LDoELsgIewoRYwU5OWhGqM2rO7arSTGReG4kkhcEjC_BNSiAMjAFxhD0oUfYLhDtkvrYjTreFpboomiXisv4rzPV2SHTcZlRCIcQe-E9otjNAR5eYuYWnh_CMIkK-Fd028inygK",
+  "r1-s1": "eyJhbGciOiJFUzUxMiIsImtpZCI6IlF4TVZWaDlWUXZybERtcUU1N2NreHhjTFNFQTNDNEt1dlV3V2FLTUpqeFEifQ.eyJhdWQiOlsiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIl0sImV4cCI6NDEwMjQ0NDgwMCwiaXNzIjoiaHR0cHM6Ly9rdWJlcm5ldGVzLmRlZmF1bHQuc3ZjIiwia3ViZXJuZXRlcy5pbyI6eyJuYW1lc3BhY2UiOiJkZWZhdWx0Iiwic2VydmljZWFjY291bnQiOnsibmFtZSI6ImFwcCIsInVpZCI6InNhLXVpZCJ9fSwic3ViIjoic3lzdGVtOnNlcnZpY2VhY2NvdW50OmRlZmF1bHQ6YXBwIn0.AYkGE2MYhPH8GW9hNLKOxuIoR_vr62TwzuEQHkT8Oo3kFJFdtmQfJEz-flV8kgEjq96l7I2_ZJGnypEVd4Qbk9wlAUBXRMSs2do5O67tVJjTcMadv76Cuzj2e5Dg7rfEz6u4dcYKCBcRS7r6VojLTEx4Wvha_88CY8stL6injk6aAkp9"
  }
 }

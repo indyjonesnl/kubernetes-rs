@@ -28,6 +28,8 @@ mod vap_actions_tests;
 #[cfg(test)]
 mod vap_authorizer_tests;
 #[cfg(test)]
+mod vap_compile_error_tests;
+#[cfg(test)]
 mod vap_cost_budget_tests;
 #[cfg(test)]
 mod vap_metrics_tests;

@@ -53,6 +53,16 @@ impl CELEvaluator {
         Ok(&self.program_cache[expression])
     }
 
+    /// `CompilationResult.Error` of `expression`: `compilation failed:
+    /// <issues>` (admission/plugin/cel/compile.go:186), `None` when it
+    /// compiles. A program that compiles is cached for its evaluation.
+    pub fn compilation_error(&mut self, expression: &str) -> Option<String> {
+        self.compiled(expression).err()?;
+        cel_struct::compile(expression)
+            .err()
+            .map(|e| format!("compilation failed: {e}"))
+    }
+
     /// Build the executable program of `expression` (`cel.Program`): the
     /// compile step that [`Self::evaluate_program_with_cost`] then reuses. A
     /// caller that evaluates the same expression for many requests builds it

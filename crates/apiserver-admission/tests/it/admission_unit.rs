@@ -11,6 +11,7 @@ mod admission__plugins;
 mod admission__pod_plugins;
 mod admission__pod_security_api;
 mod admission__pod_security_controller;
+mod admission__pod_security_metrics;
 mod admission__pod_security_namespace;
 mod admission__policy_apply_config;
 mod admission__policy_dispatch;

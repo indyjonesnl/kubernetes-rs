@@ -10,6 +10,7 @@
 //! (plugin/pkg/admission/security/podsecurity/admission.go:193-197).
 
 use super::pod_security_api::{self as api, Level, LevelVersion};
+use super::pod_security_metrics::Mode;
 use super::pod_security_policy::aggregate_check_results;
 use super::{pod_security_registry, PodSecurityAdmission, PodSecurityOutcome};
 use kubernetes_rs_common::resources::pod::PodSpec;
@@ -100,11 +101,14 @@ impl PodSecurityAdmission {
         if subresource.is_some_and(|s| !s.is_empty()) {
             return PodSecurityOutcome::default();
         }
+        let request = self.request("controller");
         // exempt namespaces and users (:399-408)
         if self.exemptions.exempt_namespace(namespace) {
+            request.exemption();
             return annotated("exempt", "namespace".into());
         }
         if self.exemptions.exempt_user(username) {
+            request.exemption();
             return annotated("exempt", "user".into());
         }
         let ns_key = kubernetes_rs_storage::build_key("namespaces", None, namespace);
@@ -114,10 +118,11 @@ impl PodSecurityAdmission {
         {
             Ok(ns) => ns.metadata.labels,
             Err(e) => {
+                request.error(true);
                 return annotated(
                     "error",
                     format!("failed to lookup namespace {namespace:?}: {e}"),
-                )
+                );
             }
         };
         let (policy, policy_errs) =
@@ -133,13 +138,17 @@ impl PodSecurityAdmission {
             Ok(Some(t)) => t,
             // a controller with an optional pod spec and none: skip (:444-447)
             Ok(None) => return PodSecurityOutcome::default(),
-            Err(e) => return annotated("error", format!("failed to extract pod template: {e}")),
+            Err(e) => {
+                request.error(true);
+                return annotated("error", format!("failed to extract pod template: {e}"));
+            }
         };
         // EvaluatePod with enforce=false (:455-528)
         if self
             .exemptions
             .exempt_runtime_class(spec.runtime_class_name.as_deref())
         {
+            request.exemption();
             return annotated("exempt", "runtimeClass".into());
         }
         let mut annotations = BTreeMap::new();
@@ -153,6 +162,7 @@ impl PodSecurityAdmission {
                 "error".to_string(),
                 format!("Failed to parse policy: [{joined}]"),
             );
+            request.error(false);
         }
         let mut cache: HashMap<LevelVersion, Option<String>> = HashMap::new();
         let mut eval = |lv: LevelVersion| {
@@ -171,11 +181,15 @@ impl PodSecurityAdmission {
                 "audit-violations".to_string(),
                 format!("would violate PodSecurity \"{}\": {detail}", policy.audit),
             );
+            request.evaluation(false, policy.audit, Mode::Audit);
         }
-        let warnings = eval(policy.warn)
+        let warnings: Vec<String> = eval(policy.warn)
             .map(|detail| format!("would violate PodSecurity \"{}\": {detail}", policy.warn))
             .into_iter()
             .collect();
+        if !warnings.is_empty() {
+            request.evaluation(false, policy.warn, Mode::Warn);
+        }
         PodSecurityOutcome {
             warnings,
             audit_annotations: annotations,

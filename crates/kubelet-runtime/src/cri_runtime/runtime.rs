@@ -1180,7 +1180,17 @@ impl CriContainerRuntime {
     /// `ImageStatus` image id when the image is already present, else the
     /// `PullImageResponse.image_ref`. An image volume's `Mount.image.image` is
     /// this value (`kuberuntime_manager.go:1840`).
-    pub async fn ensure_image_ref(
+    pub fn ensure_image_ref<'a>(
+        &'a self,
+        image: &'a str,
+        pull_policy: Option<&'a str>,
+        event_ctx: Option<(&'a Pod, &'a str)>,
+        sandbox_cfg: Option<&'a v1::PodSandboxConfig>,
+    ) -> impl std::future::Future<Output = anyhow::Result<String>> + 'a {
+        Box::pin(self.ensure_image_ref_unboxed(image, pull_policy, event_ctx, sandbox_cfg))
+    }
+
+    async fn ensure_image_ref_unboxed(
         &self,
         image: &str,
         pull_policy: Option<&str>,
@@ -1706,7 +1716,26 @@ impl CriContainerRuntime {
     /// by the kubelet for init-container sequencing, restarts, and ephemeral
     /// containers. `netns_path`/`hosts_file_path`/`pod_ip` are bollard-era
     /// networking hints that containerd-CNI handles itself — ignored here.
-    pub async fn start_container(
+    pub fn start_container<'a>(
+        &'a self,
+        pod: &'a Pod,
+        container: &'a Container,
+        volume_paths: &'a std::collections::HashMap<String, String>,
+        netns_path: Option<&'a str>,
+        hosts_file_path: Option<&'a str>,
+        pod_ip: Option<&'a str>,
+    ) -> impl std::future::Future<Output = anyhow::Result<()>> + 'a {
+        Box::pin(self.start_container_unboxed(
+            pod,
+            container,
+            volume_paths,
+            netns_path,
+            hosts_file_path,
+            pod_ip,
+        ))
+    }
+
+    async fn start_container_unboxed(
         &self,
         pod: &Pod,
         container: &Container,
@@ -2206,8 +2235,7 @@ impl CriContainerRuntime {
         // dance (which also defends against symlink races) is not ported here.
         create_sub_path_dirs(&container.name, host_paths, &cfg);
 
-        let container_id = cri
-            .create_container(sandbox_id, cfg, sandbox_cfg.clone())
+        let container_id = Box::pin(cri.create_container(sandbox_id, cfg, sandbox_cfg.clone()))
             .await
             .map_err(|e| {
                 // `ErrCreateContainer` with `s.Message()` (`:277-282`); the
@@ -2458,7 +2486,14 @@ impl CriContainerRuntime {
     ///
     /// Probes and volume provisioning are handled by the kubelet around this
     /// call.
-    pub async fn start_pod(&self, pod: &Pod) -> anyhow::Result<()> {
+    pub fn start_pod<'a>(
+        &'a self,
+        pod: &'a Pod,
+    ) -> impl std::future::Future<Output = anyhow::Result<()>> + 'a {
+        Box::pin(self.start_pod_unboxed(pod))
+    }
+
+    async fn start_pod_unboxed(&self, pod: &Pod) -> anyhow::Result<()> {
         let Some(spec) = pod.spec.as_ref() else {
             return Ok(());
         };
@@ -2505,7 +2540,7 @@ impl CriContainerRuntime {
             None => {
                 // Drop any stale (not-ready) sandbox for THIS pod first.
                 let _ = self.stop_and_remove_pod_for(pod).await;
-                match cri.run_pod_sandbox(sandbox_cfg.clone(), &handler).await {
+                match Box::pin(cri.run_pod_sandbox(sandbox_cfg.clone(), &handler)).await {
                     Ok(id) => id,
                     Err(e) => {
                         // A cancelled prior RunPodSandbox (e.g. a pod-start
@@ -2523,7 +2558,7 @@ impl CriContainerRuntime {
                             );
                             let _ = cri.stop_pod_sandbox(&orphan).await;
                             let _ = cri.remove_pod_sandbox(&orphan).await;
-                            cri.run_pod_sandbox(sandbox_cfg.clone(), &handler).await?
+                            Box::pin(cri.run_pod_sandbox(sandbox_cfg.clone(), &handler)).await?
                         } else {
                             return Err(e.into());
                         }

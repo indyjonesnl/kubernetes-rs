@@ -358,6 +358,124 @@ mod tests {
         assert_eq!(available_cond.status, "True");
     }
 
+    /// `syncDeployment` (deployment_controller.go): a Deployment being deleted
+    /// gets `syncStatusOnly`, so its status follows its ReplicaSets during
+    /// foreground or orphan deletion and nothing is created or scaled.
+    #[tokio::test]
+    async fn a_deployment_being_deleted_only_gets_its_status_updated() {
+        use kubernetes_rs_storage::memory::MemoryStorage;
+
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = DeploymentController::new(storage.clone(), 5);
+        let mut deployment: Deployment = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "d", "namespace": "default", "uid": "u1",
+                         "generation": 2, "finalizers": ["foregroundDeletion"]},
+            "spec": {"replicas": 3, "selector": {"matchLabels": {"app": "d"}},
+                     "strategy": {"type": "RollingUpdate",
+                                  "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 1}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "new"}]}}},
+            "status": {"conditions": [{"type": "Progressing", "status": "True",
+                                       "reason": "ReplicaSetUpdated", "message": "kept"}]}
+        }))
+        .unwrap();
+        deployment.metadata.deletion_timestamp = Some(Utc::now());
+        let dep_key = build_key("deployments", Some("default"), "d");
+        storage.create(&dep_key, &deployment).await.unwrap();
+
+        // An old ReplicaSet: its template differs, so a live Deployment would
+        // create a new one and scale this one down.
+        let rs: ReplicaSet = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "ReplicaSet",
+            "metadata": {"name": "d-old", "namespace": "default", "uid": "r1",
+                         "labels": {"app": "d"},
+                         "ownerReferences": [{"apiVersion": "apps/v1", "kind": "Deployment",
+                             "name": "d", "uid": "u1", "controller": true}]},
+            "spec": {"replicas": 2, "selector": {"matchLabels": {"app": "d"}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "old"}]}}},
+            "status": {"replicas": 2, "readyReplicas": 2, "availableReplicas": 2}
+        }))
+        .unwrap();
+        storage
+            .create(&build_key("replicasets", Some("default"), "d-old"), &rs)
+            .await
+            .unwrap();
+
+        controller.reconcile_deployment(&deployment).await.unwrap();
+
+        let updated: Deployment = storage.get(&dep_key).await.unwrap();
+        let status = updated.status.expect("status is written while deleting");
+        assert_eq!(status.replicas, Some(2));
+        assert_eq!(status.updated_replicas, Some(0));
+        assert_eq!(status.observed_generation, Some(2));
+        // `calculateStatus`: conditions are kept, and `Available` allows for
+        // maxUnavailable (2 available of 3, one may be missing).
+        let conditions = status.conditions.unwrap();
+        let condition = |kind: &str| {
+            conditions
+                .iter()
+                .find(|c| c.condition_type == kind)
+                .unwrap()
+        };
+        assert_eq!(condition("Available").status, "True");
+        assert_eq!(condition("Progressing").message.as_deref(), Some("kept"));
+        let sets: Vec<ReplicaSet> = storage
+            .list(&build_prefix("replicasets", Some("default")))
+            .await
+            .unwrap();
+        assert_eq!(sets.len(), 1, "no new ReplicaSet");
+        assert_eq!(sets[0].spec.replicas, 2, "no scaling");
+    }
+
+    /// `getNewReplicaSet` (sync.go) returns a failed revision write, which
+    /// aborts the sync.
+    #[tokio::test]
+    async fn a_failed_revision_write_fails_the_sync() {
+        use kubernetes_rs_storage::memory::MemoryStorage;
+
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = DeploymentController::new(storage.clone(), 5);
+        let mut deployment: Deployment = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"name": "d", "namespace": "default", "uid": "u1",
+                         "finalizers": ["foregroundDeletion"]},
+            "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "d"}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "i"}]}}}
+        }))
+        .unwrap();
+        deployment.metadata.deletion_timestamp = Some(Utc::now());
+        let dep_key = build_key("deployments", Some("default"), "d");
+        storage.create(&dep_key, &deployment).await.unwrap();
+        let rs: ReplicaSet = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "ReplicaSet",
+            "metadata": {"name": "d-new", "namespace": "default", "uid": "r1",
+                         "labels": {"app": "d"},
+                         "ownerReferences": [{"apiVersion": "apps/v1", "kind": "Deployment",
+                             "name": "d", "uid": "u1", "controller": true}]},
+            "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "d"}},
+                     "template": {"metadata": {"labels": {"app": "d"}},
+                                  "spec": {"containers": [{"name": "c", "image": "i"}]}}}
+        }))
+        .unwrap();
+        storage
+            .create(&build_key("replicasets", Some("default"), "d-new"), &rs)
+            .await
+            .unwrap();
+        controller.reconcile_deployment(&deployment).await.unwrap();
+
+        // The status is already current; drop the revision, then make the
+        // copy this sync holds stale so writing it back conflicts.
+        let mut stored: Deployment = storage.get(&dep_key).await.unwrap();
+        stored.metadata.annotations = None;
+        let stale: Deployment = storage.update(&dep_key, &stored).await.unwrap();
+        storage.update(&dep_key, &stale).await.unwrap();
+
+        assert!(controller.reconcile_deployment(&stale).await.is_err());
+    }
+
     #[tokio::test]
     async fn test_deployment_status_fallback_to_pod_count_when_rs_has_no_status() {
         use kubernetes_rs_common::resources::{PodCondition, PodStatus, PodTemplateSpec};

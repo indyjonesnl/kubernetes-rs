@@ -1,5 +1,11 @@
 use anyhow::{Context, Result};
-use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_client::reflector::{ApiListWatch, Store};
+use kubernetes_rs_client::watch::WatchEvent;
+use kubernetes_rs_client::watch_until::{
+    until_with_sync, Context as WaitContext, UntilError, WatchItem,
+};
+use std::sync::Arc;
 
 /// Cascade strategy for delete operations, matching Kubernetes propagation policies.
 #[derive(Debug, Clone, PartialEq)]
@@ -695,37 +701,63 @@ async fn delete_one(
     )))
 }
 
-/// `IsDeleted` (kubectl/pkg/cmd/wait/delete.go:40-67): done when the object is
-/// gone (NotFound) or its UID differs from the deleted one (it was replaced).
-/// Waits until `deadline`; the error text is `wait.ErrorInterrupted` extended
-/// with the resource.
+/// `IsDeleted` (kubectl/pkg/cmd/wait/delete.go:40-112): done when the object
+/// is gone (NotFound) or its UID differs from the deleted one (it was
+/// replaced); otherwise watch it with `UntilWithSync` until it is deleted.
+/// The error text at `deadline` is `wait.ErrorInterrupted` extended with the
+/// resource.
 async fn wait_for_deletion_until(
     client: &ApiClient,
     api_path: &str,
     uid: Option<&str>,
     deadline: std::time::Instant,
 ) -> Result<()> {
-    loop {
-        match client.get::<serde_json::Value>(api_path).await {
-            Err(kubernetes_rs_client::http::GetError::NotFound(_)) => return Ok(()),
-            Err(kubernetes_rs_client::http::GetError::Other(e)) => return Err(e),
-            Ok(obj) => {
-                let current = obj.pointer("/metadata/uid").and_then(|u| u.as_str());
-                if let (Some(want), Some(got)) = (uid, current) {
-                    if want != got {
-                        return Ok(());
-                    }
-                }
-            }
+    let obj = match client.get::<serde_json::Value>(api_path).await {
+        Err(GetError::NotFound(_)) => return Ok(()),
+        Err(GetError::Other(e)) => return Err(e),
+        Ok(obj) => obj,
+    };
+    let current = obj.pointer("/metadata/uid").and_then(|u| u.as_str());
+    if let (Some(want), Some(got)) = (uid, current) {
+        if want != got {
+            return Ok(());
         }
-        if std::time::Instant::now() >= deadline {
-            let tail = api_path.rsplit('/').take(2).collect::<Vec<_>>();
-            anyhow::bail!(
-                "timed out waiting for the condition on {}/{}",
-                tail.get(1).copied().unwrap_or(""),
-                tail.first().copied().unwrap_or("")
-            );
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+
+    let (collection, name) = api_path.rsplit_once('/').unwrap_or(("", api_path));
+    let resource = collection.rsplit('/').next().unwrap_or_default();
+    let timed_out = || anyhow::anyhow!("timed out waiting for the condition on {resource}/{name}");
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(timed_out());
+    }
+
+    // `fields.OneTermEqualSelector("metadata.name", info.Name)` on list and watch.
+    let lw = ApiListWatch::new(
+        Arc::new(client.shared()),
+        format!(
+            "{collection}?fieldSelector=metadata.name%3D{}",
+            urlencoding::encode(name)
+        ),
+    );
+    let wanted = name.to_string();
+    let precondition =
+        Box::new(move |store: &Store<serde_json::Value>| Ok(store.get_arc(&wanted).is_none()));
+    let is_deleted = Box::new(|item: &WatchItem<serde_json::Value>| {
+        Ok(matches!(item, Ok(WatchEvent::Deleted(_))))
+    });
+    let (_, result) = until_with_sync(
+        WaitContext::background().with_timeout(remaining),
+        Arc::new(lw),
+        // One namespace and one name are listed, so the name is the key.
+        |o: &serde_json::Value| crate::ops::value_name(o).unwrap_or_default(),
+        Some(precondition),
+        vec![is_deleted],
+    )
+    .await;
+    match result {
+        Ok(()) => Ok(()),
+        Err(UntilError::Interrupted) => Err(timed_out()),
+        Err(e) => Err(e.into()),
     }
 }

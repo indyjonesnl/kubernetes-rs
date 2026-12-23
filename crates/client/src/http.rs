@@ -2577,6 +2577,15 @@ impl ApiClient {
         c
     }
 
+    /// The same client as an owned value, for a `'static` user such as a
+    /// list-watcher: connections, credentials and the token bucket are shared.
+    pub fn shared(&self) -> Self {
+        let mut c = self.for_controller("");
+        c.user_agent = self.user_agent.clone();
+        c.limiter = Arc::clone(&self.limiter);
+        c
+    }
+
     /// GET a path with a custom `Accept` header, returning the parsed JSON.
     /// Used for aggregated API discovery (`APIGroupDiscoveryList`).
     pub async fn get_raw_with_accept(

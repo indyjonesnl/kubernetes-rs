@@ -3,14 +3,17 @@
 //!
 //! The Go `watch.Interface` result channel is a tokio mpsc `Receiver`; a
 //! closed channel is `ErrWatchClosed`, and the context
-//! (deadline and/or cancellation, `wait.ErrorInterrupted`) is [`Context`]. `Until` /
-//! `UntilWithSync` (RetryWatcher / informer based, until.go:104-170) are not
-//! ported yet (tracked in #4961).
+//! (deadline and/or cancellation, `wait.ErrorInterrupted`) is [`Context`].
+//! [`until_with_sync`] is `UntilWithSync` (until.go:133-170) over a
+//! [`Reflector`]. `Until` (RetryWatcher based, until.go:104-118) is not ported
+//! yet (tracked in #4961).
 
 use crate::api_status::ApiStatusError;
+use crate::reflector::{ListWatch, Reflector, Store, StoreEvent};
 use crate::watch::WatchEvent;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::Receiver;
 
@@ -133,6 +136,98 @@ impl Context {
         self.done = Some(Box::pin(done));
         self
     }
+
+    /// `<-ctx.Done()`: the deadline passed or the caller cancelled.
+    async fn done(&mut self) {
+        let deadline = async {
+            match self.deadline {
+                Some(d) => tokio::time::sleep_until(d).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let cancelled = async {
+            match self.done.as_mut() {
+                Some(done) => done.as_mut().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            _ = deadline => {}
+            _ = cancelled => {}
+        }
+    }
+}
+
+/// `PreconditionFunc`: called with the synced store; `Ok(true)` means there is
+/// nothing left to wait for.
+pub type PreconditionFunc<T> = Box<dyn FnOnce(&Store<T>) -> anyhow::Result<bool> + Send>;
+
+/// `UntilWithSync`: run an informer over `lw`, check `precondition` once its
+/// store has synced, then run the conditions over its events. Errors such as a
+/// dropped or expired watch are recovered by the reflector re-listing, so the
+/// conditions never see an error event.
+///
+/// The events are those of `NewIndexerInformerWatcher`
+/// (tools/watch/informerwatcher.go): a delete missed between two lists
+/// arrives as `Deleted` with the last known object.
+pub async fn until_with_sync<T, K>(
+    mut ctx: Context,
+    lw: Arc<dyn ListWatch<T>>,
+    key_fn: K,
+    precondition: Option<PreconditionFunc<T>>,
+    conditions: Vec<ConditionFunc<T>>,
+) -> (Option<WatchItem<T>>, Result<(), UntilError>)
+where
+    T: Clone + Send + Sync + 'static,
+    K: Fn(&T) -> String + Send + Sync + 'static,
+{
+    let informer = Arc::new(Reflector::new(lw, key_fn));
+    // Registered before the informer runs, so it sees the initial list. The
+    // queue is unbounded like `eventProcessor`'s buffer
+    // (informerwatcher.go), so a slow condition loses nothing.
+    let mut events = informer.subscribe_buffered();
+    let store = informer.store();
+    let running = {
+        let informer = Arc::clone(&informer);
+        tokio::spawn(async move { informer.run().await })
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    let forwarding = tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            let event = match event {
+                StoreEvent::Added(o) => WatchEvent::Added(o),
+                StoreEvent::Modified { new, .. } => WatchEvent::Modified(new),
+                StoreEvent::Deleted(o) => WatchEvent::Deleted(o),
+                StoreEvent::DeletedFinalStateUnknown { obj: Some(o), .. } => WatchEvent::Deleted(o),
+                StoreEvent::DeletedFinalStateUnknown { obj: None, .. } => continue,
+            };
+            if tx.send(Ok(event)).await.is_err() {
+                return;
+            }
+        }
+    });
+    // `watcher.Stop()` and waiting for the informer to shut down.
+    let (stop_informer, stop_forwarding) = (running.abort_handle(), forwarding.abort_handle());
+    let watcher = Watcher::new(rx, move || {
+        stop_informer.abort();
+        stop_forwarding.abort();
+    });
+
+    if let Some(precondition) = precondition {
+        let synced = tokio::select! {
+            _ = informer.wait_for_cache_sync() => true,
+            _ = ctx.done() => false,
+        };
+        if !synced {
+            return (None, Err(UntilError::Interrupted));
+        }
+        match precondition(&store) {
+            Ok(true) => return (None, Ok(())),
+            Ok(false) => {}
+            Err(e) => return (None, Err(UntilError::Condition(e))),
+        }
+    }
+    until_without_retry(ctx, watcher, conditions).await
 }
 
 /// `UntilWithoutRetry`. Returns the last event seen (the event is returned
@@ -161,18 +256,7 @@ pub async fn until_without_retry<T>(
             // `select { case event, ok := <-ch: ... case <-ctx.Done(): ... }`
             let next = tokio::select! {
                 v = rx.recv() => v,
-                _ = async {
-                    match ctx.deadline {
-                        Some(d) => tokio::time::sleep_until(d).await,
-                        None => std::future::pending::<()>().await,
-                    }
-                } => return (last, Err(UntilError::Interrupted)),
-                _ = async {
-                    match ctx.done.as_mut() {
-                        Some(done) => done.as_mut().await,
-                        None => std::future::pending::<()>().await,
-                    }
-                } => return (last, Err(UntilError::Interrupted)),
+                _ = ctx.done() => return (last, Err(UntilError::Interrupted)),
             };
             let Some(event) = next else {
                 return (last, Err(UntilError::WatchClosed));

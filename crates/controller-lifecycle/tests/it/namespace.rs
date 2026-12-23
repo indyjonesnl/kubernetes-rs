@@ -1094,4 +1094,420 @@ mod tests {
             "fallback must delete each configmap individually and gracefully: {graceful:?}"
         );
     }
+
+    // --- discovery (#5687) ------------------------------------------------
+    // Upstream discovers every namespaced deletable resource
+    // (`namespaced_resources_deleter.go:512-519`), so custom resources are
+    // removed with their namespace, and a failed discovery is reported in
+    // `NamespaceDeletionDiscoveryFailure` (`status_condition_utils.go:82-99`).
+
+    fn established_crd(group: &str, plural: &str, scope: &str) -> serde_json::Value {
+        serde_json::json!({
+            "apiVersion": "apiextensions.k8s.io/v1",
+            "kind": "CustomResourceDefinition",
+            "metadata": {"name": format!("{plural}.{group}")},
+            "spec": {
+                "group": group,
+                "scope": scope,
+                "names": {"plural": plural, "singular": "widget", "kind": "Widget", "listKind": "WidgetList"},
+                "versions": [{"name": "v1", "served": true, "storage": true}],
+            },
+            "status": {"conditions": [{"type": "Established", "status": "True"}]},
+        })
+    }
+
+    fn terminating_namespace(name: &str) -> Namespace {
+        let mut ns = Namespace::new(name);
+        ns.metadata.deletion_timestamp = Some(Utc::now());
+        set_namespace_finalizers(&mut ns, vec!["kubernetes".to_string()]);
+        ns.status = Some(NamespaceStatus {
+            phase: Some(Phase::Terminating),
+            conditions: None,
+        });
+        ns
+    }
+
+    fn widget(ns: &str, name: &str, finalizers: &[&str]) -> serde_json::Value {
+        serde_json::json!({
+            "apiVersion": "example.com/v1",
+            "kind": "Widget",
+            "metadata": {"name": name, "namespace": ns, "finalizers": finalizers},
+        })
+    }
+
+    /// A custom resource is removed with its namespace; another namespace's
+    /// instance is left alone. Before discovery the deleter only knew a fixed
+    /// list of built-in names, so these survived (and came back if the
+    /// namespace was recreated).
+    #[tokio::test]
+    async fn custom_resources_are_deleted_with_the_namespace() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = NamespaceController::new(storage.clone());
+        storage
+            .create(
+                &build_key("customresourcedefinitions", None, "widgets.example.com"),
+                &established_crd("example.com", "widgets", "Namespaced"),
+            )
+            .await
+            .unwrap();
+        let ns = terminating_namespace("doomed");
+        storage
+            .create(&build_key("namespaces", None, "doomed"), &ns)
+            .await
+            .unwrap();
+        let mine = build_key("example_com_widgets", Some("doomed"), "w1");
+        let other = build_key("example_com_widgets", Some("kept"), "w2");
+        storage
+            .create(&mine, &widget("doomed", "w1", &[]))
+            .await
+            .unwrap();
+        storage
+            .create(&other, &widget("kept", "w2", &[]))
+            .await
+            .unwrap();
+
+        controller.finalize_namespace(&ns).await.unwrap();
+
+        assert!(
+            storage.get::<serde_json::Value>(&mine).await.is_err(),
+            "the custom resource must be deleted with its namespace"
+        );
+        assert!(
+            storage.get::<serde_json::Value>(&other).await.is_ok(),
+            "another namespace's instance must survive"
+        );
+    }
+
+    /// A CRD may sit in a group this server also serves built-ins in. Its
+    /// objects are still stored as custom resources, `{group}_{plural}`.
+    #[tokio::test]
+    async fn a_custom_resource_in_a_built_in_group_is_deleted() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = NamespaceController::new(storage.clone());
+        storage
+            .create(
+                &build_key(
+                    "customresourcedefinitions",
+                    None,
+                    "widgets.networking.k8s.io",
+                ),
+                &established_crd("networking.k8s.io", "widgets", "Namespaced"),
+            )
+            .await
+            .unwrap();
+        let ns = terminating_namespace("doomed");
+        storage
+            .create(&build_key("namespaces", None, "doomed"), &ns)
+            .await
+            .unwrap();
+        let mine = build_key("networking_k8s_io_widgets", Some("doomed"), "w1");
+        storage
+            .create(&mine, &widget("doomed", "w1", &[]))
+            .await
+            .unwrap();
+
+        controller.finalize_namespace(&ns).await.unwrap();
+
+        assert!(
+            storage.get::<serde_json::Value>(&mine).await.is_err(),
+            "the custom resource must be deleted with its namespace"
+        );
+    }
+
+    /// A custom resource held by a finalizer keeps the namespace Terminating and
+    /// is reported as `<plural>.<group>`, the form upstream renders a GVR in.
+    #[tokio::test]
+    async fn a_custom_resource_with_a_finalizer_holds_the_namespace_open() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = NamespaceController::new(storage.clone());
+        storage
+            .create(
+                &build_key("customresourcedefinitions", None, "widgets.example.com"),
+                &established_crd("example.com", "widgets", "Namespaced"),
+            )
+            .await
+            .unwrap();
+        let ns = terminating_namespace("held");
+        let ns_key = build_key("namespaces", None, "held");
+        storage.create(&ns_key, &ns).await.unwrap();
+        storage
+            .create(
+                &build_key("example_com_widgets", Some("held"), "w1"),
+                &widget("held", "w1", &["example.com/hold"]),
+            )
+            .await
+            .unwrap();
+
+        controller.finalize_namespace(&ns).await.unwrap();
+
+        let updated: Namespace = storage
+            .get(&ns_key)
+            .await
+            .expect("the namespace must stay while content remains");
+        let conditions = updated.status.unwrap().conditions.unwrap();
+        let remaining = conditions
+            .iter()
+            .find(|c| c.condition_type == "NamespaceContentRemaining")
+            .expect("NamespaceContentRemaining");
+        assert_eq!(remaining.status, "True");
+        assert!(
+            remaining
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("widgets.example.com has 1 resource instances"),
+            "{remaining:?}"
+        );
+    }
+
+    /// Lists under `failing` return a storage error; everything else is the
+    /// memory store.
+    struct FailingList {
+        inner: MemoryStorage,
+        failing: std::sync::Mutex<Option<String>>,
+        /// The key whose delete fails, if any.
+        failing_delete: std::sync::Mutex<Option<String>>,
+    }
+
+    impl FailingList {
+        fn new(prefix: String) -> Self {
+            Self {
+                inner: MemoryStorage::new(),
+                failing: std::sync::Mutex::new(Some(prefix)),
+                failing_delete: std::sync::Mutex::new(None),
+            }
+        }
+
+        fn heal(&self) {
+            *self.failing.lock().unwrap() = None;
+            *self.failing_delete.lock().unwrap() = None;
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Storage for FailingList {
+        async fn create<T>(&self, key: &str, value: &T) -> kubernetes_rs_common::Result<T>
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+        {
+            self.inner.create(key, value).await
+        }
+
+        async fn get<T>(&self, key: &str) -> kubernetes_rs_common::Result<T>
+        where
+            T: serde::de::DeserializeOwned + Send + Sync,
+        {
+            self.inner.get(key).await
+        }
+
+        async fn update<T>(&self, key: &str, value: &T) -> kubernetes_rs_common::Result<T>
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+        {
+            self.inner.update(key, value).await
+        }
+
+        async fn update_raw(
+            &self,
+            key: &str,
+            value: &serde_json::Value,
+        ) -> kubernetes_rs_common::Result<()> {
+            self.inner.update_raw(key, value).await
+        }
+
+        async fn delete(&self, key: &str) -> kubernetes_rs_common::Result<()> {
+            if self.failing_delete.lock().unwrap().as_deref() == Some(key) {
+                return Err(kubernetes_rs_common::Error::Internal(
+                    "connection refused".to_string(),
+                ));
+            }
+            self.inner.delete(key).await
+        }
+
+        async fn list<T>(&self, prefix: &str) -> kubernetes_rs_common::Result<Vec<T>>
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+        {
+            if self.failing.lock().unwrap().as_deref() == Some(prefix) {
+                return Err(kubernetes_rs_common::Error::Internal(
+                    "connection refused".to_string(),
+                ));
+            }
+            self.inner.list(prefix).await
+        }
+
+        async fn watch(
+            &self,
+            prefix: &str,
+        ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
+            self.inner.watch(prefix).await
+        }
+
+        async fn watch_from_revision(
+            &self,
+            prefix: &str,
+            revision: i64,
+        ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
+            self.inner.watch_from_revision(prefix, revision).await
+        }
+
+        async fn current_revision(&self) -> kubernetes_rs_common::Result<i64> {
+            self.inner.current_revision().await
+        }
+
+        async fn is_revision_compacted(&self, revision: i64) -> kubernetes_rs_common::Result<bool> {
+            self.inner.is_revision_compacted(revision).await
+        }
+    }
+
+    /// A terminating namespace holding one custom resource, with lists under
+    /// `failing` broken.
+    async fn doomed_widget_namespace(failing: String) -> (Arc<FailingList>, String) {
+        let storage = Arc::new(FailingList::new(failing));
+        storage
+            .create(
+                &build_key("customresourcedefinitions", None, "widgets.example.com"),
+                &established_crd("example.com", "widgets", "Namespaced"),
+            )
+            .await
+            .unwrap();
+        storage
+            .create(
+                &build_key("namespaces", None, "doomed"),
+                &terminating_namespace("doomed"),
+            )
+            .await
+            .unwrap();
+        let mine = build_key("example_com_widgets", Some("doomed"), "w1");
+        storage
+            .create(&mine, &widget("doomed", "w1", &[]))
+            .await
+            .unwrap();
+        (storage, mine)
+    }
+
+    /// Three syncs, as the queue would retry; none may finalize the namespace.
+    async fn assert_sync_keeps_failing(storage: &Arc<FailingList>) {
+        let controller = NamespaceController::new(storage.clone());
+        let key = build_key("namespaces", None, "doomed");
+        for _ in 0..3 {
+            let ns: Namespace = storage.get(&key).await.expect("namespace must be kept");
+            assert!(controller.finalize_namespace(&ns).await.is_err());
+        }
+        storage
+            .get::<Namespace>(&key)
+            .await
+            .expect("namespace must be kept");
+    }
+
+    /// Upstream returns the discovery error from `deleteAllContent`
+    /// (`namespaced_resources_deleter.go:512-519,563-565`), so `Delete` never
+    /// reaches the finalize step (`:135-145`).
+    #[tokio::test]
+    async fn a_failed_discovery_does_not_finalize_the_namespace() {
+        let (storage, mine) =
+            doomed_widget_namespace(build_prefix("customresourcedefinitions", None)).await;
+        let builtin = build_key("configmaps", Some("doomed"), "c1");
+        storage
+            .create(&builtin, &widget("doomed", "c1", &[]))
+            .await
+            .unwrap();
+
+        assert_sync_keeps_failing(&storage).await;
+        assert!(
+            storage.get::<serde_json::Value>(&builtin).await.is_err(),
+            "what was discovered is still deleted"
+        );
+
+        storage.heal();
+        let controller = NamespaceController::new(storage.clone());
+        let ns: Namespace = storage
+            .get(&build_key("namespaces", None, "doomed"))
+            .await
+            .unwrap();
+        controller.finalize_namespace(&ns).await.unwrap();
+        assert!(storage.get::<serde_json::Value>(&mine).await.is_err());
+    }
+
+    /// A list that fails is an error (`listCollection`,
+    /// `namespaced_resources_deleter.go:437-441`), never an empty namespace.
+    #[tokio::test]
+    async fn a_failed_list_does_not_finalize_the_namespace() {
+        let (storage, mine) =
+            doomed_widget_namespace(build_prefix("example_com_widgets", Some("doomed"))).await;
+
+        assert_sync_keeps_failing(&storage).await;
+        storage
+            .get::<serde_json::Value>(&mine)
+            .await
+            .expect("nothing could be listed, so nothing was deleted");
+    }
+
+    /// An item delete that fails in the per-item fallback is returned
+    /// (`deleteEachItem`) and reported by `ProcessDeleteContentErr`.
+    #[tokio::test]
+    async fn a_failed_item_delete_is_reported_and_keeps_the_namespace() {
+        let (storage, mine) = doomed_widget_namespace(build_prefix("unused", Some("doomed"))).await;
+        *storage.failing_delete.lock().unwrap() = Some(mine.clone());
+
+        assert_sync_keeps_failing(&storage).await;
+        let key = build_key("namespaces", None, "doomed");
+        let ns: Namespace = storage.get(&key).await.unwrap();
+        let condition = ns
+            .status
+            .as_ref()
+            .and_then(|s| s.conditions.as_ref())
+            .and_then(|c| {
+                c.iter()
+                    .find(|c| c.condition_type == "NamespaceDeletionContentFailure")
+            })
+            .expect("content failure condition");
+        assert_eq!(condition.status, "True");
+        assert!(condition
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("connection refused")));
+
+        storage.heal();
+        let controller = NamespaceController::new(storage.clone());
+        let ns: Namespace = storage.get(&key).await.unwrap();
+        controller.finalize_namespace(&ns).await.unwrap();
+        assert!(storage.get::<serde_json::Value>(&mine).await.is_err());
+    }
+
+    /// `ProcessDiscoverResourcesErr`: a failed discovery sets the condition True
+    /// with reason `DiscoveryFailed` and the error as its message.
+    #[test]
+    fn a_discovery_failure_is_reported_in_its_condition() {
+        let conditions =
+            NamespaceController::<MemoryStorage>::build_deletion_conditions_with_totals(
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &[],
+                Some("customresourcedefinitions: connection refused"),
+            );
+        let c = conditions
+            .iter()
+            .find(|c| c.condition_type == "NamespaceDeletionDiscoveryFailure")
+            .unwrap();
+        assert_eq!(c.status, "True");
+        assert_eq!(c.reason.as_deref(), Some("DiscoveryFailed"));
+        assert_eq!(
+            c.message.as_deref(),
+            Some("customresourcedefinitions: connection refused")
+        );
+        // The other conditions are unaffected.
+        let ok = NamespaceController::<MemoryStorage>::build_deletion_conditions_with_totals(
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            None,
+        );
+        let c = ok
+            .iter()
+            .find(|c| c.condition_type == "NamespaceDeletionDiscoveryFailure")
+            .unwrap();
+        assert_eq!(c.status, "False");
+        assert_eq!(c.reason.as_deref(), Some("ResourcesDiscovered"));
+    }
 }

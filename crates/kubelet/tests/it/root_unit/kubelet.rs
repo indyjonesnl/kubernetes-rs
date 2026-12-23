@@ -5287,3 +5287,54 @@ mod sync_pod_fake_cri_tests {
         });
     }
 }
+
+/// `ShouldPodContentBeRemoved` (pod_workers.go:709-718): a pod's logs outlive
+/// its API object until the worker has terminated it.
+#[test]
+fn pod_content_is_kept_until_the_worker_terminated_the_pod() {
+    use kubernetes_rs_kubelet::kubelet::{pod_content_removable, PodWorkerState};
+    let pod = |v: serde_json::Value| -> kubernetes_rs_common::resources::Pod {
+        serde_json::from_value(v).unwrap()
+    };
+    let running = pod(serde_json::json!({"metadata": {"name": "p"}, "spec": {"containers": []}}));
+    let deleted = pod(serde_json::json!({
+        "metadata": {"name": "p", "deletionTimestamp": "2026-01-01T00:00:00Z"},
+        "spec": {"containers": []}
+    }));
+    let evicted = pod(serde_json::json!({
+        "metadata": {"name": "p"}, "spec": {"containers": []},
+        "status": {"phase": "Failed", "reason": "Evicted"}
+    }));
+    let terminated = Some(&PodWorkerState::TerminatedPod);
+    let terminating = Some(&PodWorkerState::TerminatingPod);
+    // Force deleted while the worker is still killing it.
+    assert!(!pod_content_removable(terminating, None));
+    assert!(!pod_content_removable(Some(&PodWorkerState::SyncPod), None));
+    assert!(pod_content_removable(terminated, None));
+    assert!(pod_content_removable(terminated, Some(&deleted)));
+    assert!(pod_content_removable(terminated, Some(&evicted)));
+    assert!(!pod_content_removable(terminated, Some(&running)));
+    assert!(pod_content_removable(None, None));
+    assert!(!pod_content_removable(None, Some(&running)));
+}
+
+/// Upstream's `podSyncStatuses` holds pods in `SyncPod` too: one whose API
+/// object vanished while its worker still runs keeps its logs.
+#[test]
+fn a_pod_its_worker_still_syncs_is_known() {
+    use kubernetes_rs_kubelet::kubelet::{known_pod_state, pod_content_removable, PodWorkerState};
+    use std::collections::HashMap;
+    let mut states = HashMap::new();
+    let workers = HashMap::from([("p_ns".to_string(), "uid-1".to_string())]);
+    let state = known_pod_state("uid-1", &states, &workers, |_| true);
+    assert_eq!(state, Some(PodWorkerState::SyncPod));
+    assert!(!pod_content_removable(state.as_ref(), None));
+    // Its worker is gone, or now syncs a replacement: unknown.
+    assert_eq!(known_pod_state("uid-1", &states, &workers, |_| false), None);
+    assert_eq!(known_pod_state("uid-0", &states, &workers, |_| true), None);
+    states.insert("uid-1".to_string(), PodWorkerState::TerminatedPod);
+    assert_eq!(
+        known_pod_state("uid-1", &states, &workers, |_| true),
+        Some(PodWorkerState::TerminatedPod)
+    );
+}

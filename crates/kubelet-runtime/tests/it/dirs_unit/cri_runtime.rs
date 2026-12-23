@@ -435,6 +435,44 @@ mod fake_cri_tests {
         assert_eq!(fake.sandboxes().len(), 1);
     }
 
+    /// `TestPodLogDirectoryGC` (kuberuntime_gc_test.go:425-464): directories
+    /// of pods that are gone are removed, in both the current and the bare-UID
+    /// name form; a directory that appears after the snapshot is left alone.
+    #[tokio::test]
+    async fn pod_log_directories_of_deleted_pods_are_removed() {
+        let fake = FakeCri::new();
+        let (_cri, mut rt, tmp) = setup_client(&fake).await;
+        let logs = tmp.path().join("pod-logs");
+        rt.log_root = logs.to_str().unwrap().to_string();
+        // No pod ever ran: nothing to list, and no error.
+        assert!(rt.pod_log_directories().unwrap().is_empty());
+
+        let names = [
+            "123",
+            "456",
+            "789",
+            "012",
+            "name_namespace_321",
+            "name_namespace_654",
+        ];
+        for name in names {
+            std::fs::create_dir_all(logs.join(name).join("app")).unwrap();
+            std::fs::write(logs.join(name).join("app/0.log"), "x").unwrap();
+        }
+        let snapshot = rt.pod_log_directories().unwrap();
+        std::fs::create_dir(logs.join("ns_new_999")).unwrap();
+
+        // 012, 789 and 654 are removed, as upstream's fake state provider has it.
+        rt.evict_pod_logs_directories(&snapshot, |uid| ["012", "789", "654"].contains(&uid));
+
+        let mut left: Vec<String> = std::fs::read_dir(&logs)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["123", "456", "name_namespace_321", "ns_new_999"]);
+    }
+
     /// The keep-set is keyed by UID: a same-named pod (a StatefulSet
     /// replacement) must not protect, or doom, the other incarnation.
     #[tokio::test]

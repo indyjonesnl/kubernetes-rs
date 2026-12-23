@@ -277,6 +277,38 @@ impl crate::volume_manager::populator::PodStateProvider for KubeletPodStateProvi
     }
 }
 
+/// `podWorkers.ShouldPodContentBeRemoved` (pod_workers.go:709-718): evicted,
+/// or deleted and terminated; a pod no source knows has nothing to keep once
+/// all sources are ready, which the caller checks. `state` is the pod's
+/// `pod_states` entry, `pod` the object a source still holds.
+pub fn pod_content_removable(state: Option<&PodWorkerState>, pod: Option<&Pod>) -> bool {
+    match state {
+        Some(PodWorkerState::SyncPod | PodWorkerState::TerminatingPod) => false,
+        Some(PodWorkerState::TerminatedPod) => pod.is_none_or(|p| {
+            p.metadata.deletion_timestamp.is_some()
+                || p.status.as_ref().and_then(|s| s.reason.as_deref()) == Some("Evicted")
+        }),
+        None => pod.is_none(),
+    }
+}
+
+/// The `podSyncStatuses[uid]` view for [`pod_content_removable`]. `pod_states`
+/// only holds pods that left `SyncPod`, so a pod that a live worker last synced
+/// (`worker_uids`: worker key -> UID) has no entry but is in `SyncPod`.
+pub fn known_pod_state(
+    uid: &str,
+    pod_states: &HashMap<String, PodWorkerState>,
+    worker_uids: &HashMap<String, String>,
+    live_workers: impl Fn(&str) -> bool,
+) -> Option<PodWorkerState> {
+    pod_states.get(uid).cloned().or_else(|| {
+        worker_uids
+            .iter()
+            .any(|(key, synced)| synced == uid && live_workers(key))
+            .then_some(PodWorkerState::SyncPod)
+    })
+}
+
 /// Whether a pod still in the API no longer wants its volumes mounted: its
 /// phase is terminal and no container is still running. Upstream's populator
 /// drops a pod's volumes from the desired state once
@@ -603,6 +635,13 @@ pub struct Kubelet {
     /// per source and merges them, pkg/kubelet/config/config.go).
     pub file_static_pods: Mutex<Vec<Pod>>,
     pub http_static_pods: Mutex<Vec<Pod>>,
+    /// The URL source has delivered a pod set at least once (part of
+    /// `sourcesReady.AllReady()`).
+    static_pod_url_delivered: std::sync::atomic::AtomicBool,
+    /// The same for the file source.
+    static_pod_file_delivered: std::sync::atomic::AtomicBool,
+    /// Worker key (full name) -> UID of the pod it last synced.
+    worker_uids: Mutex<HashMap<String, String>>,
     /// `KubeletConfiguration.nodeStatusReportFrequency` (default 5m): how
     /// often an UNCHANGED node status is still written. Upstream
     /// `Kubelet.nodeStatusReportFrequency` (pkg/kubelet/kubelet.go:624).
@@ -1384,6 +1423,9 @@ impl Kubelet {
             static_pod_url_source: None,
             file_static_pods: Mutex::new(Vec::new()),
             http_static_pods: Mutex::new(Vec::new()),
+            static_pod_url_delivered: Default::default(),
+            static_pod_file_delivered: Default::default(),
+            worker_uids: Default::default(),
             node_status_report_frequency: Duration::from_secs(300),
             image_gc_policy: None,
             container_gc_policy: Default::default(),
@@ -1560,6 +1602,7 @@ impl Kubelet {
         let pods = crate::static_pods::load_static_pods(dir, &self.node_name);
         *self.file_static_pods.lock().unwrap() = pods;
         self.publish_static_pods().await;
+        self.static_pod_file_delivered.store(true, Ordering::SeqCst);
     }
 
     /// One pass of the URL source (`sourceURL.run`, pkg/kubelet/config/http.go:63):
@@ -1572,6 +1615,7 @@ impl Kubelet {
         if let Some(pods) = src.run().await {
             *self.http_static_pods.lock().unwrap() = pods;
             self.publish_static_pods().await;
+            self.static_pod_url_delivered.store(true, Ordering::SeqCst);
         }
         true
     }
@@ -3749,6 +3793,11 @@ impl Kubelet {
     ///
     /// K8s ref: pkg/kubelet/kuberuntime/kuberuntime_gc.go — GarbageCollect
     async fn container_gc(&self) {
+        // Snapshot before the pod list (see `pod_log_directories`).
+        let log_dirs = self.runtime.pod_log_directories().unwrap_or_else(|e| {
+            error!("Container GC: failed to read podLogsDirectory: {e}");
+            Vec::new()
+        });
         // The pods that still exist, by UID, to tell deleted pods from live ones.
         // K8s ref: kuberuntime_gc.go GarbageCollect(allSourcesReady): the dead
         // containers of deleted pods are only evicted once every pod source has
@@ -3757,20 +3806,22 @@ impl Kubelet {
         // API server went away), so the pass still runs (the container limits and
         // the redundant-sandbox cleanup do not need the pod set) but with
         // `allSourcesReady` false: nothing is evicted as "deleted".
-        let existing_pod_uids: Option<HashSet<String>> =
+        let existing_pods: Option<HashMap<String, Pod>> =
             match self.storage.list::<Pod>("/registry/pods/").await {
                 Ok(pods) => {
-                    let mut uids: HashSet<String> =
-                        pods.iter().map(|p| p.metadata.uid.clone()).collect();
+                    let mut by_uid: HashMap<String, Pod> = pods
+                        .into_iter()
+                        .map(|p| (p.metadata.uid.clone(), p))
+                        .collect();
                     // Static pods are a source of their own (the file/URL sources).
-                    uids.extend(
+                    by_uid.extend(
                         self.static_pods
                             .lock()
                             .unwrap()
                             .values()
-                            .map(|p| p.metadata.uid.clone()),
+                            .map(|p| (p.metadata.uid.clone(), p.clone())),
                     );
-                    Some(uids)
+                    Some(by_uid)
                 }
                 Err(e) => {
                     warn!(
@@ -3779,6 +3830,8 @@ impl Kubelet {
                     None
                 }
             };
+        let existing_pod_uids: Option<HashSet<String>> =
+            existing_pods.as_ref().map(|p| p.keys().cloned().collect());
 
         match self
             .runtime
@@ -3793,6 +3846,25 @@ impl Kubelet {
             Err(e) => {
                 error!("Container GC failed: {}", e);
             }
+        }
+        // `GarbageCollect` runs this whatever the two steps above returned.
+        // `allSourcesReady`: the sync loop has listed every pod and each
+        // configured static pod source has delivered its set.
+        let all_sources_ready = self.pods_synced.load(Ordering::SeqCst)
+            && (self.pod_manifest_path.is_none()
+                || self.static_pod_file_delivered.load(Ordering::SeqCst))
+            && (self.static_pod_url_source.is_none()
+                || self.static_pod_url_delivered.load(Ordering::SeqCst));
+        if let Some(pods) = existing_pods.filter(|_| all_sources_ready) {
+            self.runtime.evict_pod_logs_directories(&log_dirs, |uid| {
+                let state = known_pod_state(
+                    uid,
+                    &self.pod_states.lock().unwrap(),
+                    &self.worker_uids.lock().unwrap(),
+                    |key| self.pod_workers.lock().unwrap().contains_key(key),
+                );
+                pod_content_removable(state.as_ref(), pods.get(uid))
+            });
         }
     }
 
@@ -4021,6 +4093,11 @@ impl Kubelet {
         let pod_name = &pod.metadata.name;
         let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
         let pod_uid = &pod.metadata.uid;
+
+        self.worker_uids.lock().unwrap().insert(
+            crate::static_pods::full_name(pod_name, namespace),
+            pod_uid.clone(),
+        );
 
         // Per-pod sync lock: prevent concurrent sync_pod calls for the same pod.
         // K8s uses one goroutine per pod; without this, concurrent syncs create

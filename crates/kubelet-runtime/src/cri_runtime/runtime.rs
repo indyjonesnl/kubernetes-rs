@@ -3841,8 +3841,8 @@ impl CriContainerRuntime {
     }
 
     /// `containerGC.GarbageCollect` (`pkg/kubelet/kuberuntime/kuberuntime_gc.go:411-430`):
-    /// `evictContainers`, then `evictSandboxes`. (`evictPodLogsDirectories` is
-    /// not ported; this kubelet keeps no per-pod log directory GC here.)
+    /// `evictContainers`, then `evictSandboxes`; the third step is
+    /// [`Self::evict_pod_logs_directories`].
     ///
     /// `existing_pod_uids` is the set of pods that still exist
     /// (`podStateProvider.ShouldPodContentBeRemoved` is false for them), or
@@ -3861,6 +3861,56 @@ impl CriContainerRuntime {
             .await?;
         removed += self.evict_sandboxes(&mut cri, existing_pod_uids).await?;
         Ok(removed)
+    }
+
+    /// The names now under the pod log root. Take this BEFORE listing the
+    /// pods that [`Self::evict_pod_logs_directories`] is judged by: a pod that arrives in
+    /// between has its directory outside the snapshot, so it cannot be taken
+    /// for a deleted one.
+    pub fn pod_log_directories(&self) -> std::io::Result<Vec<std::ffi::OsString>> {
+        match std::fs::read_dir(&self.log_root) {
+            Ok(entries) => entries.map(|e| e.map(|e| e.file_name())).collect(),
+            // Created with the first pod's log directory.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `containerGC.evictPodLogsDirectories` (kuberuntime_gc.go:328-348): remove
+    /// the log directory of every pod whose content should be removed
+    /// (`podStateProvider.ShouldPodContentBeRemoved`, by UID). The caller runs
+    /// it only when all pod sources are ready. The dead legacy
+    /// symlink sweep (:350-397) has nothing to act on: this kubelet creates no
+    /// `/var/log/containers` symlinks.
+    pub fn evict_pod_logs_directories(
+        &self,
+        directories: &[std::ffi::OsString],
+        should_remove: impl Fn(&str) -> bool,
+    ) {
+        for name in directories {
+            // `parsePodUIDFromLogsDirectory` (helpers.go:225-228): the last
+            // `_` part of `<namespace>_<name>_<uid>`, or a bare `<uid>`.
+            let lossy = name.to_string_lossy();
+            let uid = lossy.rsplit('_').next().unwrap_or_default();
+            if !should_remove(uid) {
+                continue;
+            }
+            tracing::debug!("Removing pod logs of pod {uid}");
+            let path = Path::new(&self.log_root).join(name);
+            // `os.RemoveAll`: a file or symlink goes too.
+            let removed = std::fs::symlink_metadata(&path).and_then(|m| {
+                if m.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                }
+            });
+            if let Err(e) = removed {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    tracing::error!("Failed to remove pod logs directory {path:?}: {e}");
+                }
+            }
+        }
     }
 
     /// `evictableContainers` + `evictContainers` (kuberuntime_gc.go:192-278).

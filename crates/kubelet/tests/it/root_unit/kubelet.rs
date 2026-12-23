@@ -5156,6 +5156,34 @@ mod sync_pod_fake_cri_tests {
         });
     }
 
+    /// `makeMounts` writes the managed hosts file to
+    /// `getEtcHostsPath(kl.getPodDir(uid))` (kubelet_pods.go:461, :670), not
+    /// to the pod's log directory (#6086).
+    #[test]
+    #[serial_test::serial]
+    fn the_managed_hosts_file_lives_in_the_pod_directory() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            let p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "containers": [{"name": "app", "image": "busybox", "imagePullPolicy": "Never"}]
+                }),
+                "Running",
+            );
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["app"]).await;
+            exit(&t, &ids[0], 1).await;
+
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            let root = t._dir.path().join("vols");
+            assert!(root.join("pods/uid-r/etc-hosts").is_file());
+            assert!(!root.join("pod-logs/ns_p_uid-r/etc-hosts").exists());
+        });
+    }
+
     async fn store(t: &TestKubelet, p: &Pod) {
         let key = format!(
             "/registry/pods/{}/{}",

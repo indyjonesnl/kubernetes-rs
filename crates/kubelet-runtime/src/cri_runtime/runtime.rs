@@ -1929,8 +1929,17 @@ impl CriContainerRuntime {
     /// none (`getPodEtcHostsStats`, pkg/kubelet/stats/host_stats_provider.go).
     pub fn etc_hosts_disk_usage(&self, pod: &Pod) -> u64 {
         use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(format!("{}/etc-hosts", self.log_dir_for(pod)))
+        self.etc_hosts_path(pod)
+            .and_then(|path| std::fs::metadata(path).ok())
             .map_or(0, |m| m.blocks().saturating_mul(512))
+    }
+
+    /// `getEtcHostsPath(kl.getPodDir(uid))` (kubelet_pods.go:461, :670):
+    /// `<root-dir>/pods/<uid>/etc-hosts`, removed with the pod directory.
+    /// `None` without a volume manager, which holds the root directory.
+    fn etc_hosts_path(&self, pod: &Pod) -> Option<std::path::PathBuf> {
+        let root = &self.volumes.as_ref()?.volumes_base_path;
+        Some(crate::pod_dirs::get_pod_dir(root, &self.pod_uid(pod)).join("etc-hosts"))
     }
 
     /// Per-pod log directory: `<log_root>/<namespace>_<name>_<uid>`.
@@ -2414,15 +2423,14 @@ impl CriContainerRuntime {
             let pod_ip = pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
             crate::managed_hosts::build_managed_hosts_content(pod, pod_ip, &self.cluster_domain)
         };
-        if let Some(content) = hosts_content {
-            let hosts_path = format!("{}/etc-hosts", self.log_dir_for(pod));
-            if let Some(parent) = Path::new(&hosts_path).parent() {
+        if let Some((content, hosts_path)) = hosts_content.zip(self.etc_hosts_path(pod)) {
+            if let Some(parent) = hosts_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
             match std::fs::write(&hosts_path, content) {
                 Ok(()) => cfg.mounts.push(v1::Mount {
                     container_path: "/etc/hosts".to_string(),
-                    host_path: hosts_path,
+                    host_path: hosts_path.to_string_lossy().into_owned(),
                     readonly: false,
                     // kubelet_pods.go:469 sets SELinuxRelabel: true; makeMounts
                     // ANDs it with selinux.GetEnabled() (:484).

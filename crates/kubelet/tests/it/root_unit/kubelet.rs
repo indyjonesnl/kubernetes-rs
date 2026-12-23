@@ -4778,6 +4778,8 @@ mod sync_pod_fake_cri_tests {
 
     use kubernetes_rs_common::resources::Pod;
     use kubernetes_rs_cri::fake::FakeCri;
+    use kubernetes_rs_cri::{v1, CriClient};
+    use kubernetes_rs_kubelet::cri_runtime::translate::{labels, sandbox_config};
     use kubernetes_rs_kubelet::kubelet::Kubelet;
     use kubernetes_rs_storage::{Storage, StorageBackend};
     use std::sync::Arc;
@@ -4836,6 +4838,255 @@ mod sync_pod_fake_cri_tests {
             }
         }))
         .unwrap()
+    }
+
+    // ---- A restart keeps the dead container (#5564) ----
+
+    /// `sync_pod`'s future overflows the default test stack in a debug build.
+    fn on_big_stack<Fut: std::future::Future<Output = ()>>(
+        f: impl FnOnce() -> Fut + Send + 'static,
+    ) {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(f())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    const KEY: &str = "/registry/pods/ns/p";
+
+    fn restart_pod(spec: serde_json::Value, phase: &str) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "ns", "uid": "uid-r"},
+            "spec": spec,
+            "status": {"phase": phase}
+        }))
+        .unwrap()
+    }
+
+    /// A sandbox for `p` plus one container per `names`, all started.
+    async fn seed_running(t: &TestKubelet, p: &Pod, names: &[&str]) -> Vec<String> {
+        let mut cri = CriClient::connect(t._dir.path().join("fake-cri.sock"))
+            .await
+            .unwrap();
+        let sandbox = sandbox_config(p, t._dir.path().to_str().unwrap());
+        let sb = cri.run_pod_sandbox(sandbox.clone(), "").await.unwrap();
+        let mut ids = Vec::new();
+        for name in names {
+            let config = v1::ContainerConfig {
+                metadata: Some(v1::ContainerMetadata {
+                    name: name.to_string(),
+                    attempt: 0,
+                }),
+                image: Some(v1::ImageSpec {
+                    image: "busybox".into(),
+                    ..Default::default()
+                }),
+                labels: [
+                    (labels::POD_UID.to_string(), "uid-r".to_string()),
+                    (labels::CONTAINER_NAME.to_string(), name.to_string()),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            let id = cri
+                .create_container(&sb, config, sandbox.clone())
+                .await
+                .unwrap();
+            cri.start_container(&id).await.unwrap();
+            ids.push(id);
+        }
+        ids
+    }
+
+    async fn exit(t: &TestKubelet, id: &str, code: i32) {
+        let mut cri = CriClient::connect(t._dir.path().join("fake-cri.sock"))
+            .await
+            .unwrap();
+        cri.stop_container(id, 0).await.unwrap();
+        t.fake.set_exit_code(id, code);
+    }
+
+    fn state_of(t: &TestKubelet, id: &str) -> Option<v1::ContainerState> {
+        t.fake
+            .containers()
+            .into_iter()
+            .find(|(c, _)| c == id)
+            .map(|(_, s)| s)
+    }
+
+    /// `computePodActions` restarts by creating the next container; the dead
+    /// one stays and becomes `lastState`.
+    #[test]
+    #[serial_test::serial]
+    fn a_restarted_container_keeps_the_dead_one_as_last_state() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            let p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "containers": [{"name": "app", "image": "busybox", "imagePullPolicy": "Never"}]
+                }),
+                "Running",
+            );
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["app"]).await;
+            exit(&t, &ids[0], 1).await;
+
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            assert_eq!(
+                state_of(&t, &ids[0]),
+                Some(v1::ContainerState::ContainerExited)
+            );
+            assert_eq!(t.fake.containers().len(), 2);
+            let stored: Pod = t.storage.get(KEY).await.unwrap();
+            let status = &stored.status.unwrap().container_statuses.unwrap()[0];
+            let last = status
+                .last_state
+                .as_ref()
+                .and_then(|s| s.terminated.as_ref())
+                .unwrap_or_else(|| panic!("no lastState: {status:?}"));
+            assert_eq!(last.exit_code, 1);
+            assert!(last.container_id.as_deref().unwrap().ends_with(&ids[0]));
+        });
+    }
+
+    /// The same for a failed init container: `computeInitContainerActions`
+    /// starts it again without removing the failed one first.
+    #[test]
+    #[serial_test::serial]
+    fn a_restarted_init_container_keeps_the_dead_one() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            let p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "initContainers": [{"name": "init", "image": "busybox", "imagePullPolicy": "Never"}],
+                    "containers": [{"name": "app", "image": "busybox"}]
+                }),
+                "Pending",
+            );
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["init"]).await;
+            exit(&t, &ids[0], 1).await;
+
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            assert_eq!(
+                state_of(&t, &ids[0]),
+                Some(v1::ContainerState::ContainerExited)
+            );
+            assert_eq!(t.fake.containers().len(), 2);
+        });
+    }
+
+    /// A backing-off sidecar reads like a backing-off app container
+    /// (`convertToAPIContainerStatuses` runs for init containers too).
+    #[test]
+    #[serial_test::serial]
+    fn a_backing_off_sidecar_reads_crash_loop_back_off() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            let p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "initContainers": [{"name": "side", "image": "busybox", "imagePullPolicy": "Never", "restartPolicy": "Always"}],
+                    "containers": [{"name": "app", "image": "busybox", "imagePullPolicy": "Never"}]
+                }),
+                "Running",
+            );
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["side", "app"]).await;
+            exit(&t, &ids[0], 1).await;
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+            let second = t
+                .fake
+                .containers()
+                .into_iter()
+                .find(|(id, _)| !ids.contains(id))
+                .expect("the sidecar was restarted")
+                .0;
+            exit(&t, &second, 1).await;
+
+            let p: Pod = t.storage.get(KEY).await.unwrap();
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            let stored: Pod = t.storage.get(KEY).await.unwrap();
+            let status = &stored.status.unwrap().init_container_statuses.unwrap()[0];
+            let waiting = status.state.as_ref().and_then(|s| s.waiting.as_ref());
+            assert_eq!(
+                waiting.and_then(|w| w.reason.as_deref()),
+                Some("CrashLoopBackOff"),
+                "{status:?}"
+            );
+            assert!(status
+                .last_state
+                .as_ref()
+                .is_some_and(|s| s.terminated.is_some()));
+            assert_eq!(status.restart_count, 1);
+        });
+    }
+
+    /// An `OnFailure` pod whose app containers all exited restarts them one by
+    /// one; tearing the sandbox down would take the dead containers with it.
+    #[test]
+    #[serial_test::serial]
+    fn an_on_failure_pod_is_not_torn_down_to_restart() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            let p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "restartPolicy": "OnFailure",
+                    "containers": [{"name": "app", "image": "busybox", "imagePullPolicy": "Never"}]
+                }),
+                "Running",
+            );
+            store(&t, &p).await;
+            // A second running container keeps the pod "running".
+            let ids = seed_running(&t, &p, &["app", "debug"]).await;
+            exit(&t, &ids[0], 1).await;
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            // The replacement fails too, inside the back-off window.
+            let second = t.fake.containers().last().unwrap().0.clone();
+            exit(&t, &second, 1).await;
+            let stored: Pod = t.storage.get(KEY).await.unwrap();
+            Box::pin(t.kubelet.sync_pod(&stored)).await.unwrap();
+
+            for id in [&ids[0], &second] {
+                assert_eq!(
+                    state_of(&t, id),
+                    Some(v1::ContainerState::ContainerExited),
+                    "{id}"
+                );
+            }
+            let stored: Pod = t.storage.get(KEY).await.unwrap();
+            let status = &stored.status.unwrap().container_statuses.unwrap()[0];
+            let waiting = status.state.as_ref().and_then(|s| s.waiting.as_ref());
+            assert_eq!(
+                waiting.and_then(|w| w.reason.as_deref()),
+                Some("CrashLoopBackOff"),
+                "{status:?}"
+            );
+            let last = status.last_state.as_ref().unwrap();
+            let last_id = last.terminated.as_ref().unwrap().container_id.as_deref();
+            assert!(last_id.unwrap().ends_with(&second), "{status:?}");
+        });
     }
 
     async fn store(t: &TestKubelet, p: &Pod) {

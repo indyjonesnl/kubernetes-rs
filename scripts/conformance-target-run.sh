@@ -191,7 +191,7 @@ suite_level_failures() {
 #     failure that is precisely the log you need (#1836, #1804). Their stdout
 #     lands in the kubelet's per-pod log tree instead
 #     (crates/kubelet-runtime/src/cri_runtime/runtime.rs:577-621):
-#     `$KUBELET_VOLUMES_PATH/pod-logs/<ns>_<pod>_<uid>/<container>.log`.
+#     `$KUBELET_VOLUMES_PATH/pod-logs/<ns>_<pod>_<uid>/<container>/<restart>.log`.
 #
 # Best-effort throughout: a failing dump must never change the run's verdict.
 capture_component_logs() {
@@ -260,7 +260,7 @@ capture_component_logs() {
 #
 # These components are not compose services, so `compose logs` cannot see them.
 # The kubelet writes their stdout to
-# `$KUBELET_VOLUMES_PATH/pod-logs/<ns>_<pod>_<uid>/<container>.log`
+# `$KUBELET_VOLUMES_PATH/pod-logs/<ns>_<pod>_<uid>/<container>/<restart>.log`
 # (crates/kubelet-runtime/src/cri_runtime/runtime.rs:577-621). compose.sqlite.yml gives
 # each kubelet its OWN root (`KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH}/node-N`,
 # #2771) and kubelet.rs:750 puts `pod-logs` under it, so the tree is
@@ -285,7 +285,7 @@ capture_static_pod_logs() {
         captured=""
         for kubelet in kubernetes-rs-kubelet kubernetes-rs-kubelet2; do
             if "$runtime" exec "$kubelet" sh -c \
-                   "cat $vol/pod-logs/kube-system_${comp}*/${comp}.log $vol/*/pod-logs/kube-system_${comp}*/${comp}.log; true" \
+                   "cat $vol/pod-logs/kube-system_${comp}*/${comp}/*.log $vol/*/pod-logs/kube-system_${comp}*/${comp}/*.log; true" \
                    >"$dest" 2>/dev/null && [ -s "$dest" ]; then
                 echo "[conformance-target-run] captured $comp log (static pod on $kubelet) -> $dest"
                 captured=1
@@ -293,8 +293,8 @@ capture_static_pod_logs() {
             fi
         done
         if [ -z "$captured" ]; then
-            if cat "$vol"/pod-logs/kube-system_"${comp}"*/"${comp}".log \
-                   "$vol"/*/pod-logs/kube-system_"${comp}"*/"${comp}".log \
+            if cat "$vol"/pod-logs/kube-system_"${comp}"*/"${comp}"/*.log \
+                   "$vol"/*/pod-logs/kube-system_"${comp}"*/"${comp}"/*.log \
                    >"$dest" 2>/dev/null && [ -s "$dest" ]; then
                 echo "[conformance-target-run] captured $comp log (static pod, host) -> $dest"
             else

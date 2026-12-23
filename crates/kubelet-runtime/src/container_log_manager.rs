@@ -42,6 +42,10 @@ pub const COMPRESS_SUFFIX: &str = ".gz";
 /// `tmpSuffix`: the suffix for temporary file.
 pub const TMP_SUFFIX: &str = ".tmp";
 
+/// The termination-message file of attempt `<n>` is `<n>` plus this, beside
+/// `<n>.log`.
+pub(crate) const TERMINATION_LOG_SUFFIX: &str = "-termination-log";
+
 /// `ContainerLogManager`: manages the lifecycle of all container logs.
 #[async_trait]
 pub trait ContainerLogManager: Send + Sync {
@@ -475,36 +479,43 @@ impl ContainerLogManager for RotatingContainerLogManager {
     /// ones).
     async fn clean(&self, container_id: &str) -> Result<()> {
         let _guard = self.mutex.lock().await;
-        let resp = self
-            .cri
-            .clone()
-            .container_status(container_id, false)
-            .await
-            .with_context(|| format!("failed to get container status {container_id:?}"))?;
-        let status = resp
-            .status
-            .ok_or_else(|| anyhow!("container status is nil for {container_id:?}"))?;
-        // Deviation: upstream globs `*` for an empty LogPath, i.e. the kubelet's
-        // working directory; a container without a log has nothing to clean.
-        if status.log_path.is_empty() {
-            return Ok(());
-        }
-        let pattern = format!("{}*", status.log_path);
-        let logs = glob_prefix(&status.log_path, false)
-            .with_context(|| format!("failed to list all log files with pattern {pattern:?}"))?;
-        for l in logs {
-            match fs::remove_file(&l) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    return Err(anyhow!(e)).with_context(|| {
-                        format!("failed to remove container {container_id:?} log {l:?}")
-                    })
-                }
+        remove_container_logs(&mut self.cri.clone(), container_id).await
+    }
+}
+
+/// `Clean`'s body (container_log_manager.go): every log file of the container,
+/// rotated ones included, plus the termination message kept beside them.
+pub(crate) async fn remove_container_logs(cri: &mut CriClient, container_id: &str) -> Result<()> {
+    let resp = cri
+        .container_status(container_id, false)
+        .await
+        .with_context(|| format!("failed to get container status {container_id:?}"))?;
+    let status = resp
+        .status
+        .ok_or_else(|| anyhow!("container status is nil for {container_id:?}"))?;
+    // Deviation: upstream globs `*` for an empty LogPath, i.e. the kubelet's
+    // working directory; a container without a log has nothing to clean.
+    if status.log_path.is_empty() {
+        return Ok(());
+    }
+    let pattern = format!("{}*", status.log_path);
+    let mut logs = glob_prefix(&status.log_path, false)
+        .with_context(|| format!("failed to list all log files with pattern {pattern:?}"))?;
+    if let Some(stem) = status.log_path.strip_suffix(".log") {
+        logs.push(format!("{stem}{TERMINATION_LOG_SUFFIX}"));
+    }
+    for l in logs {
+        match fs::remove_file(&l) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(anyhow!(e)).with_context(|| {
+                    format!("failed to remove container {container_id:?} log {l:?}")
+                })
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 /// `filterUnusedLogs`: split logs into (in use, unused).

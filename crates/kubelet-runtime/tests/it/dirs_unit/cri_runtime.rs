@@ -51,6 +51,31 @@ mod fake_cri_tests {
         assert_eq!(names, ["setup", "c"]);
     }
 
+    /// Every file in `<pod log dir>/<name>` counts.
+    #[tokio::test]
+    async fn container_disk_usage_counts_every_attempts_log() {
+        let fake = FakeCri::new();
+        let (rt, tmp) = runtime_on(&fake).await;
+        let pod: kubernetes_rs_common::resources::Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+            "spec": {"containers": [{"name": "c", "image": "i"}]},
+        }))
+        .unwrap();
+        let dir = tmp.path().join("default_p_u/c");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "0.log",
+            "1.log",
+            "1.log.20260101-000000",
+            "1-termination-log",
+        ] {
+            std::fs::write(dir.join(name), "abc").unwrap();
+        }
+        let usage = rt.container_disk_usage(&pod).await.unwrap();
+        assert_eq!(usage[0].log_bytes, 12);
+    }
+
     /// A failed stats call must not read as an empty writable layer.
     #[tokio::test]
     async fn container_disk_usage_reports_a_stats_failure() {
@@ -215,6 +240,175 @@ mod fake_cri_tests {
             .get_or_insert_with(Default::default)
             .insert(CONFIG_MIRROR_ANNOTATION.into(), "h1".into());
         (sp, mirror)
+    }
+
+    // ---- A restart keeps the dead container (#5564) ----
+
+    /// Seed one instance of `name` of pod `uid-r`, `created_at` nanoseconds.
+    fn instance(fake: &FakeCri, id: &str, name: &str, state: ContainerState, created_at: i64) {
+        fake.add_full_container(v1::Container {
+            id: id.into(),
+            pod_sandbox_id: "sb".into(),
+            state: state as i32,
+            created_at,
+            metadata: Some(v1::ContainerMetadata {
+                name: name.into(),
+                attempt: created_at as u32 - 1,
+            }),
+            labels: [
+                (labels::POD_UID.to_string(), "uid-r".to_string()),
+                (labels::CONTAINER_NAME.to_string(), name.to_string()),
+            ]
+            .into(),
+            ..Default::default()
+        });
+    }
+
+    fn restart_pod() -> kubernetes_rs_common::resources::Pod {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "uid-r"},
+            "spec": {
+                "initContainers": [{"name": "init", "image": "busybox"}],
+                "containers": [{"name": "app", "image": "busybox"}]
+            }
+        }))
+        .unwrap()
+    }
+
+    /// `convertToAPIContainerStatuses` (kubelet_pods.go): the newest instance
+    /// is the status, the one before it is `lastState`, and the termination
+    /// message of each is its own.
+    #[tokio::test]
+    async fn last_state_comes_from_the_dead_container() {
+        let fake = FakeCri::new();
+        // Upstream looks at two instances per name and no more
+        // (`containerSeen`, kubelet_pods.go:2598).
+        instance(&fake, "oldest", "app", ContainerState::ContainerExited, 1);
+        instance(&fake, "old", "app", ContainerState::ContainerExited, 2);
+        instance(&fake, "new", "app", ContainerState::ContainerRunning, 3);
+        let (rt, _tmp) = runtime_on(&fake).await;
+
+        let statuses = rt.get_container_statuses(&restart_pod()).await.unwrap();
+        assert!(statuses[0]
+            .container_id
+            .as_deref()
+            .unwrap()
+            .ends_with("new"));
+        assert_eq!(statuses[0].restart_count, 2);
+        let last = statuses[0]
+            .last_state
+            .as_ref()
+            .and_then(|s| s.terminated.as_ref())
+            .expect("lastState.terminated");
+        assert!(last.container_id.as_deref().unwrap().ends_with("old"));
+    }
+
+    /// Every lookup by name answers for the newest instance
+    /// (`FindContainerStatusByName` over statuses sorted newest first), however
+    /// the runtime orders its list.
+    #[tokio::test]
+    async fn lookups_by_name_take_the_newest_instance() {
+        let fake = FakeCri::new();
+        // Init: an old clean exit, listed first, then a running re-run.
+        instance(&fake, "i0", "init", ContainerState::ContainerExited, 1);
+        instance(&fake, "i1", "init", ContainerState::ContainerRunning, 2);
+        // App: a stale never-started instance, then the newest one, exited.
+        instance(&fake, "a0", "app", ContainerState::ContainerCreated, 1);
+        instance(&fake, "a1", "app", ContainerState::ContainerExited, 2);
+        let (rt, _tmp) = runtime_on(&fake).await;
+
+        let (all_done, _, _) = rt.compute_init_container_actions(&restart_pod()).await;
+        assert!(!all_done, "the newest init container is still running");
+        assert!(!rt.is_container_running("uid-r", "app").await.unwrap());
+    }
+
+    /// A dead instance behind a running one is history, not a container that
+    /// needs attention.
+    #[tokio::test]
+    async fn a_replaced_container_does_not_count_as_terminated() {
+        let fake = FakeCri::new();
+        instance(&fake, "old", "app", ContainerState::ContainerExited, 1);
+        instance(&fake, "new", "app", ContainerState::ContainerRunning, 2);
+        let (rt, _tmp) = runtime_on(&fake).await;
+        assert!(!rt.has_terminated_containers(&restart_pod()).await);
+    }
+
+    /// `startContainer` (kuberuntime_container.go:224-245): attempt is the
+    /// newest instance's plus one, the log is `<name>/<attempt>.log`
+    /// (`buildContainerLogsPath`), and the dead instance stays.
+    /// `pruneInitContainersBeforeStart` (:954-987) keeps only the newest dead
+    /// init container; `removeContainer` (:1364) takes its logs with it.
+    #[tokio::test]
+    async fn a_restart_creates_the_next_attempt_and_keeps_the_dead_one() {
+        let fake = FakeCri::new();
+        fake.add_image("busybox:latest");
+        fake.add_image("busybox");
+        let (mut cri, rt, tmp) = setup_client(&fake).await;
+        let pod = restart_pod();
+        let app = pod.spec.as_ref().unwrap().containers[0].clone();
+        let logs_dir = tmp.path().join("default_p_uid-r");
+        let sb_cfg = sandbox_config(&pod, logs_dir.to_str().unwrap());
+        cri.run_pod_sandbox(sb_cfg, "").await.unwrap();
+        let none = Default::default();
+        rt.start_container(&pod, &app, &none, None, None, None)
+            .await
+            .unwrap();
+        let first = fake.containers();
+        cri.stop_container(&first[0].0, 0).await.unwrap();
+
+        rt.start_container(&pod, &app, &none, None, None, None)
+            .await
+            .unwrap();
+
+        let all = fake.containers();
+        assert_eq!(all.len(), 2, "the dead container is kept: {all:?}");
+        let mut logs = Vec::new();
+        for c in &all {
+            logs.push(
+                cri.container_status(&c.0, false)
+                    .await
+                    .unwrap()
+                    .status
+                    .unwrap()
+                    .log_path,
+            );
+        }
+        assert!(logs[0].ends_with("default_p_uid-r/app/0.log"), "{logs:?}");
+        assert!(logs[1].ends_with("default_p_uid-r/app/1.log"), "{logs:?}");
+        assert!(std::path::Path::new(&logs[1]).parent().unwrap().is_dir());
+    }
+
+    #[tokio::test]
+    async fn garbage_collection_removes_the_logs_with_the_container() {
+        let fake = FakeCri::new();
+        let dir = tempfile::tempdir().unwrap();
+        for (id, n) in [("old", 0), ("new", 1)] {
+            let log = dir.path().join(format!("{n}.log"));
+            std::fs::write(&log, "x").unwrap();
+            fake.add_container_with_log_path(
+                id,
+                ContainerState::ContainerExited,
+                log.to_str().unwrap(),
+            );
+        }
+        std::fs::write(dir.path().join("0.log.20260101-000000"), "x").unwrap();
+        fake.set_created_at("old", 1);
+        fake.set_created_at("new", 2);
+        let (rt, _tmp) = runtime_on(&fake).await;
+
+        let removed = rt
+            .garbage_collect_containers(&Default::default(), true, |_| false)
+            .await
+            .unwrap();
+
+        assert_eq!(removed, 1);
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, ["1.log"]);
     }
 
     /// `podManager.TranslatePodUID` (pod_manager.go:266-278): the runtime knows
@@ -870,43 +1064,187 @@ mod fake_cri_tests {
         }
     }
 
+    /// A `start_pod` retry of a failed init container keeps only the newest
+    /// dead instance (`pruneInitContainersBeforeStart`,
+    /// kuberuntime_manager.go:1505-1508).
     #[tokio::test]
-    async fn start_container_twice_same_name_hits_name_reservation() {
-        // The double-start `computePodActions` avoids via `container_exists`
-        // (#1112): the second create collides on the runtime's name index.
+    async fn start_pod_prunes_dead_init_containers() {
         let fake = FakeCri::new();
+        fake.add_image("busybox");
+        fake.add_image("busybox:latest");
         let (mut cri, rt, _tmp) = setup_client(&fake).await;
-        let p = pod("ns", "web-0", "uid-1");
-        run_sandbox_only(&mut cri, &p).await;
-        let c = app_container();
-        rt.start_container(&p, &c, &Default::default(), None, None, None)
-            .await
-            .unwrap();
-        let err = rt
-            .start_container(&p, &c, &Default::default(), None, None, None)
-            .await
-            .unwrap_err();
-        assert!(format!("{err:?}").contains("AlreadyExists"), "{err:?}");
-        assert_eq!(fake.containers().len(), 1);
+        let pod = restart_pod();
+        run_sandbox_only(&mut cri, &pod).await;
+        for (id, created_at) in [("older", 1), ("old", 2)] {
+            instance(
+                &fake,
+                id,
+                "init",
+                ContainerState::ContainerExited,
+                created_at,
+            );
+            fake.set_exit_code(id, 1);
+        }
+
+        // `start_pod` then waits for the retry, which the fake never ends.
+        let retried = async {
+            while !fake
+                .containers()
+                .iter()
+                .any(|(_, s)| *s == ContainerState::ContainerRunning)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                result = rt.start_pod(&pod) => panic!("start_pod returned: {result:?}"),
+                () = retried => {}
+            }
+        })
+        .await
+        .expect("the init container was not retried");
+
+        let ids: Vec<String> = fake.containers().into_iter().map(|(id, _)| id).collect();
+        assert!(!ids.iter().any(|id| id == "older"), "{ids:?}");
+        assert!(ids.iter().any(|id| id == "old"), "{ids:?}");
+        assert_eq!(ids.len(), 2, "{ids:?}");
     }
 
-    #[tokio::test]
-    async fn concurrent_same_name_start_container_exactly_one_wins() {
-        // Without the per-pod sync lock (`Kubelet::sync_pod`'s `pod_sync_locks`
-        // skip path), two concurrent syncs race here and one loses with a
-        // name-reserved error (the 409 storm of #1014). `SyncLocks` itself is
-        // unit-tested in `sync_locks.rs`; this pins the runtime side of the race.
+    /// Run `start_pod` on a sandbox that already holds `seeded` instances.
+    async fn start_pod_over(
+        pod: &kubernetes_rs_common::resources::Pod,
+        seeded: &[(&str, &str, ContainerState)],
+    ) -> (FakeCri, anyhow::Result<()>) {
         let fake = FakeCri::new();
+        fake.add_image("busybox");
+        fake.add_image("busybox:latest");
         let (mut cri, rt, _tmp) = setup_client(&fake).await;
-        let p = pod("ns", "web-0", "uid-1");
-        run_sandbox_only(&mut cri, &p).await;
-        let c = app_container();
-        let vp = Default::default();
-        let (a, b) = tokio::join!(
-            rt.start_container(&p, &c, &vp, None, None, None),
-            rt.start_container(&p, &c, &vp, None, None, None),
-        );
-        assert_eq!(a.is_ok() as u8 + b.is_ok() as u8, 1, "{a:?} / {b:?}");
-        assert_eq!(fake.containers().len(), 1);
+        run_sandbox_only(&mut cri, pod).await;
+        for (n, (id, name, state)) in seeded.iter().enumerate() {
+            instance(&fake, id, name, *state, n as i64 + 1);
+        }
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), rt.start_pod(pod))
+            .await
+            .unwrap_or_else(|_| panic!("start_pod hangs: {:?}", fake.containers()));
+        (fake, result)
+    }
+
+    /// A running plain init container is waited for, not created again
+    /// (`computeInitContainerActions`, kuberuntime_container.go).
+    #[tokio::test]
+    async fn start_pod_waits_for_a_running_init_container() {
+        let fake = FakeCri::new();
+        fake.add_image("busybox");
+        fake.add_image("busybox:latest");
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let pod = restart_pod();
+        run_sandbox_only(&mut cri, &pod).await;
+        instance(&fake, "i0", "init", ContainerState::ContainerRunning, 1);
+        let mut stopper = cri.clone();
+        let finish = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            stopper.stop_container("i0", 0).await.unwrap();
+        };
+
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(rt.start_pod(&pod), finish)
+        })
+        .await
+        .unwrap_or_else(|_| panic!("start_pod hangs: {:?}", fake.containers()));
+
+        result.unwrap();
+        // The init container and the app one.
+        assert_eq!(fake.containers().len(), 2, "{:?}", fake.containers());
+    }
+
+    /// A created or unknown sidecar is started again.
+    #[tokio::test]
+    async fn start_pod_replaces_a_sidecar_that_never_ran() {
+        let mut pod = restart_pod();
+        pod.spec.as_mut().unwrap().init_containers.as_mut().unwrap()[0].restart_policy =
+            Some("Always".into());
+        for state in [
+            ContainerState::ContainerCreated,
+            ContainerState::ContainerUnknown,
+        ] {
+            let (fake, result) = start_pod_over(&pod, &[("s0", "init", state)]).await;
+            result.unwrap();
+            // The stale sidecar, its replacement and the app container.
+            assert_eq!(
+                fake.containers().len(),
+                3,
+                "{state:?}: {:?}",
+                fake.containers()
+            );
+            let stopped = fake.called().iter().any(|c| c == "StopContainer");
+            assert_eq!(stopped, state == ContainerState::ContainerUnknown);
+        }
+    }
+
+    /// Under `restartPolicy: Never` a failed init container stays failed.
+    #[tokio::test]
+    async fn start_pod_does_not_retry_a_failed_init_container_under_never() {
+        let mut pod = restart_pod();
+        pod.spec.as_mut().unwrap().restart_policy = Some("Never".into());
+        let fake = FakeCri::new();
+        fake.add_image("busybox");
+        fake.add_image("busybox:latest");
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        run_sandbox_only(&mut cri, &pod).await;
+        instance(&fake, "i0", "init", ContainerState::ContainerExited, 1);
+        fake.set_exit_code("i0", 1);
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), rt.start_pod(&pod))
+            .await
+            .expect("start_pod retried the init container");
+
+        assert!(result.is_err());
+        assert_eq!(fake.containers().len(), 1, "{:?}", fake.containers());
+    }
+
+    /// Once an app container runs, or a later init container exists, an init
+    /// container the runtime no longer has is not run again.
+    #[tokio::test]
+    async fn start_pod_does_not_rerun_a_removed_init_container() {
+        let (fake, result) = start_pod_over(
+            &restart_pod(),
+            &[("a0", "app", ContainerState::ContainerRunning)],
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(fake.containers().len(), 1, "{:?}", fake.containers());
+
+        let mut pod = restart_pod();
+        let inits = pod.spec.as_mut().unwrap().init_containers.as_mut().unwrap();
+        let mut second = inits[0].clone();
+        second.name = "second".into();
+        inits.push(second);
+        let (fake, result) =
+            start_pod_over(&pod, &[("s0", "second", ContainerState::ContainerExited)]).await;
+        result.unwrap();
+        // The second init container and the app one.
+        assert_eq!(fake.containers().len(), 2, "{:?}", fake.containers());
+    }
+
+    /// `start_pod` on a pod whose init containers already ran starts none of
+    /// them again (`computeInitContainerActions`), even when the persisted
+    /// status does not list them yet.
+    #[tokio::test]
+    async fn start_pod_does_not_rerun_a_succeeded_init_container() {
+        let fake = FakeCri::new();
+        fake.add_image("busybox");
+        fake.add_image("busybox:latest");
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let pod = restart_pod();
+        run_sandbox_only(&mut cri, &pod).await;
+        instance(&fake, "done", "init", ContainerState::ContainerExited, 1);
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), rt.start_pod(&pod))
+            .await
+            .expect("start_pod waits for a re-run init container")
+            .unwrap();
+
+        assert_eq!(fake.containers().len(), 2, "{:?}", fake.containers());
     }
 }

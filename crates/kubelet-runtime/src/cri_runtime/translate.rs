@@ -625,6 +625,12 @@ fn sandbox_security_context(pod: &Pod) -> v1::LinuxSandboxSecurityContext {
 
 /// Translate the pod into a CRI [`PodSandboxConfig`](v1::PodSandboxConfig).
 ///
+/// `buildContainerLogsPath` (pkg/kubelet/kuberuntime/helpers.go:206-209): a
+/// container's log, relative to the pod log directory.
+pub fn container_log_path(container_name: &str, attempt: u32) -> String {
+    format!("{container_name}/{attempt}.log")
+}
+
 /// `log_directory` is the kubelet-owned dir the runtime writes container logs
 /// under; it must exist before `RunPodSandbox`.
 pub fn sandbox_config(pod: &Pod, log_directory: &str) -> v1::PodSandboxConfig {
@@ -2096,7 +2102,7 @@ pub fn container_config_with_mounts(
         )?,
         devices: make_block_volumes(pod, container, host_paths)?,
         labels,
-        log_path: format!("{}.log", container.name),
+        log_path: container_log_path(&container.name, 0),
         linux,
         ..Default::default()
     })

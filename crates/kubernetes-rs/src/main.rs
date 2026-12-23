@@ -247,6 +247,17 @@ struct Args {
     #[arg(long, default_value_t = 30)]
     pv_recycler_timeout_increment_hostpath: i32,
 
+    /// Enable HostPath PV provisioning when running without a cloud provider.
+    /// This is for development and testing only and will not work in a
+    /// multi-node cluster (`persistentvolumebindercontroller.go:43`).
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = false)]
+    enable_hostpath_provisioner: bool,
+
+    /// Enable dynamic provisioning for environments that support it
+    /// (`persistentvolumebindercontroller.go:44`).
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value_t = true, action = clap::ArgAction::Set)]
+    enable_dynamic_provisioning: bool,
+
     /// Scheduler interval in seconds
     #[arg(long, default_value = "2")]
     scheduler_interval: u64,
@@ -766,6 +777,7 @@ async fn async_main() -> Result<()> {
         // `newPersistentVolumeBinderController` (core.go:322-325): a bad
         // recycler template aborts startup.
         pv_recycler,
+        pv_dynamic_provisioning: args.enable_dynamic_provisioning,
         metrics_config,
         ca_cert_pem: cm_ca_pem,
         // `startNodeIpamController` (app/core.go:106): node IPAM runs only with
@@ -957,6 +969,7 @@ fn recycler_config_from_args(
         pod_template_file_path_host_path: args.pv_recycler_pod_template_filepath_hostpath.clone(),
         increment_timeout_host_path: args.pv_recycler_timeout_increment_hostpath,
     })
+    .map(|c| c.with_host_path_provisioning(args.enable_hostpath_provisioner))
     .map_err(|e| {
         anyhow::anyhow!(
             "failed to probe volume plugins when starting persistentvolume controller: {e}"

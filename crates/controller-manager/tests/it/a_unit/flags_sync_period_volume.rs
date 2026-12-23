@@ -30,14 +30,11 @@ fn overrides_parse_and_are_reported() {
         "--enable-dynamic-provisioning=false",
     ]);
     assert_eq!(f.namespace_sync_period, 60_000_000_000);
-    assert_eq!(
-        f.given(),
-        vec![
-            "--namespace-sync-period",
-            "--enable-hostpath-provisioner",
-            "--enable-dynamic-provisioning"
-        ]
-    );
+    // --enable-hostpath-provisioner is honoured, so it is not reported.
+    assert!(f.enable_hostpath_provisioner);
+    // --enable-dynamic-provisioning is honoured too.
+    assert!(!f.enable_dynamic_provisioning);
+    assert_eq!(f.given(), vec!["--namespace-sync-period"]);
 }
 
 /// pflag DurationVar uses time.ParseDuration, which accepts negative values;

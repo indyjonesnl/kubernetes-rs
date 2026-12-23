@@ -1,9 +1,9 @@
 use anyhow::Result;
 use kubernetes_rs_common::resources::service_account::ObjectReference;
 use kubernetes_rs_common::resources::volume::{
-    get_default_class, NodeSelectorTerm, PersistentVolumeClaimPhase, PersistentVolumeMode,
-    PersistentVolumePhase, PersistentVolumeReclaimPolicy, StorageClass, VolumeBindingMode,
-    VolumeNodeAffinity,
+    get_default_class, NodeSelectorTerm, PersistentVolumeAccessMode, PersistentVolumeClaimPhase,
+    PersistentVolumeMode, PersistentVolumePhase, PersistentVolumeReclaimPolicy, StorageClass,
+    VolumeBindingMode, VolumeNodeAffinity,
 };
 use kubernetes_rs_common::resources::{
     EventSource, EventType, Node, PersistentVolume, PersistentVolumeClaim,
@@ -14,6 +14,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time;
 use tracing::{debug, error, info};
+
+mod provision;
+pub use provision::HOST_PATH_PLUGIN_NAME;
 
 pub const ANN_BOUND_BY_CONTROLLER: &str = "pv.kubernetes.io/bound-by-controller";
 /// `storagehelpers.AnnBindCompleted` (component-helpers pv_helpers.go:39).
@@ -169,7 +172,7 @@ async fn host_path_delete(path: &str) -> std::result::Result<(), String> {
 
 /// `FindDeletablePluginByName`: the one in-tree deleter is hostPath
 /// (`hostPathPluginName`, `pkg/volume/hostpath/host_path.go:77`).
-const BUILTIN_DELETER_PLUGINS: &[&str] = &["kubernetes.io/host-path"];
+const BUILTIN_DELETER_PLUGINS: &[&str] = &[HOST_PATH_PLUGIN_NAME];
 
 /// `findDeletablePlugin` (`pv_controller.go:1954-1991`): `Ok(true)` a deleter
 /// plugin handles the volume, `Ok(false)` an external deleter does (do
@@ -227,6 +230,8 @@ pub struct PVBinderController<S: Storage> {
     /// The recycler `VolumeConfig` of the hostPath and NFS plugins
     /// (`ProbeProvisionableRecyclableVolumePlugins`, `plugins.go:100-120`).
     recycler_config: Arc<crate::pv_recycler::RecyclerConfig>,
+    /// `--enable-dynamic-provisioning` (`enableDynamicProvisioning`).
+    enable_dynamic_provisioning: bool,
 }
 
 impl<S: Storage + 'static> PVBinderController<S> {
@@ -236,7 +241,14 @@ impl<S: Storage + 'static> PVBinderController<S> {
             storage,
             running_operations: Arc::default(),
             recycler_config: Arc::default(),
+            enable_dynamic_provisioning: true,
         }
+    }
+
+    /// Set `--enable-dynamic-provisioning` (default true).
+    pub fn with_dynamic_provisioning(mut self, enabled: bool) -> Self {
+        self.enable_dynamic_provisioning = enabled;
+        self
     }
 
     /// Use the recycler plugin config built from the `--pv-recycler-*` flags
@@ -255,6 +267,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
             recorder: self.recorder.clone(),
             running_operations: Arc::clone(&self.running_operations),
             recycler_config: Arc::clone(&self.recycler_config),
+            enable_dynamic_provisioning: self.enable_dynamic_provisioning,
         }
     }
 
@@ -1204,9 +1217,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
     /// claim without `pv.kubernetes.io/bind-completed` goes to
     /// `syncUnboundClaim`, one with it to `syncBoundClaim`.
     ///
-    /// Not ported here (tracked separately): the `provisionClaim` call in the
-    /// `volumeName == ""` branch (done by the dynamic-provisioner controller)
-    /// and `unbindClaim`.
+    /// Not ported here (tracked separately): `unbindClaim`.
     pub async fn bind_pvc(&self, pvc: &mut PersistentVolumeClaim) -> Result<()> {
         // "Set correct "migrated-to" annotations on PVC and update in API
         // server if necessary" (`syncClaim`, pv_controller.go:240-249).
@@ -1718,9 +1729,8 @@ impl<S: Storage + 'static> PVBinderController<S> {
     /// either explain why a delay-binding claim waits, hand a classed claim to
     /// provisioning, or report that nothing can serve a classless claim.
     ///
-    /// Deviation: `provisionClaim` (`:372`) is not called here; provisioning is
-    /// done by the separate dynamic-provisioner controller, so a claim with a
-    /// class simply returns (as upstream does after `provisionClaim`).
+    /// `provisionClaim` (`:372`) provisions for the in-tree plugin; external
+    /// provisioning is done by the separate dynamic-provisioner controller.
     async fn sync_unbound_claim_without_volume(
         &self,
         pvc: &mut PersistentVolumeClaim,
@@ -1743,7 +1753,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
             // Scheduler does not observe any pod using this claim.
             self.emit_event_for_unbound_delay_binding_claim(pvc).await?;
         } else if !class.is_empty() {
-            return Ok(());
+            return self.provision_claim(pvc, &class).await;
         } else {
             self.event(
                 object_ref_for_pvc(pvc),

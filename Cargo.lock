@@ -3714,6 +3714,7 @@ dependencies = [
  "futures",
  "kubernetes-rs-common",
  "kubernetes-rs-controller-core",
+ "kubernetes-rs-kubelet-core",
  "kubernetes-rs-storage",
  "serde_json",
  "serde_yaml",

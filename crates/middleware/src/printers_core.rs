@@ -1613,13 +1613,12 @@ pub fn cells(kind: &str, obj: &Value, name: &str, age: &str) -> Option<Vec<Value
         }
         "Service" => {
             let ips = arr(obj, "/spec/clusterIPs");
-            // clusterIPs is the upstream source; fall back to the legacy
-            // singular field for objects stored without it.
+            // `printService` reads `ClusterIPs` only; the registry's
+            // `defaultOnRead` fills it from `ClusterIP`.
             let internal = ips
                 .first()
                 .and_then(Value::as_str)
                 .map(str::to_string)
-                .or_else(|| Some(text(obj, "/spec/clusterIP")).filter(|v| !v.is_empty()))
                 .unwrap_or_else(|| "<none>".into());
             let ports = service_ports(obj);
             let ty = text(obj, "/spec/type");

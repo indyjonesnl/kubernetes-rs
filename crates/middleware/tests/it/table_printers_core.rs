@@ -289,7 +289,7 @@ fn service_columns() {
     assert_eq!(c[4], "80:30080/TCP,53/UDP");
     assert_eq!(c[6], "a=1,b=2");
 
-    let lb = json!({"metadata": {"name": "lb"}, "spec": {"type": "LoadBalancer", "clusterIP": "10.0.0.6"}});
+    let lb = json!({"metadata": {"name": "lb"}, "spec": {"type": "LoadBalancer", "clusterIP": "10.0.0.6", "clusterIPs": ["10.0.0.6"]}});
     let c = cells("Service", lb);
     assert_eq!(
         (c[2].as_str(), c[3].as_str(), c[4].as_str()),

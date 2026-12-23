@@ -102,3 +102,64 @@ fn json_null_fields_decode_to_zero_value() {
         err(r#"{"v":"meta.k8s.io/v1","rv":1,"start":null}"#).contains("encoded start key empty")
     );
 }
+
+fn raw(json: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)
+}
+
+/// `DecodeContinue` uses `json.Unmarshal` (continue.go:56): names fold case,
+/// the last duplicate wins, `null` is a no-op, unknown fields are ignored.
+#[test]
+fn decodes_as_go_encoding_json() {
+    for json in [
+        r#"{"V":"meta.k8s.io/v1","RV":42,"START":"k"}"#,
+        r#"{"v":"v0","rv":1,"start":"a","v":"meta.k8s.io/v1","Rv":42,"\u017ftart":"k"}"#,
+        r#"{"v":"meta.k8s.io/v1","rv":42,"start":"k","rv":null,"V":null,"x":[{"y":1}]}"#,
+    ] {
+        let t = decode_default_token(&raw(json)).unwrap_or_else(|e| panic!("{json}: {e}"));
+        assert_eq!(
+            (t.start_key.as_str(), t.compacted_at),
+            ("k", Some(42)),
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn rejects_what_go_encoding_json_rejects() {
+    for json in [
+        "[]",
+        "1",
+        r#"{"v":"meta.k8s.io/v1","rv":1.0,"start":"k"}"#,
+        r#"{"v":"meta.k8s.io/v1","rv":"1","start":"k"}"#,
+        r#"{"v":"meta.k8s.io/v1","rv":1,"start":"k"}{}"#,
+    ] {
+        let err = decode_default_token(&raw(json)).unwrap_err().to_string();
+        assert!(err.contains("continue key is not valid: "), "{json}: {err}");
+    }
+    // A `null` document leaves the zero struct: an empty version.
+    let err = decode_default_token(&raw("null")).unwrap_err().to_string();
+    assert!(
+        err.contains("does not recognize this encoded version"),
+        "{err}"
+    );
+}
+
+/// `unquoteBytes` turns invalid UTF-8 and unpaired surrogates into U+FFFD.
+#[test]
+fn replaces_invalid_text_as_go_does() {
+    let start_of = |json: &[u8]| {
+        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json);
+        decode_default_token(&token).unwrap().start_key
+    };
+    let with_start = |start: &[u8]| {
+        let head: &[u8] = br#"{"v":"meta.k8s.io/v1","rv":1,"start":""#;
+        start_of(&[head, start, br#""}"#].concat())
+    };
+    assert_eq!(with_start(b"a\xff\xfeb"), "a\u{fffd}\u{fffd}b");
+    assert_eq!(with_start(br"a\ud800b"), "a\u{fffd}b");
+    assert_eq!(with_start(br"\udc00\ud800"), "\u{fffd}\u{fffd}");
+    assert_eq!(with_start(br"\ud800\ud83d\ude00"), "\u{fffd}\u{1f600}");
+    // An escaped backslash does not start an escape.
+    assert_eq!(with_start(br"\\ud800"), r"\ud800");
+}

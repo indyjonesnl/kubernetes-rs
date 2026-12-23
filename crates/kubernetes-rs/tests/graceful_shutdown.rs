@@ -22,8 +22,8 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// The 60s HTTP shutdown timeout plus the rest of the sequence.
-const SHUTDOWN_LIMIT: Duration = Duration::from_secs(90);
+/// The default stop timeout of docker and podman: they kill the process after it.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(10);
 
 /// Whether process `pid` holds the socket listening on 127.0.0.1:`port`. The
 /// port of [`free_port`] can be taken by another process before the child binds
@@ -185,14 +185,13 @@ async fn sigterm_during_startup_exits_cleanly() {
     server.assert_exits_cleanly_within(SHUTDOWN_LIMIT).await;
 }
 
-/// With the default flags the components' watches are not terminated early, so
-/// the HTTP server waits for them up to its shutdown timeout (`--request-timeout`,
-/// 60s) before it closes them (secure_serving.go:233-243).
+/// The embedded components stop on the signal as their upstream processes do
+/// (cmd/kube-scheduler/app/server.go:151-156), so their watches do not hold up
+/// the api-server until its 60s shutdown timeout.
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_with_components_watching_exits() {
     let mut server = AllInOne::spawn(&[]);
     server.wait_for_components().await;
-    let _watch = server.watch_pods().await;
     server.terminate();
     server.assert_exits_cleanly_within(SHUTDOWN_LIMIT).await;
 }
@@ -247,7 +246,12 @@ async fn retry_after_and_watch_termination_grace_period() {
     }
 
     tokio::time::timeout(Duration::from_secs(15), async {
-        while let Ok(Some(_)) = watch.chunk().await {}
+        while watch
+            .chunk()
+            .await
+            .expect("a clean end of the watch")
+            .is_some()
+        {}
     })
     .await
     .expect("the watch ends within the grace period");

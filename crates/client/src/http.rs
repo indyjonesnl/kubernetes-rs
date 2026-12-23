@@ -1,5 +1,7 @@
 use crate::ratelimit::RateLimiter;
 use anyhow::{Context, Result};
+use futures::StreamExt;
+use kubernetes_rs_common::signal::ShutdownContext;
 use reqwest::{Client, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -55,6 +57,8 @@ const DEFAULT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 
 pub struct ApiClient {
     base_url: String,
+    /// [`Self::with_context`].
+    context: Option<ShutdownContext>,
     /// Client for normal CRUD requests. Has a total-request timeout so a
     /// stalled connection can't hang a caller forever (#1165: a controller's
     /// single worker would block on a hung GET/LIST/UPDATE and stop reconciling
@@ -1299,6 +1303,7 @@ impl ApiClient {
 
         Ok(Self {
             base_url: base_url.to_string(),
+            context: None,
             client,
             stream_client,
             token,
@@ -1395,6 +1400,7 @@ impl ApiClient {
     pub fn for_controller(&self, name: &str) -> Self {
         Self {
             base_url: self.base_url.clone(),
+            context: self.context.clone(),
             client: self.client.clone(),
             stream_client: self.stream_client.clone(),
             token: self.token.clone(),
@@ -1418,6 +1424,16 @@ impl ApiClient {
             stream_timeout: self.stream_timeout,
             content: self.content.clone(),
         }
+    }
+
+    /// Bind every request and watch of this client, and of the clones made from
+    /// it, to the context of the component that owns it: client-go takes one on
+    /// each request (`rest/request.go` `Request.Do(ctx)` / `Watch(ctx)`). Once
+    /// cancelled, requests fail, and so does reading a response still in
+    /// flight, watches included.
+    pub fn with_context(mut self, context: ShutdownContext) -> Self {
+        self.context = Some(context);
+        self
     }
 
     /// A copy of this client with the same server and CA but none of its
@@ -1967,6 +1983,55 @@ impl ApiClient {
     /// [`Self::send_retrying`] for a request built on the stream client when
     /// `stream` (no total timeout).
     async fn send_retrying_on(
+        &self,
+        request: reqwest::RequestBuilder,
+        stream: bool,
+    ) -> Result<reqwest::Response> {
+        let send = self.send_attempts(request, stream);
+        match &self.context {
+            None => send.await,
+            Some(ctx) => tokio::select! {
+                biased;
+                () = ctx.cancelled() => Err(anyhow::anyhow!("context canceled")),
+                result = send => self.bind_to_context(result?),
+            },
+        }
+    }
+
+    /// `response`, reading its body failing once [`Self::with_context`]'s
+    /// context is cancelled: the context of `http.NewRequestWithContext`
+    /// (rest/request.go `newHTTPRequest`) covers the body too.
+    fn bind_to_context(&self, response: reqwest::Response) -> Result<reqwest::Response> {
+        use reqwest::ResponseBuilderExt;
+        let Some(ctx) = self.context.clone() else {
+            return Ok(response);
+        };
+        let mut head = http::Response::builder()
+            .status(response.status())
+            .version(response.version())
+            .url(response.url().clone());
+        if let Some(headers) = head.headers_mut() {
+            *headers = response.headers().clone();
+        }
+        let chunks = Box::pin(response.bytes_stream());
+        let cancelled = Box::pin(async move { ctx.cancelled().await });
+        let body = futures::stream::unfold(Some((chunks, cancelled)), |state| async {
+            let (mut chunks, mut cancelled) = state?;
+            tokio::select! {
+                biased;
+                () = &mut cancelled => {
+                    Some((Err(std::io::Error::other("context canceled")), None))
+                }
+                chunk = chunks.next() => {
+                    let chunk = chunk?.map_err(std::io::Error::other);
+                    Some((chunk, Some((chunks, cancelled))))
+                }
+            }
+        });
+        Ok(head.body(reqwest::Body::wrap_stream(body))?.into())
+    }
+
+    async fn send_attempts(
         &self,
         request: reqwest::RequestBuilder,
         stream: bool,
@@ -3365,6 +3430,67 @@ pYMXass1aOZuRtmE5ibX9iPpBQ==
         assert_eq!(limits(0.0, 3.0), (5.0, 3.0));
         // QPS -1 is "no limiter" (the kubelet heartbeat client).
         assert!(limits(-1.0, 0.0).0 <= 0.0);
+    }
+
+    /// `Request.Do(ctx)` / `Watch(ctx)`: cancelling the context ends the open
+    /// watches and fails the requests, one still reading its body included, of
+    /// the client and of its clones.
+    #[tokio::test]
+    async fn cancelling_the_context_ends_watches_and_fails_requests() {
+        use futures::StreamExt;
+        use std::time::Duration;
+        // `/watch` sends its headers and one chunk, then stays open.
+        let app = axum::Router::new()
+            .route(
+                "/watch",
+                axum::routing::get(|| async {
+                    let chunks = futures::stream::once(async { Ok::<_, std::io::Error>("a\n") })
+                        .chain(futures::stream::pending());
+                    axum::body::Body::from_stream(chunks)
+                }),
+            )
+            // Headers and a part of the body, then nothing.
+            .route(
+                "/stall",
+                axum::routing::get(|| async {
+                    let chunks = futures::stream::once(async { Ok::<_, std::io::Error>("{") })
+                        .chain(futures::stream::pending());
+                    let json = [(axum::http::header::CONTENT_TYPE, "application/json")];
+                    (json, axum::body::Body::from_stream(chunks))
+                }),
+            )
+            .route(
+                "/x",
+                axum::routing::get(|| async { axum::Json(serde_json::json!({})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let context = kubernetes_rs_common::signal::ShutdownContext::new();
+        let client = ApiClient::new(&base, true, None)
+            .unwrap()
+            .with_context(context.clone())
+            .for_controller("a");
+
+        let mut watch = client.get_stream("/watch").await.unwrap().bytes_stream();
+        assert_eq!(watch.next().await.unwrap().unwrap(), "a\n");
+        let _: serde_json::Value = client.get("/x").await.unwrap();
+
+        let stalled = client.for_controller("b");
+        let stalled =
+            tokio::spawn(async move { stalled.get::<serde_json::Value>("/stall").await.is_err() });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!stalled.is_finished());
+
+        context.cancel();
+        let end = tokio::time::timeout(Duration::from_secs(5), watch.next()).await;
+        assert!(end.expect("the watch ends").unwrap().is_err());
+        assert!(watch.next().await.is_none());
+        let stalled = tokio::time::timeout(Duration::from_secs(5), stalled).await;
+        assert!(stalled.expect("the request ends").unwrap());
+        let err = client.get::<serde_json::Value>("/x").await.unwrap_err();
+        assert!(err.to_string().contains("context canceled"), "{err}");
+        assert!(client.get_stream("/watch").await.is_err());
     }
 
     /// End to end over real HTTP: the limiter is wired into the request path,

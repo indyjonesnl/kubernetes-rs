@@ -15,12 +15,15 @@ pub mod rules_matcher;
 pub mod service_resolver;
 pub mod side_effects;
 pub mod transport;
+mod vap_dispatch;
 pub mod webhook_match;
 
 #[cfg(test)]
 mod equivalent_pipeline_tests;
 #[cfg(test)]
 mod match_conditions_budget_tests;
+#[cfg(test)]
+mod vap_actions_tests;
 #[cfg(test)]
 mod vap_authorizer_tests;
 #[cfg(test)]
@@ -3333,6 +3336,9 @@ impl<S: Storage> AdmissionWebhookManager<S> {
         // (validating/dispatcher.go `addConfigError`: Ignore skips, Fail denies).
         let mut skipped_policies: std::collections::HashSet<&str> =
             std::collections::HashSet::new();
+        // Denials wait until every binding has been dispatched
+        // (validating/dispatcher.go:291).
+        let mut dispatch = vap_dispatch::Dispatch::default();
         for policy in policies.iter() {
             // `GetMatchConstraints() == nil`: absent or JSON null.
             if policy
@@ -3345,17 +3351,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 .pointer("/metadata/name")
                 .and_then(|n| n.as_str())
                 .unwrap_or("");
-            if policy
-                .pointer("/spec/failurePolicy")
-                .and_then(|f| f.as_str())
-                == Some("Ignore")
-            {
-                skipped_policies.insert(policy_name);
-                continue;
-            }
-            return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-                "ValidatingAdmissionPolicy '{policy_name}' denied request: failed to configure policy: policy contained no match constraints, a required field"
-            )));
+            skipped_policies.insert(policy_name);
+            dispatch.config_error(
+                policy,
+                policy_name,
+                None,
+                "policy contained no match constraints, a required field",
+            );
         }
         for (policy, binding) in policy_binding_pairs {
             let policy_name = policy
@@ -3366,6 +3368,10 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             if skipped_policies.contains(policy_name) {
                 continue;
             }
+            let binding_name = binding
+                .pointer("/metadata/name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("");
 
             let mut vap_equivalent: Option<equivalent::EquivalentMatch> = None;
             // `matching.Matcher.Matches` (matching.go:73-110): excludeResourceRules,
@@ -3485,16 +3491,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             )
                         }
                         Err(e) => {
-                            if policy
-                                .pointer("/spec/failurePolicy")
-                                .and_then(|f| f.as_str())
-                                == Some("Ignore")
-                            {
-                                continue;
-                            }
-                            return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-                                "ValidatingAdmissionPolicy '{policy_name}' denied request: failed to configure policy: failed to convert object version: {e}"
-                            )));
+                            dispatch.config_error(
+                                policy,
+                                policy_name,
+                                Some(binding_name),
+                                &format!("failed to convert object version: {e}"),
+                            );
+                            continue;
                         }
                     }
                 }
@@ -3532,6 +3535,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 authz_user.as_ref(),
                 authz.map(|a| (a, derived_resource.as_str(), request_name)),
             );
+            let mut match_error = None;
             match match_outcome {
                 crate::cel_evaluators::MatchOutcome::Matched => {}
                 crate::cel_evaluators::MatchOutcome::NotMatched => continue,
@@ -3539,23 +3543,19 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 // with `policyDecisionActionForError(failurePolicy)` (:60-65),
                 // `Fail` (the default, :77-79) denying and `Ignore` admitting.
                 crate::cel_evaluators::MatchOutcome::Error(message) => {
-                    let ignore = policy
-                        .get("spec")
-                        .and_then(|s| s.get("failurePolicy"))
-                        .and_then(|f| f.as_str())
-                        == Some("Ignore");
                     tracing::warn!(
                         "CEL matchCondition error for policy {}: {}",
                         policy_name,
                         message
                     );
-                    if !ignore {
-                        return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-                            "ValidatingAdmissionPolicy {} evaluation error: {}",
-                            policy_name, message
-                        )));
+                    if policy
+                        .pointer("/spec/failurePolicy")
+                        .and_then(|f| f.as_str())
+                        == Some("Ignore")
+                    {
+                        continue;
                     }
-                    continue;
+                    match_error = Some(message);
                 }
             }
 
@@ -3608,21 +3608,17 @@ impl<S: Storage> AdmissionWebhookManager<S> {
             let param_values = match self.collect_vap_params(policy, binding, namespace).await {
                 Ok(v) => v,
                 Err(message) => {
-                    let ignore = policy
-                        .get("spec")
-                        .and_then(|s| s.get("failurePolicy"))
-                        .and_then(|f| f.as_str())
-                        == Some("Ignore");
                     tracing::warn!("VAP {} param error: {}", policy_name, message);
-                    if !ignore {
-                        return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-                            "ValidatingAdmissionPolicy {} param error: {}",
-                            policy_name, message
-                        )));
-                    }
+                    dispatch.config_error(policy, policy_name, Some(binding_name), &message);
                     continue;
                 }
             };
+            if let Some(message) = match_error {
+                for _ in &param_values {
+                    dispatch.decision(policy_name, binding, 0, &message, None);
+                }
+                continue;
+            }
             // Each param is evaluated separately (:187-196); none (a
             // `parameterNotFoundAction: Allow` miss) evaluates nothing.
             for param_val in param_values {
@@ -3780,18 +3776,17 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                             message
                         );
                         if failure_policy == "Fail" {
-                            return Err(kubernetes_rs_common::Error::InvalidResource(format!(
-                                "ValidatingAdmissionPolicy {} evaluation error: {}",
-                                policy_name, message
-                            )));
+                            dispatch.decision(policy_name, binding, 0, &message, None);
                         }
                         continue;
                     }
                 };
 
                 {
-                    for (validation, outcome) in
-                        validation_nodes.into_iter().zip(validation_outcomes)
+                    for (index, (validation, outcome)) in validation_nodes
+                        .into_iter()
+                        .zip(validation_outcomes)
+                        .enumerate()
                     {
                         let expression = validation
                             .get("expression")
@@ -3813,28 +3808,13 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                     derived_resource,
                                     namespace
                                 );
-                                // Check validation actions: first from the binding, then from
-                                // the validation rule itself, defaulting to Deny if neither set.
-                                let actions = binding
-                                    .get("spec")
-                                    .and_then(|s| s.get("validationActions"))
-                                    .and_then(|a| a.as_array())
-                                    .or_else(|| {
-                                        validation
-                                            .get("validationActions")
-                                            .and_then(|a| a.as_array())
-                                    });
-                                let has_deny = actions.is_none_or(|acts| {
-                                    acts.iter().any(|a| a.as_str() == Some("Deny"))
-                                });
-                                if has_deny {
-                                    return Err(kubernetes_rs_common::Error::InvalidResource(
-                                        format!(
-                                            "ValidatingAdmissionPolicy {} denied: {}",
-                                            policy_name, message
-                                        ),
-                                    ));
-                                }
+                                dispatch.decision(
+                                    policy_name,
+                                    binding,
+                                    index,
+                                    &message,
+                                    validation.get("reason").and_then(|r| r.as_str()),
+                                );
                             }
                             crate::cel_evaluators::ValidationOutcome::Error { message } => {
                                 tracing::warn!(
@@ -3844,12 +3824,7 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                                 );
                                 // On error, honour the policy's failure policy.
                                 if failure_policy == "Fail" {
-                                    return Err(kubernetes_rs_common::Error::InvalidResource(
-                                        format!(
-                                            "ValidatingAdmissionPolicy {} evaluation error: {}",
-                                            policy_name, message
-                                        ),
-                                    ));
+                                    dispatch.decision(policy_name, binding, index, &message, None);
                                 }
                             }
                         }
@@ -3857,52 +3832,38 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                 }
 
                 // Report auditAnnotations (evaluated above).
-                //
-                // Upstream emits resolved annotations on the audit event under
-                // `<policy-name>/<key>` once we have an audit sink, we will plumb
-                // these through; for now they're logged at info level so the
-                // expression is exercised (catching regressions) without being
-                // silently dropped. A `valueExpression` returning `null` skips the
-                // annotation per upstream `validator.go`.
-                {
-                    for outcome in audit_outcomes {
-                        match outcome {
-                            crate::cel_evaluators::AuditAnnotationOutcome::Emit { key, value } => {
-                                tracing::info!(
-                                    "VAP {} audit annotation {}/{} = {}",
+                for outcome in audit_outcomes {
+                    use crate::cel_evaluators::AuditAnnotationOutcome as Outcome;
+                    match outcome {
+                        Outcome::Emit { key, value } => {
+                            dispatch.audit_annotation(policy_name, &key, &value);
+                        }
+                        Outcome::Skip => {}
+                        Outcome::Error { message } => {
+                            if failure_policy == "Fail" {
+                                dispatch.audit_annotation_error(
                                     policy_name,
-                                    policy_name,
-                                    key,
-                                    value
+                                    binding_name,
+                                    &message,
                                 );
                             }
-                            crate::cel_evaluators::AuditAnnotationOutcome::Skip => {
-                                tracing::debug!(
-                                "VAP {} audit annotation skipped (valueExpression returned null)",
-                                policy_name
-                            );
-                            }
-                            crate::cel_evaluators::AuditAnnotationOutcome::Error { message } => {
-                                tracing::warn!(
-                                    "VAP {} audit annotation error: {}",
-                                    policy_name,
-                                    message
-                                );
-                                if failure_policy == "Fail" {
-                                    return Err(kubernetes_rs_common::Error::InvalidResource(
-                                        format!(
-                                    "ValidatingAdmissionPolicy {} auditAnnotation error: {}",
-                                    policy_name, message
-                                ),
-                                    ));
-                                }
-                            }
+                        }
+                        Outcome::UnsupportedType { message } => {
+                            dispatch.audit_annotation_error(policy_name, binding_name, &message);
                         }
                     }
                 }
             }
         }
-        Ok(())
+        // `admission.NewForbidden` names the request's object
+        // (admission/errors.go `extractResourceName`).
+        let metadata = object.or(old_object).and_then(|o| o.get("metadata"));
+        let name = ["name", "generateName"]
+            .iter()
+            .filter_map(|f| metadata?.get(f)?.as_str())
+            .find(|n| !n.is_empty())
+            .unwrap_or("Unknown");
+        dispatch.finish(&gvk.group, &derived_resource, name)
     }
 
     /// Port of `CollectParams` (policy/generic/policy_dispatcher.go:267-380)

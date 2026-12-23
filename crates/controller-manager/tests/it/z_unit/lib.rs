@@ -144,6 +144,8 @@ mod per_controller_client_tests {
                 storage.clone()
             },
             ControllerManagerConfig {
+                controllers: Vec::new(),
+                enable_garbage_collector: true,
                 sync_interval: 3600,
                 endpointslice_mirroring: Default::default(),
                 pv_recycler: Default::default(),
@@ -207,6 +209,8 @@ mod csi_attach_wiring_tests {
         let handles = spawn_controllers(
             |_| storage.clone(),
             ControllerManagerConfig {
+                controllers: Vec::new(),
+                enable_garbage_collector: true,
                 sync_interval: 3600,
                 endpointslice_mirroring: Default::default(),
                 pv_recycler: Default::default(),
@@ -252,5 +256,112 @@ mod csi_attach_wiring_tests {
             ("b.csi".to_string(), "/tmp/b.sock".to_string()),
         ];
         assert_eq!(count(two, true), base + 3);
+    }
+}
+
+/// #5851: `--controllers` and `--enable-garbage-collector` reach the library
+/// controller set (API mode and the all-in-one), as `IsControllerEnabled` gates
+/// every controller in `BuildControllers`
+/// (cmd/kube-controller-manager/app/controllermanager.go).
+mod controllers_flag_tests {
+    use super::__parent::*;
+    use kubernetes_rs_controller_manager::*;
+    use kubernetes_rs_storage::MemoryStorage;
+    use std::sync::Mutex;
+
+    async fn started(controllers: &[&str], enable_gc: bool) -> Vec<&'static str> {
+        let storage = Arc::new(MemoryStorage::new());
+        let names = Mutex::new(Vec::new());
+        let handles = spawn_controllers(
+            |name| {
+                names.lock().unwrap().push(name);
+                storage.clone()
+            },
+            ControllerManagerConfig {
+                controllers: controllers.iter().map(|s| s.to_string()).collect(),
+                enable_garbage_collector: enable_gc,
+                sync_interval: 3600,
+                endpointslice_mirroring: Default::default(),
+                pv_recycler: Default::default(),
+                metrics_config: None,
+                ca_cert_pem: None,
+                node_ipam: None,
+                legacy_sa_token_clean_up_period:
+                    controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEAN_UP_PERIOD,
+                csi_attachers: Vec::new(),
+                attach_detach_controller: false,
+                bootstrap_signer_controller: false,
+                selinux_warning_controller: false,
+                terminated_pod_gc_threshold:
+                    controllers::podgc::DEFAULT_TERMINATED_POD_GC_THRESHOLD,
+                token_cleaner_controller: false,
+                service_cluster_ip_range: String::new(),
+                service_account_private_key_file: None,
+                csr_sar_reviewer: None,
+                csr_signing: Default::default(),
+            },
+        );
+        for h in &handles {
+            h.abort();
+        }
+        names.into_inner().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_disabled_controller_is_not_started() {
+        let names = started(&["*", "-deployment-controller"], true).await;
+        assert!(!names.contains(&"Deployment"), "{names:?}");
+        assert!(names.contains(&"ReplicaSet"), "{names:?}");
+    }
+
+    /// Without `*` only the named controllers run, plus the spawns that have no
+    /// kube-controller-manager counterpart.
+    #[tokio::test]
+    async fn a_list_without_star_starts_only_the_named_controllers() {
+        let mut names = started(&["deployment-controller"], true).await;
+        names.sort_unstable();
+        let mut want = vec![
+            "Deployment",
+            // `INDEPENDENT_OF_CONTROLLERS_FLAG`.
+            "DynamicProvisioner",
+            "StorageClass",
+            "VerticalPodAutoscaler",
+            "StalePodDisruption",
+            "NetworkPolicy",
+            "Ingress",
+            "Service",
+            "PriorityClass",
+            "APIServiceAvailability",
+        ];
+        want.sort_unstable();
+        assert_eq!(names, want);
+    }
+
+    /// `--controllers=*,bootstrapsigner,tokencleaner`, as kubeadm passes it.
+    #[tokio::test]
+    async fn a_disabled_by_default_controller_is_started_by_name() {
+        let base = started(&[], true).await;
+        assert!(!base.contains(&"BootstrapSigner"), "{base:?}");
+        let names = started(&["*", "bootstrapsigner", "tokencleaner"], true).await;
+        assert!(names.contains(&"BootstrapSigner"), "{names:?}");
+        assert!(names.contains(&"TokenCleaner"), "{names:?}");
+    }
+
+    /// Signing and approving are separate controllers: one of them is enough to
+    /// build the combined one, with both off no client is created for it.
+    #[tokio::test]
+    async fn the_csr_controller_follows_both_of_its_roles() {
+        const SIGN: &str = "-certificatesigningrequest-signing-controller";
+        const APPROVE: &str = "-certificatesigningrequest-approving-controller";
+        let name = "CertificateSigningRequest";
+        assert!(started(&["*", SIGN], true).await.contains(&name));
+        assert!(started(&["*", APPROVE], true).await.contains(&name));
+        assert!(!started(&["*", SIGN, APPROVE], true).await.contains(&name));
+    }
+
+    #[tokio::test]
+    async fn the_garbage_collector_can_be_disabled() {
+        assert!(started(&[], true).await.contains(&"GarbageCollector"));
+        assert!(!started(&[], false).await.contains(&"GarbageCollector"));
     }
 }

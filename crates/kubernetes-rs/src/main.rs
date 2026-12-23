@@ -122,6 +122,12 @@ struct Args {
     #[arg(long, default_value_t = kubernetes_rs_client::ratelimit::CONTROLLER_MANAGER_BURST)]
     kube_api_burst: f64,
 
+    /// Upstream kube-controller-manager `--controllers`
+    /// (`controller-manager/options/generic.go:65`): which controllers run; `*`
+    /// is every controller on by default, `-name` disables one. Empty means `*`.
+    #[arg(long, value_delimiter = ',')]
+    controllers: Vec<String>,
+
     /// Run the CSI half of the AttachDetachController (#3048). Off by default;
     /// enable together with `--csi-attacher`.
     #[arg(long = "attach-detach-controller", default_value_t = false)]
@@ -400,6 +406,16 @@ struct Args {
     proxy_client_key_file: Option<String>,
 }
 
+/// `Validate` (controller-manager/options/generic.go:114-122): an unknown
+/// controller name fails startup.
+fn validate_controllers(args: &Args) -> Result<()> {
+    let errs = kubernetes_rs_controller_manager::validate_controllers_flag(&args.controllers);
+    if !errs.is_empty() {
+        anyhow::bail!("invalid --controllers: {}", errs.join("; "));
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     // Hold the dhat profiler for the whole process; it writes dhat-heap.json
     // when dropped (after block_on returns on a SIGINT shutdown).
@@ -558,6 +574,7 @@ async fn async_main() -> Result<()> {
     apply_feature_gates(&args)?;
     apply_allow_privileged(&args);
     apply_min_request_timeout(&args)?;
+    validate_controllers(&args)?;
     // Gates first: the StorageCapacityScoring default for VolumeBinding args reads them.
     let sched_config = scheduler_config_from_args(&args)?;
     // Built before `args` is partially moved below.
@@ -738,8 +755,11 @@ async fn async_main() -> Result<()> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let cm_config = kubernetes_rs_controller_manager::ControllerManagerConfig {
-        csr_sar_reviewer: None,
         csr_signing: Default::default(),
+        controllers: args.controllers.clone(),
+        // The all-in-one has no `--enable-garbage-collector`; upstream default.
+        enable_garbage_collector: true,
+        csr_sar_reviewer: None,
         sync_interval: args.sync_interval,
         endpointslice_mirroring: Default::default(),
         // `newPersistentVolumeBinderController` (core.go:322-325): a bad
@@ -976,6 +996,13 @@ mod pv_recycler_flag_tests {
         assert_eq!(a.pv_recycler_timeout_increment_hostpath, 4);
         assert_eq!(a.pv_recycler_pod_template_filepath_nfs, "/a");
         assert_eq!(a.pv_recycler_pod_template_filepath_hostpath, "/b");
+    }
+
+    #[test]
+    fn an_unknown_controller_name_is_rejected() {
+        let a = Args::try_parse_from(["kubernetes-rs", "--controllers=*,nope"]).unwrap();
+        let err = validate_controllers(&a).unwrap_err().to_string();
+        assert!(err.contains("nope"), "{err}");
     }
 
     #[test]

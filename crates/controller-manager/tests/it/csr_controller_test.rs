@@ -598,6 +598,8 @@ mod sar_approval {
                 token_cleaner_controller: false,
                 service_cluster_ip_range: String::new(),
                 service_account_private_key_file: None,
+                controllers: Vec::new(),
+                enable_garbage_collector: true,
                 csr_sar_reviewer: Some(Arc::new(Counting(calls.clone()))),
                 csr_signing: Default::default(),
             },
@@ -642,6 +644,8 @@ mod sar_approval {
             token_cleaner_controller: false,
             service_cluster_ip_range: String::new(),
             service_account_private_key_file: None,
+            controllers: Vec::new(),
+            enable_garbage_collector: true,
             csr_sar_reviewer: Some(Arc::new(Fixed(true))),
             csr_signing,
         }

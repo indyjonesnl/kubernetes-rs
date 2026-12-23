@@ -10,8 +10,8 @@
 //! (`jsonwebtoken`) has no ES512, so a P-521 key carries its own
 //! [`p521::ecdsa::VerifyingKey`] (`VerificationKey::es512`) and the token
 //! manager verifies ES512 signatures itself (go-jose `ES512`: ECDSA over the
-//! SHA-512 of the signing input, `r || s` with 66-byte halves).
-//! Signing with a P-521 private key is not supported.
+//! SHA-512 of the signing input, `r || s` with 66-byte halves). A P-521
+//! private key signs the same way ([`Signer::Es512`]).
 
 use crate::error::{Error, Result};
 use base64::Engine;
@@ -55,10 +55,58 @@ impl std::fmt::Debug for VerificationKey {
 #[derive(Clone)]
 pub struct SigningKey {
     pub key_id: String,
-    pub algorithm: Algorithm,
-    pub encoding_key: EncodingKey,
+    pub signer: Signer,
     /// The matching verification key.
     pub public: VerificationKey,
+}
+
+/// The signing half of a key: `jsonwebtoken`, or ES512, which it lacks.
+#[derive(Clone)]
+pub enum Signer {
+    Jwt(Algorithm, EncodingKey),
+    Es512(p521::ecdsa::SigningKey),
+}
+
+impl Signer {
+    /// The compact JWS of `claims` (`jwt.Signed(signer).Claims(c).Serialize()`,
+    /// `pkg/serviceaccount/jwt.go` `GenerateToken`).
+    pub fn sign<T: serde::Serialize>(
+        &self,
+        typ: Option<&str>,
+        kid: Option<&str>,
+        claims: &T,
+    ) -> Result<String> {
+        let failed = |e: String| Error::Internal(format!("Failed to sign token: {e}"));
+        match self {
+            Self::Jwt(algorithm, key) => {
+                let mut header = jsonwebtoken::Header::new(*algorithm);
+                header.typ = typ.map(str::to_string);
+                header.kid = kid.map(str::to_string);
+                jsonwebtoken::encode(&header, claims, key).map_err(|e| failed(e.to_string()))
+            }
+            // go-jose `ES512`: ECDSA P-521 over the SHA-512 of
+            // `header.payload`, the signature `r || s`.
+            Self::Es512(key) => {
+                use p521::ecdsa::signature::Signer as _;
+                let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+                let mut header = serde_json::json!({ "alg": "ES512" });
+                if let Some(typ) = typ {
+                    header["typ"] = typ.into();
+                }
+                if let Some(kid) = kid {
+                    header["kid"] = kid.into();
+                }
+                let claims = serde_json::to_vec(claims).map_err(|e| failed(e.to_string()))?;
+                let mut token = format!("{}.{}", b64(header.to_string().as_bytes()), b64(&claims));
+                let signature: p521::ecdsa::Signature = key
+                    .try_sign(token.as_bytes())
+                    .map_err(|e| failed(e.to_string()))?;
+                token.push('.');
+                token.push_str(&b64(&signature.to_bytes()));
+                Ok(token)
+            }
+        }
+    }
 }
 
 /// `keyIDFromPublicKey` (`pkg/serviceaccount/jwt.go:99-112`) over a PKIX DER.
@@ -146,8 +194,7 @@ fn verification_key_from_spki(spki_der: &[u8]) -> Option<VerificationKey> {
 /// re-encoded for the JWT backend.
 struct ParsedPrivate {
     spki_der: Vec<u8>,
-    algorithm: Algorithm,
-    encoding_key: EncodingKey,
+    signer: Signer,
 }
 
 fn parse_private_block(der: &[u8]) -> Option<ParsedPrivate> {
@@ -164,12 +211,14 @@ fn parse_private_block(der: &[u8]) -> Option<ParsedPrivate> {
         let pem = pem_encode("RSA PRIVATE KEY", pkcs1.as_bytes());
         return Some(ParsedPrivate {
             spki_der: spki.as_bytes().to_vec(),
-            algorithm: Algorithm::RS256,
-            encoding_key: EncodingKey::from_rsa_pem(pem.as_bytes()).ok()?,
+            signer: Signer::Jwt(
+                Algorithm::RS256,
+                EncodingKey::from_rsa_pem(pem.as_bytes()).ok()?,
+            ),
         });
     }
 
-    // parseECPrivateKey: SEC1 then PKCS#8, P-256 then P-384.
+    // parseECPrivateKey: SEC1 then PKCS#8, P-256, P-384 then P-521.
     {
         use p256::pkcs8::EncodePrivateKey;
         let k = p256::SecretKey::from_sec1_der(der)
@@ -181,8 +230,10 @@ fn parse_private_block(der: &[u8]) -> Option<ParsedPrivate> {
             let pem = pem_encode("PRIVATE KEY", pkcs8.as_bytes());
             return Some(ParsedPrivate {
                 spki_der: spki.as_bytes().to_vec(),
-                algorithm: Algorithm::ES256,
-                encoding_key: EncodingKey::from_ec_pem(pem.as_bytes()).ok()?,
+                signer: Signer::Jwt(
+                    Algorithm::ES256,
+                    EncodingKey::from_ec_pem(pem.as_bytes()).ok()?,
+                ),
             });
         }
     }
@@ -197,8 +248,23 @@ fn parse_private_block(der: &[u8]) -> Option<ParsedPrivate> {
             let pem = pem_encode("PRIVATE KEY", pkcs8.as_bytes());
             return Some(ParsedPrivate {
                 spki_der: spki.as_bytes().to_vec(),
-                algorithm: Algorithm::ES384,
-                encoding_key: EncodingKey::from_ec_pem(pem.as_bytes()).ok()?,
+                signer: Signer::Jwt(
+                    Algorithm::ES384,
+                    EncodingKey::from_ec_pem(pem.as_bytes()).ok()?,
+                ),
+            });
+        }
+    }
+    {
+        use p521::pkcs8::DecodePrivateKey as _;
+        let k = p521::SecretKey::from_sec1_der(der)
+            .or_else(|_| p521::SecretKey::from_pkcs8_der(der))
+            .ok();
+        if let Some(k) = k {
+            let spki = k.public_key().to_public_key_der().ok()?;
+            return Some(ParsedPrivate {
+                spki_der: spki.as_bytes().to_vec(),
+                signer: Signer::Es512(p521::ecdsa::SigningKey::from_bytes(&k.to_bytes()).ok()?),
             });
         }
     }
@@ -259,8 +325,7 @@ pub fn signing_key_from_pem(data: &[u8]) -> Result<SigningKey> {
             })?;
             return Ok(SigningKey {
                 key_id: public.key_id.clone(),
-                algorithm: p.algorithm,
-                encoding_key: p.encoding_key,
+                signer: p.signer,
                 public,
             });
         }

@@ -70,6 +70,14 @@ impl ContainerResizer for FakeRuntime {
         ));
         Ok(())
     }
+    async fn kill_container_for_resize(
+        &self,
+        _pod: &Pod,
+        _container_name: &str,
+        _container_id: Option<&str>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     async fn container_memory_usage(&self, _pod: &Pod) -> Result<HashMap<String, u64>, String> {
         Ok(self.usage.lock().unwrap().clone())
     }
@@ -151,7 +159,7 @@ fn decreases_sort_before_increases() {
 }
 
 #[test]
-fn restart_container_policy_is_reported_not_updated() {
+fn restart_container_policy_restarts_instead_of_updating() {
     let old = pod_with(json!([c("a", "1", "1", "1Gi", "1Gi")]));
     let st = actuated_with(&old);
     let mut new = pod_with(json!([c("a", "1", "1", "2Gi", "2Gi")]));
@@ -333,13 +341,15 @@ async fn resize_is_applied_then_completed_on_the_next_sync() {
 
     // First sync: actions applied; the pod is still reported in progress.
     f.lc.sync_pod_resize(&new, &running(&["a"]), &HashMap::new(), &rt)
-        .await;
+        .await
+        .unwrap();
     assert_eq!(rt.calls.lock().unwrap().len(), 1);
     assert!(f.sink.0.lock().unwrap().is_empty());
 
     // Next sync: actuated == allocated, so the resize completes.
     f.lc.sync_pod_resize(&new, &running(&["a"]), &HashMap::new(), &rt)
-        .await;
+        .await
+        .unwrap();
     assert_eq!(rt.calls.lock().unwrap().len(), 1, "no second update");
     assert!(f.lc.conditions.get_pod_resize_conditions("u1").is_empty());
     assert_eq!(
@@ -358,9 +368,11 @@ async fn failed_resize_reports_error_once() {
     *rt.fail.lock().unwrap() = true;
 
     f.lc.sync_pod_resize(&new, &running(&["a"]), &HashMap::new(), &rt)
-        .await;
+        .await
+        .unwrap();
     f.lc.sync_pod_resize(&new, &running(&["a"]), &HashMap::new(), &rt)
-        .await;
+        .await
+        .unwrap();
 
     let conds = f.lc.conditions.get_pod_resize_conditions("u1");
     let ip = conds
@@ -383,7 +395,8 @@ async fn pod_without_resize_does_nothing() {
     f.lc.init_actuated_if_new(&p);
     let rt = FakeRuntime::default();
     f.lc.sync_pod_resize(&p, &running(&["a"]), &HashMap::new(), &rt)
-        .await;
+        .await
+        .unwrap();
     assert!(rt.calls.lock().unwrap().is_empty());
     assert!(f.sink.0.lock().unwrap().is_empty());
 }

@@ -5103,8 +5103,7 @@ impl Kubelet {
                                     let pod_ip =
                                         pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
                                     if let Err(e) = self
-                                        .runtime
-                                        .start_container(pod, ic, &volume_paths, None, None, pod_ip)
+                                        .start_resizable_container(pod, ic, &volume_paths, pod_ip)
                                         .await
                                     {
                                         warn!(
@@ -5239,8 +5238,7 @@ impl Kubelet {
                                     .unwrap_or_default();
                                 let pod_ip = pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
                                 if let Err(e) = self
-                                    .runtime
-                                    .start_container(pod, ic, &volume_paths, None, None, pod_ip)
+                                    .start_resizable_container(pod, ic, &volume_paths, pod_ip)
                                     .await
                                 {
                                     warn!(
@@ -5862,7 +5860,10 @@ impl Kubelet {
                 // In-place resize: the pod handed to `sync_pod` carries its
                 // allocated resources; apply them to the running containers
                 // and detect completion (kubelet.go:1987-1996, :2160-2172).
-                self.sync_pod_resize(pod).await;
+                // `SyncPod` returns when a kill fails
+                // (kuberuntime_manager.go:1466-1475): nothing is killed or
+                // started in this sync, only the status is published.
+                let kill_failed = !self.sync_pod_resize(pod).await;
 
                 // Refresh Secret/ConfigMap volumes so updates are reflected in running
                 // pods: `ReprocessPod`, then the reconciler remounts (see below).
@@ -5873,7 +5874,7 @@ impl Kubelet {
                 // K8s computePodActions: check if any spec containers are MISSING from the
                 // runtime and need to be (re)created. This happens when a container was never
                 // started (e.g., after a StatefulSet PATCH recreates the pod) or was removed.
-                if let Some(ref spec) = pod.spec {
+                if let Some(spec) = pod.spec.as_ref().filter(|_| !kill_failed) {
                     for container in &spec.containers {
                         if !self
                             .runtime
@@ -5886,13 +5887,10 @@ impl Kubelet {
                             );
                             let empty_binds = std::collections::HashMap::new();
                             if let Err(e) = self
-                                .runtime
-                                .start_container(
+                                .start_resizable_container(
                                     pod,
                                     container,
                                     &empty_binds,
-                                    None, // netns — pod already has networking via pause
-                                    None, // hosts file
                                     pod.status.as_ref().and_then(|s| s.pod_ip.as_deref()),
                                 )
                                 .await
@@ -6012,8 +6010,10 @@ impl Kubelet {
                 // paced by CrashLoopBackOff. restartCount is owned by the
                 // per-container backoff map (incremented only on an actual
                 // restart), NOT recomputed per sync observation.
-                self.reconcile_container_restarts(namespace, pod_name, pod, &HashSet::new())
-                    .await;
+                if !kill_failed {
+                    self.reconcile_container_restarts(namespace, pod_name, pod, &HashSet::new())
+                        .await;
+                }
 
                 // Start any ephemeral containers that aren't running yet.
                 // Re-read the pod from storage to pick up ephemeral containers added
@@ -6024,7 +6024,7 @@ impl Kubelet {
                         Ok(p) => p,
                         _ => pod.clone(),
                     };
-                    if let Some(spec) = &ec_pod.spec {
+                    if let Some(spec) = ec_pod.spec.as_ref().filter(|_| !kill_failed) {
                         if let Some(ecs) = &spec.ephemeral_containers {
                             let mut started_any = false;
                             for ec in ecs {
@@ -6118,17 +6118,17 @@ impl Kubelet {
                 probed.status = load_readiness_pod(&*self.storage, namespace, pod_name, pod)
                     .await
                     .status;
-                let failures = self
-                    .runtime
-                    .check_liveness(&probed)
-                    .await
-                    .unwrap_or_else(|e| {
-                        warn!(
-                            "Liveness check of pod {}/{} failed: {}",
-                            namespace, pod_name, e
-                        );
-                        Vec::new()
-                    });
+                let liveness = match kill_failed {
+                    true => Ok(Vec::new()),
+                    false => self.runtime.check_liveness(&probed).await,
+                };
+                let failures = liveness.unwrap_or_else(|e| {
+                    warn!(
+                        "Liveness check of pod {}/{} failed: {}",
+                        namespace, pod_name, e
+                    );
+                    Vec::new()
+                });
                 if !failures.is_empty() {
                     self.restart_probe_failed_containers(namespace, pod_name, pod, &failures)
                         .await;
@@ -6666,9 +6666,9 @@ impl Kubelet {
         namespace: &'a str,
         pod_name: &'a str,
         pod: &'a Pod,
-        probe_killed: &'a HashSet<String>,
+        killed: &'a HashSet<String>,
     ) -> impl std::future::Future<Output = ()> + 'a {
-        Box::pin(self.reconcile_container_restarts_unboxed(namespace, pod_name, pod, probe_killed))
+        Box::pin(self.reconcile_container_restarts_unboxed(namespace, pod_name, pod, killed))
     }
 
     async fn reconcile_container_restarts_unboxed(
@@ -6676,7 +6676,7 @@ impl Kubelet {
         namespace: &str,
         pod_name: &str,
         pod: &Pod,
-        probe_killed: &HashSet<String>,
+        killed: &HashSet<String>,
     ) {
         // Never restart containers of a terminating pod: its containers are being
         // shut down on purpose, and restarting a sidecar mid-drain would keep the
@@ -6744,9 +6744,9 @@ impl Kubelet {
             // kubecontainer.ShouldContainerBeRestarted (helpers.go:82-117): a
             // clean exit under OnFailure, a Never container, or a matching
             // restartPolicyRules Exit entry is terminal -- do not restart.
-            // A container just killed for a failed probe is restarted whatever
-            // it exited with (`computePodActions`).
-            if !probe_killed.contains(&c.name)
+            // A container just killed for a failed probe or a resize is
+            // restarted whatever it exited with (`computePodActions`).
+            if !killed.contains(&c.name)
                 && !crate::lifecycle::should_container_be_restarted(c, pod, &statuses)
             {
                 continue;
@@ -6798,11 +6798,7 @@ impl Kubelet {
                 }
                 let vp = volume_paths.as_ref().unwrap();
                 let pod_ip = pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
-                if let Err(e) = self
-                    .runtime
-                    .start_container(pod, c, vp, None, None, pod_ip)
-                    .await
-                {
+                if let Err(e) = self.start_resizable_container(pod, c, vp, pod_ip).await {
                     debug!(
                         "Failed to restart container {} in pod {}/{}: {}",
                         c.name, namespace, pod_name, e
@@ -7973,14 +7969,69 @@ impl Kubelet {
 
     /// The resize half of `syncPod` for a pod with allocated resources; see
     /// [`crate::allocation::wiring::ResizeLifecycle::sync_pod_resize`].
-    async fn sync_pod_resize(&self, allocated_pod: &Pod) {
+    /// False when a container the resize restarts could not be killed.
+    async fn sync_pod_resize(&self, allocated_pod: &Pod) -> bool {
         if !self.resize.enabled() {
-            return;
+            return true;
         }
         let (running, container_ids) = self.running_containers(allocated_pod).await;
-        self.resize
+        let Ok(restart) = self
+            .resize
             .sync_pod_resize(allocated_pod, &running, &container_ids, &*self.runtime)
+            .await
+        else {
+            return false;
+        };
+        let restart: HashSet<String> = restart.into_iter().collect();
+        if restart.is_empty() {
+            return true;
+        }
+        // `ContainersToStart`. Upstream keys its back-off on the container spec
+        // hash (`GetStableKey`), so a resized container is not held back by the
+        // crashes of its old size.
+        let namespace = allocated_pod
+            .metadata
+            .namespace
+            .as_deref()
+            .unwrap_or("default");
+        let name = &allocated_pod.metadata.name;
+        for container in &restart {
+            self.restart_backoff
+                .lock()
+                .unwrap()
+                .remove(&format!("{namespace}/{name}/{container}"));
+        }
+        self.reconcile_container_restarts(namespace, name, allocated_pod, &restart)
             .await;
+        true
+    }
+
+    /// `startContainer` (kuberuntime_container.go:265-269) for a container an
+    /// in-place resize can act on: its resources are recorded as actuated
+    /// first, and it is not created when that fails, or the stale record would
+    /// restart it again.
+    async fn start_resizable_container(
+        &self,
+        pod: &Pod,
+        container: &kubernetes_rs_common::resources::Container,
+        volume_paths: &std::collections::HashMap<String, String>,
+        pod_ip: Option<&str>,
+    ) -> anyhow::Result<()> {
+        if let Err(error) = self.resize.record_actuated(pod, container) {
+            self.runtime
+                .emit_event(
+                    pod,
+                    Some(&container.name),
+                    crate::events::FAILED_CONTAINER,
+                    kubernetes_rs_common::resources::EventType::Warning,
+                    &format!("Error: {error}"),
+                )
+                .await;
+            anyhow::bail!("failed to record actuated resources: {error}");
+        }
+        self.runtime
+            .start_container(pod, container, volume_paths, None, None, pod_ip)
+            .await
     }
 
     /// `generateAPIPodStatus` (kubelet_pods.go:1889): [`crate::pod_status::generate_api_pod_status`]

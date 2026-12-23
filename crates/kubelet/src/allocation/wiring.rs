@@ -13,13 +13,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use kubernetes_rs_common::quantity::Quantity;
-use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_common::resources::{Container, Pod};
 
 use kubernetes_rs_common::resources::EventType;
 
 use super::actuation::{
     compute_pod_resize_actions, do_pod_resize_action, init_actuated_for_new_pod,
-    is_pod_resize_in_progress, ContainerResizer, ACTUATED_PODS_STATE_FILE,
+    is_pod_resize_in_progress, set_actuated_container_resources, ContainerResizer,
+    ACTUATED_PODS_STATE_FILE,
 };
 use super::manager::{
     is_resizable_container, request_quantity, to_state_resources, Gates, Manager,
@@ -172,6 +173,24 @@ impl ResizeLifecycle {
         }
     }
 
+    /// `setActuatedContainerResources` for a container about to be started
+    /// (`startContainer`, kuberuntime_container.go).
+    pub fn record_actuated(
+        &self,
+        allocated_pod: &Pod,
+        container: &Container,
+    ) -> Result<(), String> {
+        if !self.gates.in_place_pod_vertical_scaling {
+            return Ok(());
+        }
+        set_actuated_container_resources(
+            self.actuated.as_ref(),
+            &allocated_pod.metadata.uid,
+            container,
+        )
+        .map_err(|e| e.to_string())
+    }
+
     /// The resize half of `syncPod` + the runtime's `SyncPod` step 5
     /// (kubelet.go:1987-1996, :2160-2172; kuberuntime_manager.go:1635-1641):
     ///
@@ -181,15 +200,20 @@ impl ResizeLifecycle {
     /// 2. the actions that bring the runtime to the allocated resources are
     ///    computed and applied; a failure sets the in-progress condition to
     ///    `Error` and emits `ResizeError`.
+    ///
+    /// Containers whose `RestartContainer` policy requires a restart are killed
+    /// first (`SyncPod` step 3 precedes the resize of step 5); their names are
+    /// returned for the caller to start again.
+    /// A failed kill ends the sync there, as upstream's `return` does.
     pub async fn sync_pod_resize(
         &self,
         allocated_pod: &Pod,
         running: &HashSet<String>,
         container_ids: &HashMap<String, String>,
         resizer: &dyn ContainerResizer,
-    ) {
+    ) -> Result<Vec<String>, String> {
         if !self.gates.in_place_pod_vertical_scaling {
-            return;
+            return Ok(Vec::new());
         }
         let uid = allocated_pod.metadata.uid.as_str();
         let generation = allocated_pod.metadata.generation.unwrap_or(0);
@@ -223,21 +247,24 @@ impl ResizeLifecycle {
             self.actuated.as_ref(),
         );
         if actions.is_empty() {
-            return;
+            return Ok(Vec::new());
         }
-        for name in &actions.restart {
-            tracing::warn!(pod = %allocated_pod.metadata.name, container = %name,
-                "Container resize requires a restart (resizePolicy RestartContainer), which is not supported yet");
+        let restart = std::mem::take(&mut actions.restart);
+        for name in &restart {
+            let id = container_ids.get(name).map(String::as_str);
+            if let Err(error) = resizer
+                .kill_container_for_resize(allocated_pod, name, id)
+                .await
+            {
+                tracing::error!(pod = %allocated_pod.metadata.name, container = %name, %error,
+                    "killContainer for pod failed");
+                self.wake(allocated_pod);
+                return Err(error);
+            }
         }
-        let mut result =
+        let result =
             do_pod_resize_action(self.actuated.as_ref(), resizer, allocated_pod, &mut actions)
                 .await;
-        if result.is_ok() && !actions.restart.is_empty() {
-            result = Err(format!(
-                "resize of container(s) {} requires a restart, which is not supported yet",
-                actions.restart.join(", ")
-            ));
-        }
         // Always re-sync: even after an error the resize may have been
         // partially actuated (`SetPodWatchCondition`, :937).
         self.wake(allocated_pod);
@@ -258,6 +285,7 @@ impl ResizeLifecycle {
                 .await;
             }
         }
+        Ok(restart)
     }
 
     /// `HandlePodReconcile`'s resize tail (kubelet.go:3000-3020, :3055): with

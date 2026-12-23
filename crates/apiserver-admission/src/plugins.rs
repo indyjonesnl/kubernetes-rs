@@ -9,6 +9,9 @@
 //! - `pkg/kubeapiserver/options/plugins.go` (`AllOrderedPlugins`,
 //!   `DefaultOffAdmissionPlugins`).
 
+use kubernetes_rs_common::tolerations::{
+    set_default_toleration_seconds, DEFAULT_TOLERATION_SECONDS,
+};
 use std::collections::HashSet;
 
 /// `AllOrderedPlugins` (`pkg/kubeapiserver/options/plugins.go:69-111`): every
@@ -329,7 +332,7 @@ impl Drop for EnabledForTest {
 /// The admission flags, shared by the `api-server` and all-in-one binaries
 /// (`AddFlags`: pkg/kubeapiserver/options/admission.go:69-92 and
 /// apiserver/pkg/server/options/admission.go:107-124).
-#[derive(clap::Args, Debug, Clone, Default)]
+#[derive(clap::Args, Debug, Clone)]
 pub struct AdmissionArgs {
     // The help embeds `defaultEnabledPluginNames()` and `Plugins.Registered()`
     // (apiserver/pkg/server/options/admission.go:108-114).
@@ -345,6 +348,36 @@ pub struct AdmissionArgs {
     // ` (DEPRECATED: <msg>)` (flag.go:760).
     #[arg(long = "admission-control", value_delimiter = ',', help = admission_control_help())]
     pub admission_control: Option<Vec<String>>,
+
+    // `RegisterFlags` (plugin/pkg/admission/defaulttolerationseconds/
+    // admission.go:53-61), pkg/kubeapiserver/options/plugins.go:117.
+    #[arg(
+        long = "default-not-ready-toleration-seconds",
+        default_value_t = DEFAULT_TOLERATION_SECONDS,
+        allow_negative_numbers = true,
+        help = "Indicates the tolerationSeconds of the toleration for notReady:NoExecute that is added by default to every pod that does not already have such a toleration."
+    )]
+    pub default_not_ready_toleration_seconds: i64,
+
+    #[arg(
+        long = "default-unreachable-toleration-seconds",
+        default_value_t = DEFAULT_TOLERATION_SECONDS,
+        allow_negative_numbers = true,
+        help = "Indicates the tolerationSeconds of the toleration for unreachable:NoExecute that is added by default to every pod that does not already have such a toleration."
+    )]
+    pub default_unreachable_toleration_seconds: i64,
+}
+
+impl Default for AdmissionArgs {
+    fn default() -> Self {
+        Self {
+            enable_admission_plugins: None,
+            disable_admission_plugins: None,
+            admission_control: None,
+            default_not_ready_toleration_seconds: DEFAULT_TOLERATION_SECONDS,
+            default_unreachable_toleration_seconds: DEFAULT_TOLERATION_SECONDS,
+        }
+    }
 }
 
 /// `fs.MarkDeprecated("admission-control", ...)` (kubeapiserver/options/admission.go:83).
@@ -423,6 +456,10 @@ impl AdmissionArgs {
             return Err(aggregate_message(&errs));
         }
         install(&options);
+        set_default_toleration_seconds(
+            self.default_not_ready_toleration_seconds,
+            self.default_unreachable_toleration_seconds,
+        );
         Ok(())
     }
 }

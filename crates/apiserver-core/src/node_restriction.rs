@@ -1,4 +1,5 @@
-//! Port of upstream's **NodeRestriction** admission plugin, for pods and Nodes.
+//! Port of upstream's **NodeRestriction** admission plugin, for pods, PVC
+//! status and Nodes.
 //!
 //! Upstream splits the mirror-pod rules across two components, and both halves
 //! are needed for a kubelet to manage the mirror pod of a static pod:
@@ -347,6 +348,169 @@ pub fn admit_pod_delete(auth: &AuthContext, existing: &Pod) -> Result<()> {
     if spec_node_name(existing) != node_name {
         return Err(Error::Forbidden(format!(
             "node {node_name:?} can only delete pods with spec.nodeName set to itself"
+        )));
+    }
+    Ok(())
+}
+
+/// `admitPod`'s `default` branch (`admission.go:272-274`): a node may only
+/// create and delete pods, so any other operation on the pod itself is refused.
+pub fn admit_pod_update(auth: &AuthContext) -> Result<()> {
+    let Some(node_name) = restricted_node(auth)? else {
+        return Ok(());
+    };
+    Err(Error::Forbidden(format!(
+        "unexpected operation \"UPDATE\", node {node_name:?} can only create and delete mirror pods"
+    )))
+}
+
+/// The subresource switch's `default` branch (`admission.go:203-212`).
+pub fn admit_pod_other_subresource(auth: &AuthContext, subresource: &str) -> Result<()> {
+    if restricted_node(auth)?.is_none() {
+        return Ok(());
+    }
+    Err(Error::Forbidden(format!(
+        "unexpected pod subresource {subresource:?}, only 'status' and 'eviction' are allowed"
+    )))
+}
+
+/// The `default:` branches of `admitPodStatus`, `admitPodEviction` and
+/// `admitPVCStatus` (`admission.go:367-368`, `:442-443`, `:496-497`): each
+/// handles one operation and refuses the others. `quoted` follows the
+/// function's format verb (`%q` for the first and last, `%s` for eviction).
+pub fn admit_unexpected_operation(auth: &AuthContext, operation: &str, quoted: bool) -> Result<()> {
+    if restricted_node(auth)?.is_none() {
+        return Ok(());
+    }
+    Err(Error::Forbidden(if quoted {
+        format!("unexpected operation {operation:?}")
+    } else {
+        format!("unexpected operation {operation}")
+    }))
+}
+
+/// `admitPodStatus` (`admission.go:338-370`): a node may only update the status
+/// of a pod bound to it, and may not change labels or the resource claim
+/// statuses through it.
+pub fn admit_pod_status(auth: &AuthContext, old: &Pod, new: &Pod) -> Result<()> {
+    let Some(node_name) = restricted_node(auth)? else {
+        return Ok(());
+    };
+    if spec_node_name(old) != node_name {
+        return Err(Error::Forbidden(format!(
+            "node {node_name:?} can only update pod status for pods with spec.nodeName set to itself"
+        )));
+    }
+    // `labels.Equals` treats a nil and an empty map alike.
+    let labels = |p: &Pod| p.metadata.labels.clone().unwrap_or_default();
+    if labels(old) != labels(new) {
+        return Err(Error::Forbidden(format!(
+            "node {node_name:?} cannot update labels through pod status"
+        )));
+    }
+    // `resourceClaimStatusesEqual` (`:372-393`).
+    let claims = |p: &Pod| {
+        p.status
+            .as_ref()
+            .and_then(|s| s.resource_claim_statuses.clone())
+            .unwrap_or_default()
+    };
+    if claims(old) != claims(new) {
+        return Err(Error::Forbidden(format!(
+            "node {node_name:?} cannot update resource claim statues"
+        )));
+    }
+    // `extendedResourceClaimStatusEqual` (`:395-409`).
+    let extended = |p: &Pod| {
+        p.status
+            .as_ref()
+            .and_then(|s| s.extended_resource_claim_status.as_ref())
+            .map(serde_json::to_value)
+            .transpose()
+    };
+    if extended(old)? != extended(new)? {
+        return Err(Error::Forbidden(format!(
+            "node {node_name:?} cannot update extended resource claim status"
+        )));
+    }
+    Ok(())
+}
+
+/// `admitPodEviction` (`admission.go:411-445`): a node may only evict a pod
+/// bound to itself. `name` is the pod the Eviction names.
+pub async fn admit_pod_eviction<S>(
+    storage: &S,
+    auth: &AuthContext,
+    namespace: &str,
+    name: &str,
+) -> Result<()>
+where
+    S: kubernetes_rs_storage::Storage,
+{
+    let Some(node_name) = restricted_node(auth)? else {
+        return Ok(());
+    };
+    if name.is_empty() {
+        return Err(Error::Forbidden(
+            "could not determine pod from request data".to_string(),
+        ));
+    }
+    let key = kubernetes_rs_storage::build_key("pods", Some(namespace), name);
+    let existing: Pod = storage.get(&key).await.map_err(|e| match e {
+        Error::NotFound(_) => kubernetes_rs_apiserver_registry::rest::not_found(
+            &kubernetes_rs_apiserver_registry::rest::GroupResource::new("", "pods"),
+            name,
+        ),
+        other => Error::Forbidden(other.to_string()),
+    })?;
+    if spec_node_name(&existing) != node_name {
+        return Err(Error::Forbidden(format!(
+            "node {node_name} can only evict pods with spec.nodeName set to itself"
+        )));
+    }
+    Ok(())
+}
+
+/// The `pvcResource` case of `Admit` for anything but `/status`
+/// (`admission.go:217-223`).
+pub fn admit_pvc_non_status(auth: &AuthContext) -> Result<()> {
+    if restricted_node(auth)?.is_none() {
+        return Ok(());
+    }
+    Err(Error::Forbidden("may only update PVC status".to_string()))
+}
+
+/// `admitPVCStatus` (`admission.go:447-499`): through `/status` a node may only
+/// change the capacity, conditions and the resize bookkeeping.
+/// `RecoverVolumeExpansionFailure` is GA and locked on in 1.35, so
+/// `allocatedResources` and `allocatedResourceStatuses` are always among them.
+pub fn admit_pvc_status(
+    auth: &AuthContext,
+    old: &PersistentVolumeClaim,
+    new: &PersistentVolumeClaim,
+) -> Result<()> {
+    let Some(node_name) = restricted_node(auth)? else {
+        return Ok(());
+    };
+    let comparable = |pvc: &PersistentVolumeClaim| {
+        let mut pvc = pvc.clone();
+        // Upstream compares internal objects, which carry no TypeMeta. The
+        // new object may leave resourceVersion empty (unconditional update).
+        pvc.type_meta = Default::default();
+        pvc.metadata.resource_version = None;
+        pvc.metadata.managed_fields = None;
+        if let Some(status) = pvc.status.as_mut() {
+            status.capacity = None;
+            status.conditions = None;
+            status.allocated_resources = None;
+            status.allocated_resource_statuses = None;
+        }
+        serde_json::to_value(pvc)
+    };
+    if comparable(old)? != comparable(new)? {
+        // Upstream appends a Go `diff.Diff` of the two objects, not reproduced.
+        return Err(Error::Forbidden(format!(
+            "node {node_name:?} is not allowed to update fields other than status.quantity and status.conditions"
         )));
     }
     Ok(())

@@ -393,6 +393,60 @@ impl Admission<'_> {
         })
     }
 
+    /// The pod and PVC cases of NodeRestriction's `Admit` for a create or an
+    /// update (noderestriction/admission.go:201-223).
+    async fn admit_node_restriction_pods_and_pvcs(
+        &self,
+        op: &Operation,
+        obj: &dyn AdmissionObject,
+        old: Option<&dyn AdmissionObject>,
+    ) -> Result<()> {
+        use kubernetes_rs_apiserver_core::node_restriction as nr;
+        type Pvc = kubernetes_rs_common::resources::PersistentVolumeClaim;
+        let auth = kubernetes_rs_middleware::AuthContext {
+            user: self.user.clone(),
+        };
+        let storage = &*self.state.storage;
+        let namespace = self.namespace.unwrap_or("");
+        let name = obj.meta().name.as_str();
+        // `admission.Operation` as upstream prints it.
+        let operation = &format!("{op:?}").to_uppercase();
+        let result = match (self.resource.resource.as_str(), self.subresource) {
+            ("pods", None) if *op == Operation::Create => {
+                let pod: Pod = recast_obj(obj)?;
+                kubernetes_rs_apiserver_core::node_restriction::admit_pod_create(
+                    storage, &auth, &pod,
+                )
+                .await
+            }
+            ("pods", None) => nr::admit_pod_update(&auth),
+            // Status handles UPDATE only and eviction CREATE only.
+            ("pods", Some("status")) => match (op, old) {
+                (Operation::Update, Some(old)) => {
+                    nr::admit_pod_status(&auth, &recast_obj(old)?, &recast_obj(obj)?)
+                }
+                _ => nr::admit_unexpected_operation(&auth, operation, true),
+            },
+            ("pods", Some("eviction")) if *op == Operation::Create => {
+                nr::admit_pod_eviction(storage, &auth, namespace, name).await
+            }
+            ("pods", Some("eviction")) => nr::admit_unexpected_operation(&auth, operation, false),
+            ("pods", Some(other)) => nr::admit_pod_other_subresource(&auth, other),
+            ("persistentvolumeclaims", Some("status")) => match (op, old) {
+                (Operation::Update, Some(old)) => {
+                    nr::admit_pvc_status(&auth, &recast_obj::<Pvc>(old)?, &recast_obj(obj)?)
+                }
+                _ => nr::admit_unexpected_operation(&auth, operation, true),
+            },
+            ("persistentvolumeclaims", _) => nr::admit_pvc_non_status(&auth),
+            _ => Ok(()),
+        };
+        result.map_err(|e| match e {
+            Error::Forbidden(m) => self.forbidden(name, m),
+            other => other,
+        })
+    }
+
     /// The in-tree mutating plugins, each run through [`Self::plugin`]. For a
     /// Pod they are NodeRestriction, LimitRanger, ServiceAccount, Priority,
     /// DefaultTolerationSeconds, RuntimeClass and PodTopologyLabels;
@@ -435,20 +489,17 @@ impl Admission<'_> {
         .await?;
 
         // NodeRestriction.Admit (admission.go:183-250): a node's request on
-        // any operation or subresource of a PodCertificateRequest, its pod
-        // create, and its writes of Node objects.
+        // pods and PVCs, on any operation or subresource of a
+        // PodCertificateRequest, and its writes of Node objects.
         self.plugin("NodeRestriction", op, ADMIT, async {
-            if let Some(pod) = pod.as_ref() {
-                if create && namespace.is_some() {
-                    kubernetes_rs_apiserver_core::node_restriction::admit_pod_create(
-                        &**storage,
-                        &kubernetes_rs_middleware::AuthContext {
-                            user: self.user.clone(),
-                        },
-                        pod,
-                    )
+            if self.resource.group.is_empty()
+                && matches!(
+                    self.resource.resource.as_str(),
+                    "pods" | "persistentvolumeclaims"
+                )
+            {
+                self.admit_node_restriction_pods_and_pvcs(op, &*obj, old)
                     .await?;
-                }
             } else if self.is_core("nodes") {
                 self.admit_node_restriction(Some(&*obj), old)?;
             } else if self.resource.group == "certificates.k8s.io"
@@ -1715,8 +1766,8 @@ impl Admission<'_> {
     async fn admit_delete_chain(&self, old: &dyn AdmissionObject) -> Result<()> {
         use kubernetes_rs_admission_webhook::admission_metrics::STEP_ADMIT as ADMIT;
         let op = Operation::Delete;
-        // NodeRestriction.Admit on a pod DELETE (admission.go:257-270) or a
-        // Node one (:501-506); it is an Admit-only plugin.
+        // NodeRestriction.Admit on a pod DELETE (admission.go:257-270), a PVC
+        // one (:217-223) or a Node one (:501-506); it is an Admit-only plugin.
         self.plugin("NodeRestriction", &op, ADMIT, async {
             if self.is_core("pods") {
                 let pod: Pod = recast_obj(old)?;
@@ -1726,6 +1777,16 @@ impl Admission<'_> {
                     },
                     &pod,
                 )?;
+            } else if self.is_core("persistentvolumeclaims") {
+                kubernetes_rs_apiserver_core::node_restriction::admit_pvc_non_status(
+                    &kubernetes_rs_middleware::AuthContext {
+                        user: self.user.clone(),
+                    },
+                )
+                .map_err(|e| match e {
+                    Error::Forbidden(m) => self.forbidden(&old.meta().name, m),
+                    other => other,
+                })?;
             } else if self.is_core("nodes") {
                 self.admit_node_restriction(None, Some(old))?;
             }

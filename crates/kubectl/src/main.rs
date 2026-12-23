@@ -752,6 +752,11 @@ enum Commands {
         #[arg(long = "cluster-ip")]
         cluster_ip: Option<String>,
 
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
+
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
@@ -1201,6 +1206,11 @@ enum Commands {
         /// Name of the manager used to track field ownership.
         #[arg(long = "field-manager", default_value = "kubectl-autoscale")]
         field_manager: String,
+
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
 
         /// Namespace
         #[arg(skip)]
@@ -2164,6 +2174,7 @@ async fn main() -> Result<()> {
             load_balancer_ip,
             session_affinity,
             cluster_ip,
+            record,
             namespace,
         } => {
             commands::expose::execute_with(
@@ -2177,6 +2188,7 @@ async fn main() -> Result<()> {
                 name.as_deref(),
                 service_type.as_deref(),
                 &commands::expose::ExposeExtras {
+                    recorder: recorder(record),
                     selector,
                     labels,
                     external_ip,
@@ -2536,6 +2548,7 @@ async fn main() -> Result<()> {
             hpa_name,
             dry_run,
             field_manager,
+            record,
             namespace,
         } => {
             commands::autoscale::execute_with(
@@ -2549,6 +2562,7 @@ async fn main() -> Result<()> {
                 hpa_name.as_deref(),
                 commands::create_common::get_dry_run_strategy(&dry_run)?,
                 Some(field_manager.as_str()),
+                &recorder(record),
             )
             .await?;
         }

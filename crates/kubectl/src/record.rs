@@ -22,6 +22,14 @@ impl Recorder {
         }
     }
 
+    /// `ChangeCauseRecorder.Record`: annotate `obj` with the command, or leave
+    /// it alone when not recording (`NoopRecorder`).
+    pub fn record(&self, obj: &mut Value) {
+        if let Some(cause) = self.change_cause.as_deref() {
+            obj["metadata"]["annotations"][CHANGE_CAUSE_ANNOTATION] = cause.into();
+        }
+    }
+
     /// `MakeRecordMergePatch`: the JSON merge patch that records the command on
     /// `obj`, or `None` when not recording. Like `CreateMergePatch`, it is `{}`
     /// when the annotation already has this value.

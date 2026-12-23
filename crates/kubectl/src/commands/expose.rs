@@ -254,6 +254,8 @@ pub struct ExposeExtras {
     pub load_balancer_ip: Option<String>,
     pub session_affinity: Option<String>,
     pub cluster_ip: Option<String>,
+    /// `--record`.
+    pub recorder: crate::record::Recorder,
 }
 
 /// expose.go `parseLabels` (:581): `k=v,k2=v2`, exactly one `=` per spec and
@@ -405,6 +407,8 @@ pub async fn execute_with(
         target_port
     ));
     apply_extras(&mut service, Some(&labels), extras).map_err(anyhow::Error::msg)?;
+    // expose.go:386
+    extras.recorder.record(&mut service);
 
     // 6. POST the Service to the API server
     let svc_path = format!("/api/v1/namespaces/{}/services", namespace);

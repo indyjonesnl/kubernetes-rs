@@ -113,6 +113,7 @@ fn run(c: &Value) -> Value {
         &info,
         c["max_pods"].as_i64().unwrap(),
         c["pods_per_core"].as_i64().unwrap(),
+        true,
     );
     let capacity = status.capacity.clone().unwrap_or_default();
     let reservation = reservation_for(c, &capacity);

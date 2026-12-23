@@ -1862,6 +1862,14 @@ impl CriContainerRuntime {
             .collect())
     }
 
+    /// Bytes the managed hosts file of `pod` takes on disk, 0 when the pod has
+    /// none (`getPodEtcHostsStats`, pkg/kubelet/stats/host_stats_provider.go).
+    pub fn etc_hosts_disk_usage(&self, pod: &Pod) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(format!("{}/etc-hosts", self.log_dir_for(pod)))
+            .map_or(0, |m| m.blocks().saturating_mul(512))
+    }
+
     /// Per-pod log directory: `<log_root>/<namespace>_<name>_<uid>`.
     fn log_dir_for(&self, pod: &Pod) -> String {
         let ns = pod.metadata.namespace.as_deref().unwrap_or("default");

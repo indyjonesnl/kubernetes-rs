@@ -595,3 +595,80 @@ fn test_eviction_max_pods_evicted_per_iteration() {
         pods_to_evict.len()
     );
 }
+
+/// Runs one node status sync with a pod whose only ephemeral usage is the
+/// managed hosts file, over a 1Ki pod limit, and returns the pod's reason.
+async fn sync_pod_over_limit_by_etc_hosts(isolation: bool) -> Option<String> {
+    use kubernetes_rs_storage::{Storage, StorageBackend};
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("fake-cri.sock");
+    let _server = kubernetes_rs_cri::fake::FakeCri::new().serve(&sock);
+    std::env::set_var(
+        "CONTAINER_RUNTIME_ENDPOINT",
+        format!("unix://{}", sock.display()),
+    );
+    let volumes = dir.path().join("vols");
+    let storage = std::sync::Arc::new(StorageBackend::new_memory());
+    let kubelet = kubernetes_rs_kubelet::kubelet::Kubelet::new_with_eviction(
+        "node".into(),
+        storage.clone(),
+        10,
+        volumes.display().to_string(),
+        "10.96.0.10".into(),
+        "cluster.local".into(),
+        "bridge".into(),
+        String::new(),
+        dir.path().to_path_buf(),
+        EvictionManager::with_config(Vec::new(), Duration::from_secs(300)),
+        10250,
+        Vec::new(),
+        Vec::new(),
+        false,
+        kubernetes_rs_kubelet::kubelet::service_account_token_manager(&Default::default()).unwrap(),
+    )
+    .await
+    .unwrap()
+    .with_local_storage_capacity_isolation(isolation);
+    kubelet.register_node().await.unwrap();
+
+    let pod: Pod = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": {"name": "p", "namespace": "default", "uid": "u"},
+        "spec": {"nodeName": "node", "containers": [{
+            "name": "c", "image": "i",
+            "resources": {"limits": {"ephemeral-storage": "1Ki"}},
+        }]},
+    }))
+    .unwrap();
+    storage
+        .create("/registry/pods/default/p", &pod)
+        .await
+        .unwrap();
+    let log_dir = volumes.join("pod-logs/default_p_u");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    std::fs::write(
+        log_dir.join("etc-hosts"),
+        "127.0.0.1\tlocalhost\n".repeat(400),
+    )
+    .unwrap();
+
+    kubelet.update_node_status().await.unwrap();
+
+    let node: kubernetes_rs_common::resources::Node =
+        storage.get("/registry/nodes/node").await.unwrap();
+    let capacity = node.status.unwrap().capacity.unwrap();
+    assert_eq!(capacity.contains_key("ephemeral-storage"), isolation);
+    let pod: Pod = storage.get("/registry/pods/default/p").await.unwrap();
+    pod.status.and_then(|s| s.reason)
+}
+
+#[tokio::test]
+async fn managed_etc_hosts_counts_against_the_pod_ephemeral_limit() {
+    let reason = sync_pod_over_limit_by_etc_hosts(true).await;
+    assert_eq!(reason.as_deref(), Some("Evicted"));
+}
+
+#[tokio::test]
+async fn without_local_storage_isolation_nothing_is_evicted() {
+    assert_eq!(sync_pod_over_limit_by_etc_hosts(false).await, None);
+}

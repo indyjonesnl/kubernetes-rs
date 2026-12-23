@@ -757,6 +757,7 @@ pub fn set_machine_info(
     info: &NodeCapacityInfo,
     max_pods: i64,
     pods_per_core: i64,
+    local_storage_capacity_isolation: bool,
 ) -> Option<String> {
     let capacity = status.capacity.get_or_insert_with(HashMap::new);
     let node_info = status.node_info.get_or_insert_with(Default::default);
@@ -770,7 +771,10 @@ pub fn set_machine_info(
     let rebooted = (!node_info.boot_id.is_empty() && node_info.boot_id != machine.boot_id)
         .then(|| machine.boot_id.clone());
     node_info.boot_id = machine.boot_id.clone();
+    // `GetCapacity(localStorageCapacityIsolation)` carries no ephemeral
+    // storage without isolation (cm/container_manager_linux.go).
     let ephemeral = match &info.root {
+        _ if !local_storage_capacity_isolation => None,
         Some(root) => ephemeral_storage_capacity(root).ok(),
         None => info.capacity.get("ephemeral-storage").cloned(),
     };

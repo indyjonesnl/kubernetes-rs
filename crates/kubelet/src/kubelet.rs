@@ -456,11 +456,6 @@ pub fn sync_allocatable_with_capacity(
     *allocatable != before
 }
 
-/// `localStorageCapacityIsolation` input of `nodestatus.ReadyCondition`
-/// (kubelet_node_status.go `defaultNodeStatusFuncs`): the
-/// `LocalStorageCapacityIsolation` feature gate is GA and on by default.
-const LOCAL_STORAGE_CAPACITY_ISOLATION: bool = true;
-
 /// `pkg/kubelet/kuberuntime/kuberuntime_manager.go` `doBackOff` +
 /// `client-go/util/flowcontrol.Backoff`.
 #[derive(Clone)]
@@ -686,6 +681,8 @@ pub struct Kubelet {
     pub resource_analyzer: std::sync::OnceLock<Arc<crate::server_stats::FsResourceAnalyzer>>,
     /// `nodeStatusMaxImages` (v1beta1 default 50, -1 = no cap).
     pub node_status_max_images: i32,
+    /// `KubeletConfiguration.localStorageCapacityIsolation`.
+    local_storage_capacity_isolation: bool,
     /// `lastStatusReportTime` + `delayAfterNodeStatusChange`
     /// (pkg/kubelet/kubelet.go:1374, :1370).
     pub status_report_state: Mutex<StatusReportState>,
@@ -1450,6 +1447,7 @@ impl Kubelet {
             volume_stats_agg_period: Duration::from_secs(60),
             resource_analyzer: std::sync::OnceLock::new(),
             node_status_max_images: 50,
+            local_storage_capacity_isolation: true,
             status_report_state: Mutex::new(StatusReportState::default()),
             static_pods,
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
@@ -1694,6 +1692,13 @@ impl Kubelet {
                 crate::machine_info::NodeCapacityInfo::build(&root, max_pods, pods_per_core);
             *self.node_allocatable.write().unwrap() = self.node_capacity_info.allocatable.clone();
         }
+        self
+    }
+
+    /// `localStorageCapacityIsolation` (types.go:894): off, no ephemeral
+    /// storage is reported, required for readiness or enforced by eviction.
+    pub fn with_local_storage_capacity_isolation(mut self, enabled: bool) -> Self {
+        self.local_storage_capacity_isolation = enabled;
         self
     }
 
@@ -2797,7 +2802,7 @@ impl Kubelet {
             status.capacity.as_ref(),
             self.ready_errors(),
             chrono::Utc::now(),
-            LOCAL_STORAGE_CAPACITY_ISOLATION,
+            self.local_storage_capacity_isolation,
         );
         if !computed
             .iter()
@@ -2844,8 +2849,13 @@ impl Kubelet {
     fn set_machine_derived_status(&self, node: &mut Node) -> Option<String> {
         let info = &self.node_capacity_info;
         let status = node.status.get_or_insert_with(Default::default);
-        let rebooted =
-            crate::machine_info::set_machine_info(status, info, self.max_pods, self.pods_per_core);
+        let rebooted = crate::machine_info::set_machine_info(
+            status,
+            info,
+            self.max_pods,
+            self.pods_per_core,
+            self.local_storage_capacity_isolation,
+        );
         let version = match &info.root {
             Some(root) => crate::machine_info::read_version_info(root),
             None => info.version_info.clone(),
@@ -2985,7 +2995,7 @@ impl Kubelet {
                 capacity.as_ref(),
                 self.ready_errors(),
                 chrono::Utc::now(),
-                LOCAL_STORAGE_CAPACITY_ISOLATION,
+                self.local_storage_capacity_isolation,
             );
             status.conditions = Some(conditions);
         }
@@ -3341,7 +3351,7 @@ impl Kubelet {
                 capacity.as_ref(),
                 ready_errs,
                 chrono::Utc::now(),
-                LOCAL_STORAGE_CAPACITY_ISOLATION,
+                self.local_storage_capacity_isolation,
             );
             if update.changed && was_ready.as_deref() != Some("True") {
                 info!("Node Ready condition changed (was {was_ready:?})");
@@ -8061,6 +8071,9 @@ impl Kubelet {
     /// evict every pod of this node over an emptyDir `sizeLimit` or an
     /// ephemeral-storage limit. Returns whether one was evicted.
     async fn local_storage_eviction(&self, dedicated_image_fs: bool) -> Result<bool> {
+        if !self.local_storage_capacity_isolation {
+            return Ok(false);
+        }
         let pods: Vec<Pod> = self.storage.list(&build_prefix("pods", None)).await?;
         let mut evicted = false;
         for pod in pods.iter().filter(|p| {
@@ -8086,6 +8099,7 @@ impl Kubelet {
                     .filter_map(|v| Some((v.name, v.used_bytes?)))
                     .collect(),
                 containers,
+                etc_hosts_bytes: self.runtime.etc_hosts_disk_usage(pod),
             };
             let Some(message) =
                 crate::eviction::local_storage_eviction(pod, &usage, dedicated_image_fs)

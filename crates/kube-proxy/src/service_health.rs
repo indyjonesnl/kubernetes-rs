@@ -130,6 +130,59 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> StorageEventRecorder<
     }
 }
 
+impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> StorageEventRecorder<S> {
+    /// A Warning event regarding the Node `name`.
+    pub fn node_warning(
+        &self,
+        name: &str,
+        reason: &str,
+        action: &str,
+        note: &str,
+    ) -> tokio::task::JoinHandle<()> {
+        let node = kubernetes_rs_common::resources::ObjectReference {
+            api_version: Some("v1".to_string()),
+            kind: Some("Node".to_string()),
+            name: Some(name.to_string()),
+            ..Default::default()
+        };
+        self.spawn_warning(node, reason, action, note)
+    }
+
+    fn spawn_warning(
+        &self,
+        involved: kubernetes_rs_common::resources::ObjectReference,
+        reason: &str,
+        action: &str,
+        note: &str,
+    ) -> tokio::task::JoinHandle<()> {
+        // makeEvent (event_recorder.go) sets no legacy `deprecatedSource`.
+        let source = kubernetes_rs_common::resources::EventSource::default();
+        let details = kubernetes_rs_storage::EventDetails {
+            action: Some(action.to_string()),
+            reporting_component: Some(self.component.clone()),
+            reporting_instance: Some(self.reporting_instance.clone()),
+            related: None,
+        };
+        let (recorder, reason, note) =
+            (self.recorder.clone(), reason.to_string(), note.to_string());
+        tokio::spawn(async move {
+            if let Err(err) = recorder
+                .event_with_details(
+                    &involved,
+                    &source,
+                    kubernetes_rs_common::resources::EventType::Warning,
+                    &reason,
+                    &note,
+                    &details,
+                )
+                .await
+            {
+                warn!(err = %err, "failed to record kube-proxy event");
+            }
+        })
+    }
+}
+
 /// `os.Hostname()` (empty on error, as `hostname, _ := os.Hostname()`).
 fn os_hostname() -> String {
     let mut buf = [0u8; 256];
@@ -156,31 +209,7 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> EventRecorder
             name: Some(name.to_string()),
             ..Default::default()
         };
-        // makeEvent (event_recorder.go) sets no legacy `deprecatedSource`.
-        let source = kubernetes_rs_common::resources::EventSource::default();
-        let details = kubernetes_rs_storage::EventDetails {
-            action: Some(action.to_string()),
-            reporting_component: Some(self.component.clone()),
-            reporting_instance: Some(self.reporting_instance.clone()),
-            related: None,
-        };
-        let (recorder, reason, note) =
-            (self.recorder.clone(), reason.to_string(), note.to_string());
-        tokio::spawn(async move {
-            if let Err(err) = recorder
-                .event_with_details(
-                    &involved,
-                    &source,
-                    kubernetes_rs_common::resources::EventType::Warning,
-                    &reason,
-                    &note,
-                    &details,
-                )
-                .await
-            {
-                warn!(err = %err, "failed to record service healthcheck event");
-            }
-        });
+        self.spawn_warning(involved, reason, action, note);
     }
 }
 

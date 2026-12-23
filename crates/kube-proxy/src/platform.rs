@@ -8,13 +8,20 @@
 //! - `platform_setup`: `ProxyServer.platformSetup`
 //!   (cmd/kube-proxy/app/server_linux.go:71-79) calls `setupConntrack` with a
 //!   `realConntracker`; a failure is returned (fatal), a read-only `/sys` is
-//!   downgraded to a Warning event (here: a warning log).
+//!   downgraded to a Warning event on the Node ([`record_read_only_sysfs`]).
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
+use kubernetes_rs_storage::Storage;
+use tokio::task::JoinHandle;
+
 use crate::config::KubeProxyConntrackConfiguration;
-use crate::conntrack_sysctl::{setup_conntrack, RealConntracker, READ_ONLY_SYSFS_MESSAGE};
+use crate::conntrack_sysctl::{
+    setup_conntrack, ConntrackError, RealConntracker, READ_ONLY_SYSFS_MESSAGE,
+};
+use crate::service_health::{StorageEventRecorder, KUBE_PROXY_COMPONENT};
 
 /// `applyOOMScoreAdj(0, value)` against `proc_root` (`/proc`), `maxTries = 2`.
 pub fn apply_oom_score_adj_at(proc_root: &Path, value: i32) -> std::io::Result<()> {
@@ -51,17 +58,34 @@ pub fn apply_oom_score_adj(value: i32) {
 
 /// `platformSetup`: tune the conntrack sysctls from the configuration.
 /// Linux only (server_linux.go); a no-op elsewhere (server_others.go).
-pub fn platform_setup(conntrack: &KubeProxyConntrackConfiguration) -> anyhow::Result<()> {
+/// `Ok(true)` when `/sys` is read-only: the caller records it with
+/// [`record_read_only_sysfs`] once it can reach the API.
+pub fn platform_setup(conntrack: &KubeProxyConntrackConfiguration) -> anyhow::Result<bool> {
     if !cfg!(target_os = "linux") {
         let _ = conntrack;
-        return Ok(());
+        return Ok(false);
     }
     let read_only = setup_conntrack(&RealConntracker::default(), conntrack)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     if read_only {
         tracing::warn!(reason = "readOnlySysFS", "{READ_ONLY_SYSFS_MESSAGE}");
     }
-    Ok(())
+    Ok(read_only)
+}
+
+/// The Warning event `setupConntrack` records on the Node
+/// (server_linux.go:309-316): reason `err.Error()`, action `StartKubeProxy`.
+/// Sent in the background, as `Eventf` is.
+pub fn record_read_only_sysfs<S: Storage + ?Sized + 'static>(
+    storage: Arc<S>,
+    node_name: &str,
+) -> JoinHandle<()> {
+    StorageEventRecorder::new(storage, KUBE_PROXY_COMPONENT).node_warning(
+        node_name,
+        &ConntrackError::ReadOnlySysFs.to_string(),
+        "StartKubeProxy",
+        READ_ONLY_SYSFS_MESSAGE,
+    )
 }
 
 #[cfg(test)]
@@ -85,5 +109,33 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let e = apply_oom_score_adj_at(d.path(), 5).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    }
+}
+
+#[cfg(test)]
+mod read_only_sysfs_event_tests {
+    use super::*;
+    use kubernetes_rs_common::resources::{Event, EventType};
+    use kubernetes_rs_storage::{memory::MemoryStorage, Storage};
+
+    /// `Recorder.Eventf(NodeRef, nil, Warning, "readOnlySysFS",
+    /// "StartKubeProxy", message)` (server_linux.go:309-316).
+    #[tokio::test]
+    async fn read_only_sysfs_is_recorded_on_the_node() {
+        let storage = Arc::new(MemoryStorage::new());
+        record_read_only_sysfs(Arc::clone(&storage), "node-a")
+            .await
+            .unwrap();
+        let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
+        assert_eq!(events.len(), 1);
+        let e = &events[0];
+        assert_eq!(e.involved_object.kind.as_deref(), Some("Node"));
+        assert_eq!(e.involved_object.name.as_deref(), Some("node-a"));
+        assert_eq!(e.involved_object.api_version.as_deref(), Some("v1"));
+        assert_eq!(e.event_type, EventType::Warning);
+        assert_eq!(e.reason, "readOnlySysFS");
+        assert_eq!(e.message, READ_ONLY_SYSFS_MESSAGE);
+        assert_eq!(e.action.as_deref(), Some("StartKubeProxy"));
+        assert_eq!(e.reporting_component.as_deref(), Some("kube-proxy"));
     }
 }

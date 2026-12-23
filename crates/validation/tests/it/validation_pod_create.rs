@@ -52,6 +52,8 @@ fn minimal_container(name: &str, image: &str) -> Container {
     Container {
         name: name.to_string(),
         image: image.to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         ..Container::default()
     }
 }
@@ -440,6 +442,8 @@ fn test_validate_containers_success_with_ports() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         ports: Some(vec![ContainerPort {
             container_port: 80,
             name: Some("http".to_string()),
@@ -457,6 +461,8 @@ fn test_validate_containers_success_with_probe() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         liveness_probe: Some(Probe {
             http_get: Some(HTTPGetAction {
                 path: Some("/healthz".to_string()),
@@ -485,6 +491,8 @@ fn test_validate_containers_success_exec_probe() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         readiness_probe: Some(Probe {
             exec: Some(ExecAction {
                 command: vec!["cat".to_string(), "/tmp/healthy".to_string()],
@@ -509,6 +517,8 @@ fn test_validate_containers_success_tcp_probe() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         liveness_probe: Some(Probe {
             tcp_socket: Some(TCPSocketAction {
                 port: IntOrString::Int(8080),
@@ -541,6 +551,8 @@ fn test_validate_containers_success_resources() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         resources: Some(ResourceRequirements {
             limits: Some(limits),
             requests: Some(requests),
@@ -640,6 +652,8 @@ fn test_validate_containers_error_probe_no_handler() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         liveness_probe: Some(Probe {
             http_get: None,
             exec: None,
@@ -674,6 +688,8 @@ fn test_validate_containers_error_probe_multiple_handlers() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         liveness_probe: Some(Probe {
             http_get: Some(HTTPGetAction {
                 path: Some("/".to_string()),
@@ -706,6 +722,8 @@ fn test_validate_containers_error_port_zero() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         ports: Some(vec![ContainerPort {
             container_port: 0,
             name: None,
@@ -729,6 +747,8 @@ fn test_validate_containers_error_port_protocol_invalid() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         ports: Some(vec![ContainerPort {
             container_port: 80,
             name: None,
@@ -752,6 +772,8 @@ fn test_validate_containers_error_duplicate_port_name() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         ports: Some(vec![
             ContainerPort {
                 container_port: 80,
@@ -790,6 +812,8 @@ fn test_validate_containers_error_resources_request_exceeds_limit() {
     let pod = pod_with_spec(minimal_spec(vec![Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         resources: Some(ResourceRequirements {
             limits: Some(limits),
             requests: Some(requests),
@@ -820,6 +844,8 @@ fn test_validate_init_containers_error_readiness_probe_forbidden() {
         init_containers: Some(vec![Container {
             name: "init".to_string(),
             image: "busybox".to_string(),
+            image_pull_policy: Some("IfNotPresent".to_string()),
+            termination_message_policy: Some("File".to_string()),
             readiness_probe: Some(Probe {
                 exec: Some(ExecAction {
                     command: vec!["true".to_string()],
@@ -869,6 +895,8 @@ fn test_validate_restartable_init_container_allows_readiness_probe() {
         init_containers: Some(vec![Container {
             name: "sidecar".to_string(),
             image: "busybox".to_string(),
+            image_pull_policy: Some("IfNotPresent".to_string()),
+            termination_message_policy: Some("File".to_string()),
             restart_policy: Some("Always".to_string()),
             readiness_probe: Some(Probe {
                 exec: Some(ExecAction {
@@ -909,6 +937,8 @@ fn test_validate_init_containers_error_lifecycle_forbidden() {
         init_containers: Some(vec![Container {
             name: "init".to_string(),
             image: "busybox".to_string(),
+            image_pull_policy: Some("IfNotPresent".to_string()),
+            termination_message_policy: Some("File".to_string()),
             lifecycle: Some(Lifecycle {
                 post_start: Some(LifecycleHandler {
                     exec: Some(ExecAction {
@@ -955,6 +985,8 @@ fn test_validate_init_containers_success_liveness_probe_allowed() {
         init_containers: Some(vec![Container {
             name: "init".to_string(),
             image: "busybox".to_string(),
+            image_pull_policy: Some("IfNotPresent".to_string()),
+            termination_message_policy: Some("File".to_string()),
             restart_policy: Some("Always".to_string()),
             liveness_probe: Some(Probe {
                 exec: Some(ExecAction {
@@ -1594,6 +1626,8 @@ mod pod_update_whole {
         old.spec.as_mut().unwrap().ephemeral_containers = Some(vec![EphemeralContainer {
             name: "dbg".to_string(),
             image: "busybox".to_string(),
+            image_pull_policy: Some("IfNotPresent".to_string()),
+            termination_message_policy: Some("File".to_string()),
             ..Default::default()
         }]);
         let mut new = old.clone();
@@ -1707,7 +1741,7 @@ fn legacy_volume_sources_valid_count_as_one_type() {
         json!({"awsElasticBlockStore": {"volumeID": "d"}}),
         json!({"glusterfs": {"endpoints": "e", "path": "p"}}),
         json!({"flocker": {"datasetName": "x"}}),
-        json!({"rbd": {"monitors": ["m"], "image": "i"}}),
+        json!({"rbd": {"monitors": ["m"], "image": "i", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}}),
         json!({"cinder": {"volumeID": "v"}}),
         json!({"cephfs": {"monitors": ["m"]}}),
         json!({"quobyte": {"registry": "a:1,b:2", "volume": "v"}}),
@@ -1823,7 +1857,7 @@ fn legacy_volume_sources_count_toward_single_type() {
     let e = volume_errs(json!({
         "name": "v",
         "glusterfs": {"endpoints": "e", "path": "p"},
-        "rbd": {"monitors": ["m"], "image": "i"},
+        "rbd": {"monitors": ["m"], "image": "i", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"},
     }));
     assert!(
         e.contains("volumes[0].rbd") && e.contains("may not specify more than 1 volume type"),
@@ -2187,7 +2221,7 @@ fn claim_errs(pod_claims: serde_json::Value) -> Vec<String> {
     let spec: PodSpec = serde_json::from_value(serde_json::json!({
         "terminationGracePeriodSeconds": 30, "containers": [{
             "name": "c",
-            "image": "busybox",
+            "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File",
             "resources": {"claims": [{"name": "missing-claim"}]}
         }],
         "resourceClaims": pod_claims,
@@ -2305,7 +2339,7 @@ fn windows_pod_forbids_the_full_linux_only_matrix() {
             "seLinuxChangePolicy": "MountOption"
         },
         "containers": [{
-            "name": "c", "image": "busybox",
+            "name": "c", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File",
             "securityContext": {
                 "appArmorProfile": {"type": "RuntimeDefault"},
                 "seLinuxOptions": {"level": "s0"},

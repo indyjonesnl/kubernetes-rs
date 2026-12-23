@@ -23,6 +23,8 @@ mod __parent {
 mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::PodStatus;
+    use kubernetes_rs_validation::field::ErrorType;
+    use kubernetes_rs_validation::pod::validate_pod_spec_with_options;
     use kubernetes_rs_validation::pod_subresource::*;
     use serde_json::json;
 
@@ -106,7 +108,7 @@ mod tests {
         let old = pod(serde_json::json!({
             "metadata": {"name": "p"},
             "spec": {
-                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "busybox"}],
+                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}],
                 "resources": {"requests": {"cpu": "1"}}
             }
         }));
@@ -122,7 +124,7 @@ mod tests {
     /// given requests/limits, plus optional extra spec JSON merged in.
     fn mk(req: serde_json::Value, lim: serde_json::Value, extra: serde_json::Value) -> Pod {
         let mut spec = serde_json::json!({"terminationGracePeriodSeconds": 30, "containers": [{
-            "name": "container", "image": "busybox",
+            "name": "container", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File",
             "resources": {"requests": req, "limits": lim}
         }]});
         if let Some(m) = extra.as_object() {
@@ -192,7 +194,7 @@ mod tests {
         );
 
         let init = |restart: Option<&str>, req: serde_json::Value| {
-            let mut c = json!({"name": "init", "image": "busybox", "resources": {"requests": req}});
+            let mut c = json!({"name": "init", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File", "resources": {"requests": req}});
             if let Some(r) = restart {
                 c["restartPolicy"] = json!(r);
             }
@@ -251,13 +253,13 @@ mod tests {
         let two = |a: &str, b: &str| {
             pod(
                 json!({"metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"}, "spec": {"terminationGracePeriodSeconds": 30, "containers": [
-                    {"name": a, "image": "busybox"}, {"name": b, "image": "busybox"}
+                    {"name": a, "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}, {"name": b, "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}
                 ]}}),
             )
         };
         let one = pod(
             json!({"metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"}, "spec": {"terminationGracePeriodSeconds": 30, "containers": [
-                {"name": "a", "image": "busybox"}
+                {"name": "a", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}
             ]}}),
         );
         assert_eq!(
@@ -317,9 +319,9 @@ mod tests {
         let with = |image: &str| {
             pod(json!({
                 "metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"},
-                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox"}],
+                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}],
                          "restartPolicy": "OnFailure",
-                         "ephemeralContainers": [{"name": "a", "image": image}]}
+                         "ephemeralContainers": [{"name": "a", "image": image, "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}
             }))
         };
         let errs = validate_pod_ephemeral_containers_update(&with("other"), &with("busybox"));
@@ -348,12 +350,12 @@ mod tests {
         let with = |ecs: serde_json::Value| {
             pod(json!({
                 "metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"},
-                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox"}],
+                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}],
                          "restartPolicy": "OnFailure", "ephemeralContainers": ecs}
             }))
         };
-        let a = json!({"name": "a", "image": "busybox"});
-        let b = json!({"name": "b", "image": "busybox"});
+        let a = json!({"name": "a", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"});
+        let b = json!({"name": "b", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"});
         let msgs = |new: &Pod, old: &Pod| -> Vec<String> {
             validate_pod_ephemeral_containers_update(new, old)
                 .into_iter()
@@ -371,11 +373,11 @@ mod tests {
             vec!["existing ephemeral containers \"a\" may not be removed\n"]
         );
         // change
-        let a2 = json!({"name": "a", "image": "other"});
+        let a2 = json!({"name": "a", "image": "other", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"});
         let errs = msgs(&with(json!([a2])), &with(json!([a])));
         assert!(errs[0].starts_with("existing ephemeral containers \"a\" may not be changed\n"));
         // an unknown targetContainerName is NotFound
-        let t = json!({"name": "t", "image": "busybox", "targetContainerName": "nope"});
+        let t = json!({"name": "t", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File", "targetContainerName": "nope"});
         let errs = validate_pod_ephemeral_containers_update(&with(json!([t])), &with(json!([])));
         assert!(
             errs.iter()
@@ -383,7 +385,7 @@ mod tests {
             "{errs:?}"
         );
         // forbidden fields
-        let r = json!({"name": "r", "image": "busybox", "resources": {"limits": {"cpu": "1"}}});
+        let r = json!({"name": "r", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File", "resources": {"limits": {"cpu": "1"}}});
         let errs = validate_pod_ephemeral_containers_update(&with(json!([r])), &with(json!([])));
         assert!(
             errs.iter()
@@ -398,7 +400,7 @@ mod tests {
     fn mirror_pods_refuse_both_subresources() {
         let old = pod(serde_json::json!({
             "metadata": {"name": "p", "annotations": {MIRROR_POD_ANNOTATION_KEY: "x"}},
-            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "busybox"}]}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}
         }));
         let errs = validate_pod_resize(&old.clone(), &old);
         assert_eq!(errs.len(), 1, "{errs:?}");
@@ -416,7 +418,7 @@ mod tests {
         pod(serde_json::json!({
             "metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"},
             "spec": {
-                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "busybox"}],
+                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}],
                 "resources": pod_res
             }
         }))
@@ -472,13 +474,13 @@ mod tests {
         let with = |ec: serde_json::Value| {
             pod(json!({
                 "metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"},
-                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox"}],
+                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}],
                          "ephemeralContainers": [ec]}
             }))
         };
         let empty = pod(json!({
             "metadata": {"name": "pod", "namespace": "ns", "resourceVersion": "1"},
-            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox"}]}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "cnt", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}]}
         }));
         for (key, val) in [
             ("ports", json!([])),
@@ -486,7 +488,7 @@ mod tests {
             ("restartPolicyRules", json!([])),
             ("resources", json!({"limits": {}})),
         ] {
-            let mut ec = json!({"name": "e", "image": "busybox"});
+            let mut ec = json!({"name": "e", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"});
             ec[key] = val;
             let errs = validate_pod_ephemeral_containers_update(&with(ec), &empty);
             assert!(
@@ -497,11 +499,187 @@ mod tests {
             );
         }
         // an empty resources block is the zero value.
-        let ec = json!({"name": "e", "image": "busybox", "resources": {}});
+        let ec = json!({"name": "e", "image": "busybox", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File", "resources": {}});
         let errs = validate_pod_ephemeral_containers_update(&with(ec), &empty);
         assert!(
             errs.iter().all(|e| !e.field.ends_with("resources")),
             "{errs:?}"
         );
+    }
+
+    fn ec(name: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut c = json!({"name": name, "image": "image", "imagePullPolicy": "IfNotPresent",
+                           "terminationMessagePolicy": "File"});
+        for (k, v) in extra.as_object().unwrap() {
+            c[k] = v.clone();
+        }
+        c
+    }
+
+    /// The errors `ValidatePodSpec` reports under `spec.ephemeralContainers`,
+    /// without `ValidatePodCreate`'s "cannot be set on create".
+    fn ephemeral_errs(restart_policy: &str, ecs: &serde_json::Value) -> Vec<(ErrorType, String)> {
+        let base = json!({"imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"});
+        let mut ctr = base.clone();
+        ctr["name"] = json!("ctr");
+        ctr["image"] = json!("image");
+        let mut ictr = base;
+        ictr["name"] = json!("ictr");
+        ictr["image"] = json!("iimage");
+        let spec: PodSpec = serde_json::from_value(json!({
+            "containers": [ctr], "initContainers": [ictr], "ephemeralContainers": ecs,
+            "volumes": [{"name": "blk", "persistentVolumeClaim": {"claimName": "pvc"}},
+                        {"name": "vol", "emptyDir": {}}],
+            "restartPolicy": restart_policy, "dnsPolicy": "ClusterFirst",
+            "terminationGracePeriodSeconds": 30
+        }))
+        .unwrap();
+        validate_pod_spec_with_options(&spec, &Path::new("spec"), &PodValidationOptions::default())
+            .into_iter()
+            .filter(|e| e.detail != "cannot be set on create")
+            .filter_map(|e| {
+                let field = e.field.strip_prefix("spec.ephemeralContainers")?;
+                Some((e.error_type, field.to_string()))
+            })
+            .collect()
+    }
+
+    /// `TestValidateEphemeralContainers` (validation_test.go:8085).
+    #[test]
+    fn validate_ephemeral_containers_matches_upstream() {
+        use ErrorType::{Duplicate, Forbidden, Invalid, NotFound, NotSupported, Required};
+
+        let all_allowed = ec(
+            "debug",
+            json!({
+                "command": ["bash"], "args": ["bash"], "workingDir": "/",
+                "envFrom": [{"configMapRef": {"name": "dummy", "optional": true}}],
+                "env": [{"name": "TEST", "value": "TRUE"}],
+                "volumeMounts": [{"name": "vol", "mountPath": "/vol"}],
+                "volumeDevices": [{"name": "blk", "devicePath": "/dev/block"}],
+                "terminationMessagePath": "/dev/termination-log",
+                "securityContext": {"capabilities": {"add": ["SYS_ADMIN"]}},
+                "stdin": true, "stdinOnce": true, "tty": true
+            }),
+        );
+        let success = [
+            json!([]),
+            json!([ec("debug", json!({}))]),
+            json!([ec("debug1", json!({})), ec("debug2", json!({}))]),
+            json!([ec("debug", json!({"targetContainerName": "ctr"}))]),
+            json!([all_allowed]),
+        ];
+
+        let one = |extra: serde_json::Value| json!([ec("debug", extra)]);
+        let tcp = json!({"tcpSocket": {"port": 80}, "successThreshold": 1});
+        let mounts = |key: &str, val: &str| {
+            let mut sub = json!({"name": "vol", "mountPath": "/volsub"});
+            sub[key] = json!(val);
+            one(json!({"volumeMounts": [{"name": "vol", "mountPath": "/vol"}, sub]}))
+        };
+        let mut failures: Vec<(serde_json::Value, Vec<(ErrorType, &str)>)> = vec![
+            (
+                json!([ec("ctr", json!({})), ec("debug1", json!({}))]),
+                vec![(Duplicate, "[0].name")],
+            ),
+            (
+                json!([ec("ictr", json!({})), ec("debug1", json!({}))]),
+                vec![(Duplicate, "[0].name")],
+            ),
+            (
+                json!([ec("debug1", json!({})), ec("debug1", json!({}))]),
+                vec![(Duplicate, "[1].name")],
+            ),
+            (
+                json!([{}]),
+                vec![
+                    (Required, "[0].name"),
+                    (Required, "[0].image"),
+                    (Required, "[0].terminationMessagePolicy"),
+                    (Required, "[0].imagePullPolicy"),
+                ],
+            ),
+            (json!([ec("", json!({}))]), vec![(Required, "[0].name")]),
+            (
+                one(
+                    json!({"image": " image", "imagePullPolicy": "IfNotPresent", "terminationMessagePolicy": "File"}),
+                ),
+                vec![(Invalid, "[0].image")],
+            ),
+            (
+                one(json!({"imagePullPolicy": "PullThreeTimes"})),
+                vec![(NotSupported, "[0].imagePullPolicy")],
+            ),
+            (
+                one(json!({"targetContainerName": "bogus"})),
+                vec![(NotFound, "[0].targetContainerName")],
+            ),
+            (
+                json!([
+                    ec("debug", json!({})),
+                    ec("debugception", json!({"targetContainerName": "debug"}))
+                ]),
+                vec![(NotFound, "[1].targetContainerName")],
+            ),
+            (
+                one(json!({"lifecycle": {"preStop": {"exec": {"command": ["ls", "-l"]}}}})),
+                vec![(Forbidden, "[0].lifecycle")],
+            ),
+            (
+                one(json!({"livenessProbe": tcp})),
+                vec![(Forbidden, "[0].livenessProbe")],
+            ),
+            (
+                one(json!({"ports": [{"protocol": "TCP", "containerPort": 80}]})),
+                vec![(Forbidden, "[0].ports")],
+            ),
+            (
+                one(json!({"readinessProbe": {"tcpSocket": {"port": 80}}})),
+                vec![(Forbidden, "[0].readinessProbe")],
+            ),
+            (
+                one(json!({"startupProbe": tcp})),
+                vec![(Forbidden, "[0].startupProbe")],
+            ),
+            (
+                one(json!({"resources": {"limits": {"cpu": "10"}}})),
+                vec![(Forbidden, "[0].resources")],
+            ),
+            (
+                mounts("subPath", "foo"),
+                vec![(Forbidden, "[0].volumeMounts[1].subPath")],
+            ),
+            (
+                mounts("subPathExpr", "$(POD_NAME)"),
+                vec![(Forbidden, "[0].volumeMounts[1].subPathExpr")],
+            ),
+            (
+                one(json!({"lifecycle": {"preStop": {"exec": {"command": []}}}})),
+                vec![(Forbidden, "[0].lifecycle")],
+            ),
+            (
+                one(
+                    json!({"resizePolicy": [{"resourceName": "cpu", "restartPolicy": "NotRequired"}]}),
+                ),
+                vec![(Forbidden, "[0].resizePolicy")],
+            ),
+        ];
+        for policy in ["Always", "OnFailure", "Never", "invalid-policy", ""] {
+            failures.push((
+                one(json!({"restartPolicy": policy})),
+                vec![(Forbidden, "[0].restartPolicy")],
+            ));
+        }
+
+        for restart_policy in ["Never", "Always", "OnFailure"] {
+            for ecs in &success {
+                assert_eq!(ephemeral_errs(restart_policy, ecs), vec![], "{ecs}");
+            }
+            for (ecs, want) in &failures {
+                let want: Vec<(ErrorType, String)> =
+                    want.iter().map(|(t, f)| (*t, f.to_string())).collect();
+                assert_eq!(ephemeral_errs(restart_policy, ecs), want, "{ecs}");
+            }
+        }
     }
 }

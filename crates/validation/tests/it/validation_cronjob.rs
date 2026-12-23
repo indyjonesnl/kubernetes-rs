@@ -12,6 +12,8 @@ fn job_template() -> JobTemplateSpec {
     t.spec.containers = vec![kubernetes_rs_common::resources::Container {
         name: "c".to_string(),
         image: "nginx".to_string(),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        termination_message_policy: Some("File".to_string()),
         ..Default::default()
     }];
     JobTemplateSpec {

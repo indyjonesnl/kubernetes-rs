@@ -37,7 +37,7 @@ mod tests {
     }
 
     fn web() -> PodSpec {
-        serde_json::from_value(serde_json::json!({"terminationGracePeriodSeconds": 30, "containers":[{"name":"web","image":"x"}]}))
+        serde_json::from_value(serde_json::json!({"terminationGracePeriodSeconds": 30, "containers":[{"name":"web","image":"x","imagePullPolicy":"IfNotPresent","terminationMessagePolicy":"File"}]}))
             .unwrap()
     }
 
@@ -56,8 +56,8 @@ mod tests {
     }
 
     fn ctr_spec() -> serde_json::Value {
-        serde_json::json!({"terminationGracePeriodSeconds": 30, "containers":[{"name":"ctr","image":"x"}],
-            "initContainers":[{"name":"init-ctr","image":"x"}]})
+        serde_json::json!({"terminationGracePeriodSeconds": 30, "containers":[{"name":"ctr","image":"x","imagePullPolicy":"IfNotPresent","terminationMessagePolicy":"File"}],
+            "initContainers":[{"name":"init-ctr","image":"x","imagePullPolicy":"IfNotPresent","terminationMessagePolicy":"File"}]})
     }
 
     /// `ValidatePodTemplateSpec` forbids ephemeral containers with its own message
@@ -67,8 +67,8 @@ mod tests {
     fn template_forbids_ephemeral_containers_with_the_template_message() {
         let errs = tpl_errs(
             &[],
-            serde_json::json!({"terminationGracePeriodSeconds": 30, "containers":[{"name":"ctr","image":"x"}],
-                "ephemeralContainers":[{"name":"dbg","image":"x"}]}),
+            serde_json::json!({"terminationGracePeriodSeconds": 30, "containers":[{"name":"ctr","image":"x","imagePullPolicy":"IfNotPresent","terminationMessagePolicy":"File"}],
+                "ephemeralContainers":[{"name":"dbg","image":"x","imagePullPolicy":"IfNotPresent","terminationMessagePolicy":"File"}]}),
         );
         assert_eq!(
             errs,
@@ -189,7 +189,7 @@ mod tests {
         assert_eq!(errs.len(), 1, "{errs:?}");
         assert!(errs[0].contains("must set spec.nodeName if mirror pod annotation is set"));
         let s: PodSpec = serde_json::from_value(
-            serde_json::json!({"nodeName":"n","containers":[{"name":"web","image":"x"}]}),
+            serde_json::json!({"nodeName":"n","containers":[{"name":"web","image":"x","imagePullPolicy":"IfNotPresent","terminationMessagePolicy":"File"}]}),
         )
         .unwrap();
         assert!(run(&[("kubernetes.io/config.mirror", "h")], &s).is_empty());
@@ -260,7 +260,7 @@ mod tests {
     fn template_spec_runs_the_annotation_checks() {
         let t: PodTemplateSpec = serde_json::from_value(serde_json::json!({
             "metadata":{"annotations":{"kubernetes.io/config.mirror":"h"}},
-            "spec":{"terminationGracePeriodSeconds": 30, "containers":[{"name":"web","image":"x"}]}
+            "spec":{"terminationGracePeriodSeconds": 30, "containers":[{"name":"web","image":"x","imagePullPolicy":"IfNotPresent","terminationMessagePolicy":"File"}]}
         }))
         .unwrap();
         let errs = validate_pod_template_spec(&t, &Path::new("template"), false);
@@ -281,7 +281,7 @@ mod update_leniency_tests {
             "metadata": {"name": "t", "namespace": "d", "resourceVersion": "1"},
             "template": {
                 "metadata": {"annotations": {"controller.kubernetes.io/pod-deletion-cost": cost}},
-                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "x"}]}
+                "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image":"x","imagePullPolicy":"IfNotPresent","terminationMessagePolicy":"File"}]}
             }
         }))
         .unwrap()
@@ -309,7 +309,7 @@ mod old_template_options_tests {
         serde_json::from_value(serde_json::json!({
             "metadata": {"name": "t", "namespace": "d", "resourceVersion": "1"},
             "template": {"spec": {
-                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "x"}],
+                "terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image":"x","imagePullPolicy":"IfNotPresent","terminationMessagePolicy":"File"}],
                 "dnsConfig": {"searches": [search]}
             }}
         }))

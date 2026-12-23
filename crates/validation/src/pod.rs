@@ -717,25 +717,25 @@ pub(crate) fn validate_pod_spec_for(
         }
     }
 
-    // Ephemeral containers are forbidden on create.
-    // Upstream: `pkg/registry/core/pod/strategy.go PrepareForCreate`.
-    if let Some(ref ecs) = spec.ephemeral_containers {
-        if forbid_ephemeral_containers && !ecs.is_empty() {
-            errs.push(Error::forbidden(
-                &fld_path.child("ephemeralContainers"),
-                "cannot be set on create",
-            ));
-        }
-        // Still check EC names for uniqueness even if forbidden.
-        let ec_path = fld_path.child("ephemeralContainers");
-        for (i, ec) in ecs.iter().enumerate() {
-            if !ec.name.is_empty() && !all_names.insert(ec.name.clone()) {
-                errs.push(Error::duplicate(
-                    &ec_path.index(i).child("name"),
-                    ec.name.clone(),
-                ));
-            }
-        }
+    // `validateEphemeralContainers` (validation.go:4642).
+    errs.extend(validate_ephemeral_containers(
+        spec,
+        &volume_names,
+        &pod_claim_names,
+        &fld_path.child("ephemeralContainers"),
+        opts,
+    ));
+    // "cannot be set on create" is `ValidatePodCreate`'s (:5605-5608).
+    if forbid_ephemeral_containers
+        && spec
+            .ephemeral_containers
+            .as_ref()
+            .is_some_and(|e| !e.is_empty())
+    {
+        errs.push(Error::forbidden(
+            &fld_path.child("ephemeralContainers"),
+            "cannot be set on create",
+        ));
     }
 
     // `:4645`: pod-level resources, behind `PodLevelResourcesEnabled`.
@@ -1712,6 +1712,135 @@ pub(crate) fn validate_host_sysctl(
     }
 }
 
+/// `validateEphemeralContainers` (validation.go:3727-3783).
+fn validate_ephemeral_containers(
+    spec: &PodSpec,
+    volume_names: &HashSet<&str>,
+    pod_claim_names: &std::collections::BTreeSet<String>,
+    fld_path: &Path,
+    opts: &PodValidationOptions,
+) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
+    let other_names: HashSet<&str> = spec
+        .containers
+        .iter()
+        .chain(spec.init_containers.iter().flatten())
+        .map(|c| c.name.as_str())
+        .collect();
+    let mut all_names = other_names.clone();
+
+    for (i, ec) in spec.ephemeral_containers.iter().flatten().enumerate() {
+        let idx_path = fld_path.index(i);
+
+        let c = ephemeral_as_container(ec);
+        errs.extend(validate_container_common(
+            &c,
+            volume_names,
+            pod_claim_names,
+            spec.restart_policy.as_deref(),
+            spec.host_users.unwrap_or(true),
+            &idx_path,
+            opts,
+        ));
+        // `validateContainerOnlyForPod` (:4433-4439).
+        if c.image.trim().len() != c.image.len() {
+            errs.push(Error::invalid(
+                &idx_path.child("image"),
+                c.image.clone(),
+                "must not have leading or trailing whitespace",
+            ));
+        }
+
+        // Names are unique across all container types.
+        if !all_names.insert(ec.name.as_str()) {
+            errs.push(Error::duplicate(&idx_path.child("name"), ec.name.clone()));
+        }
+
+        // The target container name must exist and be non-ephemeral.
+        if let Some(target) = ec
+            .target_container_name
+            .as_deref()
+            .filter(|t| !t.is_empty())
+        {
+            if !other_names.contains(target) {
+                errs.push(Error::not_found(
+                    &idx_path.child("targetContainerName"),
+                    target.to_string(),
+                ));
+            }
+        }
+
+        // `validateFieldAllowList(ec.EphemeralContainerCommon,
+        // allowedEphemeralContainerFields, ...)` (:93-115, :3787-3805), in the
+        // struct's field order. `reflect.DeepEqual(field, zero)`: a present
+        // but empty slice or map counts as set.
+        const MSG: &str = "cannot be set for an Ephemeral Container";
+        let resources_set = ec
+            .resources
+            .as_ref()
+            .is_some_and(|r| r.limits.is_some() || r.requests.is_some() || r.claims.is_some());
+        for (name, is_set) in [
+            ("ports", ec.ports.is_some()),
+            ("resources", resources_set),
+            ("resizePolicy", ec.resize_policy.is_some()),
+            ("restartPolicy", ec.restart_policy.is_some()),
+            ("restartPolicyRules", ec.restart_policy_rules.is_some()),
+            ("livenessProbe", ec.liveness_probe.is_some()),
+            ("readinessProbe", ec.readiness_probe.is_some()),
+            ("startupProbe", ec.startup_probe.is_some()),
+            ("lifecycle", ec.lifecycle.is_some()),
+        ] {
+            if is_set {
+                errs.push(Error::forbidden(&idx_path.child(name), MSG));
+            }
+        }
+
+        // VolumeMount subpaths leak bind mounts until the pod exits, so they
+        // are disallowed entirely.
+        for (j, vm) in ec.volume_mounts.iter().flatten().enumerate() {
+            let vm_path = idx_path.child("volumeMounts").index(j);
+            if vm.sub_path.as_deref().is_some_and(|s| !s.is_empty()) {
+                errs.push(Error::forbidden(&vm_path.child("subPath"), MSG));
+            }
+            if vm.sub_path_expr.as_deref().is_some_and(|s| !s.is_empty()) {
+                errs.push(Error::forbidden(&vm_path.child("subPathExpr"), MSG));
+            }
+        }
+    }
+    errs
+}
+
+/// `(*core.Container)(&ec.EphemeralContainerCommon)`.
+fn ephemeral_as_container(ec: &kubernetes_rs_resources::pod::EphemeralContainer) -> Container {
+    Container {
+        name: ec.name.clone(),
+        image: ec.image.clone(),
+        command: ec.command.clone(),
+        args: ec.args.clone(),
+        working_dir: ec.working_dir.clone(),
+        ports: ec.ports.clone(),
+        env: ec.env.clone(),
+        env_from: ec.env_from.clone(),
+        resources: ec.resources.clone(),
+        volume_mounts: ec.volume_mounts.clone(),
+        volume_devices: ec.volume_devices.clone(),
+        image_pull_policy: ec.image_pull_policy.clone(),
+        liveness_probe: ec.liveness_probe.clone(),
+        readiness_probe: ec.readiness_probe.clone(),
+        startup_probe: ec.startup_probe.clone(),
+        security_context: ec.security_context.clone(),
+        restart_policy: ec.restart_policy.clone(),
+        restart_policy_rules: ec.restart_policy_rules.clone(),
+        resize_policy: ec.resize_policy.clone(),
+        lifecycle: ec.lifecycle.clone(),
+        termination_message_path: ec.termination_message_path.clone(),
+        termination_message_policy: ec.termination_message_policy.clone(),
+        stdin: ec.stdin,
+        stdin_once: ec.stdin_once,
+        tty: ec.tty,
+    }
+}
+
 /// `validateContainerCommon` (validation.go:3875-3917): the checks shared by
 /// regular, init and ephemeral containers, in upstream's order.
 pub(crate) fn validate_container_common(
@@ -1739,19 +1868,19 @@ pub(crate) fn validate_container_common(
         errs.push(Error::required(&fld_path.child("image"), ""));
     }
 
-    // terminationMessagePolicy enum (upstream validateContainerCommon).
-    if let Some(tmp) = c
-        .termination_message_policy
-        .as_deref()
-        .filter(|p| !p.is_empty())
-    {
-        if !TERMINATION_MESSAGE_POLICIES.contains(&tmp) {
+    // terminationMessagePolicy (upstream validateContainerCommon,
+    // validation.go:3892-3902). Defaulting runs first, so empty is Required.
+    let tmp_path = fld_path.child("terminationMessagePolicy");
+    match c.termination_message_policy.as_deref() {
+        None | Some("") => errs.push(Error::required(&tmp_path, "")),
+        Some(tmp) if !TERMINATION_MESSAGE_POLICIES.contains(&tmp) => {
             errs.push(Error::not_supported(
-                &fld_path.child("terminationMessagePolicy"),
+                &tmp_path,
                 tmp.to_string(),
                 TERMINATION_MESSAGE_POLICIES,
             ));
         }
+        Some(_) => {}
     }
     // ports.
     if let Some(ref ports) = c.ports {
@@ -1792,16 +1921,18 @@ pub(crate) fn validate_container_common(
         ));
     }
 
-    // imagePullPolicy enum (upstream validatePullPolicy). Unset/empty is
-    // defaulted at runtime, so only an explicit unsupported value is rejected.
-    if let Some(policy) = c.image_pull_policy.as_deref().filter(|p| !p.is_empty()) {
-        if !PULL_POLICIES.contains(&policy) {
+    // `validatePullPolicy` (validation.go:3611-3624).
+    let pull_path = fld_path.child("imagePullPolicy");
+    match c.image_pull_policy.as_deref() {
+        None | Some("") => errs.push(Error::required(&pull_path, "")),
+        Some(policy) if !PULL_POLICIES.contains(&policy) => {
             errs.push(Error::not_supported(
-                &fld_path.child("imagePullPolicy"),
+                &pull_path,
                 policy.to_string(),
                 PULL_POLICIES,
             ));
         }
+        Some(_) => {}
     }
 
     // `ValidateContainerResourceRequirements(&ctr.Resources, podClaimNames, ...)`
@@ -1982,8 +2113,8 @@ pub(crate) fn validate_init_container_rest(
     errs
 }
 
-/// One container of any list, for callers outside `ValidatePodSpec` (the
-/// ephemeral-container path and tests): the common checks, then the
+/// One container of any list, for callers outside `ValidatePodSpec` (tests):
+/// the common checks, then the
 /// kind-specific ones. `ValidatePodSpec` itself interleaves the duplicate-name
 /// check, see `validate_pod_spec_for`.
 #[allow(clippy::too_many_arguments)] // mirrors upstream validateContainerCommon's parameter list

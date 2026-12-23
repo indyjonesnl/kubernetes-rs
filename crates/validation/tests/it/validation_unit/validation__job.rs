@@ -95,6 +95,8 @@ mod parity_tests {
             // `image` is required upstream (`ValidateContainers`), and the job
             // validator now reaches it through `ValidatePodTemplateSpec`.
             image: "nginx".to_string(),
+            image_pull_policy: Some("IfNotPresent".to_string()),
+            termination_message_policy: Some("File".to_string()),
             ..Default::default()
         }
     }

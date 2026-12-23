@@ -1,3 +1,7 @@
+use crate::controller_ref_manager::{
+    get_controller_of, recheck_deletion_timestamp, ControllerKind, ControllerRefManager,
+    StoragePatchControl,
+};
 use crate::replicaset::{
     count_pods, get_pods_to_delete, indirectly_related_pods, PodCounts, RelatedSet,
 };
@@ -396,23 +400,14 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
             namespace
         );
 
-        // Adopt orphan pods and release non-matching owned pods
-        // (`claimPods`, replica_set.go:792-806).
-        let all_pods = self
-            .adopt_and_release(rc, &selector, all_pods, namespace)
-            .await?;
-
-        // `activePods`: owned by this RC (after adopt/release) and
-        // `FilterActivePods` (controller_utils.go:1001): not Failed/Succeeded,
-        // not terminating. They are what `manageReplicas` and `calculateStatus`
+        // `FilterActivePods` first, then `claimPods` (replica_set.go:743-747):
+        // the claimed pods are what `manageReplicas` and `calculateStatus`
         // both read, and `manageReplicas` does NOT modify them
         // (replica_set.go:597), so pods created or deleted this sync show up
-        // in the status of the sync their watch events trigger (:743).
-        let active_rc_pods: Vec<&Pod> = all_pods
-            .iter()
-            .filter(|p| self.is_owned_by(p, rc))
-            .filter(|p| is_pod_active(p))
-            .collect();
+        // in the status of the sync their watch events trigger.
+        let active: Vec<&Pod> = all_pods.iter().filter(|p| is_pod_active(p)).collect();
+        let claimed = self.claim_pods(rc, &selector, &active, namespace).await?;
+        let active_rc_pods: Vec<&Pod> = claimed.iter().collect();
 
         let current_replicas = active_rc_pods.len() as i32;
         let desired_replicas = rc.spec.replicas.unwrap_or(1);
@@ -643,122 +638,83 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
         indirectly_related_pods(&rc.metadata, &sets, pods)
     }
 
-    /// Check if a pod is owned by this RC (has a controller ownerReference pointing to it)
-    fn is_owned_by(&self, pod: &Pod, rc: &ReplicationController) -> bool {
-        // K8s uses UID matching for ownership, not name matching.
-        // Name matching can cause false positives across namespaces or after recreation.
-        // See: pkg/controller/replication/replication_controller.go
-        pod.metadata
-            .owner_references
-            .as_ref()
-            .map(|refs| {
-                refs.iter().any(|r| {
-                    r.kind == "ReplicationController"
-                        && r.uid == rc.metadata.uid
-                        && r.controller == Some(true)
-                })
-            })
-            .unwrap_or(false)
-    }
-
-    /// Check if a pod has any controller ownerReference at all
-    fn has_controller_owner(&self, pod: &Pod) -> bool {
-        pod.metadata
-            .owner_references
-            .as_ref()
-            .map(|refs| refs.iter().any(|r| r.controller == Some(true)))
-            .unwrap_or(false)
-    }
-
-    /// Adopt orphan pods that match the selector and release owned pods that no longer match.
-    /// Returns the updated list of all pods (with ownerReferences modified as needed).
-    async fn adopt_and_release(
+    /// `claimPods` (replica_set.go:792-806): the RC controller is the
+    /// ReplicaSet controller over adapters (replication_controller.go:57-79),
+    /// so it claims through `PodControllerRefManager.ClaimPods` with
+    /// `RecheckDeletionTimestamp` as the `canAdopt` check. Returns the pods
+    /// this RC now owns; an adopt/release error is returned after the rest
+    /// were reconciled.
+    async fn claim_pods(
         &self,
         rc: &ReplicationController,
         selector: &Selector,
-        mut all_pods: Vec<Pod>,
+        pods: &[&Pod],
         namespace: &str,
     ) -> kubernetes_rs_common::Result<Vec<Pod>> {
-        #[allow(clippy::needless_range_loop)]
-        for i in 0..all_pods.len() {
-            let pod = &all_pods[i];
-
-            // Skip terminated or deleting pods
-            if let Some(ref status) = pod.status {
-                if let Some(ref phase) = status.phase {
-                    if matches!(phase, Phase::Failed | Phase::Succeeded) {
-                        continue;
-                    }
+        // "If any adoptions are attempted, we should first recheck for
+        // deletion with an uncached quorum read sometime after listing Pods
+        // (see #42639)."
+        let storage = self.storage.clone();
+        let rc_key = build_key("replicationcontrollers", Some(namespace), &rc.metadata.name);
+        let (uid, id) = (
+            rc.metadata.uid.clone(),
+            format!("{namespace}/{}", rc.metadata.name),
+        );
+        let can_adopt = recheck_deletion_timestamp(move || {
+            let (storage, rc_key, uid, id) =
+                (storage.clone(), rc_key.clone(), uid.clone(), id.clone());
+            async move {
+                let fresh: ReplicationController = storage.get(&rc_key).await?;
+                if fresh.metadata.uid != uid {
+                    return Err(kubernetes_rs_common::Error::Internal(format!(
+                        "original ReplicationController {id} is gone: got uid {}, wanted {uid}",
+                        fresh.metadata.uid
+                    )));
                 }
+                Ok(fresh.metadata)
             }
-            if pod.metadata.deletion_timestamp.is_some() {
-                continue;
-            }
-
-            let labels_match = selector.matches(pod.metadata.labels.as_ref());
-            let owned = self.is_owned_by(pod, rc);
-
-            if labels_match && !owned && !self.has_controller_owner(pod) {
-                // Adopt orphan pod: labels match, no controller owner
-                let mut adopted_pod = pod.clone();
-                let owner_ref = OwnerReference {
-                    api_version: "v1".to_string(),
-                    kind: "ReplicationController".to_string(),
-                    name: rc.metadata.name.clone(),
-                    uid: rc.metadata.uid.clone(),
-                    controller: Some(true),
-                    block_owner_deletion: Some(true),
-                };
-                adopted_pod
-                    .metadata
-                    .owner_references
-                    .get_or_insert_with(Vec::new)
-                    .push(owner_ref);
-
-                let pod_key = build_key("pods", Some(namespace), &pod.metadata.name);
-                match self.storage.update(&pod_key, &adopted_pod).await {
-                    Ok(_) => {
-                        info!(
-                            "Adopted orphan pod {} into RC {}/{}",
-                            pod.metadata.name, namespace, rc.metadata.name
-                        );
-                        all_pods[i] = adopted_pod;
-                    }
-                    Err(e) => {
-                        debug!("Failed to adopt pod {}: {}", pod.metadata.name, e);
-                    }
-                }
-            } else if !labels_match && owned {
-                // Release owned pod: labels no longer match
-                let mut released_pod = pod.clone();
-                if let Some(refs) = &mut released_pod.metadata.owner_references {
-                    refs.retain(|r| {
-                        !(r.kind == "ReplicationController"
-                            && r.name == rc.metadata.name
-                            && r.controller == Some(true))
-                    });
-                    if refs.is_empty() {
-                        released_pod.metadata.owner_references = None;
-                    }
-                }
-
-                let pod_key = build_key("pods", Some(namespace), &pod.metadata.name);
-                match self.storage.update(&pod_key, &released_pod).await {
-                    Ok(_) => {
-                        info!(
-                            "Released pod {} from RC {}/{}",
-                            pod.metadata.name, namespace, rc.metadata.name
-                        );
-                        all_pods[i] = released_pod;
-                    }
-                    Err(e) => {
-                        debug!("Failed to release pod {}: {}", pod.metadata.name, e);
-                    }
-                }
-            }
+        });
+        let kind = ControllerKind {
+            api_version: "v1".to_string(),
+            kind: "ReplicationController".to_string(),
+        };
+        let owner_ref = OwnerReference {
+            api_version: kind.api_version.clone(),
+            kind: kind.kind.clone(),
+            name: rc.metadata.name.clone(),
+            uid: rc.metadata.uid.clone(),
+            controller: Some(true),
+            block_owner_deletion: Some(true),
+        };
+        let manager = ControllerRefManager::new(
+            Arc::new(StoragePatchControl::<S, Pod>::new(
+                self.storage.clone(),
+                "pods",
+            )),
+            rc.metadata.clone(),
+            selector.clone(),
+            kind,
+            Some(can_adopt),
+            Vec::new(),
+        );
+        let (claimed, err) = manager.claim_objects(pods, |p| &p.metadata, &[]).await;
+        if let Some(e) = err {
+            return Err(e);
         }
-
-        Ok(all_pods)
+        Ok(claimed
+            .into_iter()
+            .map(|p| {
+                let mut p = Pod::clone(p);
+                if get_controller_of(&p.metadata).is_none() {
+                    // Adopted: reflect the patch the manager sent.
+                    p.metadata
+                        .owner_references
+                        .get_or_insert_with(Vec::new)
+                        .push(owner_ref.clone());
+                }
+                p
+            })
+            .collect())
     }
 
     async fn create_pod(

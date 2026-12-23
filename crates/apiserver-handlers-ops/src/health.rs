@@ -108,11 +108,16 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
         ));
     }
     let hooks = kubernetes_rs_apiserver_core::post_start_hooks::global();
-    for (name, result) in hooks.boot_checks() {
+    // `addHealthChecks` (healthz.go): boot sequence checks are delayed on
+    // livez only, by `--livez-grace-period`.
+    let hook_checks = hooks
+        .checks()
+        .into_iter()
+        .map(|(name, result)| (name, result.map_err(str::to_string)));
+    for (name, result) in hooks.boot_checks().into_iter().chain(hook_checks) {
+        let delayed = endpoint == HealthEndpoint::Livez && hooks.in_livez_grace_period(&name);
+        let result = if delayed { Ok(()) } else { result };
         checks.push(HealthChecker::ready(name, result));
-    }
-    for (name, result) in hooks.checks() {
-        checks.push(HealthChecker::ready(name, result.map_err(str::to_string)));
     }
     checks
 }

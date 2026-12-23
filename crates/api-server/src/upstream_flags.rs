@@ -257,6 +257,15 @@ pub struct UpstreamCompatArgs {
     #[arg(long)]
     pub debug_socket_path: Option<String>,
 
+    /// `--livez-grace-period` (server_run_options.go:373, default 0): until
+    /// it elapses, `/livez` assumes unfinished post-start hooks will succeed.
+    #[arg(
+        long,
+        allow_hyphen_values = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    pub livez_grace_period: Option<i64>,
+
     /// `--runtime-config` (api_enablement.go:49), a `cliflag.ConfigurationMap`
     /// (comma separated `key=value`, repeatable). Parsed, validated and merged
     /// by [`UpstreamCompatArgs::apply_runtime_config`].
@@ -411,6 +420,16 @@ impl UpstreamCompatArgs {
             Default::default()
         };
         Ok(kubernetes_rs_apiserver_core::watch_cache::WatchCacheOptions::new(enabled, sizes))
+    }
+
+    /// `ServerRunOptions.Validate` (server_run_options.go:193) and `ApplyTo`
+    /// for `--livez-grace-period`.
+    pub fn apply_livez_grace_period(&self) -> Result<()> {
+        let nanos = u64::try_from(self.livez_grace_period.unwrap_or(0))
+            .map_err(|_| anyhow::anyhow!("--livez-grace-period can not be a negative value"))?;
+        kubernetes_rs_apiserver_core::post_start_hooks::global()
+            .set_livez_grace_period(std::time::Duration::from_nanos(nanos));
+        Ok(())
     }
 
     /// [`apply_min_request_timeout`] for this command line.

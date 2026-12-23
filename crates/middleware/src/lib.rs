@@ -8,6 +8,7 @@ pub mod healthz;
 pub mod hsts;
 pub mod lifecycle;
 pub mod negotiated_error;
+pub mod pretty;
 pub mod printers_core;
 pub mod printers_docs;
 pub mod printers_meta;

@@ -297,6 +297,21 @@ pub async fn serve_proxy(
 pub async fn serve_proxy_with(
     target: &AggregatorTarget,
     user: &UserInfo,
+    req: Request,
+    dialer: Option<Dialer>,
+    reject_forwarding_redirects: bool,
+) -> Response {
+    let mut response =
+        forward_request(target, user, req, dialer, reject_forwarding_redirects).await;
+    response
+        .extensions_mut()
+        .insert(kubernetes_rs_middleware::pretty::ProxiedResponse);
+    response
+}
+
+async fn forward_request(
+    target: &AggregatorTarget,
+    user: &UserInfo,
     mut req: Request,
     dialer: Option<Dialer>,
     reject_forwarding_redirects: bool,

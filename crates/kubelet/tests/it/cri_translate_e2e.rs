@@ -39,6 +39,25 @@ fn exec_probe(cmd: &str) -> kubernetes_rs_common::resources::pod::Probe {
     }
 }
 
+/// The CRI id of the pod's newest container of this name.
+async fn newest_id(socket: &str, pod_uid: &str, name: &str) -> String {
+    let mut cri = CriClient::connect(socket).await.expect("cri");
+    cri.list_containers(None)
+        .await
+        .expect("list containers")
+        .into_iter()
+        .filter(|c| {
+            c.labels.get(translate::labels::POD_UID).map(String::as_str) == Some(pod_uid)
+                && c.labels
+                    .get(translate::labels::CONTAINER_NAME)
+                    .map(String::as_str)
+                    == Some(name)
+        })
+        .max_by_key(|c| c.created_at)
+        .expect("container")
+        .id
+}
+
 /// Build a single-container test pod. `name` is distinct per test so the two
 /// (parallel) e2e tests don't collide on the runtime's sandbox-name reservation.
 /// The `sleeper` container with resources set, for the resize call. Values are
@@ -306,16 +325,17 @@ async fn cri_container_runtime_lifecycle() {
 
     // Exec probe: `true` succeeds, `false` fails — run via CRI ExecSync.
     let app_container = &pod.spec.as_ref().unwrap().containers[0];
+    let app_id = newest_id(&socket, &pod.metadata.uid, &app_container.name).await;
     assert!(
         runtime
-            .probe_container(&pod, app_container, &exec_probe("/bin/true"))
+            .probe_container(&pod, app_container, &app_id, &exec_probe("/bin/true"))
             .await
             .expect("probe ok"),
         "exec /bin/true probe should succeed"
     );
     assert!(
         !runtime
-            .probe_container(&pod, app_container, &exec_probe("/bin/false"))
+            .probe_container(&pod, app_container, &app_id, &exec_probe("/bin/false"))
             .await
             .expect("probe fail"),
         "exec /bin/false probe should fail"
@@ -411,7 +431,8 @@ async fn emptydir_volume_provisioned_and_mounted() {
     let container = &pod.spec.as_ref().unwrap().containers[0];
     let probe = exec_probe("/bin/true");
     // (probe just confirms exec path; the real check is the write/read below.)
-    let _ = runtime.probe_container(&pod, container, &probe).await;
+    let id = newest_id(&socket, &pod.metadata.uid, &container.name).await;
+    let _ = runtime.probe_container(&pod, container, &id, &probe).await;
 
     let mut cri = CriClient::connect(&socket).await.expect("cri");
     let filter = kubernetes_rs_cri::v1::ContainerFilter {
@@ -519,6 +540,17 @@ async fn liveness_probe_drives_check_liveness() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
+    // The probers read the published status.
+    pod.status = Some(kubernetes_rs_common::resources::PodStatus {
+        container_statuses: Some(
+            runtime
+                .get_container_statuses(&pod)
+                .await
+                .expect("statuses"),
+        ),
+        ..Default::default()
+    });
+
     // Failing liveness probe -> restart requested with the probe's grace (7).
     let failures = runtime.check_liveness(&pod).await.expect("check_liveness");
     assert_eq!(
@@ -531,7 +563,7 @@ async fn liveness_probe_drives_check_liveness() {
     );
 
     // Swap to a passing probe -> no restart. Clear prior threshold state first.
-    runtime.clear_probe_states_for_pod(&pod_name);
+    runtime.retain_probe_states(&Default::default());
     pod.spec.as_mut().unwrap().containers[0].liveness_probe = Some(liveness("/bin/true"));
     let ok = runtime
         .check_liveness(&pod)

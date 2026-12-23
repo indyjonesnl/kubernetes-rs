@@ -5297,6 +5297,7 @@ mod sync_pod_fake_cri_tests {
             let p = probed_pod("OnFailure");
             store(&t, &p).await;
             let ids = seed_running(&t, &p, &["app", "other"]).await;
+            publish_running(&t, &p, &ids).await;
 
             Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
 
@@ -5332,6 +5333,7 @@ mod sync_pod_fake_cri_tests {
             let p = probed_pod("Never");
             store(&t, &p).await;
             let ids = seed_running(&t, &p, &["app", "other"]).await;
+            publish_running(&t, &p, &ids).await;
 
             Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
 
@@ -5351,6 +5353,28 @@ mod sync_pod_fake_cri_tests {
                 Some(kubernetes_rs_common::types::Phase::Running)
             );
         });
+    }
+
+    /// The published status naming the seeded containers, which the probers
+    /// read (`statusManager`).
+    async fn publish_running(t: &TestKubelet, p: &Pod, ids: &[String]) {
+        let statuses: Vec<_> = ids
+            .iter()
+            .zip(&p.spec.as_ref().unwrap().containers)
+            .map(|(id, c)| {
+                serde_json::from_value(serde_json::json!({
+                    "name": c.name,
+                    "containerID": format!("containerd://{id}"),
+                    "ready": false,
+                    "restartCount": 0,
+                    "state": {"running": {}},
+                }))
+                .unwrap()
+            })
+            .collect();
+        let mut published = p.clone();
+        published.status.get_or_insert_default().container_statuses = Some(statuses);
+        t.storage.update_status(KEY, &published).await.unwrap();
     }
 
     async fn store(t: &TestKubelet, p: &Pod) {

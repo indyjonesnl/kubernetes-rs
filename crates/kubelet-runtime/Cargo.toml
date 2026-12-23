@@ -24,8 +24,10 @@ futures.workspace = true
 futures-util = "0.3"
 hmac = "0.12"
 http = "1"
-hyper.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client", "tokio"] }
+http-body-util = "0.1"
+tokio-rustls = { workspace = true }
 kubernetes-rs-client = { path = "../client" }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-cri = { path = "../cri" }

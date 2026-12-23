@@ -21,7 +21,7 @@
 //!   carries hard thresholds, which upstream expresses as LessThan-style
 //!   thresholds with an empty grace period.
 
-use crate::eviction::{EvictionSignal, EvictionThreshold, EvictionValue};
+use crate::eviction::{EvictionSignal, EvictionThreshold};
 use kubernetes_rs_common::quantity::{Format, Quantity};
 use std::collections::HashMap;
 
@@ -29,35 +29,6 @@ use std::collections::HashMap;
 pub const MEMORY_RESOURCE: &str = "memory";
 /// Resource name of ephemeral-storage (upstream `v1.ResourceEphemeralStorage`).
 pub const EPHEMERAL_STORAGE_RESOURCE: &str = "ephemeral-storage";
-
-/// Port of `evictionapi.GetThresholdQuantity`
-/// (`pkg/kubelet/eviction/api/types.go:111-117`). An explicit quantity is used
-/// verbatim; a percentage is `capacity * percentage`, with `percentage` a
-/// FRACTION (0.10 == 10%). The Rust [`EvictionValue::Percentage`] stores the
-/// whole percent number (10.0 == 10%), so the value is divided by 100 to
-/// match upstream.
-fn threshold_quantity(value: &EvictionValue, capacity: &Quantity) -> Quantity {
-    match value {
-        // Saturate: a u64 above i64::MAX must not wrap negative (a negative
-        // reservation would GROW allocatable). Go's `Quantity.Value()` is an
-        // int64 and saturates the same way.
-        EvictionValue::Absolute(bytes) => {
-            Quantity::from_value(i64::try_from(*bytes).unwrap_or(i64::MAX), Format::BinarySI)
-        }
-        EvictionValue::Percentage(pct) => {
-            // Upstream stores the percentage as `float32`
-            // (eviction/api/types.go ThresholdValue) — round-trip through
-            // f32 to replicate its exact fraction (0.05 is 0.05000000074...
-            // there, not 0.05).
-            // Upstream `parsePercentage` (eviction/helpers.go:427-433) rounds
-            // the percentage to float32 FIRST, then divides by 100 in float32:
-            // `float32(value) / 100`.
-            let fraction = (*pct as f32 / 100.0_f32) as f64;
-            let bytes = (capacity.value() as f64 * fraction) as i64;
-            Quantity::from_value(bytes, Format::BinarySI)
-        }
-    }
-}
 
 /// Hard-eviction reservation for `memory` and `ephemeral-storage`, port of
 /// `hardEvictionReservation` (`pkg/kubelet/cm/helpers.go:42-64`).
@@ -85,7 +56,11 @@ pub fn hard_eviction_reservation(
             .get(resource)
             .and_then(|s| Quantity::parse(s).ok())
             .unwrap_or_else(|| Quantity::from_value(0, Format::BinarySI));
-        let value = threshold_quantity(threshold_value, &capacity_value);
+        // `Quantity.Value()` is an int64 upstream.
+        let capacity = capacity_value
+            .value()
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+        let value = threshold_value.threshold_quantity(capacity);
         // Assign even a zero value: upstream's `ret[resource] = *value` lets a
         // later zero threshold overwrite an earlier non-zero one.
         out.insert(resource.to_string(), value);

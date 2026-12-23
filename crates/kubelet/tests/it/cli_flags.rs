@@ -269,7 +269,7 @@ mod eviction_config_file_tests {
     fn eviction_hard_replaces_the_defaults() {
         let t = build(&[], "evictionHard:\n  memory.available: 500Mi\n").unwrap();
         assert_eq!(signals(&t), vec![EvictionSignal::MemoryAvailable]);
-        assert_eq!(t[0].hard, Some(EvictionValue::Absolute(500 << 20)));
+        assert_eq!(t[0].hard, Some(EvictionValue::bytes(500 << 20)));
     }
 
     #[test]
@@ -288,10 +288,7 @@ mod eviction_config_file_tests {
         let memory = t
             .iter()
             .find(|t| t.signal == EvictionSignal::MemoryAvailable);
-        assert_eq!(
-            memory.unwrap().hard,
-            Some(EvictionValue::Absolute(500 << 20))
-        );
+        assert_eq!(memory.unwrap().hard, Some(EvictionValue::bytes(500 << 20)));
     }
 
     #[test]
@@ -374,12 +371,12 @@ mod eviction_config_file_tests {
         };
         assert_eq!(
             manager(&[]).minimum_reclaim[&memory],
-            EvictionValue::Absolute(1 << 30)
+            EvictionValue::bytes(1 << 30)
         );
         assert_eq!(
             manager(&["--eviction-minimum-reclaim", "memory.available=2Gi"]).minimum_reclaim
                 [&memory],
-            EvictionValue::Absolute(2 << 30)
+            EvictionValue::bytes(2 << 30)
         );
     }
 

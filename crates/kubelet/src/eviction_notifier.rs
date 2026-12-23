@@ -278,13 +278,12 @@ pub struct MemoryThreshold {
 }
 
 impl MemoryThreshold {
-    /// `evictionapi.GetThresholdQuantity`. Our percentages are 0..100
-    /// (upstream stores a fraction).
+    /// `evictionapi.GetThresholdQuantity(..).Value()`.
     fn quantity(&self, capacity: i64) -> i64 {
-        match self.value {
-            EvictionValue::Absolute(b) => b as i64,
-            EvictionValue::Percentage(p) => (capacity as f64 * (p / 100.0)) as i64,
-        }
+        self.value
+            .threshold_quantity(capacity)
+            .value()
+            .clamp(0, i128::from(i64::MAX)) as i64
     }
 }
 

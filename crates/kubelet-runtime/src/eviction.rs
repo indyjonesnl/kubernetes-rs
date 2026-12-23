@@ -103,12 +103,47 @@ pub struct EvictionThreshold {
 }
 
 /// Eviction threshold value (percentage or absolute)
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum EvictionValue {
     /// Percentage threshold (e.g., 10.0 means evict when less than 10% available)
     Percentage(f64),
-    /// Absolute bytes threshold
-    Absolute(u64),
+    /// Absolute threshold, the parsed `resource.Quantity` verbatim
+    /// (`ThresholdValue.Quantity`, eviction/api/types.go): `0.1Ki` is 102.4.
+    Absolute(Quantity),
+}
+
+impl EvictionValue {
+    /// An absolute threshold of a whole number of bytes (or inodes, or PIDs).
+    pub fn bytes(n: u64) -> Self {
+        let n = i64::try_from(n).unwrap_or(i64::MAX);
+        Self::Absolute(Quantity::from_value(n, Format::BinarySI))
+    }
+
+    /// `evictionapi.GetThresholdQuantity` (eviction/api/types.go): an explicit
+    /// quantity verbatim, else `int64(float64(capacity) * float64(fraction))`.
+    pub fn threshold_quantity(&self, capacity: i64) -> Quantity {
+        match self {
+            Self::Absolute(quantity) => *quantity,
+            Self::Percentage(pct) => {
+                // `parsePercentage` (eviction/helpers.go) rounds to float32 and
+                // divides by 100 in float32; we store the whole percent.
+                let fraction = f64::from(*pct as f32 / 100.0_f32);
+                let bytes = (capacity as f64 * fraction) as i64;
+                Quantity::from_value(bytes, Format::BinarySI)
+            }
+        }
+    }
+}
+
+/// Quantities compare by value (`Quantity.Cmp`), not by representation.
+impl PartialEq for EvictionValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Percentage(a), Self::Percentage(b)) => a == b,
+            (Self::Absolute(a), Self::Absolute(b)) => a.cmp_value(b) == std::cmp::Ordering::Equal,
+            _ => false,
+        }
+    }
 }
 
 /// QoS class for pod eviction priority.
@@ -253,7 +288,7 @@ fn default_thresholds() -> Vec<EvictionThreshold> {
     vec![
         EvictionThreshold {
             signal: EvictionSignal::MemoryAvailable,
-            hard: Some(EvictionValue::Absolute(100 * 1024 * 1024)),
+            hard: Some(EvictionValue::bytes(100 * 1024 * 1024)),
             soft: None,
             grace_period: None,
         },
@@ -351,12 +386,17 @@ impl EvictionManager {
             return Self::compare_threshold(signal, value, stats);
         };
         let (available, capacity) = Self::observation(signal, stats);
-        // `GetThresholdQuantity` (api/types.go).
-        let quantity = |v: &EvictionValue| match v {
-            EvictionValue::Percentage(pct) => (capacity as f64 * (*pct / 100.0)) as u64,
-            EvictionValue::Absolute(bytes) => *bytes,
-        };
-        available < quantity(value).saturating_add(quantity(reclaim))
+        // `makeSignalObservations`: Go's `int64(*uint64)`, which wraps.
+        let int64 = |v: u64| v as i64;
+        let threshold = value.threshold_quantity(int64(capacity));
+        // `quantity.Add`; an i128 overflow is beyond any observation.
+        threshold
+            .add(&reclaim.threshold_quantity(int64(capacity)))
+            .is_none_or(|sum| {
+                Quantity::from_value(int64(available), Format::BinarySI)
+                    .cmp_value(&sum)
+                    .is_lt()
+            })
     }
 
     /// Grace period override for killing `pod` while reclaiming `signal`.
@@ -716,17 +756,12 @@ impl EvictionManager {
     ) -> bool {
         let (current, total) = Self::observation(signal, stats);
 
-        match threshold {
-            EvictionValue::Percentage(pct) => {
-                if total > 0 {
-                    let available_pct = (current as f64 / total as f64) * 100.0;
-                    available_pct < *pct
-                } else {
-                    false
-                }
-            }
-            EvictionValue::Absolute(bytes) => current < *bytes,
-        }
+        // `thresholdsMet`: the available quantity `Cmp` the threshold quantity.
+        // `makeSignalObservations`: Go's `int64(*uint64)`, which wraps.
+        let int64 = |v: u64| v as i64;
+        Quantity::from_value(int64(current), Format::BinarySI)
+            .cmp_value(&threshold.threshold_quantity(int64(total)))
+            .is_lt()
     }
 
     /// Select pods for eviction based on resource pressure
@@ -1116,9 +1151,11 @@ pub fn parse_threshold_value(signal: &str, value: &str) -> Result<Option<Evictio
         if value == "0%" || value == "100%" {
             return Ok(None);
         }
-        let p: f64 = pct.trim().parse().map_err(|_| {
+        // `parsePercentage` (helpers.go:427-433) parses straight to float32;
+        // parsing to f64 first and rounding later can round twice.
+        let p = f64::from(pct.trim().parse::<f32>().map_err(|_| {
             anyhow!("eviction percentage threshold {signal} is not a number: {value}")
-        })?;
+        })?);
         // Upstream compares `percentage < 0` / `> 1` on a float, and every
         // comparison against NaN is false — `NaN%` would survive both checks
         // and leave a threshold that can never be met. Reject it here.
@@ -1148,10 +1185,7 @@ pub fn parse_threshold_value(signal: &str, value: &str) -> Result<Option<Evictio
             quantity.canonical_string()
         ));
     }
-    // Positive by the check above, so the `u64` conversion cannot fail; an
-    // absurd quantity saturates rather than wrapping.
-    let bytes = u64::try_from(quantity.value()).unwrap_or(u64::MAX);
-    Ok(Some(EvictionValue::Absolute(bytes)))
+    Ok(Some(EvictionValue::Absolute(quantity)))
 }
 
 fn signal_from_config_key(name: &str) -> Result<EvictionSignal> {
@@ -1229,7 +1263,7 @@ pub fn parse_minimum_reclaim(
             if quantity.is_negative() {
                 return Err(invalid());
             }
-            EvictionValue::Absolute(u64::try_from(quantity.value()).unwrap_or(u64::MAX))
+            EvictionValue::Absolute(quantity)
         };
         out.insert(signal, parsed);
     }

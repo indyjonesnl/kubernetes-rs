@@ -140,7 +140,7 @@ fn update_threshold() {
     for (desc, avail, ws, usage, alloc, expected, err) in cases {
         let f = FakeFactory::new(err, 0);
         let m = notifier(
-            threshold(alloc, true, EvictionValue::Absolute(GI)),
+            threshold(alloc, true, EvictionValue::bytes(GI)),
             f.clone(),
             noop(),
         );
@@ -176,8 +176,24 @@ fn update_threshold_stops_previous_notifier_and_uses_percentage() {
 }
 
 #[test]
+fn percentage_memcg_threshold_is_a_float32_quantity() {
+    let f = FakeFactory::new(false, 0);
+    let m = notifier(
+        threshold(false, true, EvictionValue::Percentage(5.0)),
+        f.clone(),
+        noop(),
+    );
+    m.update_threshold(&summary(
+        stats(9_000_000_000, 1_000_000_000, 1_000_000_000),
+        false,
+    ))
+    .unwrap();
+    assert_eq!(f.calls.lock().unwrap()[0].2, 9_499_999_993);
+}
+
+#[test]
 fn update_threshold_with_invalid_summary() {
-    let t = || threshold(false, true, EvictionValue::Absolute(0));
+    let t = || threshold(false, true, EvictionValue::bytes(0));
     let f = FakeFactory::new(false, 0);
     let m = notifier(t(), f.clone(), noop());
     assert!(m
@@ -187,7 +203,7 @@ fn update_threshold_with_invalid_summary() {
         })
         .is_err());
     let m = notifier(
-        threshold(true, true, EvictionValue::Absolute(0)),
+        threshold(true, true, EvictionValue::bytes(0)),
         f.clone(),
         noop(),
     );
@@ -206,7 +222,7 @@ async fn start() {
     let count = Arc::new(AtomicUsize::new(0));
     let c = count.clone();
     let m = notifier(
-        threshold(false, true, EvictionValue::Absolute(0)),
+        threshold(false, true, EvictionValue::bytes(0)),
         f.clone(),
         Arc::new(move |_| {
             c.fetch_add(1, Ordering::SeqCst);
@@ -228,7 +244,7 @@ fn threshold_description() {
     ];
     for (alloc, hard, want, omit) in cases {
         let m = notifier(
-            threshold(alloc, hard, EvictionValue::Absolute(2 * GI)),
+            threshold(alloc, hard, EvictionValue::bytes(2 * GI)),
             FakeFactory::new(false, 0),
             noop(),
         );

@@ -45,20 +45,6 @@ fn canon(m: &HashMap<String, String>) -> Value {
     Value::Object(out)
 }
 
-/// The reservation is compared by value, not format: `EvictionValue::Absolute`
-/// stores bytes, so `5G` becomes a BinarySI `5000000000` where Go keeps the
-/// parsed DecimalSI `5G`. Allocatable inherits its format from capacity, so
-/// the difference never reaches the Node; the allocatable strings ARE compared
-/// exactly.
-fn reservation_values(m: &HashMap<String, String>) -> Value {
-    let mut out = Map::new();
-    for (k, v) in m {
-        let q = Quantity::parse(v).unwrap();
-        out.insert(k.clone(), Value::String(q.value().to_string()));
-    }
-    Value::Object(out)
-}
-
 fn thresholds(c: &Value) -> Vec<EvictionThreshold> {
     c["thresholds"]
         .as_array()
@@ -66,9 +52,7 @@ fn thresholds(c: &Value) -> Vec<EvictionThreshold> {
         .iter()
         .map(|t| {
             let value = match t["quantity"].as_str() {
-                Some(q) => {
-                    EvictionValue::Absolute(Quantity::parse(q).unwrap().value().max(0) as u64)
-                }
+                Some(q) => EvictionValue::Absolute(Quantity::parse(q).unwrap()),
                 None => EvictionValue::Percentage(t["percent"].as_f64().unwrap_or(0.0)),
             };
             EvictionThreshold {
@@ -120,7 +104,7 @@ fn run(c: &Value) -> Value {
     sync_allocatable_with_capacity(&mut status, &reservation);
     json!({
         "id": c["id"],
-        "reservation": reservation_values(&reservation.iter().map(|(k, v)| (k.clone(), v.canonical_string())).collect()),
+        "reservation": canon(&reservation.iter().map(|(k, v)| (k.clone(), v.canonical_string())).collect()),
         "capacity": canon(&capacity),
         "allocatable": canon(&status.allocatable.unwrap_or_default()),
     })
@@ -155,7 +139,7 @@ fn nodealloc_matches_upstream() {
         let got = run(c);
         let mut want_v = want[id].clone();
         if let Some(r) = strmap(&want_v["reservation"]) {
-            want_v["reservation"] = reservation_values(&r);
+            want_v["reservation"] = canon(&r);
         }
         if got != want_v {
             mismatches.push(json!({"id": id, "upstream": want_v, "rust": got}));

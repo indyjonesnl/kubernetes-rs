@@ -34,6 +34,7 @@ flate2 = "1"
 http-body = "1"
 prometheus.workspace = true
 axum-server = { version = "0.7", features = ["tls-rustls"] }
+hyper.workspace = true
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service", "http1", "http2"] } # per-connection accept loop (GOAWAY on UnauthenticatedHTTP2DOSMitigation)
 rustls = { workspace = true }
 rustls-pemfile = "2.1"

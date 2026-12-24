@@ -153,6 +153,11 @@ impl RuntimeState {
         )
     }
 
+    /// `setNetworkState` (runtime.go:63-67).
+    pub fn set_network_state(&self, err: Option<String>) {
+        self.0.lock().unwrap().network_error = err;
+    }
+
     /// `setStorageState` (runtime.go:99-103).
     pub fn set_storage_state(&self, err: Option<String>) {
         self.0.lock().unwrap().storage_error = err;

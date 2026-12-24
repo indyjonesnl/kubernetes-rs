@@ -467,6 +467,73 @@ pub(crate) fn backoff_from_error(err: &anyhow::Error) -> std::time::Duration {
     crate::lifecycle::BackoffHint::from_anyhow(err)
 }
 
+/// `NetworkNotReadyErrorMsg` (`pkg/kubelet/errors.go:23`).
+const NETWORK_NOT_READY_ERROR_MSG: &str = "network is not ready";
+
+/// `backOffOnTransientErrorPeriod` (`pkg/kubelet/pod_workers.go`).
+const BACK_OFF_ON_TRANSIENT_ERROR_PERIOD: Duration = Duration::from_secs(1);
+
+/// `workerBackOffPeriodJitterFactor` (`pkg/kubelet/pod_workers.go`).
+const WORKER_BACK_OFF_PERIOD_JITTER_FACTOR: f64 = 0.5;
+
+/// The delay `podWorkers.completeWork` (`pod_workers.go:1509-1533`) requeues a
+/// failed sync with: a network that is not ready may soon be, so it is retried
+/// after a short period; `random` is in `[0, 1)`.
+pub fn sync_error_backoff(err: &anyhow::Error, random: f64) -> Duration {
+    if is_network_not_ready(err) {
+        return crate::node_status::jitter(
+            BACK_OFF_ON_TRANSIENT_ERROR_PERIOD,
+            WORKER_BACK_OFF_PERIOD_JITTER_FACTOR,
+            random,
+        );
+    }
+    Duration::from_secs(backoff_from_error(err).as_secs().max(10))
+}
+
+fn is_network_not_ready(err: &anyhow::Error) -> bool {
+    err.to_string().contains(NETWORK_NOT_READY_ERROR_MSG)
+}
+
+/// Runtime container statuses as the API reports them. Readiness and startup of
+/// a running container are the prober's, so they are kept from `stored` for the
+/// same container; a stopped one is ready only as a completed init container.
+fn observed_statuses(
+    observed: Vec<ContainerStatus>,
+    stored: Option<&[ContainerStatus]>,
+    init: bool,
+) -> Vec<ContainerStatus> {
+    observed
+        .into_iter()
+        .map(|mut seen| {
+            let running = matches!(
+                seen.state,
+                Some(ContainerState {
+                    running: Some(_),
+                    ..
+                })
+            );
+            if running {
+                let prior = stored.into_iter().flatten().find(|p| {
+                    p.name == seen.name
+                        && (p.container_id.is_none() || p.container_id == seen.container_id)
+                });
+                seen.ready = prior.is_some_and(|p| p.ready);
+                seen.started = prior.and_then(|p| p.started);
+            } else {
+                seen.ready = init
+                    && matches!(
+                        &seen.state,
+                        Some(ContainerState {
+                            terminated: Some(t),
+                            ..
+                        }) if t.exit_code == 0
+                    );
+            }
+            seen
+        })
+        .collect()
+}
+
 /// `should_skip_phase_write` for the pod found in storage. A static pod's
 /// storage object is its mirror, and a terminal phase inherited from it is not
 /// authoritative for the static pod (`getPhase`'s `podIsTerminal` branch and
@@ -4494,6 +4561,7 @@ impl Kubelet {
             // timestamp per worker so a failing sync does not spam the
             // storage or CRI on every 5s tick.
             let mut backoff_until: Option<tokio::time::Instant> = None;
+            let mut requeue_after_backoff = false;
 
             loop {
                 // Backoff guard (K8s pkg/kubelet/pod_workers.go:1512-1533):
@@ -4531,11 +4599,12 @@ impl Kubelet {
                 }
 
                 // Wait for signal (or timeout for periodic re-check)
-                let signaled = tokio::time::timeout(
-                    Duration::from_secs(5), // periodic fallback re-sync
-                    rx.recv(),
-                )
-                .await;
+                let resync = if std::mem::take(&mut requeue_after_backoff) {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(5) // periodic fallback re-sync
+                };
+                let signaled = tokio::time::timeout(resync, rx.recv()).await;
 
                 // If channel closed, pod worker is being removed
                 if matches!(signaled, Ok(None)) {
@@ -4649,15 +4718,14 @@ impl Kubelet {
                                 // Set `backoff_until` so the next loop iteration waits
                                 // before retrying.  Use a backoffError-like mechanism: if
                                 // the error carries a BackoffHint, honour it.
-                                let backoff_dur = backoff_from_error(&e);
-                                let backoff_secs = backoff_dur.as_secs();
-                                backoff_until = Some(
-                                    tokio::time::Instant::now()
-                                        + Duration::from_secs(backoff_secs.max(10)),
-                                );
+                                let backoff = sync_error_backoff(&e, rand::random());
+                                backoff_until = Some(tokio::time::Instant::now() + backoff);
+                                // The work queue hands the pod back as soon
+                                // as this short back-off ends.
+                                requeue_after_backoff = is_network_not_ready(&e);
                                 debug!(
-                                    "Pod worker {}: sync error — backing off for {:?}s: {}",
-                                    name, backoff_secs, err_str
+                                    "Pod worker {}: sync error — backing off for {:?}: {}",
+                                    name, backoff, err_str
                                 );
                             }
                             Err(_) => {
@@ -5235,6 +5303,35 @@ impl Kubelet {
                     );
                     return Ok(());
                 }
+            }
+        }
+
+        // "If the network plugin is not ready, only start the pod if it uses
+        // the host network" (kubelet.go:2030-2034), after its status is set
+        // (kubelet.go:2028). A terminal pod returns before this (:2012-2016).
+        if !phase_is_terminal(Some(current_phase))
+            && pod.spec.as_ref().and_then(|s| s.host_network) != Some(true)
+        {
+            if let Some(err) = self.runtime_state.network_errors() {
+                if matches!(current_phase, Phase::Pending) && !is_running {
+                    self.update_pod_status(pod, Phase::Pending, None, None)
+                        .await?;
+                }
+                self.publish_observed_container_states(pod).await?;
+                let message = format!("{NETWORK_NOT_READY_ERROR_MSG}: {err}");
+                if let Err(e) = crate::events::emit_lifecycle_event(
+                    &self.event_recorder.get(),
+                    pod,
+                    None,
+                    crate::events::NETWORK_NOT_READY,
+                    kubernetes_rs_common::resources::EventType::Warning,
+                    &message,
+                )
+                .await
+                {
+                    debug!("Failed to record NetworkNotReady event: {e}");
+                }
+                anyhow::bail!(message);
             }
         }
 
@@ -7195,6 +7292,44 @@ impl Kubelet {
         let mut statuses = self.runtime.get_init_container_statuses(pod).await?;
         self.overlay_restart_backoff(&mut statuses, pod);
         Some(statuses)
+    }
+
+    /// The status `SyncPod` sets before it gives up on an unready network
+    /// (kubelet.go:2028): the container and init container statuses observed in
+    /// the runtime (`convertToAPIContainerStatuses`, kubelet_pods.go).
+    async fn publish_observed_container_states(&self, pod: &Pod) -> Result<()> {
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        let key = build_key("pods", Some(namespace), &pod.metadata.name);
+        let containers = self.get_container_statuses(pod).await?;
+        let init_containers = self.get_init_container_statuses(pod).await;
+        let Some(mut fresh) = stored_pod_of(self.storage.as_ref(), &key, &pod.metadata.uid).await
+        else {
+            return Ok(());
+        };
+        let original = fresh.clone();
+        let status = fresh.status.get_or_insert_with(|| PodStatus {
+            phase: Some(Phase::Pending),
+            ..Default::default()
+        });
+        let containers = observed_statuses(containers, status.container_statuses.as_deref(), false);
+        if containers.iter().any(|c| !c.ready) {
+            status.conditions = Some(Self::merge_pod_conditions(
+                status.conditions.as_deref().unwrap_or(&[]),
+                Self::not_ready_pod_conditions(),
+            ));
+        }
+        status.container_statuses = Some(containers);
+        if let Some(observed) = init_containers {
+            status.init_container_statuses = Some(observed_statuses(
+                observed,
+                status.init_container_statuses.as_deref(),
+                true,
+            ));
+        }
+        if !pod_status_equal(&original, &fresh) {
+            self.storage.update_status(&key, &fresh).await?;
+        }
+        Ok(())
     }
 
     /// Record one more failed terminal finalize for `key` (the object is still

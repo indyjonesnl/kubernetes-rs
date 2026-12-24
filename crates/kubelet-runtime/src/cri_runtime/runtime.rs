@@ -1611,6 +1611,7 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         cfg.dns_config = Some(self.pod_dns(pod).await?);
+        self.configure_sandbox_unified(&mut cfg);
         self.apply_sandbox_user_namespace(pod, &mut cfg).await?;
         Ok(cfg)
     }
@@ -2264,6 +2265,7 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
+        self.configure_sandbox_unified(&mut sandbox_cfg);
         self.apply_sandbox_user_namespace(pod, &mut sandbox_cfg)
             .await?;
         let mut cri = self.cri.clone();
@@ -3183,6 +3185,7 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
+        self.configure_sandbox_unified(&mut sandbox_cfg);
         self.apply_sandbox_user_namespace(pod, &mut sandbox_cfg)
             .await?;
         // Append volume-derived supplemental groups to the sandbox SC too
@@ -4778,6 +4781,24 @@ impl CriContainerRuntime {
         }
         // `calculateLinuxResources` (kuberuntime_container_linux.go:313-321).
         if self.memory_oom_group {
+            resources
+                .unified
+                .insert("memory.oom.group".to_string(), "1".to_string());
+        }
+    }
+
+    /// `memory.oom.group` for the sandbox and its overhead, which upstream
+    /// computes with the containers' `calculateLinuxResources`.
+    fn configure_sandbox_unified(&self, config: &mut v1::PodSandboxConfig) {
+        let Some(linux) = config.linux.as_mut().filter(|_| self.memory_oom_group) else {
+            return;
+        };
+        // An absent overhead stays empty (`convertOverheadToLinuxResources`).
+        for resources in [linux.resources.as_mut(), linux.overhead.as_mut()]
+            .into_iter()
+            .flatten()
+            .filter(|r| **r != Default::default())
+        {
             resources
                 .unified
                 .insert("memory.oom.group".to_string(), "1".to_string());

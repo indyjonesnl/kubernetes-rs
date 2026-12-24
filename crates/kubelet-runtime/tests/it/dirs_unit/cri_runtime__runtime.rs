@@ -496,6 +496,68 @@ mod tests {
         }
     }
 
+    /// `TestApplySandboxResources` (kuberuntime_sandbox_linux_test.go).
+    #[tokio::test]
+    async fn the_sandbox_config_carries_pod_resources_and_overhead() {
+        let resources = |period, quota, shares, memory, oom_group: bool| {
+            let unified = oom_group.then(|| ("memory.oom.group".to_string(), "1".to_string()));
+            v1::LinuxContainerResources {
+                cpu_period: period,
+                cpu_quota: quota,
+                cpu_shares: shares,
+                memory_limit_in_bytes: memory,
+                unified: unified.into_iter().collect(),
+                ..Default::default()
+            }
+        };
+        let with_overhead = serde_json::json!({
+            "containers": [{"name": "app", "image": "busybox:latest", "resources": {
+                "requests": {"memory": "128Mi", "cpu": "2"},
+                "limits": {"memory": "256Mi", "cpu": "4"}}}],
+            "overhead": {"memory": "128Mi", "cpu": "1"}
+        });
+        let without_overhead = serde_json::json!({
+            "containers": [{"name": "app", "image": "busybox:latest", "resources": {
+                "requests": {"memory": "128Mi"},
+                "limits": {"memory": "256Mi"}}}]
+        });
+        for oom_group in [false, true] {
+            for (spec, want, want_overhead) in [
+                (
+                    &with_overhead,
+                    resources(100_000, 400_000, 2048, 268_435_456, oom_group),
+                    resources(100_000, 100_000, 1024, 134_217_728, oom_group),
+                ),
+                (
+                    &without_overhead,
+                    resources(100_000, 0, 2, 268_435_456, oom_group),
+                    v1::LinuxContainerResources::default(),
+                ),
+            ] {
+                let fake = kubernetes_rs_cri::fake::FakeCri::new();
+                let dir = tempfile::tempdir().unwrap();
+                let sock = dir.path().join("cri.sock");
+                fake.serve(&sock);
+                let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+                    .await
+                    .expect("connect to fake CRI")
+                    .with_memory_oom_group(oom_group);
+                let pod: Pod = serde_json::from_value(serde_json::json!({
+                    "apiVersion": "v1", "kind": "Pod",
+                    "metadata": {"name": "p", "namespace": "default", "uid": "uid-s"},
+                    "spec": spec
+                }))
+                .unwrap();
+
+                let config = runtime.pod_sandbox_config(&pod).await.unwrap();
+
+                let linux = config.linux.unwrap();
+                assert_eq!(linux.resources, Some(want), "oom_group={oom_group}");
+                assert_eq!(linux.overhead, Some(want_overhead), "oom_group={oom_group}");
+            }
+        }
+    }
+
     /// `validateKubeletOSConfiguration` (validation_linux.go) and the field
     /// name of the config file.
     #[test]

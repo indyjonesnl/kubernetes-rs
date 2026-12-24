@@ -11,7 +11,7 @@ fn respond(path: &str) -> (u16, String) {
         "/api" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":""},"versions":[{"version":"v1","freshness":"Current","resources":[{"resource":"pods","scope":"Namespaced","responseKind":{"group":"","version":"v1","kind":"Pod"},"singularResource":"pod","verbs":["get","list"]},{"resource":"nodes","scope":"Cluster","responseKind":{"group":"","version":"v1","kind":"Node"},"singularResource":"node","verbs":["get","list"]}]}]}]}"#.to_string(),
         "/apis" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[]}"#.to_string(),
         "/api/v1/namespaces/default/pods" => r#"{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{},"columnDefinitions":[{"name":"Name","type":"string","format":"name"}],"rows":[]}"#.to_string(),
-        "/api/v1/nodes" => r#"{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{},"columnDefinitions":[{"name":"Name","type":"string","format":"name"}],"rows":[{"cells":["node-a"],"object":{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"node-a"}}}]}"#.to_string(),
+        "/api/v1/nodes" | "/api/v1/nodes/node-a" => r#"{"kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{},"columnDefinitions":[{"name":"Name","type":"string","format":"name"}],"rows":[{"cells":["node-a"],"object":{"kind":"PartialObjectMetadata","apiVersion":"meta.k8s.io/v1","metadata":{"name":"node-a"}}}]}"#.to_string(),
         "/api/v1/namespaces/default/pods/forbidden" => return (403, r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"forbidden","reason":"Forbidden","code":403}"#.to_string()),
         _ => return (404, r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods \"missing\" not found","reason":"NotFound","details":{"name":"missing","kind":"pods"},"code":404}"#.to_string()),
     };
@@ -110,12 +110,15 @@ fn not_found_for_one_resource_does_not_abort_the_others() {
     // get.go:471,477-478: ContinueOnError + IgnoreErrors(IsNotFound) filter
     // per resource, so the remaining resources are still printed.
     let url = spawn_server();
-    let (ok, out, err) = run(&url, &["pod/missing,nodes", "--ignore-not-found"]);
+    let (ok, out, err) = run(&url, &["pod/missing", "node/node-a", "--ignore-not-found"]);
     assert!(ok, "{out}{err}");
     assert!(out.contains("node-a"), "{out}{err}");
     assert!(!err.contains("not found"), "{out}{err}");
     // Other errors are still fatal in the same position.
-    let (ok, out, err) = run(&url, &["pod/forbidden,nodes", "--ignore-not-found"]);
+    let (ok, out, err) = run(
+        &url,
+        &["pod/forbidden", "node/node-a", "--ignore-not-found"],
+    );
     assert!(!ok, "{out}{err}");
 }
 
@@ -125,10 +128,11 @@ fn no_stray_separator_for_a_skipped_resource() {
     // in the middle or at the end must not leave blank lines behind.
     let url = spawn_server();
     for args in [
-        ["nodes,pod/missing,nodes", "--ignore-not-found"],
-        ["nodes,pod/missing", "--ignore-not-found"],
-        ["pod/missing,nodes", "--ignore-not-found"],
+        &["node/node-a", "pod/missing", "node/node-a"][..],
+        &["node/node-a", "pod/missing"][..],
+        &["pod/missing", "node/node-a"][..],
     ] {
+        let args = [args, &["--ignore-not-found"]].concat();
         let (ok, out, err) = run(&url, &args);
         assert!(ok, "{out}{err}");
         assert!(!out.contains("\n\n\n"), "{args:?}: {out:?}");
@@ -145,11 +149,15 @@ fn kind_prefix_follows_the_gvks_actually_returned() {
     // that came back, so skipped (NotFound) kinds and repeats of one kind must
     // not turn the `kind/name` prefix on.
     let url = spawn_server();
-    for arg in ["pod/missing,nodes", "nodes,pod/missing,nodes"] {
-        let (ok, out, err) = run(&url, &[arg, "--ignore-not-found"]);
-        assert!(ok, "{arg}: {out}{err}");
-        assert!(out.contains("node-a"), "{arg}: {out}{err}");
-        assert!(!out.contains("node/node-a"), "{arg}: {out}{err}");
+    for args in [
+        &["pod/missing", "node/node-a"][..],
+        &["node/node-a", "pod/missing", "node/node-a"][..],
+    ] {
+        let args = [args, &["--ignore-not-found"]].concat();
+        let (ok, out, err) = run(&url, &args);
+        assert!(ok, "{args:?}: {out}{err}");
+        assert!(out.contains("node-a"), "{args:?}: {out}{err}");
+        assert!(!out.contains("node/node-a"), "{args:?}: {out}{err}");
     }
 }
 

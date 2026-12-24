@@ -72,8 +72,8 @@ enum Commands {
         #[arg(required_unless_present = "raw")]
         resource_type: Option<String>,
 
-        /// Resource name (optional)
-        name: Option<String>,
+        /// Resource names (TYPE NAME...; TYPE/NAME arguments are accepted too)
+        names: Vec<String>,
 
         /// Namespace (for namespaced resources)
         #[arg(skip)]
@@ -1824,7 +1824,7 @@ async fn main() -> Result<()> {
         }
         Commands::Get {
             resource_type,
-            name,
+            names,
             namespace,
             all_namespaces,
             output,
@@ -1855,7 +1855,7 @@ async fn main() -> Result<()> {
             commands::get::execute_enhanced_with(
                 &client,
                 &resource_type,
-                name.as_deref(),
+                &names,
                 ns,
                 all_namespaces,
                 output.as_deref(),

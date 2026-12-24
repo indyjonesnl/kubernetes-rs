@@ -121,6 +121,49 @@ pub fn normalize_multiple_resources_args(args: &[String]) -> Vec<String> {
     args.to_vec()
 }
 
+/// `ResourceTypeOrNameArgs` (builder.go): what `TYPE NAME...`, `TYPE/NAME...`
+/// and `TYPE1,TYPE2 NAME...` ask for, in order. A type without a name selects
+/// the whole collection.
+pub fn resource_requests(args: &[String]) -> Result<Vec<(String, Option<String>)>> {
+    let args = normalize_multiple_resources_args(args);
+    let Some((first, names)) = args.split_first() else {
+        return Ok(Vec::new());
+    };
+    // `hasCombinedTypeArgs`.
+    let slashed = args.iter().filter(|a| a.contains('/')).count();
+    if slashed > 0 {
+        if slashed != args.len() {
+            bail!("there is no need to specify a resource type as a separate argument when passing arguments in resource/name form (e.g. 'kubectl get resource/<resource_name>' instead of 'kubectl get resource resource/<resource_name>'");
+        }
+        return args.iter().map(|a| split_resource_type_name(a)).collect();
+    }
+    let types = split_resource_argument(first);
+    if names.is_empty() {
+        return Ok(types.into_iter().map(|t| (t.to_string(), None)).collect());
+    }
+    // `visitByName`; several types were already paired with every name.
+    Ok(names
+        .iter()
+        .map(|n| (types[0].to_string(), Some(n.clone())))
+        .collect())
+}
+
+/// `splitResourceTypeName` (builder.go), for an argument with a slash.
+fn split_resource_type_name(arg: &str) -> Result<(String, Option<String>)> {
+    let mut segments = arg.split('/');
+    let (resource, name) = (
+        segments.next().unwrap_or_default(),
+        segments.next().unwrap_or_default(),
+    );
+    if segments.next().is_some() {
+        bail!("arguments in resource/name form may not have more than one slash");
+    }
+    if resource.is_empty() || name.is_empty() || split_resource_argument(resource).len() != 1 {
+        bail!("arguments in resource/name form must have a single resource and name");
+    }
+    Ok((resource.to_string(), Some(name.to_string())))
+}
+
 /// The resources the command acts on. Per-object failures are returned apart
 /// (`ContinueOnError`) so the valid targets are still processed.
 pub async fn build_targets(
@@ -153,34 +196,17 @@ pub async fn build_targets(
         }
         return Ok((targets, errs));
     }
-    let args = normalize_multiple_resources_args(s.args);
-    let (first, rest) = args.split_first().ok_or_else(|| {
-        anyhow!("You must provide one or more resources by argument or filename.")
-    })?;
-    let pairs: Vec<(String, Option<String>)> = if first.contains('/') {
-        args.iter()
-            .map(|x| {
-                let (t, n) = crate::commands::get::parse_resource_slash(x);
-                (t.to_string(), n.map(String::from))
-            })
-            .collect()
-    } else if rest.is_empty() {
-        split_resource_argument(first)
-            .into_iter()
-            .map(|t| (t.to_string(), None))
-            .collect()
-    } else {
-        let kind = split_resource_argument(first)[0];
-        rest.iter()
-            .map(|n| (kind.to_string(), Some(n.clone())))
-            .collect()
-    };
+    let pairs = resource_requests(s.args)?;
+    if pairs.is_empty() {
+        bail!("You must provide one or more resources by argument or filename.");
+    }
+    let slash_form = s.args.first().is_some_and(|a| a.contains('/'));
     // builder.go:visitBySelector: a selector (or --all, which is the
     // everything-selector) cannot be combined with names or resource/name.
     let non_empty = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
     let by_selector = s.all || non_empty(s.selector) || non_empty(s.field_selector);
     if by_selector {
-        if first.contains('/') {
+        if slash_form {
             bail!("selectors and the all flag cannot be used when passing resource/name arguments");
         }
         if pairs.iter().any(|(_, n)| n.is_some()) {

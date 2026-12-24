@@ -316,3 +316,147 @@ async fn kubeproxy_config_file_change_watcher() {
     assert!(init_config_file_watcher(&dir.join("missing")).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+const HEADER: &str = "apiVersion: kubeproxy.config.k8s.io/v1alpha1\nkind: KubeProxyConfiguration\n";
+
+/// The `logging:` block kubeadm writes into the kube-proxy ConfigMap: an
+/// integer `flushFrequency` (`TimeOrMetaDuration`) and `null` vmodule.
+#[test]
+fn kubeproxy_config_loads_the_kubeadm_logging_block() {
+    let c = load_config(&format!(
+        "{HEADER}logging:\n  flushFrequency: 0\n  options:\n    json:\n      infoBufferSize: \"0\"\n    text:\n      infoBufferSize: \"0\"\n  verbosity: 0\n  vmodule: null\n"
+    ))
+    .unwrap();
+    assert!(errs(&c).is_empty(), "{:?}", errs(&c));
+    let out = serde_json::to_value(&c.logging).unwrap();
+    assert_eq!(out["flushFrequency"], "5s");
+    assert_eq!(out["format"], "text");
+}
+
+/// `TimeOrMetaDuration` writes back the form it read (types.go:73-90).
+#[test]
+fn kubeproxy_config_keeps_the_flush_frequency_form() {
+    for (input, want) in [
+        ("1000000000", serde_json::json!(1_000_000_000_i64)),
+        ("2s", serde_json::json!("2s")),
+    ] {
+        let c = load_config(&format!("{HEADER}logging:\n  flushFrequency: {input}\n")).unwrap();
+        let out = serde_json::to_value(&c.logging).unwrap();
+        assert_eq!(out["flushFrequency"], want);
+    }
+}
+
+/// `logsapi.Validate` with the gates of the config itself
+/// (validation.go `Validate`).
+#[test]
+fn kubeproxy_config_logging_options_follow_the_config_feature_gates() {
+    let logging = "logging:\n  options:\n    text:\n      splitStream: true\n";
+    let c = load_config(&format!("{HEADER}{logging}")).unwrap();
+    assert_eq!(
+        errs(&c),
+        vec!["KubeProxyConfiguration.logging.options.text.splitStream: Feature LoggingAlphaOptions is disabled"]
+    );
+    let c = load_config(&format!(
+        "{HEADER}featureGates:\n  LoggingAlphaOptions: true\n{logging}"
+    ))
+    .unwrap();
+    assert!(errs(&c).is_empty(), "{:?}", errs(&c));
+}
+
+/// The whole `config.conf` of a kubeadm kube-proxy ConfigMap, `null`s and
+/// zero values included.
+#[test]
+fn kubeproxy_config_loads_a_kubeadm_config() {
+    let c = load_config(
+        r#"apiVersion: kubeproxy.config.k8s.io/v1alpha1
+bindAddress: 0.0.0.0
+bindAddressHardFail: false
+clientConnection:
+  acceptContentTypes: ""
+  burst: 0
+  contentType: ""
+  kubeconfig: /var/lib/kube-proxy/kubeconfig.conf
+  qps: 0
+clusterCIDR: 10.244.0.0/16
+configSyncPeriod: 0s
+conntrack:
+  maxPerCore: null
+  min: null
+  tcpBeLiberal: false
+  tcpCloseWaitTimeout: null
+  tcpEstablishedTimeout: null
+  udpStreamTimeout: 0s
+  udpTimeout: 0s
+detectLocal:
+  bridgeInterface: ""
+  interfaceNamePrefix: ""
+detectLocalMode: ""
+enableProfiling: false
+healthzBindAddress: ""
+hostnameOverride: ""
+iptables:
+  localhostNodePorts: null
+  masqueradeAll: false
+  masqueradeBit: null
+  minSyncPeriod: 0s
+  syncPeriod: 0s
+ipvs:
+  excludeCIDRs: null
+  minSyncPeriod: 0s
+  scheduler: ""
+  strictARP: false
+  syncPeriod: 0s
+  tcpFinTimeout: 0s
+  tcpTimeout: 0s
+  udpTimeout: 0s
+kind: KubeProxyConfiguration
+logging:
+  flushFrequency: 0
+  options:
+    json:
+      infoBufferSize: "0"
+    text:
+      infoBufferSize: "0"
+  verbosity: 0
+metricsBindAddress: ""
+mode: ""
+nftables:
+  masqueradeAll: false
+  masqueradeBit: null
+  minSyncPeriod: 0s
+  syncPeriod: 0s
+nodePortAddresses: null
+oomScoreAdj: null
+portRange: ""
+showHiddenMetricsForVersion: ""
+winkernel:
+  enableDSR: false
+  forwardHealthCheckVip: false
+  networkName: ""
+  rootHnsEndpointName: ""
+  sourceVip: ""
+"#,
+    )
+    .unwrap();
+    assert!(errs(&c).is_empty(), "{:?}", errs(&c));
+}
+
+/// `resource.QuantityValue` is written back as `Quantity.String()`.
+#[test]
+fn kubeproxy_config_keeps_the_info_buffer_size_unit() {
+    for (input, want) in [
+        ("\"1Ki\"", "1Ki"),
+        ("\"1Mi\"", "1Mi"),
+        ("\"2M\"", "2M"),
+        ("1000", "1k"),
+        ("1.5", "1500m"),
+        ("1e3", "1k"),
+    ] {
+        let c = load_config(&format!(
+            "{HEADER}logging:\n  options:\n    json:\n      infoBufferSize: {input}\n"
+        ))
+        .unwrap();
+        let out = serde_json::to_value(&c.logging).unwrap();
+        assert_eq!(out["options"]["json"]["infoBufferSize"], want);
+    }
+}

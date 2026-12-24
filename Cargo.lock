@@ -2572,7 +2572,7 @@ dependencies = [
  "pem",
  "serde",
  "serde_json",
- "signature",
+ "signature 2.2.0",
  "simple_asn1",
  "zeroize",
 ]
@@ -4232,6 +4232,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-types",
  "kubernetes-rs-validation-base",
+ "serde",
  "tracing",
  "tracing-subscriber",
 ]

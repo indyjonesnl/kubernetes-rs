@@ -114,8 +114,8 @@ fn info_buffer_size_is_a_quantity() {
         "--log-json-info-buffer-size=1M",
     ])
     .unwrap();
-    assert_eq!(a.log_text_info_buffer_size, 2048);
-    assert_eq!(a.log_json_info_buffer_size, 1_000_000);
+    assert_eq!(a.log_text_info_buffer_size.value(), 2048);
+    assert_eq!(a.log_json_info_buffer_size.value(), 1_000_000);
 }
 
 #[test]

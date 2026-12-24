@@ -138,7 +138,7 @@ fn vmodule_items() {
 fn alpha_options_need_alpha_gate() {
     let mut c = base();
     c.options.text.split_stream = true;
-    c.options.json.info_buffer_size = 4096;
+    c.options.json.info_buffer_size = 4096.into();
     assert!(run(&c, true, true).is_empty());
     let errs = run(&c, false, true);
     assert_eq!(

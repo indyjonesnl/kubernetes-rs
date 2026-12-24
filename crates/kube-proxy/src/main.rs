@@ -386,6 +386,7 @@ fn config_from_flags(
             .with_context(|| format!("invalid --feature-gates: invalid value of {name}"))?;
         c.feature_gates.insert(name.trim().to_string(), value);
     }
+    c.logging = args.logging.to_config();
     c.client_connection.kubeconfig = args.kubeconfig.clone().unwrap_or_default();
     c.client_connection.qps = args.kube_api_qps;
     c.client_connection.burst = args.kube_api_burst;
@@ -528,10 +529,48 @@ fn apply_iptables_period_flags(args: &mut Args) -> Result<()> {
     Ok(())
 }
 
+/// `copyLogsFromFlags` (options.go:257-288): a logging flag given on the
+/// command line wins over the config file; `--vmodule` items go before the
+/// file's.
+fn copy_logs_from_flags(
+    matches: &clap::ArgMatches,
+    args: &kubernetes_rs_logging::LoggingArgs,
+    to: &mut kubernetes_rs_kube_proxy::config::LoggingConfiguration,
+) {
+    let changed =
+        |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+    let from = args.to_config();
+    if changed("logging_format") {
+        to.format = from.format;
+    }
+    if changed("log_flush_frequency") {
+        to.flush_frequency = from.flush_frequency;
+    }
+    if changed("v") {
+        to.verbosity = from.verbosity;
+    }
+    if changed("vmodule") {
+        let file = std::mem::replace(&mut to.vmodule, from.vmodule);
+        to.vmodule.extend(file);
+    }
+    if changed("log_text_split_stream") {
+        to.options.text.split_stream = from.options.text.split_stream;
+    }
+    if changed("log_text_info_buffer_size") {
+        to.options.text.info_buffer_size = from.options.text.info_buffer_size;
+    }
+    if changed("log_json_split_stream") {
+        to.options.json.split_stream = from.options.json.split_stream;
+    }
+    if changed("log_json_info_buffer_size") {
+        to.options.json.info_buffer_size = from.options.json.info_buffer_size;
+    }
+}
+
 /// `Options.Complete` (options.go:205-241) for `--config`: load the file,
 /// apply `--hostname-override`, validate the fully resolved config
 /// (`Options.Validate`) and let it replace the flag values it covers.
-fn apply_config_file(args: &mut Args) -> Result<()> {
+fn apply_config_file(args: &mut Args, matches: &clap::ArgMatches) -> Result<()> {
     use kubernetes_rs_kube_proxy::config as kpc;
     let Some(path) = args.config.clone() else {
         return Ok(());
@@ -540,6 +579,7 @@ fn apply_config_file(args: &mut Args) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     kpc::process_hostname_override(&mut cfg, &args.hostname_override)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    copy_logs_from_flags(matches, &args.logging, &mut cfg.logging);
     let internal = kpc::convert_to_internal(&cfg);
     args.min_sync_period_ns = Some(internal.min_sync_period.0.max(0) as u64);
     args.sync_period_ns = Some(internal.sync_period.0.max(0) as u64);
@@ -785,7 +825,7 @@ async fn main() -> Result<()> {
         .unwrap();
     args.version.print_and_exit_if_requested();
     if args.config.is_some() {
-        apply_config_file(&mut args)?;
+        apply_config_file(&mut args, &matches)?;
     } else {
         apply_iptables_period_flags(&mut args)?;
     }
@@ -848,8 +888,15 @@ async fn main() -> Result<()> {
         );
     }
 
-    let _log_flush =
-        kubernetes_rs_logging::init_from_flags("kube-proxy", &args.log_level, &args.logging)?;
+    // `logsapi.ValidateAndApplyAsField(&opts.config.Logging, ...)`
+    // (server.go:120-124). A config file's block was validated with the rest of
+    // the file.
+    let _log_flush = match &args.loaded_config {
+        Some(c) => kubernetes_rs_logging::apply("kube-proxy", &args.log_level, &c.logging)?,
+        None => {
+            kubernetes_rs_logging::init_from_flags("kube-proxy", &args.log_level, &args.logging)?
+        }
+    };
 
     // `Options.Run` (options.go:367-372) always runs `platformCleanup`
     // (server_linux.go:427-445). The mode is iptables, so a normal start
@@ -1088,6 +1135,14 @@ mod init_only_flag_tests {
 mod client_connection_tests {
     use super::*;
 
+    fn no_flags() -> clap::ArgMatches {
+        <Args as clap::CommandFactory>::command().get_matches_from([
+            "kube-proxy",
+            "--node-name",
+            "n",
+        ])
+    }
+
     fn parse(extra: &[&str]) -> Args {
         let mut v: Vec<&str> = vec!["kube-proxy", "--node-name", "n"];
         v.extend_from_slice(extra);
@@ -1140,7 +1195,7 @@ mod client_connection_tests {
             "--kube-api-burst=199",
             "--kube-api-content-type=application/yaml",
         ]);
-        apply_config_file(&mut a).unwrap();
+        apply_config_file(&mut a, &no_flags()).unwrap();
         assert_eq!((a.kube_api_qps, a.kube_api_burst), (3.0, 4));
         assert_eq!(a.kube_api_content_type, "application/json");
         assert_eq!(a.kube_api_accept_content_types, "application/yaml");
@@ -1159,7 +1214,7 @@ mod client_connection_tests {
         )
         .unwrap();
         let mut a = parse(&["--config", file.to_str().unwrap(), "--kube-api-qps=99"]);
-        apply_config_file(&mut a).unwrap();
+        apply_config_file(&mut a, &no_flags()).unwrap();
         assert_eq!((a.kube_api_qps, a.kube_api_burst), (5.0, 10));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1269,7 +1324,7 @@ mod client_connection_tests {
         .unwrap();
         let mut a = parse(&["--config", file.to_str().unwrap()]);
         assert!(a.kubeconfig.is_none() && a.api_server_url.is_none());
-        apply_config_file(&mut a).unwrap();
+        apply_config_file(&mut a, &no_flags()).unwrap();
         assert_eq!(a.kubeconfig.as_deref(), kc.to_str());
         let c = resolve_client_connection(a.kubeconfig.as_deref(), None, false, false)
             .unwrap()
@@ -1538,6 +1593,14 @@ mod iptables_period_flag_tests {
 mod cluster_cidr_flag_tests {
     use super::*;
 
+    fn no_flags() -> clap::ArgMatches {
+        <Args as clap::CommandFactory>::command().get_matches_from([
+            "kube-proxy",
+            "--node-name",
+            "n",
+        ])
+    }
+
     fn config(flags: &[&str]) -> KubeProxyConfig {
         let mut argv = vec!["kube-proxy", "--node-name", "n"];
         argv.extend_from_slice(flags);
@@ -1589,7 +1652,7 @@ mod cluster_cidr_flag_tests {
             path.to_str().unwrap(),
         ])
         .unwrap();
-        apply_config_file(&mut args).unwrap();
+        apply_config_file(&mut args, &no_flags()).unwrap();
         let c = kube_proxy_config(&args);
         assert_eq!(c.detect_local_cluster_cidrs, ["10.7.0.0/16"]);
         assert_eq!(c.detect_local_mode, "ClusterCIDR");
@@ -1681,5 +1744,71 @@ mod deprecated_port_flag_tests {
         apply_deprecated_port_flags(&mut a);
         assert_eq!(a.healthz_bind_address, "127.0.0.2:1234");
         assert_eq!(kube_proxy_config(&a).metrics_bind_address, "127.0.0.3:4321");
+    }
+}
+
+#[cfg(test)]
+mod logging_flag_tests {
+    use super::*;
+    use kubernetes_rs_kube_proxy::config::LoggingConfiguration;
+
+    const CONFIG: &str = "apiVersion: kubeproxy.config.k8s.io/v1alpha1
+kind: KubeProxyConfiguration
+logging:
+  format: json
+  flushFrequency: 1s
+  verbosity: 10
+";
+
+    fn complete(config: &str, flags: &[&str]) -> LoggingConfiguration {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.yaml");
+        std::fs::write(&file, config).unwrap();
+        let mut argv = vec!["kube-proxy", "--node-name", "n", "--config"];
+        argv.push(file.to_str().unwrap());
+        argv.extend_from_slice(flags);
+        let matches = <Args as clap::CommandFactory>::command().get_matches_from(argv);
+        let mut args = <Args as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
+        apply_config_file(&mut args, &matches).unwrap();
+        args.loaded_config.unwrap().logging
+    }
+
+    // TestOptionsComplete "logging-config" (options_test.go).
+    #[test]
+    fn the_config_file_sets_logging() {
+        let c = complete(CONFIG, &[]);
+        assert_eq!(c.format, "json");
+        assert_eq!(c.flush_frequency, 1_000_000_000);
+        assert_eq!(c.verbosity, 10);
+    }
+
+    // TestOptionsComplete "both": flags win, `--vmodule` items come first.
+    #[test]
+    fn logging_flags_win_over_the_config_file() {
+        let file = "apiVersion: kubeproxy.config.k8s.io/v1alpha1
+kind: KubeProxyConfiguration
+logging:
+  verbosity: 10
+  vmodule:
+  - filePattern: foo
+    verbosity: 6
+";
+        let c = complete(file, &["-v=7", "--vmodule", "goo=8"]);
+        assert_eq!(c.verbosity, 7);
+        let patterns: Vec<&str> = c.vmodule.iter().map(|i| i.file_pattern.as_str()).collect();
+        assert_eq!(patterns, ["goo", "foo"]);
+    }
+
+    // `fsFlag.Changed`, not "differs from the default".
+    #[test]
+    fn a_flag_given_with_its_default_value_still_wins() {
+        assert_eq!(complete(CONFIG, &["-v=0"]).verbosity, 0);
+    }
+
+    // options.go:176-178: without a file the flags are the configuration.
+    #[test]
+    fn logging_flags_reach_the_flag_built_config() {
+        let args = Args::try_parse_from(["kube-proxy", "--node-name", "n", "-v=3"]).unwrap();
+        assert_eq!(config_from_flags(&args).unwrap().logging.verbosity, 3);
     }
 }

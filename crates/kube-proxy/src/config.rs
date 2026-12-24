@@ -14,6 +14,7 @@
 
 use crate::serve_metrics::{append_port_if_needed, PROXY_STATUS_PORT};
 use crate::service_map::{parse_cidr_sloppy, parse_ip_sloppy};
+use kubernetes_rs_common::feature_gates::LocalGates;
 use kubernetes_rs_common::go_duration::{format_go_duration, parse_go_duration};
 use kubernetes_rs_validation_base::field::{Error, ErrorList, Path};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -70,9 +71,6 @@ pub const LOCAL_MODE_NODE_CIDR: &str = "NodeCIDR";
 pub const LOCAL_MODE_BRIDGE_INTERFACE: &str = "BridgeInterface";
 pub const LOCAL_MODE_INTERFACE_NAME_PREFIX: &str = "InterfaceNamePrefix";
 
-/// `logsapi.LogFlushFreqDefault`.
-const LOG_FLUSH_FREQ_DEFAULT: Duration = Duration::secs(5);
-
 /// `componentbaseconfigv1alpha1.ClientConnectionConfiguration`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -84,14 +82,7 @@ pub struct ClientConnectionConfiguration {
     pub burst: i32,
 }
 
-/// The parts of `logsapi.LoggingConfiguration` the validation reads.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct LoggingConfiguration {
-    pub format: String,
-    pub flush_frequency: Duration,
-    pub verbosity: u32,
-}
+pub use kubernetes_rs_logging::LoggingConfiguration;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -254,11 +245,7 @@ pub fn set_defaults(obj: &mut KubeProxyConfiguration) {
     if obj.client_connection.burst == 0 {
         obj.client_connection.burst = 10;
     }
-    // logsapi.SetRecommendedLoggingConfiguration.
-    if obj.logging.format.is_empty() {
-        obj.logging.format = "text".to_string();
-    }
-    zero_to(&mut obj.logging.flush_frequency, LOG_FLUSH_FREQ_DEFAULT);
+    obj.logging.set_recommended();
 }
 
 // ---------------------------------------------------------------------------
@@ -476,8 +463,19 @@ pub fn validate(config: &InternalKubeProxyConfiguration, windows: bool) -> Error
         &config.detect_local,
         &new_path.child("DetectLocalConfiguration"),
     ));
-    errs.extend(validate_logging(
+    // `logsapi.Validate(&config.Logging, effectiveFeatures, ...)`: the gates of
+    // the process with the config's own applied. An unknown one is reported
+    // above.
+    let mut gates = LocalGates::deep_copy();
+    let configured: Vec<(String, bool)> = config
+        .feature_gates
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    let _ = gates.set_from_map(&configured);
+    errs.extend(kubernetes_rs_logging::validate(
         &config.logging,
+        &|name| gates.enabled_by_name(name),
         &new_path.child("logging"),
     ));
     errs
@@ -776,34 +774,6 @@ fn validate_detect_local_configuration(
         }
         _ => ErrorList::new(),
     }
-}
-
-/// `logsapi.Validate` (component-base/logs/api/v1/options.go:139-172): flush
-/// frequency, supported format and the int32 verbosity bound.
-fn validate_logging(c: &LoggingConfiguration, fld_path: &Path) -> ErrorList {
-    let mut errs = ErrorList::new();
-    if c.flush_frequency.0 <= 0 {
-        errs.push(Error::invalid(
-            &fld_path.child("flushFrequency"),
-            c.flush_frequency.to_string(),
-            "Must be greater than zero",
-        ));
-    }
-    if c.format != "text" && c.format != "json" {
-        errs.push(Error::invalid(
-            &fld_path.child("format"),
-            c.format.clone(),
-            "Unsupported log format",
-        ));
-    }
-    if c.verbosity > i32::MAX as u32 {
-        errs.push(Error::invalid(
-            &fld_path.child("verbosity"),
-            i64::from(c.verbosity),
-            format!("Must be <= {}", i32::MAX),
-        ));
-    }
-    errs
 }
 
 // ---------------------------------------------------------------------------

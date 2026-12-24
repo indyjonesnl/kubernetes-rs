@@ -37,6 +37,7 @@ mod table_printer_meta;
 mod table_printer_pod;
 mod table_printers_core;
 mod token_auth_file;
+mod transform_created;
 mod upstream_golden;
 mod warning_request_recorder;
 mod x509_cert_uid;

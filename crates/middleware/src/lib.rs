@@ -2030,8 +2030,8 @@ pub async fn normalize_content_type_middleware(
     // the meta.k8s.io/v1 Table builder used by kubectl's columnar output
     // and informer-cache clients. Triggered by the `as=` parameter in the
     // Accept header. We only convert when the upstream handler returned a
-    // 200 application/json body — error Status objects are left alone so
-    // clients still see the original failure shape.
+    // successful application/json body — error Status objects are left alone
+    // so clients still see the original failure shape.
     //
     // The `wire` half of the negotiation determines the response envelope:
     // `application/json` clients get the converted JSON document directly;
@@ -2129,7 +2129,10 @@ pub async fn normalize_content_type_middleware(
             }
             return Ok(Response::from_parts(parts, Body::new(events)));
         }
-        if response.status() == StatusCode::OK {
+        // `transformResponseObject` (response.go:314-343) converts every object
+        // response with the handler's status code: a create's 201
+        // (handlers/create.go:235) as much as a get's 200.
+        if response.status().is_success() {
             let response_ct = response
                 .headers()
                 .get(axum::http::header::CONTENT_TYPE)

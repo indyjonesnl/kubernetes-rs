@@ -530,6 +530,24 @@ async fn evict_once_with(
         &std::path::Path,
     ),
 ) -> (Vec<Pod>, Pod) {
+    let (evicted, pod, _) = evict_once_keeping_storage(fail_kill, signal, arrange).await;
+    (evicted, pod)
+}
+
+/// [`evict_once_with`], and the storage the pass wrote to.
+async fn evict_once_keeping_storage(
+    fail_kill: bool,
+    signal: EvictionSignal,
+    arrange: impl FnOnce(
+        &kubernetes_rs_cri::fake::FakeCri,
+        &kubernetes_rs_kubelet::kubelet::Kubelet,
+        &std::path::Path,
+    ),
+) -> (
+    Vec<Pod>,
+    Pod,
+    std::sync::Arc<kubernetes_rs_storage::StorageBackend>,
+) {
     use kubernetes_rs_storage::{Storage, StorageBackend};
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("fake-cri.sock");
@@ -594,7 +612,37 @@ async fn evict_once_with(
     arrange(&fake, &kubelet, dir.path());
     let evicted = kubelet.synchronize_eviction().await;
     let pod: Pod = storage.get("/registry/pods/default/b-low").await.unwrap();
-    (evicted, pod)
+    (evicted, pod, storage)
+}
+
+/// `evictPod` records the eviction with `AnnotatedEventf`
+/// (eviction_manager.go:620).
+#[tokio::test]
+async fn the_evicted_event_names_the_starved_resource() {
+    use kubernetes_rs_common::resources::Event;
+    use kubernetes_rs_storage::Storage;
+    // A sandbox statistic: a pod without any gets no annotations.
+    let (_, _, storage) =
+        evict_once_keeping_storage(false, EvictionSignal::PidAvailable, |fake, _, _| {
+            fake.set_pod_sandbox_stats(vec![kubernetes_rs_cri::v1::PodSandboxStats {
+                attributes: Some(kubernetes_rs_cri::v1::PodSandboxAttributes {
+                    metadata: Some(kubernetes_rs_cri::v1::PodSandboxMetadata {
+                        uid: "b-low".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                linux: Some(Default::default()),
+                ..Default::default()
+            }]);
+        })
+        .await;
+    let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
+    let event = events.iter().find(|e| e.reason == "Evicted").unwrap();
+    let annotations = event.metadata.annotations.as_ref().unwrap();
+    assert_eq!(annotations["starved_resource"], "pids");
+    assert_eq!(annotations["offending_containers"], "");
+    assert_eq!(annotations["offending_containers_usage"], "");
 }
 
 /// `synchronize` (eviction_manager.go:396-442): under pressure the pods are

@@ -111,6 +111,25 @@ pub async fn record_event<S: Storage + ?Sized>(
         .await;
 }
 
+/// [`record_event`] with annotations (`AnnotatedEventf`).
+pub async fn record_annotated_event<S: Storage + ?Sized>(
+    recorder: &EventRecorder<S>,
+    involved: &ObjectReference,
+    node_name: Option<&str>,
+    event_type: EventType,
+    reason: &str,
+    message: &str,
+    annotations: std::collections::HashMap<String, String>,
+) {
+    let source = EventSource {
+        component: KUBELET_COMPONENT.to_string(),
+        host: node_name.filter(|n| !n.is_empty()).map(str::to_string),
+    };
+    let _ = recorder
+        .annotated_event(involved, &source, event_type, reason, message, annotations)
+        .await;
+}
+
 /// `involvedObject` for a PVC event.
 pub fn pvc_object_reference(pvc: &PersistentVolumeClaim) -> ObjectReference {
     ObjectReference {

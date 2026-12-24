@@ -8617,7 +8617,7 @@ impl Kubelet {
         // (eviction_manager.go:420-442).
         if let Some(pod) = ranked.into_iter().next() {
             // 1s for hard thresholds, MaxPodGracePeriodSeconds for soft.
-            let (grace, message) = {
+            let (grace, (message, annotations)) = {
                 let manager = self.eviction_manager.lock().unwrap();
                 (
                     manager.grace_period_override(pod, &signal),
@@ -8630,13 +8630,14 @@ impl Kubelet {
                 )
             };
             warn!("Evicting pod {}: {message}", pod.metadata.name);
-            crate::volume_plugins::util::node_expander::record_event(
+            crate::volume_plugins::util::node_expander::record_annotated_event(
                 &self.node_event_recorder,
                 &crate::events::pod_object_reference(pod),
                 Some(&self.node_name),
                 kubernetes_rs_common::resources::EventType::Warning,
                 "Evicted",
                 &message,
+                annotations,
             )
             .await;
             // `evictPod` returns true when the kill fails too: the status is
@@ -8711,6 +8712,7 @@ impl Kubelet {
             }
             let (memory, processes) = sandbox.unwrap_or_default();
             let stats = crate::eviction::PodStats {
+                memory_reported: crate::eviction::pod_memory_reported(memory, &containers),
                 memory_working_set_bytes: memory.unwrap_or_else(|| {
                     containers
                         .iter()

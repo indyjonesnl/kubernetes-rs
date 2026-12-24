@@ -17,6 +17,7 @@
 //!
 //! Not ported: metrics.
 
+use crate::component_metrics;
 use crate::signal::ShutdownContext;
 use crate::{Error, Result};
 use async_trait::async_trait;
@@ -160,6 +161,8 @@ impl LeaderElector {
         if config.lock.identity().is_empty() {
             return invalid("Lock identity is empty");
         }
+        // leaderelection.go:112 `le.metrics.leaderOff`.
+        component_metrics::set_leader_status(&config.name, false);
         Ok(Self {
             config,
             clock: Arc::new(Utc::now),
@@ -270,6 +273,7 @@ impl LeaderElector {
             self.maybe_report_transition();
             if succeeded {
                 self.config.lock.record_event("became leader").await;
+                component_metrics::set_leader_status(&self.config.name, true);
                 info!(lock = %desc, "Successfully acquired lease");
                 return true;
             }
@@ -313,6 +317,8 @@ impl LeaderElector {
                 break;
             }
         }
+        // leaderelection.go:298 `le.metrics.leaderOff`.
+        component_metrics::set_leader_status(&self.config.name, false);
         self.config.lock.record_event("stopped leading").await;
         // if we hold the lease, give it up
         if self.config.release_on_cancel {
@@ -418,6 +424,7 @@ impl LeaderElector {
         }
 
         // 3. We're going to try to update.
+        component_metrics::leader_slowpath_exercised(&self.config.name);
         let record = LeaderElectionRecord {
             holder_identity: lock.identity(),
             lease_duration_seconds: self.config.lease_duration.as_secs() as i32,
@@ -503,6 +510,7 @@ impl LeaderElector {
         if self.is_leader() {
             record.acquire_time = old.acquire_time;
             record.leader_transitions = old.leader_transitions;
+            component_metrics::leader_slowpath_exercised(&self.config.name);
         } else {
             record.leader_transitions = old.leader_transitions + 1;
         }

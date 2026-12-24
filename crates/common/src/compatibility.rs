@@ -360,7 +360,7 @@ pub struct VersionInfo {
 
 /// `baseversion.Get()` (component-base/version/base.go): the build-stamped
 /// info. kubernetes-rs stamps these as constants.
-fn base_version_get() -> VersionInfo {
+pub(crate) fn base_version_get() -> VersionInfo {
     VersionInfo {
         major: "1".to_string(),
         minor: "35".to_string(),

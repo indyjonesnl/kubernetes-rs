@@ -703,6 +703,10 @@ pub fn apply_feature_gates(args: &Args) -> Result<()> {
         kubernetes_rs_common::compatibility::DEFAULT_KUBE_COMPONENT,
         &effective_version,
     );
+    // `legacyregistry` process collector, build info and
+    // `featureGate.AddMetrics`.
+    kubernetes_rs_common::component_metrics::register();
+    kubernetes_rs_common::component_metrics::add_feature_metrics();
     Ok(())
 }
 

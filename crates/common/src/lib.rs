@@ -12,6 +12,7 @@ pub mod capabilities;
 pub mod clusterauthenticationtrust;
 pub mod compat_version_metrics;
 pub mod compatibility;
+pub mod component_metrics;
 pub mod correlated;
 pub mod crd_openapi;
 pub mod crd_openapi_spec;

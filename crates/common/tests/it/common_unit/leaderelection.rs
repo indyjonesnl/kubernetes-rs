@@ -361,6 +361,59 @@ mod tests {
         );
     }
 
+    /// The series of one lease in a leader election vector (the clientgo
+    /// leaderelection metrics provider).
+    fn lease_series(metric: &str, lease: &str) -> Option<f64> {
+        let families = prometheus::default_registry().gather();
+        let family = families.iter().find(|f| f.name() == metric)?;
+        let series = family
+            .get_metric()
+            .iter()
+            .find(|m| m.get_label().iter().any(|l| l.value() == lease))?;
+        Some(series.get_gauge().value() + series.get_counter().value())
+    }
+
+    /// leaderelection.go:112, :271, :298 (master status) and :481 (slow path).
+    #[tokio::test]
+    async fn leadership_is_exposed_as_metrics() {
+        let status = "leader_election_master_status";
+        let lock = FakeLock::new("baz", None);
+        let started = Arc::new(tokio::sync::Notify::new());
+        let mut cfg = fast_config(lock.clone());
+        cfg.name = "metrics-lease".into();
+        let n = started.clone();
+        cfg.callbacks.on_started_leading = Arc::new(move |_| n.notify_one());
+        let e = Arc::new(LeaderElector::new(cfg).unwrap());
+        assert_eq!(lease_series(status, "metrics-lease"), Some(0.0));
+        let ctx = ShutdownContext::new();
+        let run = tokio::spawn({
+            let e = e.clone();
+            let ctx = ctx.clone();
+            async move { e.run(ctx).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("became leader");
+        assert_eq!(lease_series(status, "metrics-lease"), Some(1.0));
+        ctx.cancel();
+        run.await.unwrap();
+        assert_eq!(lease_series(status, "metrics-lease"), Some(0.0));
+    }
+
+    #[tokio::test]
+    async fn a_leader_on_the_slow_path_is_counted() {
+        let lock = FakeLock::new("baz", None);
+        let mut cfg = config(lock.clone());
+        cfg.name = "slowpath-lease".into();
+        let e = LeaderElector::new(cfg).unwrap();
+        // Creating the lease is not the slow path.
+        assert!(e.try_acquire_or_renew().await);
+        let slowpath = "leader_election_slowpath_total";
+        assert_eq!(lease_series(slowpath, "slowpath-lease"), None);
+        assert!(e.try_coordinated_renew().await);
+        assert_eq!(lease_series(slowpath, "slowpath-lease"), Some(1.0));
+    }
+
     /// Run returns (firing OnStoppedLeading) as soon as a renew cannot succeed
     /// within RenewDeadline: it never resumes as a follower
     /// (leaderelection.go:208-230). Another holder steals the lease.

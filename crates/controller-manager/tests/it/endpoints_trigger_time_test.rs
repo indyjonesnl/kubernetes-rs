@@ -136,6 +136,10 @@ async fn test_last_trigger_change_time_tracks_pod_ready_transition() {
     let status = pod.status.as_mut().unwrap();
     status.conditions.as_mut().unwrap()[0].last_transition_time = Some(ready_at);
     status.pod_ip = Some("1.2.3.5".to_string());
+    // `podIPs[0]` is `podIP` in every stored Pod.
+    status.pod_i_ps = Some(vec![kubernetes_rs_common::resources::PodIP {
+        ip: "1.2.3.5".to_string(),
+    }]);
     storage.update(&pod_key, &pod).await.unwrap();
     controller.reconcile_all().await.unwrap();
     assert_eq!(

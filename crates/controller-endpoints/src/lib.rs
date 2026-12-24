@@ -9,6 +9,7 @@ pub mod endpointslice;
 pub mod endpointslice_tracker;
 pub mod endpointslicemirroring;
 mod events;
+pub mod pod_endpoints;
 pub mod repack;
 pub mod slice_reconciler;
 pub mod trigger_time_tracker;

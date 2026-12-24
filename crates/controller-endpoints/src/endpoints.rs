@@ -1,8 +1,13 @@
+use crate::address_type::{get_endpoint_addresses, ADDRESS_TYPE_IPV4, ADDRESS_TYPE_IPV6};
 use crate::endpoints_tracker::StaleEndpointsTracker;
 use crate::events::record_warning;
+use crate::pod_endpoints::{find_port, should_pod_be_in_endpoints, should_set_hostname};
+use crate::repack::repack_subsets;
 use crate::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
 use anyhow::Result;
 use futures::StreamExt;
+use kubernetes_rs_common::resources::service::IPFamily;
+use kubernetes_rs_common::resources::PodIP;
 use kubernetes_rs_common::resources::{
     EndpointAddress, EndpointPort, EndpointReference, EndpointSubset, Endpoints, Pod, Service,
 };
@@ -11,6 +16,7 @@ use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rej
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
 };
+use kubernetes_rs_validation_base::ip::parse_ip_sloppy;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{debug, error};
@@ -134,66 +140,6 @@ fn truncate_endpoint_subsets(subsets: &mut [EndpointSubset], cap: usize) -> bool
     }
 
     true
-}
-
-/// Split each subset into per-node subsets so no resulting subset contains
-/// addresses from more than one node. Each output subset preserves the ports
-/// of the input subset its addresses came from — when the named-targetPort
-/// path produced multiple subsets with different resolved ports, the per-node
-/// grouping must keep each (node, ports) combination distinct so pods on
-/// different nodes are not stamped with another node's resolved port.
-/// Addresses with no `node_name` are grouped under a single empty-node bucket.
-/// Output is sorted by (node name, serialized ports) for deterministic,
-/// order-independent results. Used to enforce `internalTrafficPolicy=Local`.
-pub fn split_subsets_by_node(subsets: Vec<EndpointSubset>) -> Vec<EndpointSubset> {
-    use std::collections::BTreeMap;
-
-    // (node, serialized-ports) -> (ready, notReady, actual ports). The ports
-    // are keyed alongside the node so distinct port tuples (from the
-    // named-targetPort multi-subset path) yield distinct output subsets.
-    #[allow(clippy::type_complexity)]
-    let mut by_node: BTreeMap<
-        (String, String),
-        (
-            Vec<EndpointAddress>,
-            Vec<EndpointAddress>,
-            Option<Vec<EndpointPort>>,
-        ),
-    > = BTreeMap::new();
-
-    for subset in subsets {
-        let ports = subset.ports.clone();
-        let ports_key = serde_json::to_string(&ports).unwrap_or_default();
-        for addr in subset.addresses.into_iter().flatten() {
-            let node = addr.node_name.clone().unwrap_or_default();
-            by_node
-                .entry((node, ports_key.clone()))
-                .or_insert_with(|| (Vec::new(), Vec::new(), ports.clone()))
-                .0
-                .push(addr);
-        }
-        for addr in subset.not_ready_addresses.into_iter().flatten() {
-            let node = addr.node_name.clone().unwrap_or_default();
-            by_node
-                .entry((node, ports_key.clone()))
-                .or_insert_with(|| (Vec::new(), Vec::new(), ports.clone()))
-                .1
-                .push(addr);
-        }
-    }
-
-    by_node
-        .into_values()
-        .map(|(ready, not_ready, ports)| EndpointSubset {
-            addresses: if ready.is_empty() { None } else { Some(ready) },
-            not_ready_addresses: if not_ready.is_empty() {
-                None
-            } else {
-                Some(not_ready)
-            },
-            ports,
-        })
-        .collect()
 }
 
 /// `EndpointControllerConfiguration`; the defaults are
@@ -585,23 +531,7 @@ impl<S: Storage + 'static> EndpointsController<S> {
             service_name
         );
 
-        // Build endpoint subsets from matching pods
-        let publish_not_ready = service.spec.publish_not_ready_addresses.unwrap_or(false);
-        let mut subsets =
-            self.build_endpoint_subsets(&matching_pods, &service.spec.ports, publish_not_ready);
-
-        // internalTrafficPolicy=Local: segregate addresses by node so a
-        // node-local kube-proxy only consumes endpoints scheduled on the same
-        // node. Mirrors upstream behavior where the proxy filters endpoints by
-        // the local node's name (pkg/proxy topology / internalTrafficPolicy).
-        // We surface that here as one EndpointSubset per node, ensuring no
-        // subset mixes addresses from more than one node.
-        if matches!(
-            service.spec.internal_traffic_policy,
-            Some(kubernetes_rs_common::resources::ServiceInternalTrafficPolicy::Local)
-        ) {
-            subsets = split_subsets_by_node(subsets);
-        }
+        let mut subsets = build_endpoint_subsets(service, &matching_pods);
 
         // Enforce the upstream 1000-address Endpoints capacity cap and emit
         // the `endpoints.kubernetes.io/over-capacity=truncated` annotation
@@ -638,7 +568,9 @@ impl<S: Storage + 'static> EndpointsController<S> {
         if let Some(cur) = &existing {
             let cur_labels = cur.metadata.labels.clone().unwrap_or_default();
             let cur_annotations = cur.metadata.annotations.clone().unwrap_or_default();
-            if cur.subsets == subsets
+            // "it may be a difference in the hash algorithm": compare the
+            // stored subsets repacked too (:474-478).
+            if (cur.subsets == subsets || repack_subsets(&cur.subsets) == subsets)
                 && labels_correct_for_endpoints(&cur_labels, &svc_labels)
                 && capacity_annotation_set_correctly(&cur_annotations, &cur.subsets)
             {
@@ -774,247 +706,104 @@ impl<S: Storage + 'static> EndpointsController<S> {
             .iter()
             .all(|(key, value)| pod_labels.get(key).map(|v| v == value).unwrap_or(false))
     }
+}
 
-    /// Build endpoint subsets from pods, separating ready and not-ready pods.
-    /// K8s ref: pkg/controller/endpoint/endpoints_controller.go — syncService
-    fn build_endpoint_subsets(
-        &self,
-        pods: &[&Pod],
-        service_ports: &[kubernetes_rs_common::resources::ServicePort],
-        publish_not_ready: bool,
-    ) -> Vec<EndpointSubset> {
-        // Separate pods by readiness
-        let mut ready_addresses = Vec::new();
-        let mut not_ready_addresses = Vec::new();
+/// The address of `pod` in the IP family of `service`
+/// (`podToEndpointAddressForService`, endpoints_controller.go:221-264).
+fn pod_address(service: &Service, pod: &Pod) -> Option<EndpointAddress> {
+    let status = pod.status.as_ref()?;
+    let is_ipv6 = |ip: &str| parse_ip_sloppy(ip).is_some_and(|ip| ip.to_canonical().is_ipv6());
+    let ipv6 = match (
+        service.spec.ip_families.as_ref().and_then(|f| f.first()),
+        service.spec.cluster_ip.as_deref(),
+    ) {
+        (Some(family), _) => *family == IPFamily::IPv6,
+        (None, Some(ip)) if !ip.is_empty() && ip != "None" => is_ipv6(ip),
+        (None, _) => status.pod_ip.as_deref().is_some_and(is_ipv6),
+    };
+    let address_type = if ipv6 {
+        ADDRESS_TYPE_IPV6
+    } else {
+        ADDRESS_TYPE_IPV4
+    };
+    // `podIPs` mirrors `podIP` in every decoded Pod (the v1 conversion,
+    // pkg/apis/core/v1/conversion.go); objects read from storage may lack it.
+    let mut status = status.clone();
+    if status.pod_i_ps.as_ref().is_none_or(Vec::is_empty) {
+        status.pod_i_ps = status.pod_ip.clone().map(|ip| vec![PodIP { ip }]);
+    }
+    let ip = get_endpoint_addresses(&status, address_type)
+        .into_iter()
+        .next()?;
 
-        for pod in pods {
-            // K8s ShouldPodBeInEndpoints() checks:
-            // 1. Skip terminal pods (Succeeded/Failed)
-            // 2. Skip pods without IPs
-            // 3. Skip terminating pods (unless publishNotReadyAddresses)
-            // See: staging/src/k8s.io/endpointslice/util/controller_utils.go
-            let phase = pod.status.as_ref().and_then(|s| s.phase.as_ref());
-            if matches!(
-                phase,
-                Some(kubernetes_rs_common::types::Phase::Succeeded)
-                    | Some(kubernetes_rs_common::types::Phase::Failed)
-            ) {
-                continue; // Terminal pods are never in endpoints
-            }
-            if !publish_not_ready && pod.metadata.deletion_timestamp.is_some() {
-                continue; // Terminating pods excluded unless publishNotReady
-            }
+    Some(EndpointAddress {
+        ip,
+        hostname: should_set_hostname(pod, service)
+            .then(|| pod.spec.as_ref().and_then(|s| s.hostname.clone()))
+            .flatten(),
+        // `NodeName: &pod.Spec.NodeName`, never nil (:249-252).
+        node_name: Some(
+            pod.spec
+                .as_ref()
+                .and_then(|s| s.node_name.clone())
+                .unwrap_or_default(),
+        ),
+        target_ref: Some(EndpointReference {
+            kind: Some("Pod".to_string()),
+            namespace: pod.metadata.namespace.clone(),
+            name: Some(pod.metadata.name.clone()),
+            uid: Some(pod.metadata.uid.clone()),
+            ..Default::default()
+        }),
+    })
+}
 
-            // Skip pods without an IP address
-            let pod_ip = match &pod.status {
-                Some(status) => match &status.pod_ip {
-                    Some(ip) if !ip.is_empty() => ip.clone(),
-                    _ => {
-                        debug!(
-                            "Pod {}/{} has no IP, skipping",
-                            pod.metadata
-                                .namespace
-                                .as_ref()
-                                .unwrap_or(&"default".to_string()),
-                            &pod.metadata.name
-                        );
-                        continue;
-                    }
-                },
-                None => {
-                    debug!(
-                        "Pod {}/{} has no status, skipping",
-                        pod.metadata
-                            .namespace
-                            .as_ref()
-                            .unwrap_or(&"default".to_string()),
-                        &pod.metadata.name
-                    );
-                    continue;
-                }
-            };
+/// The subsets of a Service over its selected pods
+/// (`syncService`, endpoints_controller.go:405-451): one per pod and port
+/// (`addEndpointSubset`, :646-669), packed by `RepackSubsets`.
+fn build_endpoint_subsets(service: &Service, pods: &[&Pod]) -> Vec<EndpointSubset> {
+    // Unready and terminating pods count as ready with this set.
+    let publish_not_ready = service.spec.publish_not_ready_addresses.unwrap_or(false);
+    let headless = service.spec.cluster_ip.as_deref() == Some("None");
+    let mut subsets = Vec::new();
 
-            let address = EndpointAddress {
-                ip: pod_ip,
-                hostname: pod.spec.as_ref().and_then(|s| {
-                    // Only set hostname when subdomain is also set (K8s behavior)
-                    if s.subdomain.is_some() {
-                        s.hostname.clone().or(Some(pod.metadata.name.clone()))
-                    } else {
-                        None
-                    }
-                }),
-                node_name: pod.spec.as_ref().and_then(|s| s.node_name.clone()),
-                target_ref: Some(EndpointReference {
-                    kind: Some("Pod".to_string()),
-                    namespace: pod.metadata.namespace.clone(),
-                    name: Some(pod.metadata.name.clone()),
-                    uid: Some(pod.metadata.uid.clone()),
-                    ..Default::default()
-                }),
-            };
-
-            // Check if pod is ready — if publishNotReadyAddresses, all go to ready
-            if publish_not_ready || kubernetes_rs_common::podutil::is_pod_ready(pod) {
-                ready_addresses.push(address);
-            } else {
-                not_ready_addresses.push(address);
-            }
+    for pod in pods {
+        if !should_pod_be_in_endpoints(pod, publish_not_ready) {
+            continue;
         }
+        let Some(address) = pod_address(service, pod) else {
+            continue;
+        };
+        let ready = publish_not_ready || kubernetes_rs_common::podutil::is_pod_ready(pod);
+        let mut add = |ports: Option<Vec<EndpointPort>>| {
+            let address = vec![address.clone()];
+            subsets.push(EndpointSubset {
+                addresses: ready.then(|| address.clone()),
+                not_ready_addresses: (!ready).then_some(address),
+                ports,
+            });
+        };
 
-        // Check if any service port uses a named targetPort — if so, we need to
-        // resolve per-pod and group by resolved port tuple to create separate subsets.
-        let has_named_target_port = service_ports.iter().any(|sp| {
-            matches!(&sp.target_port, Some(kubernetes_rs_common::resources::IntOrString::String(s)) if s.parse::<u16>().is_err())
-        });
-
-        if has_named_target_port {
-            // Group pods by their resolved port tuple, since different pods may have
-            // different containerPort values for the same named port.
-            let mut port_groups: std::collections::HashMap<
-                Vec<u16>,
-                (Vec<EndpointAddress>, Vec<EndpointAddress>),
-            > = std::collections::HashMap::new();
-
-            for pod in pods {
-                let pod_ip = match &pod.status {
-                    Some(status) => match &status.pod_ip {
-                        Some(ip) if !ip.is_empty() => ip.clone(),
-                        _ => continue,
-                    },
-                    None => continue,
-                };
-
-                // Resolve each service port for this pod
-                let resolved_ports: Vec<u16> = service_ports
-                    .iter()
-                    .map(|sp| {
-                        match &sp.target_port {
-                            Some(kubernetes_rs_common::resources::IntOrString::Int(p)) => *p as u16,
-                            Some(kubernetes_rs_common::resources::IntOrString::String(s)) => {
-                                if let Ok(p) = s.parse::<u16>() {
-                                    p
-                                } else {
-                                    // Look up named port in pod's containers
-                                    Self::resolve_named_port(pod, s).unwrap_or(sp.port)
-                                }
-                            }
-                            None => sp.port,
-                        }
-                    })
-                    .collect();
-
-                let address = EndpointAddress {
-                    ip: pod_ip,
-                    hostname: pod.spec.as_ref().and_then(|s| {
-                        // Only set hostname when subdomain is also set (K8s behavior)
-                        if s.subdomain.is_some() {
-                            s.hostname.clone().or(Some(pod.metadata.name.clone()))
-                        } else {
-                            None
-                        }
-                    }),
-                    node_name: pod.spec.as_ref().and_then(|s| s.node_name.clone()),
-                    target_ref: Some(EndpointReference {
-                        kind: Some("Pod".to_string()),
-                        namespace: pod.metadata.namespace.clone(),
-                        name: Some(pod.metadata.name.clone()),
-                        uid: Some(pod.metadata.uid.clone()),
-                        ..Default::default()
-                    }),
-                };
-
-                let entry = port_groups
-                    .entry(resolved_ports)
-                    .or_insert_with(|| (Vec::new(), Vec::new()));
-                if kubernetes_rs_common::podutil::is_pod_ready(pod) {
-                    entry.0.push(address);
-                } else {
-                    entry.1.push(address);
-                }
+        if service.spec.ports.is_empty() {
+            // "Allow headless service not to have ports."
+            if headless {
+                add(None);
             }
-
-            // Create one subset per unique port combination
-            let mut subsets = Vec::new();
-            for (resolved_ports, (ready, not_ready)) in port_groups {
-                if ready.is_empty() && not_ready.is_empty() {
-                    continue;
-                }
-                let endpoint_ports: Vec<EndpointPort> = service_ports
-                    .iter()
-                    .zip(resolved_ports.iter())
-                    .map(|(sp, &port)| EndpointPort {
-                        name: sp.name.clone(),
-                        port,
-                        protocol: sp.protocol.clone(),
-                        app_protocol: None,
-                    })
-                    .collect();
-                subsets.push(EndpointSubset {
-                    addresses: if ready.is_empty() { None } else { Some(ready) },
-                    not_ready_addresses: if not_ready.is_empty() {
-                        None
-                    } else {
-                        Some(not_ready)
-                    },
-                    ports: if endpoint_ports.is_empty() {
-                        None
-                    } else {
-                        Some(endpoint_ports)
-                    },
-                });
-            }
-            subsets
-        } else {
-            // No named ports — simple path: all pods share the same port tuple
-            let endpoint_ports: Vec<EndpointPort> = service_ports
-                .iter()
-                .map(|sp| EndpointPort {
-                    name: sp.name.clone(),
-                    port: match &sp.target_port {
-                        Some(kubernetes_rs_common::resources::IntOrString::Int(p)) => *p as u16,
-                        None => sp.port,
-                        _ => sp.port,
-                    },
-                    protocol: sp.protocol.clone(),
-                    app_protocol: None,
-                })
-                .collect();
-
-            let mut subsets = Vec::new();
-            if !ready_addresses.is_empty() || !not_ready_addresses.is_empty() {
-                subsets.push(EndpointSubset {
-                    addresses: if ready_addresses.is_empty() {
-                        None
-                    } else {
-                        Some(ready_addresses)
-                    },
-                    not_ready_addresses: if not_ready_addresses.is_empty() {
-                        None
-                    } else {
-                        Some(not_ready_addresses)
-                    },
-                    ports: if endpoint_ports.is_empty() {
-                        None
-                    } else {
-                        Some(endpoint_ports)
-                    },
-                });
-            }
-            subsets
+            continue;
+        }
+        for service_port in &service.spec.ports {
+            let Some(port) = find_port(pod, service_port) else {
+                continue;
+            };
+            // `endpointPortFromServicePort` (:671-678).
+            add(Some(vec![EndpointPort {
+                name: service_port.name.clone(),
+                port: u16::try_from(port).unwrap_or_default(),
+                protocol: service_port.protocol.clone(),
+                app_protocol: service_port.app_protocol.clone(),
+            }]));
         }
     }
 
-    /// Resolve a named port to its containerPort value by searching the pod's containers.
-    fn resolve_named_port(pod: &Pod, port_name: &str) -> Option<u16> {
-        pod.spec.as_ref()?.containers.iter().find_map(|c| {
-            c.ports.as_ref()?.iter().find_map(|p| {
-                if p.name.as_deref() == Some(port_name) {
-                    u16::try_from(p.container_port).ok()
-                } else {
-                    None
-                }
-            })
-        })
-    }
+    repack_subsets(&subsets)
 }

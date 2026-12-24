@@ -8,6 +8,7 @@ mod endpointslice_tracker;
 mod events;
 mod mirroring_controller;
 mod mirroring_reconciler;
+mod pod_endpoints;
 mod repack;
 mod slice_reconciler;
 mod trigger_time_tracker;

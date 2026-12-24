@@ -770,14 +770,35 @@ pub enum SetCommands {
     Env {
         /// Resource (TYPE/NAME, e.g., deployment/registry)
         resource: String,
-        /// Environment variables (KEY=VALUE or KEY-)
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        /// Environment variables (KEY=VALUE, KEY-, or `-` to read stdin)
         env_vars: Vec<String>,
+        /// Specify a key-value pair for an environment variable to set into each container
+        #[arg(short = 'e', long = "env")]
+        env: Vec<String>,
+        /// The name of a resource (configmap/NAME or secret/NAME) from which to inject environment variables
+        #[arg(long)]
+        from: Option<String>,
+        /// Prefix to append to variable names
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Comma-separated list of keys to import from specified resource
+        #[arg(long, value_delimiter = ',')]
+        keys: Vec<String>,
+        /// If true, allow environment to be overwritten, otherwise reject updates that overwrite existing environment
+        #[arg(
+            long,
+            num_args = 0..=1,
+            require_equals = true,
+            default_value_t = true,
+            default_missing_value = "true",
+            action = clap::ArgAction::Set
+        )]
+        overwrite: bool,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
         /// Container name
-        #[arg(short = 'c', long)]
+        #[arg(short = 'c', long, visible_alias = "containers")]
         container: Option<String>,
         /// List environment variables
         #[arg(long)]

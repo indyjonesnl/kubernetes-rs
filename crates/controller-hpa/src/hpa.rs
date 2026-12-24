@@ -1,14 +1,18 @@
+use crate::hpa_events::{metric_failure, metric_name};
 use crate::hpa_pod_grouping as grp_defaults;
 use anyhow::Result;
 use chrono::Utc;
 use kubernetes_rs_common::resources::autoscaling::ResourceMetricStatus;
+use kubernetes_rs_common::resources::EventType;
 use kubernetes_rs_common::resources::{
     Deployment, HorizontalPodAutoscaler, HorizontalPodAutoscalerCondition,
     HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus, MetricValueStatus, ReplicaSet,
     StatefulSet,
 };
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WatchEvent, WorkQueue};
+use kubernetes_rs_storage::{
+    build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
+};
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 
@@ -24,6 +28,7 @@ const CONCURRENT_HPA_SYNCS: usize = 5;
 
 pub struct HorizontalPodAutoscalerController<S: Storage> {
     storage: Arc<S>,
+    pub(crate) recorder: EventRecorder<S>,
     metrics_client: Arc<dyn MetricsClient>,
     /// Per-HPA scale-event history feeding `spec.behavior` rate policies.
     scale_events: crate::hpa_behavior::ScaleEventStore,
@@ -62,6 +67,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             }
         };
         Self {
+            recorder: EventRecorder::new(Arc::clone(&storage)),
             storage,
             metrics_client,
             scale_events: Default::default(),
@@ -105,6 +111,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
     /// Test/explicit constructor — inject any MetricsClient.
     pub fn with_metrics_client(storage: Arc<S>, metrics_client: Arc<dyn MetricsClient>) -> Self {
         Self {
+            recorder: EventRecorder::new(Arc::clone(&storage)),
             storage,
             metrics_client,
             scale_events: Default::default(),
@@ -294,6 +301,8 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     "Failed to get current replicas for HPA {}/{}: {}",
                     namespace, hpa.metadata.name, e
                 );
+                self.record_hpa_event(hpa, EventType::Warning, "FailedGetScale", &e.to_string())
+                    .await;
                 // Update status with error condition
                 self.update_hpa_status_with_error(hpa, &format!("Failed to get target: {}", e))
                     .await?;
@@ -307,8 +316,8 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         );
 
         // 2. Calculate desired replica count based on metrics
-        let (desired_replicas, metric_statuses) = match self
-            .calculate_desired_replicas(hpa, current_replicas, namespace)
+        let (desired_replicas, metric_statuses, rescale_reason) = match self
+            .compute_desired_replicas(hpa, current_replicas, namespace)
             .await
         {
             Ok(v) => v,
@@ -317,6 +326,13 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     "Failed to calculate desired replicas for HPA {}/{}: {}",
                     namespace, hpa.metadata.name, e
                 );
+                self.record_hpa_event(
+                    hpa,
+                    EventType::Warning,
+                    "FailedComputeMetricsReplicas",
+                    &e.to_string(),
+                )
+                .await;
                 // Update status with error condition
                 self.update_hpa_status_with_error(
                     hpa,
@@ -347,10 +363,25 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     "Failed to scale target for HPA {}/{}: {}",
                     namespace, hpa.metadata.name, e
                 );
+                self.record_hpa_event(
+                    hpa,
+                    EventType::Warning,
+                    "FailedRescale",
+                    &format!("New size: {desired_replicas}; reason: {rescale_reason}; error: {e}"),
+                )
+                .await;
                 self.update_hpa_status_with_error(hpa, &format!("Failed to scale: {}", e))
                     .await?;
                 return Ok(());
             }
+
+            self.record_hpa_event(
+                hpa,
+                EventType::Normal,
+                "SuccessfulRescale",
+                &format!("New size: {desired_replicas}; reason: {rescale_reason}"),
+            )
+            .await;
 
             // Record the scale event so spec.behavior period windows rate-limit
             // subsequent reconciles (upstream storeScaleEvent).
@@ -559,6 +590,20 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         current_replicas: i32,
         namespace: &str,
     ) -> Result<(i32, Vec<MetricStatus>)> {
+        let (desired, statuses, _) = self
+            .compute_desired_replicas(hpa, current_replicas, namespace)
+            .await?;
+        Ok((desired, statuses))
+    }
+
+    /// [`Self::calculate_desired_replicas`] plus `rescaleReason`
+    /// (horizontal.go:823-900).
+    async fn compute_desired_replicas(
+        &self,
+        hpa: &HorizontalPodAutoscaler,
+        current_replicas: i32,
+        namespace: &str,
+    ) -> Result<(i32, Vec<MetricStatus>, String)> {
         let min_replicas = hpa.spec.min_replicas.unwrap_or(1);
         let max_replicas = hpa.spec.max_replicas;
         let key = format!("{}/{}", namespace, hpa.metadata.name);
@@ -570,22 +615,25 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         // `reconcileAutoscaler`: scaled to zero, or outside the bounds, no
         // metric is consulted.
         if current_replicas == 0 && min_replicas != 0 {
-            return Ok((0, Vec::new()));
+            return Ok((0, Vec::new(), String::new()));
         }
         if current_replicas > max_replicas {
-            return Ok((max_replicas, Vec::new()));
+            let reason = "Current number of replicas above Spec.MaxReplicas";
+            return Ok((max_replicas, Vec::new(), reason.to_string()));
         }
         if current_replicas < min_replicas {
-            return Ok((min_replicas, Vec::new()));
+            let reason = "Current number of replicas below Spec.MinReplicas";
+            return Ok((min_replicas, Vec::new(), reason.to_string()));
         }
         let metrics = match &hpa.spec.metrics {
             Some(m) if !m.is_empty() => m,
-            _ => return Ok((current_replicas, Vec::new())),
+            _ => return Ok((current_replicas, Vec::new(), String::new())),
         };
 
         // `computeReplicasForMetrics`: the highest proposal wins. An invalid
         // metric is skipped unless all are, or the rest would scale down.
         let mut proposal = 0;
+        let mut proposal_metric = String::new();
         // `statuses[i]` belongs to `metrics[i]`; a failed metric leaves its
         // slot empty.
         let mut statuses = vec![
@@ -609,12 +657,22 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 Ok((desired, status)) => {
                     if proposal == 0 || desired > proposal {
                         proposal = desired;
+                        proposal_metric = metric_name(metric);
                     }
                     statuses[i] = status;
                 }
                 Err(e) => {
+                    let (reason, message, prefix) = metric_failure(metric, &e);
+                    self.record_hpa_event(hpa, EventType::Warning, reason, &message)
+                        .await;
                     invalid += 1;
-                    first_error.get_or_insert(e);
+                    first_error.get_or_insert_with(|| {
+                        if prefix.is_empty() {
+                            anyhow::anyhow!("{message}")
+                        } else {
+                            anyhow::anyhow!("{prefix}: {message}")
+                        }
+                    });
                 }
             }
         }
@@ -688,7 +746,14 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             stabilized.min(current_replicas.saturating_mul(2).max(4))
         };
         let bounded = rated.max(min_replicas).min(max_replicas);
-        Ok((bounded, statuses))
+        let reason = if proposal > current_replicas {
+            format!("{proposal_metric} above target")
+        } else if proposal < current_replicas {
+            "All metrics below target".to_string()
+        } else {
+            String::new()
+        };
+        Ok((bounded, statuses, reason))
     }
 
     /// Calculate desired replicas + status for a single metric.
@@ -1088,9 +1153,24 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         // upstream `updateStatus` (pkg/controller/podautoscaler/horizontal.go)
         // is `UpdateStatus` on `hpa.DeepCopy()`. A Conflict propagates so the
         // worker requeues rate-limited (#2153).
-        self.storage.update_status_cas(&key, &updated_hpa).await?;
+        self.update_status(&key, &updated_hpa).await?;
         debug!("Updated HPA status: {}/{}", namespace, hpa.metadata.name);
 
+        Ok(())
+    }
+
+    /// `updateStatus` (horizontal.go:1445-1455).
+    async fn update_status(&self, key: &str, hpa: &HorizontalPodAutoscaler) -> Result<()> {
+        if let Err(e) = self.storage.update_status_cas(key, hpa).await {
+            self.record_hpa_event(
+                hpa,
+                EventType::Warning,
+                "FailedUpdateStatus",
+                &e.to_string(),
+            )
+            .await;
+            return Err(e.into());
+        }
         Ok(())
     }
 
@@ -1139,7 +1219,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         });
 
         // Same conditional status write as the success path (#2153).
-        self.storage.update_status_cas(&key, &updated_hpa).await?;
+        self.update_status(&key, &updated_hpa).await?;
         debug!(
             "Updated HPA status with error: {}/{}",
             namespace, hpa.metadata.name

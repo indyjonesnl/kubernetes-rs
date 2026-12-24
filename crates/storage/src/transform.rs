@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use kubernetes_rs_common::storage_value::{
-    identity::new_encrypt_check_transformer, DefaultContext, Transformer,
+    identity::new_encrypt_check_transformer, Context, Transformer,
 };
 
 /// `schema.GroupResource` as `(group, resource)`; either part may be `*`.
@@ -208,6 +208,38 @@ pub(crate) fn group_resource_of_key(key: &str) -> Option<(String, String)> {
     Some(("?".to_string(), resource.to_string()))
 }
 
+/// The `value.Context` of one object: its authenticated data and the
+/// `GroupResource.String()` the transformation metrics are labelled with.
+struct ResourceContext<'a> {
+    authenticated_data: &'a str,
+    group_resource: String,
+}
+
+impl<'a> ResourceContext<'a> {
+    fn new(authenticated_data: &'a str, group: &str, resource: &str) -> Self {
+        // `?` is `group_resource_of_key`'s "no known group".
+        let group_resource = if group.is_empty() || group == "?" {
+            resource.to_string()
+        } else {
+            format!("{resource}.{group}")
+        };
+        Self {
+            authenticated_data,
+            group_resource,
+        }
+    }
+}
+
+impl Context for ResourceContext<'_> {
+    fn authenticated_data(&self) -> &[u8] {
+        self.authenticated_data.as_bytes()
+    }
+
+    fn group_resource(&self) -> &str {
+        &self.group_resource
+    }
+}
+
 /// Shared, swappable handle to the active [`ResourceTransformers`]; the
 /// encryption-config reload controller replaces the inner value
 /// (`encryptionconfig.DynamicTransformers.transformTracker`).
@@ -251,7 +283,7 @@ impl TransformerHandle {
             return Ok(data.to_vec());
         };
         set.transformer_for_resource(&group, &resource)
-            .transform_to_storage(data, &DefaultContext::new(aad_key.as_bytes()))
+            .transform_to_storage(data, &ResourceContext::new(aad_key, &group, &resource))
             .map_err(|e| e.to_string())
     }
 
@@ -273,7 +305,7 @@ impl TransformerHandle {
             return Ok((data.to_vec(), false));
         };
         set.transformer_for_resource(&group, &resource)
-            .transform_from_storage(data, &DefaultContext::new(aad_key.as_bytes()))
+            .transform_from_storage(data, &ResourceContext::new(aad_key, &group, &resource))
             .map_err(|e| e.to_string())
     }
 }
@@ -519,6 +551,26 @@ mod backend {
 
         async fn compact(&self, revision: i64) -> Result<i64> {
             self.inner.compact(revision).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod resource_context_tests {
+    use super::*;
+
+    /// `schema.GroupResource.String()`; a key with no known group has none.
+    #[test]
+    fn group_resource_label() {
+        for (group, resource, label) in [
+            ("", "secrets", "secrets"),
+            ("apps", "deployments", "deployments.apps"),
+            ("?", "ranges", "ranges"),
+        ] {
+            assert_eq!(
+                ResourceContext::new("k", group, resource).group_resource(),
+                label
+            );
         }
     }
 }

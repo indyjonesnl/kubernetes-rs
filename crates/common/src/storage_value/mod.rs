@@ -12,17 +12,20 @@
 //!
 //! Deliberate differences from Go (Rust has no ambient `context.Context`):
 //! the `ctx` parameter of every method is dropped. In upstream it only carries
-//! the `RequestInfo` used to label `apiserver_storage_transformation_*`
-//! metrics and the level-6 error log; neither is ported yet (see the PR for the
-//! tracked deferrals), so the error log here has no request attributes.
+//! the `RequestInfo` of the request, used for the `resource` label of the
+//! [`metrics`] and for the level-6 error log. The label comes from
+//! [`Context::group_resource`] instead, and the error log here has no request
+//! attributes.
 
 pub mod aes;
 pub mod aes_extended_nonce;
 pub mod aescbc;
 pub mod identity;
+mod metrics;
 pub mod secretbox;
 
 use std::fmt;
+use std::time::Instant;
 
 /// Error produced by a [`Transformer`]. Upstream returns plain Go `error`
 /// values; only their message is observable, so a message-carrying type is the
@@ -58,6 +61,12 @@ pub trait Context {
     /// to data that strongly identifies the value, such as the key and
     /// creation version of the stored data.
     fn authenticated_data(&self) -> &[u8];
+
+    /// `schema.GroupResource.String()` of the value (`secrets`,
+    /// `deployments.apps`): upstream's `getResourceFromContext`.
+    fn group_resource(&self) -> &str {
+        ""
+    }
 }
 
 /// `value.DefaultContext`: a simple implementation of [`Context`] for a slice
@@ -129,6 +138,8 @@ pub fn new_prefix_transformers(
     err: Option<Error>,
     transformers: Vec<PrefixTransformer>,
 ) -> Box<dyn Transformer> {
+    // transformer.go's package `init`: here when a transformer is first built.
+    metrics::register_metrics();
     let err = err.unwrap_or_else(|| {
         Error::new("the provided value does not match any of the supported transformers")
     });
@@ -170,6 +181,16 @@ impl Read for PrefixTransformers {
         data: &[u8],
         data_ctx: &dyn Context,
     ) -> Result<(Vec<u8>, bool), Error> {
+        let start = Instant::now();
+        let record = |prefix: &[u8], failed: bool| {
+            metrics::record_transformation(
+                data_ctx.group_resource(),
+                "from_storage",
+                prefix,
+                start.elapsed(),
+                failed,
+            );
+        };
         let mut errs: Vec<Error> = Vec::new();
         for (i, transformer) in self.transformers.iter().enumerate() {
             if data.starts_with(&transformer.prefix) {
@@ -182,6 +203,11 @@ impl Read for PrefixTransformers {
                 // it shall throw an error, but that error should not prevent the next subsequent transformer from being tried.
                 if transformer.prefix.is_empty() && result.is_err() {
                     continue;
+                }
+                if transformer.prefix.is_empty() {
+                    record(b"identity", result.is_err());
+                } else {
+                    record(&transformer.prefix, result.is_err());
                 }
                 // It is valid to have overlapping prefixes when the same encryption provider
                 // is specified multiple times but with different keys (the first provider is
@@ -202,6 +228,7 @@ impl Read for PrefixTransformers {
             log_transform_err(&err, "failed to decrypt data");
             return Err(err);
         }
+        record(b"unknown", true);
         Err(self.err.clone())
     }
 }
@@ -210,8 +237,17 @@ impl Write for PrefixTransformers {
     /// `TransformToStorage` uses the first transformer and adds its prefix to
     /// the data.
     fn transform_to_storage(&self, data: &[u8], data_ctx: &dyn Context) -> Result<Vec<u8>, Error> {
+        let start = Instant::now();
         let transformer = &self.transformers[0];
-        let result = match transformer.transformer.transform_to_storage(data, data_ctx) {
+        let result = transformer.transformer.transform_to_storage(data, data_ctx);
+        metrics::record_transformation(
+            data_ctx.group_resource(),
+            "to_storage",
+            &transformer.prefix,
+            start.elapsed(),
+            result.is_err(),
+        );
+        let result = match result {
             Ok(r) => r,
             Err(err) => {
                 log_transform_err(&err, "failed to encrypt data");

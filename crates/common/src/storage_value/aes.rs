@@ -149,9 +149,11 @@ fn die(msg: &str) {
 
 /// `GenerateKey` generates a random key using system randomness.
 pub fn generate_key(length: usize) -> Result<Vec<u8>, Error> {
+    let start = std::time::Instant::now();
     let mut key = vec![0u8; length];
-    random_nonce(&mut key)?;
-    Ok(key)
+    let result = random_nonce(&mut key);
+    super::metrics::record_data_key_generation(start.elapsed(), result.is_err());
+    result.map(|()| key)
 }
 
 /// `NewGCMTransformerWithUniqueKeyUnsafe` is the same as

@@ -1,6 +1,7 @@
 //! Ports of the upstream tests for `k8s.io/apiserver/pkg/storage/value`:
 //! - `transformer_test.go` (`TestPrefixFrom`, `TestPrefixTo`; the metric and
-//!   log-format tests depend on unported metrics/request-info, deferred)
+//!   log-format tests depend on unported request-info, deferred)
+//! - `metrics_test.go` (`TestTotals`, the non-gRPC cases)
 //! - `encrypt/aes/aes_test.go` (`TestGCMDataStable`, `TestGCMUnsafeNonceOverflow`,
 //!   `TestGCMUnsafeCompatibility`, `TestGCMLegacyDataCompatibility`,
 //!   `TestGCMUnsafeNonceGen`, `TestGCMNonce`, `TestGCMKeyRotation`, and
@@ -662,4 +663,126 @@ fn test_extended_nonce_gcm_short_data() {
         err.message(),
         "the stored data was shorter than the required size"
     );
+}
+
+struct ResourceContext(&'static str);
+
+impl Context for ResourceContext {
+    fn authenticated_data(&self) -> &[u8] {
+        b""
+    }
+
+    fn group_resource(&self) -> &str {
+        self.0
+    }
+}
+
+/// The samples of the metric family `name` whose `label` is `value`, as
+/// (sorted `k=v` labels, counter value or histogram sample count).
+fn samples(name: &str, label: &str, value: &str) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = prometheus::default_registry()
+        .gather()
+        .iter()
+        .filter(|f| f.name() == name)
+        .flat_map(|f| f.get_metric())
+        .filter(|m| {
+            m.get_label()
+                .iter()
+                .any(|l| l.name() == label && l.value() == value)
+        })
+        .map(|m| {
+            let labels: Vec<String> = m
+                .get_label()
+                .iter()
+                .map(|l| format!("{}={}", l.name(), l.value()))
+                .collect();
+            let n = m.get_counter().value() as u64 + m.get_histogram().sample_count();
+            (labels.join(","), n)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// `TestTotals` (metrics_test.go): both directions are counted with the
+/// resource, the prefix and the status; only successes are timed.
+#[test]
+fn test_totals() {
+    for (prefix, err, status) in [
+        ("k8s:enc:ok:v1:", None, "OK"),
+        (
+            "k8s:enc:bad:v1:",
+            Some(Error::new("test error")),
+            "unknown-non-grpc",
+        ),
+    ] {
+        let failed = err.is_some();
+        let resource: &'static str = if failed { "bad.example.com" } else { "secrets" };
+        let t = new_prefix_transformers(
+            None,
+            vec![PrefixTransformer {
+                prefix: prefix.as_bytes().to_vec(),
+                transformer: Box::new(TestTransformer {
+                    from: b"value".to_vec(),
+                    err,
+                    ..Default::default()
+                }),
+            }],
+        );
+        let ctx = ResourceContext(resource);
+        assert_eq!(t.transform_to_storage(b"value", &ctx).is_err(), failed);
+        let stored = format!("{prefix}value");
+        assert_eq!(
+            t.transform_from_storage(stored.as_bytes(), &ctx).is_err(),
+            failed
+        );
+
+        let expected: Vec<(String, u64)> = ["from_storage", "to_storage"]
+            .iter()
+            .map(|op| {
+                let labels = format!(
+                    "resource={resource},status={status},transformation_type={op},transformer_prefix={prefix}"
+                );
+                (labels, 1)
+            })
+            .collect();
+        let total = "apiserver_storage_transformation_operations_total";
+        assert_eq!(samples(total, "resource", resource), expected);
+        let timed = samples(
+            "apiserver_storage_transformation_duration_seconds",
+            "transformer_prefix",
+            prefix,
+        );
+        assert_eq!(timed.len(), if failed { 0 } else { 2 });
+    }
+}
+
+/// `TestTotals`'s data key half: both families exist once a key is generated,
+/// with or without a transformer, and the key is timed, not counted as a
+/// failure.
+#[test]
+fn test_data_key_generation_metrics() {
+    let generate = || kubernetes_rs_common::storage_value::aes::generate_key(32).unwrap();
+    generate();
+    let family = |name: &str| {
+        prometheus::default_registry()
+            .gather()
+            .into_iter()
+            .find(|f| f.name() == name)
+            .unwrap_or_else(|| panic!("{name} is not registered"))
+    };
+    let generated = || {
+        family("apiserver_storage_data_key_generation_duration_seconds").get_metric()[0]
+            .get_histogram()
+            .sample_count()
+    };
+    let failures = || {
+        family("apiserver_storage_data_key_generation_failures_total").get_metric()[0]
+            .get_counter()
+            .value()
+    };
+    let (before, failed_before) = (generated(), failures());
+    generate();
+    assert!(generated() > before);
+    assert_eq!(failures(), failed_before);
 }

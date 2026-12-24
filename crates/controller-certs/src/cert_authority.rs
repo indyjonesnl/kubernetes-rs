@@ -146,25 +146,29 @@ fn read_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 
 /// `keyutil.ParsePrivateKeyPEM` (client-go/util/keyutil/key.go): accepts PKCS#1
 /// (`RSA PRIVATE KEY`), SEC1 (`EC PRIVATE KEY`) and PKCS#8 (`PRIVATE KEY`).
-/// rcgen only reads PKCS#8, so the first two are wrapped into a PKCS#8
-/// `PrivateKeyInfo` (RFC 5958) carrying the same key.
+/// The first key block that parses wins; other blocks, and key blocks that do
+/// not parse, are passed over.
 fn parse_private_key_pem(key_pem: &str) -> Result<KeyPair> {
-    let Some(block) = pem::parse_many(key_pem)
+    pem::parse_many(key_pem)
         .map_err(|e| anyhow!("{e}"))?
-        .into_iter()
-        .find(|p| {
+        .iter()
+        .filter(|p| {
             matches!(
                 p.tag(),
                 "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY"
             )
         })
-    else {
-        return Err(anyhow!(
-            "data does not contain a valid RSA or ECDSA private key"
-        ));
-    };
+        .find_map(|block| parse_key_block(block).ok())
+        .ok_or_else(|| anyhow!("data does not contain a valid RSA or ECDSA private key"))
+}
+
+/// One key block. rcgen only reads PKCS#8, so PKCS#1 and SEC1 keys are wrapped
+/// into a PKCS#8 `PrivateKeyInfo` (RFC 5958) carrying the same key.
+fn parse_key_block(block: &pem::Pem) -> Result<KeyPair> {
     let alg_id = match block.tag() {
-        "PRIVATE KEY" => return KeyPair::from_pem(key_pem).map_err(|e| anyhow!("{e}")),
+        "PRIVATE KEY" => {
+            return KeyPair::try_from(block.contents()).map_err(|e| anyhow!("{e}"));
+        }
         // rsaEncryption (1.2.840.113549.1.1.1), NULL parameters
         "RSA PRIVATE KEY" => der_tlv(
             0x30,

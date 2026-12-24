@@ -150,3 +150,48 @@ async fn anonymous_default_admits_credential_less_request() {
     let (status, _, _) = send(router, axum::http::Method::GET, COLLECTION, None).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+/// `anonymous.conditions` (anonymous.go `Authenticator`): only the listed paths,
+/// compared exactly, may be anonymous; other requests are 401 unless they
+/// authenticate.
+#[tokio::test]
+async fn anonymous_conditions_limit_the_paths() {
+    let backend = Arc::new(StorageBackend::new_memory());
+    let token_manager = Arc::new(TokenManager::new(SECRET));
+    let state = ApiServerState::new(
+        backend.clone(),
+        token_manager.clone(),
+        Arc::new(AlwaysAllowAuthorizer),
+        Arc::new(MetricsRegistry::new()),
+    )
+    .with_anonymous_paths([
+        "/version".to_string(),
+        "/api/v1/namespaces/default".to_string(),
+    ]);
+    let router = build_router(Arc::new(state));
+    seed_service_account(&backend, "alice", "default", "uid-alice").await;
+    let token = sa_token(&token_manager, "alice", "default", "uid-alice");
+    let get = |uri: &'static str, bearer: Option<&str>| {
+        let router = router.clone();
+        let bearer = bearer.map(str::to_string);
+        async move {
+            send(router, axum::http::Method::GET, uri, bearer.as_deref())
+                .await
+                .0
+        }
+    };
+
+    assert_eq!(get("/version", None).await, StatusCode::OK);
+    assert_eq!(get("/version?timeout=1s", None).await, StatusCode::OK);
+    // `req.URL.Path` keeps the trailing slash, so it is another path.
+    assert_eq!(get("/version/", None).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(get(COLLECTION, None).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(get(COLLECTION, Some(&token)).await, StatusCode::OK);
+    // `req.URL.Path` is decoded (`%74` is `t`); no such namespace is seeded.
+    assert_eq!(
+        get("/api/v1/namespaces/defaul%74", None).await,
+        StatusCode::NOT_FOUND
+    );
+    // The comparison is case-sensitive.
+    assert_eq!(get("/Version", None).await, StatusCode::UNAUTHORIZED);
+}

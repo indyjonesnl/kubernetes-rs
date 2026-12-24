@@ -57,6 +57,9 @@ pub struct CelMappings {
 #[derive(Debug, Clone)]
 pub struct OidcOptions {
     pub issuer_url: String,
+    /// `Issuer.DiscoveryURL`: where the provider's configuration is read
+    /// instead of `<issuer>/.well-known/openid-configuration`.
+    pub discovery_url: Option<String>,
     /// `Issuer.Audiences` (`--oidc-client-id` is the single audience).
     pub audiences: Vec<String>,
     pub username_claim: String,
@@ -123,6 +126,7 @@ impl OidcOptions {
         }
         Ok(Self {
             issuer_url: issuer_url.to_string(),
+            discovery_url: None,
             audiences: vec![client_id.to_string()],
             username_claim: username_claim.to_string(),
             username_prefix: prefix,
@@ -178,6 +182,7 @@ impl OidcOptions {
             .collect();
         Ok(Self {
             issuer_url: j.issuer.url.clone(),
+            discovery_url: j.issuer.discovery_url.clone().filter(|d| !d.is_empty()),
             audiences: j.issuer.audiences.clone(),
             username_claim: m.username.claim.clone(),
             username_prefix: m.username.prefix.clone().unwrap_or_default(),
@@ -243,6 +248,7 @@ impl KeySource for StaticKeys {
 /// Keys discovered from the issuer (`oidc.NewProvider` + `NewRemoteKeySet`).
 pub struct DiscoveryKeys {
     issuer: String,
+    discovery_url: Option<String>,
     client: reqwest::Client,
     /// `NewProvider` discovers once; only the keys are synced afterwards.
     jwks_uri: OnceCell<String>,
@@ -361,17 +367,26 @@ impl DiscoveryKeys {
     pub fn new(issuer: &str, ca_pem: Option<&[u8]>) -> Result<Self, String> {
         Ok(Self {
             issuer: issuer.to_string(),
+            discovery_url: None,
             client: http_client(ca_pem)?,
             jwks_uri: OnceCell::new(),
             state: Default::default(),
         })
     }
 
+    /// `discoveryURLRoundTripper` (oidc.go:587-605): only the provider
+    /// configuration is read from `url`; its `issuer` must still be the
+    /// configured one.
+    pub fn with_discovery_url(mut self, url: Option<String>) -> Self {
+        self.discovery_url = url;
+        self
+    }
+
     async fn discover(&self) -> Result<String, String> {
-        let url = format!(
-            "{}/.well-known/openid-configuration",
-            self.issuer.trim_end_matches('/')
-        );
+        let url = self.discovery_url.clone().unwrap_or_else(|| {
+            let issuer = self.issuer.trim_end_matches('/');
+            format!("{issuer}/.well-known/openid-configuration")
+        });
         let doc: Value = self
             .client
             .get(&url)
@@ -617,7 +632,8 @@ impl OidcAuthenticator {
 
     /// The discovery-backed authenticator `--oidc-*` builds.
     pub fn from_options(opts: OidcOptions) -> Result<Self, String> {
-        let keys = DiscoveryKeys::new(&opts.issuer_url, opts.ca_pem.as_deref())?;
+        let keys = DiscoveryKeys::new(&opts.issuer_url, opts.ca_pem.as_deref())?
+            .with_discovery_url(opts.discovery_url.clone());
         Ok(Self::new(opts, Arc::new(keys)))
     }
 

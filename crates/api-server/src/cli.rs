@@ -805,7 +805,8 @@ pub async fn run_cli() -> Result<()> {
     // `--authentication-token-webhook-config-file` (config.go:195).
     args.upstream
         .apply_oidc_authenticator(&args.service_account.service_account_issuer)?;
-    args.upstream
+    let anonymous = args
+        .upstream
         .apply_authentication_config(&args.service_account.service_account_issuer)?;
     // `ToAuthenticationConfig` (authentication.go:616-620): `--api-audiences`,
     // defaulting to the service account issuers.
@@ -1262,7 +1263,8 @@ pub async fn run_cli() -> Result<()> {
         .with_etcd_check_timeouts(args.etcd_healthcheck_timeout, args.etcd_readycheck_timeout)
         .with_profiling_enabled(args.upstream.profiling_enabled())
         .with_contention_profiling_enabled(args.upstream.contention_profiling_enabled())
-        .with_anonymous_enabled(args.upstream.anonymous_enabled());
+        .with_anonymous_enabled(anonymous.enabled)
+        .with_anonymous_paths(anonymous.paths);
     let state = Arc::new(
         args.upstream
             .apply_cors_and_hsts(state)

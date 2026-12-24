@@ -4,7 +4,8 @@
 //! test with no containerd (#1115).
 //!
 //! Implemented: the `ImageService` (`ListImages`, `ImageStatus`, `PullImage`,
-//! `RemoveImage`, `ImageFsInfo`), the list RPCs plus the sandbox/container lifecycle RPCs
+//! `RemoveImage`, `ImageFsInfo`), the list RPCs, the pod sandbox stats, metrics and resource
+//! update RPCs, plus the sandbox/container lifecycle RPCs
 //! (`RunPodSandbox`, `StopPodSandbox`, `RemovePodSandbox`, `CreateContainer`,
 //! `StartContainer`, `StopContainer`, `RemoveContainer`) and `ContainerStatus`.
 //! Every other RPC answers `UNIMPLEMENTED`, like a runtime that lacks the
@@ -24,7 +25,9 @@
 //! `ContainerFilter`): "Only api.MatchLabels is supported for now and the
 //! requirements are ANDed" — i.e. exact key/value match, all pairs required.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -40,6 +43,9 @@ struct FakeState {
     containers: Vec<v1::Container>,
     sandboxes: Vec<v1::PodSandbox>,
     next_id: u64,
+    /// Upstream `FakeRuntimeService.Errors`: per RPC, the errors its next calls
+    /// fail with, oldest first.
+    errors: HashMap<String, VecDeque<Status>>,
     /// RPC names in call order (upstream `FakeRuntimeService.Called`).
     called: Vec<String>,
     /// Image store (upstream `FakeImageService.Images`), keyed by image name.
@@ -95,10 +101,19 @@ struct FakeState {
     /// runtime failure, not `UNIMPLEMENTED`).
     pod_sandbox_stats_error: Option<String>,
     container_stats_error: Option<String>,
-    /// Stats returned by `ListPodSandboxStats`.
-    pod_sandbox_stats: Vec<v1::PodSandboxStats>,
+    /// Upstream `FakeRuntimeService.FakePodSandboxStats`, by sandbox ID.
+    pod_sandbox_stats: BTreeMap<String, v1::PodSandboxStats>,
     /// Stats returned by `ListContainerStats`.
     container_stats: Vec<v1::ContainerStats>,
+    /// Upstream `FakeRuntimeService.FakeMetricDescriptors`, by name.
+    metric_descriptors: BTreeMap<String, v1::MetricDescriptor>,
+    /// Upstream `FakeRuntimeService.FakePodSandboxMetrics`, by sandbox ID.
+    pod_sandbox_metrics: BTreeMap<String, v1::PodSandboxMetrics>,
+    /// Every `UpdatePodSandboxResourcesRequest`, in call order.
+    sandbox_resource_updates: Vec<v1::UpdatePodSandboxResourcesRequest>,
+    /// The `grpc-timeout` header of the last call of each pod stats, metrics
+    /// and sandbox resources RPC, by RPC name.
+    grpc_timeouts: HashMap<String, String>,
     /// `ExecSync` exit codes: the first entry whose needle is contained in the
     /// space-joined command wins; no match exits 0.
     exec_exit_codes: Vec<(String, i32)>,
@@ -112,6 +127,25 @@ struct FakeState {
 impl FakeState {
     fn record(&mut self, rpc: &str) {
         self.called.push(rpc.to_string());
+    }
+
+    fn record_with_deadline<T>(&mut self, rpc: &str, request: &Request<T>) {
+        self.record(rpc);
+        if let Some(t) = request.metadata().get("grpc-timeout") {
+            if let Ok(t) = t.to_str() {
+                self.grpc_timeouts.insert(rpc.to_string(), t.to_string());
+            }
+        }
+    }
+
+    /// `FakeRuntimeService.popError`. The large `Err` is the handlers' own
+    /// error type.
+    #[allow(clippy::result_large_err)]
+    fn pop_error(&mut self, rpc: &str) -> Result<(), Status> {
+        match self.errors.get_mut(rpc).and_then(VecDeque::pop_front) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     fn new_id(&mut self, prefix: &str) -> String {
@@ -141,6 +175,20 @@ fn labels_match(have: &HashMap<String, String>, want: &HashMap<String, String>) 
 impl FakeCri {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `FakeRuntimeService.InjectError` and `FakeImageService.InjectError`
+    /// (fake_image_service.go): the next call of the RPC `rpc`, by its proto
+    /// name, fails with `error`; several injections fail successive calls.
+    /// `GetContainerEvents` takes none, as upstream.
+    pub fn inject_error(&self, rpc: &str, error: Status) {
+        self.state
+            .lock()
+            .unwrap()
+            .errors
+            .entry(rpc.to_string())
+            .or_default()
+            .push_back(error);
     }
 
     /// Seed a container with the given labels.
@@ -289,9 +337,42 @@ impl FakeCri {
         );
     }
 
-    /// Seed the stats `ListPodSandboxStats` returns.
+    /// `SetFakePodSandboxStats` (fake_runtime_service.go:635-643): replaces
+    /// the stats, keyed by sandbox ID.
     pub fn set_pod_sandbox_stats(&self, stats: Vec<v1::PodSandboxStats>) {
-        self.state.lock().unwrap().pod_sandbox_stats = stats;
+        self.state.lock().unwrap().pod_sandbox_stats = stats
+            .into_iter()
+            .map(|s| (s.attributes.clone().unwrap_or_default().id, s))
+            .collect();
+    }
+
+    /// `SetFakeMetricDescriptors` (fake_runtime_service.go:725-733):
+    /// replaces the descriptors, keyed by name.
+    pub fn set_metric_descriptors(&self, descriptors: Vec<v1::MetricDescriptor>) {
+        self.state.lock().unwrap().metric_descriptors = descriptors
+            .into_iter()
+            .map(|d| (d.name.clone(), d))
+            .collect();
+    }
+
+    /// `SetFakePodSandboxMetrics` (fake_runtime_service.go:754-762):
+    /// replaces the metrics, keyed by sandbox ID.
+    pub fn set_pod_sandbox_metrics(&self, metrics: Vec<v1::PodSandboxMetrics>) {
+        self.state.lock().unwrap().pod_sandbox_metrics = metrics
+            .into_iter()
+            .map(|m| (m.pod_sandbox_id.clone(), m))
+            .collect();
+    }
+
+    /// Every `UpdatePodSandboxResources` request received.
+    pub fn sandbox_resource_updates(&self) -> Vec<v1::UpdatePodSandboxResourcesRequest> {
+        self.state.lock().unwrap().sandbox_resource_updates.clone()
+    }
+
+    /// The `grpc-timeout` header of the last `rpc` call (recorded for the pod
+    /// stats, metrics and sandbox resources RPCs).
+    pub fn grpc_timeout(&self, rpc: &str) -> Option<String> {
+        self.state.lock().unwrap().grpc_timeouts.get(rpc).cloned()
     }
 
     /// Seed the stats `ListContainerStats` returns.
@@ -445,6 +526,8 @@ impl FakeCri {
         self.state.lock().unwrap().resource_updates.clone()
     }
 
+    /// Every RPC received, by proto name, in order, whether it then failed or
+    /// not (upstream `Called`, appended before `popError`).
     pub fn called(&self) -> Vec<String> {
         self.state.lock().unwrap().called.clone()
     }
@@ -494,7 +577,7 @@ impl FakeCri {
 macro_rules! fake_runtime_service {
     (
         handlers { $($handlers:tt)* }
-        stubs { $($name:ident: $req:ident => $resp:ident),* $(,)? }
+        stubs { $($name:ident $rpc:literal: $req:ident => $resp:ident),* $(,)? }
     ) => {
         #[tonic::async_trait]
         impl RuntimeService for FakeCri {
@@ -504,6 +587,9 @@ macro_rules! fake_runtime_service {
                     &self,
                     _request: Request<v1::$req>,
                 ) -> Result<Response<v1::$resp>, Status> {
+                    let mut st = self.state.lock().unwrap();
+                    st.record($rpc);
+                    st.pop_error($rpc)?;
                     Err(Status::unimplemented(stringify!($name)))
                 }
             )*
@@ -521,6 +607,9 @@ fake_runtime_service! {
         &self,
         _request: Request<v1::VersionRequest>,
     ) -> Result<Response<v1::VersionResponse>, Status> {
+        let mut st = self.state.lock().unwrap();
+        st.record("Version");
+        st.pop_error("Version")?;
         Ok(Response::new(v1::VersionResponse {
             version: "0.1.0".to_string(),
             runtime_name: "fakeRuntime".to_string(),
@@ -534,7 +623,9 @@ fake_runtime_service! {
         request: Request<v1::ListContainersRequest>,
     ) -> Result<Response<v1::ListContainersResponse>, Status> {
         let filter = request.into_inner().filter.unwrap_or_default();
-        let st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap();
+        st.record("ListContainers");
+        st.pop_error("ListContainers")?;
         if let Some(message) = st.list_containers_error.clone() {
             return Err(Status::unavailable(message));
         }
@@ -558,6 +649,7 @@ fake_runtime_service! {
     ) -> Result<Response<v1::ListContainerStatsResponse>, Status> {
         let mut st = self.state.lock().unwrap();
         st.record("ListContainerStats");
+        st.pop_error("ListContainerStats")?;
         if let Some(msg) = &st.container_stats_error {
             return Err(Status::internal(msg.clone()));
         }
@@ -568,18 +660,90 @@ fake_runtime_service! {
 
     async fn list_pod_sandbox_stats(
         &self,
-        _request: Request<v1::ListPodSandboxStatsRequest>,
+        request: Request<v1::ListPodSandboxStatsRequest>,
     ) -> Result<Response<v1::ListPodSandboxStatsResponse>, Status> {
         let mut st = self.state.lock().unwrap();
-        st.record("ListPodSandboxStats");
+        st.record_with_deadline("ListPodSandboxStats", &request);
+        st.pop_error("ListPodSandboxStats")?;
+        let filter = request.into_inner().filter.unwrap_or_default();
         if st.pod_sandbox_stats_unimplemented {
             return Err(Status::unimplemented("list_pod_sandbox_stats"));
         }
         if let Some(msg) = &st.pod_sandbox_stats_error {
             return Err(Status::internal(msg.clone()));
         }
-        Ok(Response::new(v1::ListPodSandboxStatsResponse {
-            stats: st.pod_sandbox_stats.clone(),
+        // `FakeRuntimeService.ListPodSandboxStats`
+        // (fake_runtime_service.go:663-690): the sandboxes are filtered by id
+        // and labels, and those with stats are returned.
+        let stats = st
+            .sandboxes
+            .iter()
+            .filter(|sb| filter.id.is_empty() || sb.id == filter.id)
+            .filter(|sb| labels_match(&sb.labels, &filter.label_selector))
+            .filter_map(|sb| st.pod_sandbox_stats.get(&sb.id).cloned())
+            .collect();
+        Ok(Response::new(v1::ListPodSandboxStatsResponse { stats }))
+    }
+
+    /// `FakeRuntimeService.PodSandboxStats`
+    /// (fake_runtime_service.go:646-660).
+    async fn pod_sandbox_stats(
+        &self,
+        request: Request<v1::PodSandboxStatsRequest>,
+    ) -> Result<Response<v1::PodSandboxStatsResponse>, Status> {
+        let mut st = self.state.lock().unwrap();
+        st.record_with_deadline("PodSandboxStats", &request);
+        st.pop_error("PodSandboxStats")?;
+        let id = request.into_inner().pod_sandbox_id;
+        let stats = st
+            .pod_sandbox_stats
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| Status::unknown(format!("no stats for pod sandbox {id:?}")))?;
+        Ok(Response::new(v1::PodSandboxStatsResponse {
+            stats: Some(stats),
+        }))
+    }
+
+    async fn update_pod_sandbox_resources(
+        &self,
+        request: Request<v1::UpdatePodSandboxResourcesRequest>,
+    ) -> Result<Response<v1::UpdatePodSandboxResourcesResponse>, Status> {
+        let mut st = self.state.lock().unwrap();
+        st.record_with_deadline("UpdatePodSandboxResources", &request);
+        st.pop_error("UpdatePodSandboxResources")?;
+        st.sandbox_resource_updates.push(request.into_inner());
+        Ok(Response::new(v1::UpdatePodSandboxResourcesResponse {}))
+    }
+
+    async fn list_metric_descriptors(
+        &self,
+        request: Request<v1::ListMetricDescriptorsRequest>,
+    ) -> Result<Response<v1::ListMetricDescriptorsResponse>, Status> {
+        let mut st = self.state.lock().unwrap();
+        st.record_with_deadline("ListMetricDescriptors", &request);
+        st.pop_error("ListMetricDescriptors")?;
+        Ok(Response::new(v1::ListMetricDescriptorsResponse {
+            descriptors: st.metric_descriptors.values().cloned().collect(),
+        }))
+    }
+
+    async fn list_pod_sandbox_metrics(
+        &self,
+        request: Request<v1::ListPodSandboxMetricsRequest>,
+    ) -> Result<Response<v1::ListPodSandboxMetricsResponse>, Status> {
+        let mut st = self.state.lock().unwrap();
+        st.record_with_deadline("ListPodSandboxMetrics", &request);
+        st.pop_error("ListPodSandboxMetrics")?;
+        // `FakeRuntimeService.ListPodSandboxMetrics`
+        // (fake_runtime_service.go:765-783): only the sandboxes' metrics.
+        let pod_metrics = st
+            .sandboxes
+            .iter()
+            .filter_map(|sb| st.pod_sandbox_metrics.get(&sb.id).cloned())
+            .collect();
+        Ok(Response::new(v1::ListPodSandboxMetricsResponse {
+            pod_metrics,
         }))
     }
 
@@ -588,7 +752,9 @@ fake_runtime_service! {
         request: Request<v1::ListPodSandboxRequest>,
     ) -> Result<Response<v1::ListPodSandboxResponse>, Status> {
         let filter = request.into_inner().filter.unwrap_or_default();
-        let st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap();
+        st.record("ListPodSandbox");
+        st.pop_error("ListPodSandbox")?;
         let items = st
             .sandboxes
             .iter()
@@ -609,7 +775,13 @@ fake_runtime_service! {
     ) -> Result<Response<v1::RunPodSandboxResponse>, Status> {
         let config = request.into_inner().config.unwrap_or_default();
         let meta = config.metadata.clone().unwrap_or_default();
-        self.state.lock().unwrap().record("RunPodSandbox");
+        {
+            // `record` then `popError` under one lock, before the gate, so an
+            // error injected while this call waits belongs to the next one.
+            let mut st = self.state.lock().unwrap();
+            st.record("RunPodSandbox");
+            st.pop_error("RunPodSandbox")?;
+        }
         self.pass_gate("RunPodSandbox").await;
         let mut st = self.state.lock().unwrap();
         if let Some(message) = st.run_pod_sandbox_error.clone() {
@@ -641,6 +813,7 @@ fake_runtime_service! {
         let id = request.into_inner().pod_sandbox_id;
         let mut st = self.state.lock().unwrap();
         st.record("StopPodSandbox");
+        st.pop_error("StopPodSandbox")?;
         let Some(sb) = st.sandboxes.iter_mut().find(|s| s.id == id) else {
             return Err(Status::not_found(format!("pod sandbox {id} not found")));
         };
@@ -661,6 +834,7 @@ fake_runtime_service! {
         let id = request.into_inner().pod_sandbox_id;
         let mut st = self.state.lock().unwrap();
         st.record("RemovePodSandbox");
+        st.pop_error("RemovePodSandbox")?;
         st.sandboxes.retain(|s| s.id != id);
         st.containers.retain(|c| c.pod_sandbox_id != id);
         Ok(Response::new(v1::RemovePodSandboxResponse {}))
@@ -678,6 +852,7 @@ fake_runtime_service! {
         let meta = config.metadata.clone().unwrap_or_default();
         let mut st = self.state.lock().unwrap();
         st.record("CreateContainer");
+        st.pop_error("CreateContainer")?;
         st.create_configs.push(config.clone());
         if !st.sandboxes.iter().any(|s| s.id == req.pod_sandbox_id) {
             return Err(Status::not_found(format!(
@@ -723,6 +898,7 @@ fake_runtime_service! {
         let id = request.into_inner().container_id;
         let mut st = self.state.lock().unwrap();
         st.record("StartContainer");
+        st.pop_error("StartContainer")?;
         let Some(c) = st.containers.iter_mut().find(|c| c.id == id) else {
             return Err(Status::not_found(format!("container {id} not found")));
         };
@@ -743,6 +919,7 @@ fake_runtime_service! {
         let (error, exit_code) = {
             let mut st = self.state.lock().unwrap();
             st.record("ExecSync");
+            st.pop_error("ExecSync")?;
             st.exec_calls.push((request.container_id, cmd.clone()));
             let error = st
                 .exec_errors
@@ -776,6 +953,7 @@ fake_runtime_service! {
         {
             let mut st = self.state.lock().unwrap();
             st.record("StopContainer");
+            st.pop_error("StopContainer")?;
             st.stop_timeouts.push(request.timeout);
         }
         self.pass_gate("StopContainer").await;
@@ -803,6 +981,7 @@ fake_runtime_service! {
         let id = request.into_inner().container_id;
         let mut st = self.state.lock().unwrap();
         st.record("RemoveContainer");
+        st.pop_error("RemoveContainer")?;
         st.containers.retain(|c| c.id != id);
         st.container_times.remove(&id);
         Ok(Response::new(v1::RemoveContainerResponse {}))
@@ -820,6 +999,7 @@ fake_runtime_service! {
         let id = request.into_inner().container_id;
         let mut st = self.state.lock().unwrap();
         st.record("ContainerStatus");
+        st.pop_error("ContainerStatus")?;
         let Some(c) = st.containers.iter().find(|c| c.id == id) else {
             return Err(Status::not_found(format!("container {id:?} not found")));
         };
@@ -889,6 +1069,7 @@ fake_runtime_service! {
             .unwrap_or_default();
         let mut st = self.state.lock().unwrap();
         st.record("UpdateRuntimeConfig");
+        st.pop_error("UpdateRuntimeConfig")?;
         if let Some(message) = st.update_runtime_config_error.clone() {
             return Err(Status::unknown(message));
         }
@@ -903,6 +1084,7 @@ fake_runtime_service! {
     ) -> Result<Response<v1::UpdateContainerResourcesResponse>, Status> {
         let mut st = self.state.lock().unwrap();
         st.record("UpdateContainerResources");
+        st.pop_error("UpdateContainerResources")?;
         st.resource_updates.push(request.into_inner());
         Ok(Response::new(v1::UpdateContainerResourcesResponse {}))
     }
@@ -915,6 +1097,7 @@ fake_runtime_service! {
     ) -> Result<Response<v1::ReopenContainerLogResponse>, Status> {
         let mut st = self.state.lock().unwrap();
         st.record("ReopenContainerLog");
+        st.pop_error("ReopenContainerLog")?;
         if let Some(msg) = &st.reopen_log_error {
             return Err(Status::unknown(msg.clone()));
         }
@@ -932,6 +1115,7 @@ fake_runtime_service! {
         let id = request.into_inner().pod_sandbox_id;
         let mut st = self.state.lock().unwrap();
         st.record("PodSandboxStatus");
+        st.pop_error("PodSandboxStatus")?;
         let Some(sb) = st.sandboxes.iter().find(|s| s.id == id) else {
             return Err(Status::not_found(format!("pod sandbox {id} not found")));
         };
@@ -982,17 +1166,13 @@ fake_runtime_service! {
         }
     }
     stubs {
-        exec: ExecRequest => ExecResponse,
-        attach: AttachRequest => AttachResponse,
-        port_forward: PortForwardRequest => PortForwardResponse,
-        container_stats: ContainerStatsRequest => ContainerStatsResponse,
-        pod_sandbox_stats: PodSandboxStatsRequest => PodSandboxStatsResponse,
-        status: StatusRequest => StatusResponse,
-        checkpoint_container: CheckpointContainerRequest => CheckpointContainerResponse,
-        list_metric_descriptors: ListMetricDescriptorsRequest => ListMetricDescriptorsResponse,
-        list_pod_sandbox_metrics: ListPodSandboxMetricsRequest => ListPodSandboxMetricsResponse,
-        runtime_config: RuntimeConfigRequest => RuntimeConfigResponse,
-        update_pod_sandbox_resources: UpdatePodSandboxResourcesRequest => UpdatePodSandboxResourcesResponse,
+        exec "Exec": ExecRequest => ExecResponse,
+        attach "Attach": AttachRequest => AttachResponse,
+        port_forward "PortForward": PortForwardRequest => PortForwardResponse,
+        container_stats "ContainerStats": ContainerStatsRequest => ContainerStatsResponse,
+        status "Status": StatusRequest => StatusResponse,
+        checkpoint_container "CheckpointContainer": CheckpointContainerRequest => CheckpointContainerResponse,
+        runtime_config "RuntimeConfig": RuntimeConfigRequest => RuntimeConfigResponse,
     }
 }
 
@@ -1010,6 +1190,7 @@ impl ImageService for FakeCri {
         let filter = request.into_inner().filter.and_then(|f| f.image);
         let mut st = self.state.lock().unwrap();
         st.record("ListImages");
+        st.pop_error("ListImages")?;
         let images = st
             .images
             .values()
@@ -1030,6 +1211,7 @@ impl ImageService for FakeCri {
         let spec = request.into_inner().image.unwrap_or_default();
         let mut st = self.state.lock().unwrap();
         st.record("ImageStatus");
+        st.pop_error("ImageStatus")?;
         if let Some(m) = st.image_status_error.clone() {
             return Err(Status::unknown(m));
         }
@@ -1047,6 +1229,7 @@ impl ImageService for FakeCri {
         let spec = req.image.unwrap_or_default();
         let mut st = self.state.lock().unwrap();
         st.record("PullImage");
+        st.pop_error("PullImage")?;
         if let Some(m) = st.pull_error.clone() {
             return Err(Status::unknown(m));
         }
@@ -1071,6 +1254,7 @@ impl ImageService for FakeCri {
         let spec = request.into_inner().image.unwrap_or_default();
         let mut st = self.state.lock().unwrap();
         st.record("RemoveImage");
+        st.pop_error("RemoveImage")?;
         st.images.remove(&spec.image);
         Ok(Response::new(v1::RemoveImageResponse {}))
     }
@@ -1079,7 +1263,9 @@ impl ImageService for FakeCri {
         &self,
         _request: Request<v1::ImageFsInfoRequest>,
     ) -> Result<Response<v1::ImageFsInfoResponse>, Status> {
-        self.state.lock().unwrap().record("ImageFsInfo");
+        let mut st = self.state.lock().unwrap();
+        st.record("ImageFsInfo");
+        st.pop_error("ImageFsInfo")?;
         Ok(Response::new(v1::ImageFsInfoResponse::default()))
     }
 }

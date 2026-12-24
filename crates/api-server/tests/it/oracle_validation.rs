@@ -360,8 +360,47 @@ async fn rust_outcome(c: &Value) -> Outcome {
         ),
         "ServiceCIDR" => k!(res::ServiceCIDR, noop, r::networking::servicecidr::Strategy),
         "IPAddress" => k!(res::IPAddress, noop, r::networking::ipaddress::Strategy),
+        "Service" => k!(
+            res::Service,
+            r::core::service::storage::convert_to_internal,
+            r::core::service::strategy::Strategy
+        ),
+        "Event" if group.is_empty() => k!(
+            res::Event,
+            r::core::event::convert_to_internal,
+            r::core::event::Strategy
+        ),
+        "Event" => events_v1_outcome(c).await,
         k => panic!("no Rust strategy wired for {k}"),
     }
+}
+
+/// `events.k8s.io/v1` bodies are converted onto the core Event on decode and
+/// back on encode (pkg/apis/events/v1/conversion.go:29-60).
+async fn events_v1_outcome(c: &Value) -> Outcome {
+    let mut core = c.clone();
+    for key in ["object", "old"] {
+        if let Some(v) = c.get(key) {
+            let Ok(e) = serde_json::from_value::<res::EventV1>(v.clone()) else {
+                // Left as it is, `exec` reports the decode failure.
+                continue;
+            };
+            core[key] = serde_json::to_value(e.into_core()).unwrap();
+        }
+    }
+    let mut out = exec::<res::Event, _>(
+        &core,
+        // The events Store is core for both APIs, and so is the error's kind.
+        "",
+        r::core::event::convert_to_internal,
+        &r::core::event::Strategy,
+    )
+    .await;
+    if out.kind == "ok" {
+        let e: res::Event = serde_json::from_value(out.object).unwrap();
+        out.object = canon(&serde_json::to_value(e.to_events_v1()).unwrap(), true);
+    }
+    out
 }
 
 fn upstream_outcome(c: &Value, x: &Value) -> Outcome {

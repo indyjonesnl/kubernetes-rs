@@ -412,7 +412,9 @@ fn build_correlator_event(
         },
         event_type: match event_type {
             // Recorders always name a type.
-            EventType::Normal | EventType::Unset => CorrelatorEventType::Normal,
+            EventType::Normal | EventType::Unset | EventType::Other(_) => {
+                CorrelatorEventType::Normal
+            }
             EventType::Warning => CorrelatorEventType::Warning,
         },
         reporting_controller: source.component.clone(),

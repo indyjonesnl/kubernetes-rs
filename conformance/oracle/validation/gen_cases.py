@@ -126,6 +126,24 @@ BASES.update({
         "spec": {"parentRef": {"group": "", "resource": "services", "namespace": "default", "name": "s"}}}),
 })
 
+# Service (ValidateServiceCreate/Update) and Event, both on the core group and
+# on events.k8s.io, whose rules differ (ValidateEventCreate).
+REF = {"apiVersion": "v1", "kind": "Pod", "name": "p", "namespace": NS}
+MICRO = "2026-01-01T00:00:00.000000Z"
+BASES.update({
+    "Service": ("v1", True, {"spec": {"selector": {"a": "b"}, "ports": [{"port": 80}]}}),
+    "Event": ("v1", True, {"involvedObject": REF, "reason": "R", "message": "m", "type": "Normal"}),
+    "EventsV1": ("events.k8s.io/v1", True, {"eventTime": MICRO, "reportingController": "example.com/c",
+        "reportingInstance": "i", "action": "A", "reason": "R", "regarding": REF, "note": "m", "type": "Normal"}),
+})
+# Case keys that are not the object's kind.
+KIND_OF = {"EventsV1": "Event"}
+
+LB = S("spec.type", "LoadBalancer")
+NODEPORT = S("spec.type", "NodePort")
+EXTNAME = [S("spec.type", "ExternalName"), S("spec.externalName", "example.com")]
+PORT = {"port": 80}
+
 META = {
     "name-upper": [S("metadata.name", "Bad_Name")],
     "name-empty": [S("metadata.name", "")],
@@ -790,6 +808,114 @@ POOLS["IPAddress"] = {
     "parent-group-bad": [S("spec.parentRef.group", "a/b")],
     "parent-namespace-bad": [S("spec.parentRef.namespace", "..")],
 }
+POOLS["Service"] = {
+    "ports-none": [S("spec.ports", [])],
+    "headless": [S("spec.clusterIP", "None")],
+    "headless-no-ports": [S("spec.clusterIP", "None"), S("spec.ports", [])],
+    "port-zero": [S("spec.ports.0.port", 0)],
+    "protocol-bad": [S("spec.ports.0.protocol", "ICMP")],
+    "protocol-sctp": [S("spec.ports.0.protocol", "SCTP")],
+    "targetport-name-bad": [S("spec.ports.0.targetPort", "Bad_Name")],
+    "targetport-zero": [S("spec.ports.0.targetPort", 0)],
+    "targetport-high": [S("spec.ports.0.targetPort", 70000)],
+    "portname-bad": [S("spec.ports.0.name", "Bad_Name")],
+    "two-ports-unnamed": [S("spec.ports", [PORT, {"port": 81}])],
+    "two-ports-dup-name": [S("spec.ports", [{"name": "a", "port": 80}, {"name": "a", "port": 81}])],
+    "two-ports-dup": [S("spec.ports", [{"name": "a", "port": 80}, {"name": "b", "port": 80}])],
+    "appprotocol-bad": [S("spec.ports.0.appProtocol", "bad protocol!")],
+    "nodeport-on-clusterip": [S("spec.ports.0.nodePort", 30000)],
+    "nodeport-dup": [NODEPORT, S("spec.ports", [{"name": "a", "port": 80, "nodePort": 30000},
+                                                {"name": "b", "port": 81, "nodePort": 30000}])],
+    "selector-bad": [S("spec.selector", {"bad key!": "v"})],
+    "type-bad": [S("spec.type", "Bogus")],
+    "type-nodeport": [NODEPORT],
+    "type-lb": [LB],
+    "type-lb-headless": [LB, S("spec.clusterIP", "None")],
+    "type-nodeport-headless": [NODEPORT, S("spec.clusterIP", "None")],
+    "lb-port-kubelet": [LB, S("spec.ports.0.port", 10250)],
+    "lb-ranges-bad": [LB, S("spec.loadBalancerSourceRanges", ["bad"])],
+    "lb-ranges-leading-zeros": [LB, S("spec.loadBalancerSourceRanges", ["010.0.0.0/8"])],
+    "ranges-on-clusterip": [S("spec.loadBalancerSourceRanges", ["10.0.0.0/8"])],
+    "ranges-annotation-bad": [LB, S("metadata.annotations", {"service.beta.kubernetes.io/load-balancer-source-ranges": "bad"})],
+    "lbclass-on-clusterip": [S("spec.loadBalancerClass", "example.com/lb")],
+    "lbclass-bad": [LB, S("spec.loadBalancerClass", "Bad Class")],
+    "allocate-nodeports-on-clusterip": [S("spec.allocateLoadBalancerNodePorts", True)],
+    "externalname": EXTNAME,
+    "externalname-empty": [S("spec.type", "ExternalName")],
+    "externalname-bad": EXTNAME + [S("spec.externalName", "Bad_Name")],
+    "externalname-clusterip": EXTNAME + [S("spec.clusterIP", "10.0.0.1")],
+    "externalip-bad": [S("spec.externalIPs", ["bad"])],
+    "externalip-loopback": [S("spec.externalIPs", ["127.0.0.1"])],
+    "externalip-unspecified": [S("spec.externalIPs", ["0.0.0.0"])],
+    "externalip-headless": [S("spec.clusterIP", "None"), S("spec.externalIPs", ["1.2.3.4"])],
+    "clusterip-bad": [S("spec.clusterIP", "bad")],
+    "clusterip-leading-zeros": [S("spec.clusterIP", "010.0.0.1")],
+    "clusterips-only": [S("spec.clusterIPs", ["10.0.0.1"])],
+    "clusterips-mismatch": [S("spec.clusterIP", "10.0.0.1"), S("spec.clusterIPs", ["10.0.0.2"])],
+    "clusterips-same-family": [S("spec.clusterIP", "10.0.0.1"), S("spec.clusterIPs", ["10.0.0.1", "10.0.0.2"])],
+    "clusterips-none-second": [S("spec.clusterIP", "10.0.0.1"), S("spec.clusterIPs", ["10.0.0.1", "None"])],
+    "ipfamily-bad": [S("spec.ipFamilies", ["IPv5"])],
+    "ipfamily-dup": [S("spec.ipFamilies", ["IPv4", "IPv4"])],
+    "ipfamily-mismatch": [S("spec.clusterIP", "10.0.0.1"), S("spec.ipFamilies", ["IPv6"])],
+    "ipfamilypolicy-bad": [S("spec.ipFamilyPolicy", "Bogus")],
+    "single-stack-two-families": [S("spec.ipFamilyPolicy", "SingleStack"), S("spec.ipFamilies", ["IPv4", "IPv6"])],
+    "affinity-bad": [S("spec.sessionAffinity", "Bogus")],
+    "affinity-clientip": [S("spec.sessionAffinity", "ClientIP")],
+    "affinity-timeout-bad": [S("spec.sessionAffinity", "ClientIP"),
+                             S("spec.sessionAffinityConfig", {"clientIP": {"timeoutSeconds": 90000}})],
+    "affinity-config-with-none": [S("spec.sessionAffinityConfig", {"clientIP": {"timeoutSeconds": 10}})],
+    "etp-bad": [NODEPORT, S("spec.externalTrafficPolicy", "Bogus")],
+    "etp-on-clusterip": [S("spec.externalTrafficPolicy", "Local")],
+    "hcnp-without-lb": [NODEPORT, S("spec.healthCheckNodePort", 30001)],
+    "itp-bad": [S("spec.internalTrafficPolicy", "Bogus")],
+    "trafficdist-bad": [S("spec.trafficDistribution", "Bogus")],
+    "trafficdist-preferclose": [S("spec.trafficDistribution", "PreferClose")],
+    "topology-annotation-conflict": [S("metadata.annotations", {
+        "service.kubernetes.io/topology-aware-hints": "Auto", "service.kubernetes.io/topology-mode": "Disabled"})],
+}
+EVENT_POOL = {
+    "no-reportingcontroller": [D("reportingController")],
+    "reportingcontroller-bad": [S("reportingController", "bad name!")],
+    "no-reportinginstance": [D("reportingInstance")],
+    "reportinginstance-long": [S("reportingInstance", "a" * 129)],
+    "no-action": [D("action")],
+    "action-long": [S("action", "a" * 129)],
+    "no-reason": [D("reason")],
+    "reason-long": [S("reason", "a" * 129)],
+    "type-bad": [S("type", "Bogus")],
+    "type-empty": [S("type", "")],
+    "series": [S("series", {"count": 2, "lastObservedTime": MICRO})],
+    "series-count-low": [S("series", {"count": 1, "lastObservedTime": MICRO})],
+    "series-no-time": [S("series", {"count": 2})],
+    "no-eventtime": [D("eventTime")],
+}
+POOLS["Event"] = {
+    **EVENT_POOL,
+    # core/v1 spells the field `reportingComponent`.
+    "no-reportingcontroller": [D("reportingComponent")],
+    "reportingcontroller-bad": [S("reportingComponent", "bad name!")],
+    "eventtime": [S("eventTime", MICRO), S("reportingComponent", "example.com/c"),
+                  S("reportingInstance", "i"), S("action", "A")],
+    "message-long": [S("message", "a" * 1025)],
+    "count": [S("count", 2), S("firstTimestamp", "2026-01-01T00:00:00Z"), S("source", {"component": "c"})],
+    "involved-ns-other": [S("involvedObject.namespace", "other")],
+    "involved-ns-empty": [S("involvedObject.namespace", "")],
+    "involved-ns-bad": [S("involvedObject.namespace", "Bad_NS")],
+    "involved-node": [S("involvedObject", {"kind": "Node", "name": "n", "apiVersion": "v1"})],
+    "involved-apiversion-bad": [S("involvedObject.apiVersion", "a/b/c")],
+}
+POOLS["EventsV1"] = {
+    **EVENT_POOL,
+    "note-long": [S("note", "a" * 1025)],
+    "deprecated-count": [S("deprecatedCount", 2)],
+    "deprecated-first": [S("deprecatedFirstTimestamp", "2026-01-01T00:00:00Z")],
+    "deprecated-last": [S("deprecatedLastTimestamp", "2026-01-01T00:00:00Z")],
+    "deprecated-source": [S("deprecatedSource", {"component": "c"})],
+    "regarding-ns-other": [S("regarding.namespace", "other")],
+    "regarding-ns-empty": [S("regarding.namespace", "")],
+    "regarding-node": [S("regarding", {"kind": "Node", "name": "n", "apiVersion": "v1"})],
+    "regarding-apiversion-bad": [S("regarding.apiVersion", "a/b/c")],
+}
 # An IPAddress is named after its address, so the base name is one.
 BASE_NAMES = {"IPAddress": "10.96.0.1"}
 
@@ -921,6 +1047,38 @@ UPDATES = {
                     "cidrs-empty": [S("spec.cidrs", [])],
                     "cidrs-omitted": [D("spec.cidrs")]},
     "IPAddress": {"parent-change": [S("spec.parentRef.name", "other")], "parent-remove": [D("spec.parentRef")]},
+    "Service": {
+        "selector-change": [S("spec.selector", {"a": "c"})],
+        "port-change": [S("spec.ports.0.port", 81)],
+        "to-nodeport": [NODEPORT],
+        "to-externalname": EXTNAME,
+        "clusterip-set": [S("spec.clusterIP", "10.0.0.1")],
+        "clusterip-headless": [S("spec.clusterIP", "None")],
+        "ipfamilies-set": [S("spec.ipFamilies", ["IPv4"])],
+        "lbclass-set": [LB, S("spec.loadBalancerClass", "example.com/lb")],
+    },
+    "Event": {
+        "message-change": [S("message", "other")],
+        "count-change": [S("count", 2)],
+        "reason-change": [S("reason", "Other")],
+        "type-change": [S("type", "Warning")],
+        "involved-change": [S("involvedObject.name", "other")],
+        "series-set": [S("series", {"count": 2, "lastObservedTime": MICRO})],
+        "eventtime-set": [S("eventTime", MICRO)],
+    },
+    "EventsV1": {
+        "note-change": [S("note", "other")],
+        "reason-change": [S("reason", "Other")],
+        "type-change": [S("type", "Warning")],
+        "action-change": [S("action", "Other")],
+        "regarding-change": [S("regarding.name", "other")],
+        "eventtime-change": [S("eventTime", "2026-01-02T00:00:00.000000Z")],
+        "series-set": [S("series", {"count": 2, "lastObservedTime": MICRO})],
+        "deprecated-count-set": [S("deprecatedCount", 2)],
+        "reportingcontroller-change": [S("reportingController", "example.com/d")],
+        "reportinginstance-change": [S("reportingInstance", "j")],
+        "related-set": [S("related", REF)],
+    },
 }
 
 
@@ -928,7 +1086,7 @@ def mk(kind, name=None):
     api, namespaced, base = BASES[kind]
     o = copy.deepcopy(base)
     o["apiVersion"] = api
-    o["kind"] = kind
+    o["kind"] = KIND_OF.get(kind, kind)
     o["metadata"] = {"name": name or BASE_NAMES.get(kind, "x")}
     if namespaced:
         o["metadata"]["namespace"] = NS
@@ -937,7 +1095,7 @@ def mk(kind, name=None):
 
 def add(cid, op, kind, obj, old=None, ns=None):
     api, namespaced, _ = BASES[kind]
-    c = {"id": cid, "op": op, "apiVersion": api, "kind": kind,
+    c = {"id": cid, "op": op, "apiVersion": api, "kind": KIND_OF.get(kind, kind),
          "namespace": (NS if namespaced else "") if ns is None else ns, "object": obj}
     if old is not None:
         c["old"] = old

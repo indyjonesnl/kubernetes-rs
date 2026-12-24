@@ -24,8 +24,9 @@ use crate::field::{BadValue, Error, ErrorList, Path};
 use crate::metav1::is_dns1123_subdomain;
 use crate::metav1::is_qualified_name;
 use crate::objectmeta::{name_is_dns_subdomain, validate_object_meta, validate_object_meta_update};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use kubernetes_rs_resources::event::{Event, EventType};
+use kubernetes_rs_resources::ObjectReference;
 use kubernetes_rs_types::types::ObjectMeta;
 
 /// Upstream length limits (`events.go` consts).
@@ -74,7 +75,7 @@ fn validate_v1_event_series(event: &Event) -> ErrorList {
         if series.count < 2 {
             errs.push(Error::invalid(
                 &Path::new("series.count"),
-                BadValue::Omit,
+                "",
                 "should be at least 2",
             ));
         }
@@ -124,18 +125,65 @@ fn event_time_equal_micros(a: &Option<DateTime<Utc>>, b: &Option<DateTime<Utc>>)
     }
 }
 
-/// Upstream `ValidateImmutableField` for arbitrary serializable values.
-fn validate_immutable<T: serde::Serialize + ?Sized>(
+/// Upstream `ValidateImmutableField`: the error quotes the new value of the
+/// internal (`core`) object.
+fn validate_immutable<T: PartialEq + ?Sized>(
     new_val: &T,
     old_val: &T,
+    bad_value: impl FnOnce() -> BadValue,
     fld_path: &Path,
 ) -> ErrorList {
-    let new_json = serde_json::to_value(new_val).unwrap_or(serde_json::Value::Null);
-    let old_json = serde_json::to_value(old_val).unwrap_or(serde_json::Value::Null);
-    if new_json == old_json {
+    if new_val == old_val {
         return ErrorList::new();
     }
-    vec![Error::invalid(fld_path, new_json, "field is immutable")]
+    vec![Error::invalid(fld_path, bad_value(), "field is immutable")]
+}
+
+/// `core.ObjectReference` as `json.Marshal` renders it: the internal types
+/// carry no json tags.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct InternalObjectReference<'a> {
+    kind: &'a str,
+    namespace: &'a str,
+    name: &'a str,
+    #[serde(rename = "UID")]
+    uid: &'a str,
+    #[serde(rename = "APIVersion")]
+    api_version: &'a str,
+    resource_version: &'a str,
+    field_path: &'a str,
+}
+
+fn reference_value(r: &ObjectReference) -> BadValue {
+    fn text(v: &Option<String>) -> &str {
+        v.as_deref().unwrap_or_default()
+    }
+    BadValue::marshal(&InternalObjectReference {
+        kind: text(&r.kind),
+        namespace: text(&r.namespace),
+        name: text(&r.name),
+        uid: text(&r.uid),
+        api_version: text(&r.api_version),
+        resource_version: text(&r.resource_version),
+        field_path: text(&r.field_path),
+    })
+}
+
+/// `core.EventSource`, likewise.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct InternalEventSource<'a> {
+    component: &'a str,
+    host: &'a str,
+}
+
+/// `metav1.Time` / `metav1.MicroTime` marshal their zero value as `null`.
+fn time_value(t: &Option<DateTime<Utc>>, format: SecondsFormat) -> BadValue {
+    match t.filter(|t| !is_zero_time(t)) {
+        Some(t) => BadValue::String(t.to_rfc3339_opts(format, true)),
+        None => BadValue::marshal(&()),
+    }
 }
 
 /// The effective message body: events.k8s.io/v1 calls it `note`, core/v1
@@ -234,7 +282,7 @@ pub fn legacy_validate_event(event: &Event, request_version: RequestVersion) -> 
         if ri.len() > REPORTING_INSTANCE_LENGTH_LIMIT {
             errs.push(Error::invalid(
                 &Path::new("reportingInstance"),
-                BadValue::Omit,
+                "",
                 format!("can have at most {REPORTING_INSTANCE_LENGTH_LIMIT} characters"),
             ));
         }
@@ -245,7 +293,7 @@ pub fn legacy_validate_event(event: &Event, request_version: RequestVersion) -> 
         if act.len() > ACTION_LENGTH_LIMIT {
             errs.push(Error::invalid(
                 &Path::new("action"),
-                BadValue::Omit,
+                "",
                 format!("can have at most {ACTION_LENGTH_LIMIT} characters"),
             ));
         }
@@ -255,14 +303,14 @@ pub fn legacy_validate_event(event: &Event, request_version: RequestVersion) -> 
         if event.reason.len() > REASON_LENGTH_LIMIT {
             errs.push(Error::invalid(
                 &Path::new("reason"),
-                BadValue::Omit,
+                "",
                 format!("can have at most {REASON_LENGTH_LIMIT} characters"),
             ));
         }
         if effective_message(event).len() > NOTE_LENGTH_LIMIT {
             errs.push(Error::invalid(
                 &Path::new("message"),
-                BadValue::Omit,
+                "",
                 format!("can have at most {NOTE_LENGTH_LIMIT} characters"),
             ));
         }
@@ -298,36 +346,32 @@ pub fn validate_event_create(event: &Event, request_version: RequestVersion) -> 
     if event.event_type != EventType::Normal && event.event_type != EventType::Warning {
         errs.push(Error::invalid(
             &Path::new("type"),
-            BadValue::Omit,
+            "",
             format!("has invalid value: {}", event.event_type.as_str()),
         ));
     }
     if !opt_is_zero_time(&event.first_timestamp) {
         errs.push(Error::invalid(
             &Path::new("firstTimestamp"),
-            BadValue::Omit,
+            "",
             "needs to be unset",
         ));
     }
     if !opt_is_zero_time(&event.last_timestamp) {
         errs.push(Error::invalid(
             &Path::new("lastTimestamp"),
-            BadValue::Omit,
+            "",
             "needs to be unset",
         ));
     }
     if event.count != 0 {
-        errs.push(Error::invalid(
-            &Path::new("count"),
-            BadValue::Omit,
-            "needs to be unset",
-        ));
+        errs.push(Error::invalid(&Path::new("count"), "", "needs to be unset"));
     }
     if !event.source.component.is_empty() || !event.source.host.as_deref().unwrap_or("").is_empty()
     {
         errs.push(Error::invalid(
             &Path::new("source"),
-            BadValue::Omit,
+            "",
             "needs to be unset",
         ));
     }
@@ -376,41 +420,61 @@ pub fn validate_event_update(
     errs.extend(validate_immutable(
         &new_event.involved_object,
         &old_event.involved_object,
+        || reference_value(&new_event.involved_object),
         &Path::new("involvedObject"),
     ));
     errs.extend(validate_immutable(
         &new_event.reason,
         &old_event.reason,
+        || new_event.reason.as_str().into(),
         &Path::new("reason"),
     ));
     errs.extend(validate_immutable(
         effective_message(new_event),
         effective_message(old_event),
+        || effective_message(new_event).into(),
         &Path::new("message"),
     ));
     errs.extend(validate_immutable(
         &new_event.source,
         &old_event.source,
+        || {
+            BadValue::marshal(&InternalEventSource {
+                component: &new_event.source.component,
+                host: new_event.source.host.as_deref().unwrap_or_default(),
+            })
+        },
         &Path::new("source"),
     ));
     errs.extend(validate_immutable(
         &new_event.first_timestamp,
         &old_event.first_timestamp,
+        || time_value(&new_event.first_timestamp, SecondsFormat::Secs),
         &Path::new("firstTimestamp"),
     ));
     errs.extend(validate_immutable(
         &new_event.last_timestamp,
         &old_event.last_timestamp,
+        || time_value(&new_event.last_timestamp, SecondsFormat::Secs),
         &Path::new("lastTimestamp"),
     ));
     errs.extend(validate_immutable(
         &new_event.count,
         &old_event.count,
+        || new_event.count.into(),
         &Path::new("count"),
+    ));
+    // Upstream checks `reason` a second time here.
+    errs.extend(validate_immutable(
+        &new_event.reason,
+        &old_event.reason,
+        || new_event.reason.as_str().into(),
+        &Path::new("reason"),
     ));
     errs.extend(validate_immutable(
         &new_event.event_type,
         &old_event.event_type,
+        || new_event.event_type.as_str().into(),
         &Path::new("type"),
     ));
 
@@ -422,6 +486,7 @@ pub fn validate_event_update(
         errs.extend(validate_immutable(
             &new_event.event_time,
             &old_event.event_time,
+            || time_value(&new_event.event_time, SecondsFormat::Micros),
             &Path::new("eventTime"),
         ));
     }
@@ -429,21 +494,28 @@ pub fn validate_event_update(
     errs.extend(validate_immutable(
         &new_event.action,
         &old_event.action,
+        || action(new_event).into(),
         &Path::new("action"),
     ));
     errs.extend(validate_immutable(
         &new_event.related,
         &old_event.related,
+        || match &new_event.related {
+            Some(r) => reference_value(r),
+            None => BadValue::marshal(&()),
+        },
         &Path::new("related"),
     ));
     errs.extend(validate_immutable(
         &new_event.reporting_component,
         &old_event.reporting_component,
+        || reporting_controller(new_event).into(),
         &Path::new("reportingController"),
     ));
     errs.extend(validate_immutable(
         &new_event.reporting_instance,
         &old_event.reporting_instance,
+        || reporting_instance(new_event).into(),
         &Path::new("reportingInstance"),
     ));
 

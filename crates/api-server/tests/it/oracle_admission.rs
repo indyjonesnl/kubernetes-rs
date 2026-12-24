@@ -15,6 +15,7 @@ use kubernetes_rs_admission_webhook::rules_matcher::{self, RuleAttributes};
 use kubernetes_rs_admission_webhook::webhook_match::match_object_selector;
 use kubernetes_rs_api_server::admission::apply_limit_range_with;
 use kubernetes_rs_api_server::admission::builtin_plugins as bp;
+use kubernetes_rs_api_server::admission::limitranger::pod_validate_limit_func;
 use kubernetes_rs_api_server::handlers::defaults::apply_limit_range_defaults;
 use kubernetes_rs_common::admission::Operation;
 use kubernetes_rs_common::quantity::Quantity;
@@ -203,10 +204,16 @@ fn run(c: &Value) -> Value {
             let mut lr: LimitRange = serde_json::from_value(c["limitRange"].clone()).unwrap();
             apply_limit_range_defaults(&mut lr);
             let mut pod: Pod = serde_json::from_value(c["object"].clone()).unwrap();
-            let accepted = apply_limit_range_with(&mut pod, &[lr]).unwrap();
+            let accepted = apply_limit_range_with(&mut pod, std::slice::from_ref(&lr)).unwrap();
+            // `errList` in oracle.go: the aggregate's messages, sorted.
+            let mut validate_errors = pod_validate_limit_func(&lr, &pod);
+            validate_errors.sort();
             let spec = pod.spec.unwrap();
             json!({
                 "accepted": accepted,
+                "validateErrors": validate_errors,
+                "annotations": pod.metadata.annotations.unwrap_or_default(),
+                "podResources": prune(&serde_json::to_value(&spec.resources).unwrap()),
                 "containers": container_resources(&spec.containers),
                 "initContainers": container_resources(spec.init_containers.as_deref().unwrap_or_default()),
             })
@@ -227,17 +234,24 @@ fn bp_pvc_limit(lr: &LimitRange, pvc: &PersistentVolumeClaim) -> Vec<String> {
     kubernetes_rs_api_server::admission::persistent_volume_claim_validate_limit(lr, pvc)
 }
 
-/// What the Go oracle emits, restricted to what the Rust side can express:
-/// `limitranger.pod` compares acceptance and the container resources (Go also
-/// sets the `kubernetes.io/limit-ranger` annotation and reports every
-/// violation; those are not compared here), and Go's
-/// `mutate_error`/`validate_errors`/`podResources` are not compared.
+/// What the Go oracle emits, in the shape of the Rust view. `limitranger.pod`
+/// compares acceptance, every violation message, the container and pod-level
+/// resources and the `kubernetes.io/limit-ranger` annotation.
+/// `PodMutateLimitFunc` cannot fail, so `mutate_error` is asserted nil.
 fn upstream_view(id: &str, e: &Value) -> Value {
     match id.split('/').next().unwrap() {
         "limitranger.pod" => {
+            assert_eq!(e["mutate_error"], Value::Null, "{id}");
             let pod = &e["pod"];
+            let annotations = match &pod["annotations"] {
+                Value::Null => json!({}),
+                a => a.clone(),
+            };
             json!({
                 "accepted": e["accepted"],
+                "validateErrors": e["validate_errors"],
+                "annotations": annotations,
+                "podResources": prune(&pod["podResources"]),
                 "containers": prune_names(&pod["containers"]),
                 "initContainers": prune_names(&pod["initContainers"]),
             })

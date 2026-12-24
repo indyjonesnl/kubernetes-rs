@@ -30,6 +30,7 @@ use kubernetes_rs_common::admission::{
     self, AdmissionResponse, GroupVersionKind, GroupVersionResource, Operation,
 };
 use kubernetes_rs_common::auth::UserInfo;
+use kubernetes_rs_common::resources::autoscaling_v1::{hpa_v1_to_v2, hpa_v2_to_v1};
 use kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest;
 use kubernetes_rs_common::resources::{
     CertificateSigningRequest, ClusterTrustBundle, PersistentVolumeClaim, Pod, PriorityClass,
@@ -234,6 +235,46 @@ impl Admission<'_> {
 
     /// The resource the plugins match against: `<resource>/<subresource>` on
     /// a subresource, as the webhook rules spell it (rules.go:95-115).
+    /// `autoscaling/v1` is the one served version whose schema is not the
+    /// stored one.
+    fn is_hpa_v1(&self) -> bool {
+        self.kind.group == "autoscaling"
+            && self.kind.version == "v1"
+            && self.kind.kind == "HorizontalPodAutoscaler"
+    }
+
+    /// The object in the request's version, as the webhooks and policies see
+    /// it (`NewVersionedAttributes`,
+    /// admission/plugin/webhook/generic/conversion.go).
+    fn versioned_value(&self, obj: &dyn AdmissionObject) -> Result<serde_json::Value> {
+        let value = to_value(obj)?;
+        Ok(if self.is_hpa_v1() {
+            hpa_v2_to_v1(&value)
+        } else {
+            value
+        })
+    }
+
+    /// Decode what a plugin patched in the request's version back into `obj`.
+    fn replace_from_versioned(
+        &self,
+        obj: &mut dyn AdmissionObject,
+        value: serde_json::Value,
+    ) -> Result<()> {
+        let value = if self.is_hpa_v1() {
+            let mut internal = hpa_v1_to_v2(&value);
+            internal["apiVersion"] = to_value(obj)?["apiVersion"].clone();
+            internal
+        } else {
+            value
+        };
+        obj.replace_from_value(value).map_err(|e| {
+            Error::Internal(format!(
+                "failed to decode the object mutated by admission: {e}"
+            ))
+        })
+    }
+
     fn request_resource(&self) -> GroupVersionResource {
         let mut gvr = self.resource.clone();
         if let Some(subresource) = self.subresource {
@@ -1586,7 +1627,7 @@ impl Admission<'_> {
         let Some(plugin) = self.state.mutating_admission_policy.as_ref() else {
             return Ok(());
         };
-        let before = to_value(&*obj)?;
+        let before = self.versioned_value(&*obj)?;
         let mut attr = kubernetes_rs_apiserver_admission::policy_matching::Attributes {
             kind: self.kind.clone(),
             resource: self.resource.clone(),
@@ -1595,7 +1636,7 @@ impl Admission<'_> {
             name: self.request_name(op, Some(&*obj)).to_string(),
             operation: op.clone(),
             object: Some(before.clone()),
-            old_object: old.map(to_value).transpose()?,
+            old_object: old.map(|o| self.versioned_value(o)).transpose()?,
             user_info: Some(self.user.clone()),
             dry_run: self.dry_run,
             operation_options: self.options.for_operation(op),
@@ -1634,11 +1675,7 @@ impl Admission<'_> {
                         );
                     }
                 }
-                obj.replace_from_value(after).map_err(|e| {
-                    Error::Internal(format!(
-                        "failed to decode the object mutated by admission: {e}"
-                    ))
-                })
+                self.replace_from_versioned(obj, after)
             }
             _ => Ok(()),
         }
@@ -1744,11 +1781,11 @@ impl Admission<'_> {
             return Ok(());
         }
         let name = self.request_name(op, Some(&*obj)).to_string();
-        let before_webhooks = to_value(&*obj)?;
+        let before_webhooks = self.versioned_value(&*obj)?;
         // dispatcher.go:106-113: this plugin's context lives in the shared
         // reinvocation context, so it survives into the second pass.
         let mut webhook_ctx = reinvocation.take_webhook_context();
-        let old_value = old.map(to_value).transpose()?;
+        let old_value = old.map(|o| self.versioned_value(o)).transpose()?;
         let (result, side_effects) = kubernetes_rs_admission_webhook::side_effects::collect(
             Box::pin(kubernetes_rs_admission_webhook::operation_options::scope(
                 self.options.for_operation(op),
@@ -1799,18 +1836,14 @@ impl Admission<'_> {
         // break it for every create. The defaulting after a patch (:390) is the
         // handler's `convert`, which re-aliases a Job whose labels the patch removed.
         let decoded = match mutated {
-            Some(value) if dirty => obj.replace_from_value(value).map_err(|e| {
-                Error::Internal(format!(
-                    "failed to decode the object mutated by admission: {e}"
-                ))
-            }),
+            Some(value) if dirty => self.replace_from_versioned(obj, value),
             _ => Ok(()),
         };
         // The next pass compares the typed object (what the plugins hand on),
         // not the raw webhook output, against the last webhook output: a
         // serde round trip that normalises a field is not a mutation.
         if decoded.is_ok() {
-            webhook_ctx.set_last_webhook_invocation_output(Some(to_value(&*obj)?));
+            webhook_ctx.set_last_webhook_invocation_output(Some(self.versioned_value(&*obj)?));
         }
         reinvocation.restore_webhook_context(webhook_ctx);
         decoded
@@ -1877,7 +1910,7 @@ impl Admission<'_> {
             return self.admit_delete_deny(old.meta());
         }
         let mut webhook_ctx = kubernetes_rs_admission_webhook::WebhookReinvokeContext::default();
-        let old_value = Some(to_value(old)?);
+        let old_value = Some(self.versioned_value(old)?);
         let (result, side_effects) = kubernetes_rs_admission_webhook::side_effects::collect(
             Box::pin(kubernetes_rs_admission_webhook::operation_options::scope(
                 self.options.for_operation(&op),
@@ -1965,8 +1998,8 @@ impl Admission<'_> {
             let default = kubernetes_rs_common::types::ObjectMeta::default();
             self.always_deny(obj.or(old).map(|o| o.meta()).unwrap_or(&default))
         });
-        let obj = obj.map(to_value).transpose()?;
-        let old = old.map(to_value).transpose()?;
+        let obj = obj.map(|o| self.versioned_value(o)).transpose()?;
+        let old = old.map(|o| self.versioned_value(o)).transpose()?;
 
         if plugin_enabled("ValidatingAdmissionPolicy") {
             // `Warn` and `Audit` actions report through the same collector as

@@ -15,8 +15,8 @@
 //! Upstream gets the equivalents from the `RESTMapper` + scheme, which cover
 //! built-ins and CRDs. kubernetes-rs has no scheme-wide mapper, so the api
 //! server installs an [`EquivalenceProvider`]; the one shipped covers the
-//! served versions of CustomResourceDefinitions. Built-in resources, and the
-//! mutating path, are not covered yet (no provider answer = Exact).
+//! served versions of CustomResourceDefinitions and of the multi-version
+//! built-ins it can convert (no provider answer = Exact).
 
 use kubernetes_rs_common::admission::Operation;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};

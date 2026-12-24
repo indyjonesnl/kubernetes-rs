@@ -208,3 +208,43 @@ async fn status_converts_to_v1() {
         "{got}"
     );
 }
+
+/// Admission plugins see the object in the version the request addressed
+/// (`NewVersionedAttributes`, admission/plugin/webhook/generic/conversion.go),
+/// not in the stored `autoscaling/v2` shape.
+#[tokio::test]
+async fn admission_sees_a_v1_request_in_v1() {
+    const ADMISSION: &str = "/apis/admissionregistration.k8s.io/v1";
+    let api = TestApiServer::new();
+    let (s, body) = api
+        .post(
+            &format!("{ADMISSION}/validatingadmissionpolicies"),
+            &json!({"metadata": {"name": "p"}, "spec": {
+                "matchConstraints": {"resourceRules": [{
+                    "apiGroups": ["autoscaling"], "apiVersions": ["v1"],
+                    "operations": ["CREATE", "UPDATE"],
+                    "resources": ["horizontalpodautoscalers"]}]},
+                "validations": [{"expression":
+                    "object.apiVersion == 'autoscaling/v1' && \
+                     object.spec.targetCPUUtilizationPercentage < 90 && \
+                     (oldObject == null || oldObject.spec.targetCPUUtilizationPercentage == 60)"}]}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let (s, body) = api
+        .post(
+            &format!("{ADMISSION}/validatingadmissionpolicybindings"),
+            &json!({"metadata": {"name": "b"},
+                    "spec": {"policyName": "p", "validationActions": ["Deny"]}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+
+    let (s, mut got) = api.post(V1, &v1("h1", Some(60))).await;
+    assert_eq!(s, StatusCode::CREATED, "{got}");
+    got["spec"]["targetCPUUtilizationPercentage"] = json!(70);
+    let (s, body) = api.put(&format!("{V1}/h1"), &got).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let (s, body) = api.post(V1, &v1("h2", Some(95))).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+}

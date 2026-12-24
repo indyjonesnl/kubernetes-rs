@@ -501,7 +501,7 @@ impl<S: Storage + 'static> kubernetes_rs_admission_webhook::equivalent::Equivale
 /// equivalent version is the same object under another `apiVersion`
 /// (upstream converts through the scheme's generated conversion functions,
 /// which for these types are field-for-field). Versions whose schemas differ
-/// (autoscaling v1/v2 HPA, resource.k8s.io v1/v1alpha3, ...) are left out:
+/// (resource.k8s.io v1/v1alpha3, ...; HPA is [`HPA`]) are left out:
 /// without a real conversion they stay Exact rather than send a mangled object.
 const SAME_SCHEMA_BUILTINS: &[(&str, &str)] = &[
     (
@@ -520,6 +520,10 @@ const SAME_SCHEMA_BUILTINS: &[(&str, &str)] = &[
     ("certificates.k8s.io", "clustertrustbundles"),
 ];
 
+/// The built-in whose served versions differ in schema and have a conversion
+/// here (`pkg/apis/autoscaling/v1/conversion.go`).
+const HPA: (&str, &str) = ("autoscaling", "horizontalpodautoscalers");
+
 /// `EquivalentResourcesFor` + `KindFor` for the allow-listed built-ins, from
 /// the served group versions.
 fn builtin_equivalents(
@@ -530,7 +534,8 @@ fn builtin_equivalents(
     kubernetes_rs_common::admission::GroupVersionKind,
 )> {
     use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
-    if !SAME_SCHEMA_BUILTINS.contains(&(r.group.as_str(), r.resource.as_str())) {
+    let key = (r.group.as_str(), r.resource.as_str());
+    if key != HPA && !SAME_SCHEMA_BUILTINS.contains(&key) {
         return Vec::new();
     }
     kubernetes_rs_discovery::registered_kinds()
@@ -558,11 +563,25 @@ fn builtin_equivalents(
         .collect()
 }
 
-/// Convert an allow-listed built-in by rewriting its `apiVersion`.
+/// Convert a built-in of [`builtin_equivalents`]: an HPA between its two
+/// schemas, the others by rewriting `apiVersion`.
 fn builtin_convert(
     mut object: serde_json::Value,
     to: &kubernetes_rs_common::admission::GroupVersionKind,
 ) -> std::result::Result<serde_json::Value, String> {
+    if to.group == HPA.0 && to.kind == "HorizontalPodAutoscaler" {
+        use kubernetes_rs_common::resources::autoscaling_v1::{hpa_v1_to_v2, hpa_v2_to_v1};
+        let from = object["apiVersion"].as_str().unwrap_or_default();
+        return Ok(match (from, to.version.as_str()) {
+            ("autoscaling/v2", "v1") => hpa_v2_to_v1(&object),
+            ("autoscaling/v1", "v2") => {
+                let mut out = hpa_v1_to_v2(&object);
+                out["apiVersion"] = serde_json::json!("autoscaling/v2");
+                out
+            }
+            _ => object,
+        });
+    }
     let known = kubernetes_rs_discovery::registered_kinds()
         .into_iter()
         .any(|k| {
@@ -806,6 +825,43 @@ mod equivalence_tests {
     }
 
     use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
+
+    /// `autoscaling` v1 and v2 HPAs are equivalents of each other, converted by
+    /// `pkg/apis/autoscaling/{v1,v2}/conversion.go`.
+    #[test]
+    fn hpa_versions_are_equivalent_and_converted() {
+        let v1 = GroupVersionResource {
+            group: "autoscaling".into(),
+            version: "v1".into(),
+            resource: "horizontalpodautoscalers".into(),
+        };
+        for subresource in ["", "status"] {
+            let eq = builtin_equivalents(&v1, subresource);
+            assert_eq!(eq.len(), 1, "{subresource:?}");
+            assert_eq!(eq[0].0.version, "v2");
+            assert_eq!(eq[0].1.kind, "HorizontalPodAutoscaler");
+        }
+        let to = |version: &str| GroupVersionKind {
+            group: "autoscaling".into(),
+            version: version.into(),
+            kind: "HorizontalPodAutoscaler".into(),
+        };
+        let object = serde_json::json!({
+            "apiVersion": "autoscaling/v1", "kind": "HorizontalPodAutoscaler",
+            "spec": {"maxReplicas": 3, "targetCPUUtilizationPercentage": 60}
+        });
+        let v2 = builtin_convert(object.clone(), &to("v2")).unwrap();
+        assert_eq!(v2["apiVersion"], "autoscaling/v2");
+        assert_eq!(
+            v2["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"],
+            60
+        );
+        let back = builtin_convert(v2, &to("v1")).unwrap();
+        assert_eq!(back["apiVersion"], "autoscaling/v1");
+        assert_eq!(back["spec"]["targetCPUUtilizationPercentage"], 60);
+        // Already in the wanted version.
+        assert_eq!(builtin_convert(object.clone(), &to("v1")).unwrap(), object);
+    }
 
     #[test]
     fn built_in_equivalents_are_other_served_versions_of_same_schema_types() {

@@ -9,6 +9,7 @@ mod iptables_wait;
 pub mod linebuffer;
 pub mod localdetector;
 pub mod nfacct;
+pub mod nftables;
 pub mod node_manager;
 pub mod node_net;
 pub mod nodeport_addresses;

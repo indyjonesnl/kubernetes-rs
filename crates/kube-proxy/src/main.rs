@@ -834,10 +834,15 @@ async fn main() -> Result<()> {
     let _log_flush =
         kubernetes_rs_logging::init_from_flags("kube-proxy", &args.log_level, &args.logging)?;
 
-    // `Options.Run`: `platformCleanup(.., o.CleanupAndExit)`; with `--cleanup`
-    // the error (if any) is returned and the process exits (options.go:367-370).
+    // `Options.Run` (options.go:367-372) always runs `platformCleanup`
+    // (server_linux.go:427-445). The mode is iptables, so a normal start
+    // removes only nftables leftovers and ignores a failure; `--cleanup`
+    // removes everything and exits.
+    let mut encountered_error =
+        args.cleanup && kubernetes_rs_kube_proxy::iptables::IptablesManager::cleanup_leftovers();
+    encountered_error |= kubernetes_rs_kube_proxy::nftables::cleanup_leftovers();
     if args.cleanup {
-        if kubernetes_rs_kube_proxy::iptables::IptablesManager::cleanup_leftovers() {
+        if encountered_error {
             anyhow::bail!("encountered an error while tearing down rules");
         }
         return Ok(());

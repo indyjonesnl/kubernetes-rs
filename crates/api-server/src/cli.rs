@@ -1043,7 +1043,8 @@ pub async fn run_cli() -> Result<()> {
             transformers,
         )
         .await?
-        .with_etcd_key_prefix(&args.upstream.etcd_prefix),
+        .with_etcd_key_prefix(&args.upstream.etcd_prefix)
+        .with_etcd_lease_reuse_duration_seconds(args.upstream.lease_reuse_duration_seconds),
     );
 
     // Initialize TokenManager — prefer RSA keys for RS256 (K8s OIDC compatible),

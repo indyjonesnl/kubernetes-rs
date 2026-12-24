@@ -1679,6 +1679,17 @@ impl StorageBackend {
         }
     }
 
+    /// Apply `--lease-reuse-duration-seconds` to the etcd backend; the other
+    /// backends grant no etcd leases.
+    pub fn with_etcd_lease_reuse_duration_seconds(self, seconds: i64) -> Self {
+        match self {
+            StorageBackend::Etcd(s) => {
+                StorageBackend::Etcd(s.with_lease_reuse_duration_seconds(seconds))
+            }
+            other => other,
+        }
+    }
+
     /// Create a new storage backend from the given configuration.
     pub async fn new(config: StorageConfig) -> Result<Self> {
         Self::new_with_etcd_compaction_interval(config, etcd_compactor::DEFAULT_COMPACT_INTERVAL)

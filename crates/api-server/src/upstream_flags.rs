@@ -230,6 +230,12 @@ pub struct UpstreamCompatArgs {
     #[arg(long, default_value = "/registry")]
     pub etcd_prefix: String,
 
+    /// `--lease-reuse-duration-seconds` (etcd.go:208): "The time in seconds
+    /// that each lease is reused." Applied to the etcd backend; other
+    /// backends grant no leases.
+    #[arg(long, default_value_t = 60, allow_negative_numbers = true)]
+    pub lease_reuse_duration_seconds: i64,
+
     /// `--etcd-servers-overrides` (options/etcd.go:132): per-resource etcd
     /// servers, `group/resource#servers` with `;`-separated servers. Parsed and
     /// validated by [`Self::etcd_servers_overrides`]; not yet applied to the
@@ -1807,6 +1813,18 @@ mod tests {
         let mut v = vec!["api-server"];
         v.extend_from_slice(extra);
         Args::try_parse_from(v).unwrap()
+    }
+
+    /// `defaultLeaseReuseDurationSeconds` (etcd3/lease_manager.go:29).
+    #[test]
+    fn lease_reuse_duration_seconds_defaults_to_60() {
+        assert_eq!(parse_args(&[]).upstream.lease_reuse_duration_seconds, 60);
+        assert_eq!(
+            parse_args(&["--lease-reuse-duration-seconds=5"])
+                .upstream
+                .lease_reuse_duration_seconds,
+            5
+        );
     }
 
     #[test]

@@ -172,14 +172,19 @@ fn doc_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, Do
 async fn local_document(
     state: &Arc<ApiServerState>,
     gv: &str,
+    crds: &CrdSnapshot,
 ) -> Option<Arc<(serde_json::Value, String)>> {
     let gv = gv.trim_matches('/');
     if !openapi_path_served(gv) {
         return None;
     }
-    let crds = list_crds(state).await;
-    local_document_from(gv, &crds)
+    local_document_from(gv, crds.get_or_init(|| list_crds(state)).await)
 }
+
+/// The one CRD listing of a request, taken when a check first needs it, so
+/// every check sees the same set (handler3 answers a request from one cache,
+/// kube-openapi `pkg/handler3/handler.go`).
+type CrdSnapshot = tokio::sync::OnceCell<Vec<serde_json::Value>>;
 
 /// Every stored CustomResourceDefinition.
 async fn list_crds(state: &Arc<ApiServerState>) -> Vec<serde_json::Value> {
@@ -392,6 +397,7 @@ async fn serve_aggregated_group_version(
     state: &Arc<ApiServerState>,
     key: &str,
     request: &axum::http::request::Parts,
+    crds: &CrdSnapshot,
 ) -> Option<Response> {
     let mgr = kubernetes_rs_apiserver_aggregator::aggregator_mux::active_handler_manager()?;
     let controller = mgr.openapi_v3_controller()?;
@@ -402,7 +408,7 @@ async fn serve_aggregated_group_version(
         .clone();
     // The local documents win a collision (module docs of
     // `openapiv3_aggregator`).
-    if local_root_paths(&list_crds(state).await).contains_key(key) {
+    if local_root_paths(crds.get_or_init(|| list_crds(state)).await).contains_key(key) {
         return None;
     }
     let target =
@@ -518,8 +524,9 @@ pub async fn get_openapi_spec_path(
 ) -> Response {
     // A group version an aggregated APIService publishes is proxied to it.
     let (request, _body) = request.into_parts();
+    let crds = CrdSnapshot::new();
     if let Some(resp) =
-        serve_aggregated_group_version(&state, gv_path.trim_matches('/'), &request).await
+        serve_aggregated_group_version(&state, gv_path.trim_matches('/'), &request, &crds).await
     {
         return resp;
     }
@@ -533,7 +540,9 @@ pub async fn get_openapi_spec_path(
                 .converted_group_version(gv_path.trim_matches('/'))
         })
     {
-        if !local_root_paths(&list_crds(&state).await).contains_key(gv_path.trim_matches('/')) {
+        if !local_root_paths(crds.get_or_init(|| list_crds(&state)).await)
+            .contains_key(gv_path.trim_matches('/'))
+        {
             return serve_converted_group_version(
                 gv_path.trim_matches('/'),
                 &headers,
@@ -549,7 +558,7 @@ pub async fn get_openapi_spec_path(
 
     // handler3.HandleGroupVersion: the document, its content-hash ETag, the
     // `?hash=` redirect and the immutable caching of a matching hash.
-    let Some(doc) = local_document(&state, gv_path.trim_matches('/')).await else {
+    let Some(doc) = local_document(&state, gv_path.trim_matches('/'), &crds).await else {
         return axum::response::IntoResponse::into_response(StatusCode::NOT_FOUND);
     };
     serve_group_version_with_etag(

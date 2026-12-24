@@ -17,6 +17,7 @@ mod cas_retry_pod_status_test;
 mod cli_flags;
 mod client_split;
 mod cni_only_networking;
+mod completed_never_pod;
 mod conformance_node_container_restart_policy;
 mod conformance_node_ephemeral_containers;
 mod conformance_node_exec_logs_downward;

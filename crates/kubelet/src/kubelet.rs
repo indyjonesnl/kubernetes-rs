@@ -5370,6 +5370,12 @@ impl Kubelet {
         match current_phase {
             // If pod is Pending and has been scheduled to this node, start it
             Phase::Pending if !is_running => {
+                // Containers can exit before any sync sees them running.
+                // Boxed, as the other large calls of `sync_pod` are.
+                if Box::pin(self.publish_if_already_terminated(pod)).await {
+                    return Ok(());
+                }
+
                 // Don't overwrite error status — the test needs to observe it.
                 // For ErrImagePull, skip retry for this sync cycle to prevent
                 // blocking the sync loop with repeated pull failures.
@@ -5478,9 +5484,13 @@ impl Kubelet {
                                         .unwrap_or_default();
                                     let pod_ip =
                                         pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
-                                    if let Err(e) = self
-                                        .start_resizable_container(pod, ic, &volume_paths, pod_ip)
-                                        .await
+                                    if let Err(e) = Box::pin(self.start_resizable_container(
+                                        pod,
+                                        ic,
+                                        &volume_paths,
+                                        pod_ip,
+                                    ))
+                                    .await
                                     {
                                         warn!(
                                             "Failed to restart init container {} for {}/{}: {}",
@@ -8292,6 +8302,59 @@ impl Kubelet {
         }
 
         Ok(())
+    }
+
+    /// Upstream takes the phase from the runtime's container statuses on every
+    /// sync (`getPhase`, kubelet_pods.go:1654, from `generateAPIPodStatus`),
+    /// whatever phase the API pod holds. Publishes `Succeeded`/`Failed` when
+    /// every container has terminated for good, and says whether it did.
+    async fn publish_if_already_terminated(&self, pod: &Pod) -> bool {
+        let Ok(container_statuses) = self.get_container_statuses(pod).await else {
+            return false;
+        };
+        let init_statuses = self
+            .get_init_container_statuses(pod)
+            .await
+            .unwrap_or_default();
+        // Until every init container has succeeded the pod is not
+        // `Initialized` (`GeneratePodInitializedCondition`): the init path
+        // below publishes those, failed or not.
+        let uninitialized = pod
+            .spec
+            .iter()
+            .flat_map(|s| s.init_containers.iter().flatten())
+            .filter(|c| !crate::cri_runtime::runtime::is_restartable_init_container(c))
+            .any(|c| !init_container_completed_successfully(Some(&init_statuses), &c.name));
+        if uninitialized {
+            return false;
+        }
+        let mut info = container_statuses.clone();
+        info.extend(init_statuses);
+        // Every app container has terminated if this is terminal, so the pod
+        // has been initialized.
+        let phase = crate::pod_phase::get_phase(pod, &info, false, true);
+        let (message, kubelet_conditions) = match phase {
+            Phase::Succeeded => (
+                "Pod completed successfully",
+                Self::succeeded_pod_conditions(),
+            ),
+            Phase::Failed => ("Pod failed", Self::failed_pod_conditions()),
+            _ => return false,
+        };
+        self.publish_terminal_status(
+            pod,
+            TerminalStatus {
+                phase,
+                message: Some(message.to_string()),
+                container_statuses: Some(container_statuses),
+                refresh_init_containers: true,
+                kubelet_conditions: Some(kubelet_conditions),
+                ..Default::default()
+            },
+            Self::fixup_init_container_ready,
+        )
+        .await;
+        true
     }
 
     /// Publish the terminal (Succeeded) phase of `pod` through

@@ -31,17 +31,30 @@ pub async fn execute_set(
         SetCommands::Env {
             resource,
             env_vars,
+            env,
+            from,
+            prefix,
+            keys,
+            overwrite,
             namespace,
             container,
             list,
         } => {
-            execute_env(
+            let flags = EnvFlags {
+                env,
+                from,
+                prefix,
+                keys,
+                overwrite,
+            };
+            execute_env_with(
                 client,
                 &resource,
                 &env_vars,
                 namespace.as_deref().unwrap_or(default_namespace),
                 container.as_deref(),
                 list,
+                &flags,
             )
             .await
         }
@@ -376,13 +389,79 @@ pub fn image_patch_ops(
     (ops, errs)
 }
 
+/// The `set env` flags that shape the variables (`EnvOptions`, set_env.go).
+#[derive(Debug, Clone)]
+pub struct EnvFlags {
+    /// `-e` / `--env`.
+    pub env: Vec<String>,
+    /// `--from`: a ConfigMap or Secret whose keys become variables.
+    pub from: Option<String>,
+    /// `--prefix`, prepended to every variable set.
+    pub prefix: Option<String>,
+    /// `--keys`: the keys of `--from` to import; all when empty.
+    pub keys: Vec<String>,
+    /// `--overwrite` (default true).
+    pub overwrite: bool,
+}
+
+impl Default for EnvFlags {
+    fn default() -> Self {
+        Self {
+            env: Vec::new(),
+            from: None,
+            prefix: None,
+            keys: Vec::new(),
+            overwrite: true,
+        }
+    }
+}
+
+/// The variables `--from` imports (`RunEnv`, set_env.go:350-420): one
+/// `valueFrom` reference per selected key.
+async fn env_from_resource(
+    client: &ApiClient,
+    from: &str,
+    keys: &[String],
+    namespace: &str,
+) -> Result<Vec<Value>> {
+    let (resource_type, name) = parse_resource_arg(from)?;
+    let (path, _) = resolve_resource(client, &resource_type, &name, namespace).await?;
+    let source: Value = client
+        .get(&path)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let reference = match source.get("kind").and_then(Value::as_str) {
+        Some("Secret") => "secretKeyRef",
+        Some("ConfigMap") => "configMapKeyRef",
+        _ => anyhow::bail!("unsupported resource specified in --from"),
+    };
+    let mut env = Vec::new();
+    for (key, _) in source
+        .get("data")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        if !env_keys_contain(key, keys) {
+            continue;
+        }
+        let env_name = key_to_env_name(key);
+        if env_name != *key {
+            eprintln!("Warning: key {key} transferred to {env_name}");
+        }
+        env.push(json!({"name": env_name,
+            "valueFrom": {reference: {"name": name, "key": key}}}));
+    }
+    Ok(env)
+}
+
 /// Update environment variables on a resource.
 ///
 /// Usage: `kubectl set env deployment/registry STORAGE_DIR=/local`
 ///
 /// Ports `EnvOptions.RunEnv` (set_env.go:280): `ParseEnv`, `selectContainers`
-/// over containers plus init containers, `validateNoOverwrites` (skipped, as
-/// `--overwrite` defaults to true), `updateEnv`, and the `--list` output.
+/// over containers plus init containers, `validateNoOverwrites` under
+/// `--overwrite=false`, `updateEnv`, and the `--list` output.
 pub async fn execute_env(
     client: &ApiClient,
     resource: &str,
@@ -391,12 +470,48 @@ pub async fn execute_env(
     container_name: Option<&str>,
     list: bool,
 ) -> Result<()> {
+    let flags = EnvFlags::default();
+    execute_env_with(
+        client,
+        resource,
+        env_vars,
+        namespace,
+        container_name,
+        list,
+        &flags,
+    )
+    .await
+}
+
+/// [`execute_env`] with `-e`, `--from`, `--keys`, `--prefix` and `--overwrite`.
+pub async fn execute_env_with(
+    client: &ApiClient,
+    resource: &str,
+    env_vars: &[String],
+    namespace: &str,
+    container_name: Option<&str>,
+    list: bool,
+    flags: &EnvFlags,
+) -> Result<()> {
+    let from = flags.from.as_deref().filter(|f| !f.is_empty());
+    if !flags.keys.is_empty() && from.is_none() {
+        anyhow::bail!("when specifying --keys, a configmap or secret must be provided with --from");
+    }
     let (resource_type, name) = parse_resource_arg(resource)?;
     let (path, mapping) = resolve_resource(client, &resource_type, &name, namespace).await?;
 
     // ParseEnv(append(o.EnvParams, o.envArgs...), o.In)
     let mut stdin = std::io::stdin();
-    let (env, remove, _used_stdin) = parse_env(env_vars, Some(&mut stdin))?;
+    let spec: Vec<String> = flags.env.iter().chain(env_vars).cloned().collect();
+    let (mut env, remove, _used_stdin) = parse_env(&spec, Some(&mut stdin))?;
+    if let Some(from) = from {
+        env.extend(env_from_resource(client, from, &flags.keys, namespace).await?);
+    }
+    if let Some(prefix) = flags.prefix.as_deref().filter(|p| !p.is_empty()) {
+        for e in &mut env {
+            e["name"] = json!(format!("{prefix}{}", env_name(e)));
+        }
+    }
 
     // Get current resource
     let current: Value = client
@@ -444,6 +559,9 @@ pub async fn execute_env(
             .and_then(|e| e.as_array())
             .cloned()
             .unwrap_or_default();
+        if !flags.overwrite {
+            validate_no_overwrites(&existing, &env)?;
+        }
         let updated = update_env(&existing, &env, &remove);
         if list {
             let cname = c.get("name").and_then(|n| n.as_str()).unwrap_or("");

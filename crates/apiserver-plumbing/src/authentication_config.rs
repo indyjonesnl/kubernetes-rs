@@ -559,12 +559,23 @@ fn validate_jwt_authenticator(
     ));
     // validateEgressSelector (:234)
     let es = iss.egress_selector_type.as_str();
-    if !es.is_empty() && es != "controlplane" && es != "cluster" {
-        errs.push(invalid(
-            &format!("{ip}.egressSelectorType"),
-            es,
-            "egress selector must be either controlplane or cluster",
-        ));
+    if !es.is_empty() {
+        let p = format!("{ip}.egressSelectorType");
+        let gate = "StructuredAuthenticationConfigurationEgressSelector";
+        if !kubernetes_rs_common::feature_gates::gate_enabled(gate).unwrap_or(true) {
+            errs.push(invalid(
+                &p,
+                es,
+                "egress selector is not supported when StructuredAuthenticationConfigurationEgressSelector feature gate is disabled",
+            ));
+        }
+        if es != "controlplane" && es != "cluster" {
+            errs.push(invalid(
+                &p,
+                es,
+                "egress selector must be either controlplane or cluster",
+            ));
+        }
     }
 
     // `validationState.usesEmailClaim` / `usesEmailVerifiedClaim`: set from the

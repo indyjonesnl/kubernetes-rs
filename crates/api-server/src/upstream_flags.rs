@@ -495,15 +495,16 @@ impl UpstreamCompatArgs {
 
     /// `--authentication-config`: load, validate (`ValidateAuthenticationConfiguration`,
     /// with `--service-account-issuer` as the disallowed issuers)
-    /// and install one JWT authenticator per `jwt` entry. The issuer's egress
-    /// selector is not implemented yet and is a startup error rather than
-    /// silently ignored.
+    /// and install one JWT authenticator per `jwt` entry. An issuer with an
+    /// `egressSelectorType` is dialed through `egress_selector`
+    /// (`authenticatorConfig.EgressLookup`, authentication.go:737-744).
     ///
     /// Returns the anonymous authenticator's configuration: the file's
     /// `anonymous` section, else `--anonymous-auth` (authentication.go:589-600).
     pub fn apply_authentication_config(
         &self,
         service_account_issuers: &[String],
+        egress_selector: Option<&crate::egress_selector::EgressSelector>,
     ) -> Result<AnonymousAuth> {
         use crate::authentication_config as ac;
         use crate::oidc_authenticator as oidc;
@@ -522,9 +523,6 @@ impl UpstreamCompatArgs {
         if !errs.is_empty() {
             bail!("invalid authentication config: {}", errs.join(", "));
         }
-        let unsupported = |what: &str| {
-            anyhow::anyhow!("invalid authentication config: {what} is not supported yet")
-        };
         if let Some(file) = &cfg.anonymous {
             if self.anonymous_auth.is_some() {
                 bail!("anonymous: Forbidden: --anonymous-auth flag cannot be set when anonymous field is configured in authentication configuration file");
@@ -538,13 +536,13 @@ impl UpstreamCompatArgs {
             std::sync::Arc<dyn kubernetes_rs_middleware::secure_serving::authn::TokenAuthenticator>,
         > = vec![];
         for j in &cfg.jwt {
-            if !j.issuer.egress_selector_type.is_empty() {
-                return Err(unsupported("issuer.egressSelectorType"));
-            }
+            let dialer = oidc::egress_dialer(&j.issuer.egress_selector_type, egress_selector)
+                .map_err(|e| anyhow::anyhow!(e))?;
             let opts =
                 oidc::OidcOptions::from_jwt_authenticator(j).map_err(|e| anyhow::anyhow!(e))?;
             auths.push(std::sync::Arc::new(
-                oidc::OidcAuthenticator::from_options(opts).map_err(|e| anyhow::anyhow!(e))?,
+                oidc::OidcAuthenticator::from_options_with_dialer(opts, dialer)
+                    .map_err(|e| anyhow::anyhow!(e))?,
             ));
         }
         if !auths.is_empty() {
@@ -1579,7 +1577,7 @@ mod tests {
     #[test]
     fn authentication_config_flag_rules() {
         let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
-        assert!(a.apply_authentication_config(&[]).is_ok());
+        assert!(a.apply_authentication_config(&[], None).is_ok());
         let a = Args::try_parse_from([
             "api-server",
             "--authentication-config=/nonexistent",
@@ -1587,7 +1585,7 @@ mod tests {
         ])
         .unwrap()
         .upstream;
-        let e = a.apply_authentication_config(&[]).unwrap_err();
+        let e = a.apply_authentication_config(&[], None).unwrap_err();
         assert!(e.to_string().contains("mutually exclusive"), "{e}");
         let dir = std::env::temp_dir().join(format!("authn-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1603,8 +1601,11 @@ mod tests {
         ])
         .unwrap()
         .upstream;
-        let e = a.apply_authentication_config(&[]).unwrap_err();
-        assert!(e.to_string().contains("egressSelectorType"), "{e}");
+        let e = a.apply_authentication_config(&[], None).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            r#"oidc: egress lookup required with egress selector type "cluster""#
+        );
     }
 
     /// authentication.go:589-600: the file's `anonymous` section replaces
@@ -1624,7 +1625,7 @@ mod tests {
             .unwrap()
             .upstream;
         assert_eq!(
-            a.apply_authentication_config(&[]).unwrap(),
+            a.apply_authentication_config(&[], None).unwrap(),
             AnonymousAuth {
                 enabled: true,
                 paths: vec!["/healthz".into(), "/livez".into()],
@@ -1634,7 +1635,7 @@ mod tests {
             let a = Args::try_parse_from(["api-server", file.as_str(), flag])
                 .unwrap()
                 .upstream;
-            let e = a.apply_authentication_config(&[]).unwrap_err();
+            let e = a.apply_authentication_config(&[], None).unwrap_err();
             assert!(
                 e.to_string().contains("cannot be set when anonymous"),
                 "{e}"
@@ -1643,7 +1644,7 @@ mod tests {
         let a = Args::try_parse_from(["api-server", "--anonymous-auth=false"])
             .unwrap()
             .upstream;
-        assert!(!a.apply_authentication_config(&[]).unwrap().enabled);
+        assert!(!a.apply_authentication_config(&[], None).unwrap().enabled);
     }
 
     /// `ApplyAuthorization` (authentication.go:832-846): `AlwaysAllow` turns
@@ -1666,7 +1667,10 @@ mod tests {
             let mut a = Args::try_parse_from(argv).unwrap().upstream;
             a.apply_authorization(&authz);
             assert_eq!(a.anonymous_enabled(), want, "{flags:?} {authz:?}");
-            assert_eq!(a.apply_authentication_config(&[]).unwrap().enabled, want);
+            assert_eq!(
+                a.apply_authentication_config(&[], None).unwrap().enabled,
+                want
+            );
         }
 
         let dir = tempfile::tempdir().unwrap();
@@ -1681,7 +1685,7 @@ mod tests {
             .unwrap()
             .upstream;
         a.apply_authorization(&modes(&["AlwaysAllow"]));
-        assert!(a.apply_authentication_config(&[]).unwrap().enabled);
+        assert!(a.apply_authentication_config(&[], None).unwrap().enabled);
     }
 
     #[test]

@@ -829,9 +829,6 @@ pub async fn run_cli() -> Result<()> {
             &args.authorization.authorization_config,
             &args.authorization.authorization_mode,
         ));
-    let anonymous = args
-        .upstream
-        .apply_authentication_config(&args.service_account.service_account_issuer)?;
     // `ToAuthenticationConfig` (authentication.go:616-620): `--api-audiences`,
     // defaulting to the service account issuers.
     let api_audiences = if args.service_account.api_audiences.is_empty() {
@@ -1091,6 +1088,12 @@ pub async fn run_cli() -> Result<()> {
         enable_aggregator_routing: args.enable_aggregator_routing,
         ..Default::default()
     })?;
+    // `--authentication-config`, after the egress selector its issuers'
+    // `egressSelectorType` dials through is installed.
+    let anonymous = args.upstream.apply_authentication_config(
+        &args.service_account.service_account_issuer,
+        crate::egress_selector::egress_selector().as_deref(),
+    )?;
     // `--authentication-token-webhook-config-file` (config.go:195), after the
     // egress selector its client dials through is installed.
     args.upstream

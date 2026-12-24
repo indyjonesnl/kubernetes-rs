@@ -140,28 +140,25 @@ impl BearerTokenAuthenticator {
     }
 }
 
+/// The token of `Authorization: Bearer <token>` as
+/// `bearertoken.Authenticator.AuthenticateRequest` reads it (bearertoken.go:41-55).
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let auth = headers.get("authorization").map(header_str)?;
+    let parts: Vec<&str> = auth.trim().splitn(3, ' ').collect();
+    if parts.len() < 2 || parts[0].to_lowercase() != "bearer" {
+        return None;
+    }
+    // Empty bearer tokens aren't valid
+    (!parts[1].is_empty()).then(|| parts[1].to_string())
+}
+
 #[async_trait]
 impl RequestAuthenticator for BearerTokenAuthenticator {
     async fn authenticate_request(&self, req: &mut AuthRequest<'_>) -> AuthResult {
-        let auth = req
-            .headers
-            .get("authorization")
-            .map(header_str)
-            .unwrap_or_default();
-        let auth = auth.trim();
-        if auth.is_empty() {
+        let Some(token) = bearer_token(req.headers) else {
             return Ok(None);
-        }
-        let parts: Vec<&str> = auth.splitn(3, ' ').collect();
-        if parts.len() < 2 || parts[0].to_lowercase() != "bearer" {
-            return Ok(None);
-        }
-        let token = parts[1];
-        // Empty bearer tokens aren't valid
-        if token.is_empty() {
-            return Ok(None);
-        }
-        let r = self.auth.authenticate_token(token).await;
+        };
+        let r = self.auth.authenticate_token(&token).await;
         // if we authenticated successfully, go ahead and remove the bearer token so that no one
         // is ever tempted to use it inside of the API server
         if matches!(r, Ok(Some(_))) {
@@ -204,49 +201,61 @@ impl WebsocketProtocolAuthenticator {
     }
 }
 
+/// The half of `ProtocolAuthenticator.AuthenticateRequest` before the token
+/// authenticator: the token of a websocket request, and the
+/// `Sec-WebSocket-Protocol` value without it, to set once it authenticates.
+pub(crate) fn websocket_bearer_token(
+    headers: &HeaderMap,
+) -> Result<Option<(String, HeaderValue)>, String> {
+    use base64::Engine;
+    // Only accept websocket connections
+    if !is_websocket_request(headers) {
+        return Ok(None);
+    }
+    let mut token = String::new();
+    let mut saw_token_protocol = false;
+    let mut filtered: Vec<String> = vec![];
+    for header in headers.get_all("sec-websocket-protocol") {
+        for protocol in header_str(header).split(',') {
+            let protocol = protocol.trim();
+            let Some(encoded) = protocol.strip_prefix(BEARER_PROTOCOL_PREFIX) else {
+                filtered.push(protocol.to_string());
+                continue;
+            };
+            if saw_token_protocol {
+                return Err("multiple base64.bearer.authorization tokens specified".into());
+            }
+            saw_token_protocol = true;
+            let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(encoded)
+                .map_err(|_| "invalid base64.bearer.authorization token encoding")?;
+            token = String::from_utf8(decoded)
+                .map_err(|_| "invalid base64.bearer.authorization token".to_string())?;
+        }
+    }
+    // Must pass at least one other subprotocol so that we can remove the one containing the bearer token,
+    // and there is at least one to echo back to the client
+    if !token.is_empty() && filtered.is_empty() {
+        return Err("missing additional subprotocol".into());
+    }
+    if token.is_empty() {
+        return Ok(None);
+    }
+    let filtered = HeaderValue::from_str(&filtered.join(","))
+        .map_err(|_| "invalid Sec-WebSocket-Protocol header".to_string())?;
+    Ok(Some((token, filtered)))
+}
+
 #[async_trait]
 impl RequestAuthenticator for WebsocketProtocolAuthenticator {
     async fn authenticate_request(&self, req: &mut AuthRequest<'_>) -> AuthResult {
-        use base64::Engine;
-        // Only accept websocket connections
-        if !is_websocket_request(req.headers) {
+        let Some((token, filtered)) = websocket_bearer_token(req.headers)? else {
             return Ok(None);
-        }
-        let mut token = String::new();
-        let mut saw_token_protocol = false;
-        let mut filtered: Vec<String> = vec![];
-        for header in req.headers.get_all("sec-websocket-protocol") {
-            for protocol in header_str(header).split(',') {
-                let protocol = protocol.trim();
-                let Some(encoded) = protocol.strip_prefix(BEARER_PROTOCOL_PREFIX) else {
-                    filtered.push(protocol.to_string());
-                    continue;
-                };
-                if saw_token_protocol {
-                    return Err("multiple base64.bearer.authorization tokens specified".into());
-                }
-                saw_token_protocol = true;
-                let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-                    .decode(encoded)
-                    .map_err(|_| "invalid base64.bearer.authorization token encoding")?;
-                token = String::from_utf8(decoded)
-                    .map_err(|_| "invalid base64.bearer.authorization token".to_string())?;
-            }
-        }
-        // Must pass at least one other subprotocol so that we can remove the one containing the bearer token,
-        // and there is at least one to echo back to the client
-        if !token.is_empty() && filtered.is_empty() {
-            return Err("missing additional subprotocol".into());
-        }
-        if token.is_empty() {
-            return Ok(None);
-        }
+        };
         let r = self.auth.authenticate_token(&token).await;
         // on success, remove the protocol with the token
         if matches!(r, Ok(Some(_))) {
-            if let Ok(v) = HeaderValue::from_str(&filtered.join(",")) {
-                req.headers.insert("sec-websocket-protocol", v);
-            }
+            req.headers.insert("sec-websocket-protocol", filtered);
         }
         match r {
             Ok(None) => Err("invalid bearer token".to_string()),

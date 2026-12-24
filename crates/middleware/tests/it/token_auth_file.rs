@@ -59,6 +59,9 @@ fn app(tokens: Arc<TokenManager>, storage: Arc<StorageBackend>) -> Router {
                         "user": ctx.user.username,
                         "groups": ctx.user.groups,
                         "headers": names,
+                        "protocol": headers
+                            .get("sec-websocket-protocol")
+                            .and_then(|v| v.to_str().ok()),
                     }))
                 },
             ),
@@ -219,4 +222,76 @@ async fn credential_headers_do_not_reach_the_handler() {
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["user"], "someone");
     assert_eq!(v["headers"], json!(["x-other"]));
+}
+
+/// A websocket handshake offering `protocols`, the way a browser does it: it
+/// cannot set `Authorization`.
+async fn websocket_get(protocols: &str) -> (StatusCode, Value) {
+    use base64::Engine;
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("static-tok");
+    let bad = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("no-such-token");
+    let (tm, st) = fresh();
+    let req = Request::builder()
+        .uri("/api/v1/pods")
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::UPGRADE, "websocket")
+        .header(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            protocols.replace("{tok}", &token).replace("{bad}", &bad),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let resp = app(tm, st).oneshot(req).await.unwrap();
+    let status = resp.status();
+    let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// `bearertoken.New(tokenAuth), websocket.NewProtocolAuthenticator(tokenAuth)`
+/// (pkg/kubeapiserver/authenticator/config.go:211): the subprotocol token
+/// authenticates and is removed before the request is served
+/// (request/websocket/protocol.go:93-98).
+#[tokio::test]
+async fn websocket_bearer_subprotocol_authenticates_and_is_removed() {
+    let (s, v) =
+        websocket_get("base64url.bearer.authorization.k8s.io.{tok}, v5.channel.k8s.io").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["user"], "static-user");
+    assert_eq!(v["protocol"], "v5.channel.k8s.io");
+}
+
+/// A rejected subprotocol token is an authentication error, not anonymous;
+/// so is offering no other subprotocol (protocol.go:84-90).
+#[tokio::test]
+async fn websocket_bearer_subprotocol_failures_are_unauthorized() {
+    for protocols in [
+        "base64url.bearer.authorization.k8s.io.{bad}, v5.channel.k8s.io",
+        "base64url.bearer.authorization.k8s.io.{tok}",
+    ] {
+        let (s, _) = websocket_get(protocols).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{protocols}");
+    }
+}
+
+/// `bearertoken.go:41-55`: the header is trimmed, the scheme is matched in any
+/// case and the token ends at the next space; no token is no credential.
+#[tokio::test]
+async fn authorization_header_is_parsed_like_upstream() {
+    for (value, user) in [
+        ("bearer static-tok", "static-user"),
+        ("  BEARER static-tok trailing ", "static-user"),
+        ("Bearer ", "system:anonymous"),
+    ] {
+        let (tm, st) = fresh();
+        let req = Request::builder()
+            .uri("/api/v1/pods")
+            .header(header::AUTHORIZATION, value)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app(tm, st).oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{value:?}");
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["user"], user, "{value:?}");
+    }
 }

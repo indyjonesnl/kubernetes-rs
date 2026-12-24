@@ -19,6 +19,7 @@ mod cel_schema_types;
 mod cel_schema_values;
 mod cel_semver;
 mod cel_struct_literals_test;
+mod cel_two_var;
 mod cel_typed_env;
 mod cel_unit;
 mod cel_urls;

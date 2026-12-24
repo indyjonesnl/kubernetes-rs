@@ -29,6 +29,7 @@ pub mod cel_regex;
 pub mod cel_schema_types;
 pub mod cel_semver;
 pub mod cel_struct;
+mod cel_two_var;
 mod cel_unstructured;
 pub mod cel_urls;
 pub mod cel_versions;

@@ -201,6 +201,7 @@ fn base_env() -> Env {
         .unwrap_or_else(|e| panic!("cannot register CEL ext.Lists: {e}"));
     crate::cel_lists::register(&mut env);
     crate::cel_net::register(&mut env);
+    crate::cel_two_var::register(&mut env);
     env
 }
 
@@ -354,7 +355,7 @@ fn struct_view(v: &Value) -> Value {
 
 /// [`struct_view`] over native values: only a struct changes, anything else is
 /// the operand itself.
-fn object_iterable<'b, 'v>(
+pub(crate) fn object_iterable<'b, 'v>(
     mut args: Vec<cel::common::value::CowVal<'b, 'v>>,
 ) -> Result<cel::common::value::CowVal<'b, 'v>, ExecutionError> {
     use cel::common::types::Kind;
@@ -411,15 +412,14 @@ pub fn compile(source: &str) -> Result<CompiledExpression, String> {
     // and the `optMap` / `optFlatMap` receiver macros expand
     // (`cel-go/cel/library.go` `optMap`, `optFlatMap`).
     let mut expr = catch_unwind(AssertUnwindSafe(|| {
-        // Evaluation is in `StoredExpressions`, which has every library.
-        // The two-variable comprehensions are only checked, not evaluated
-        // (#5987); the expansions are the checker parser's, not those of the
-        // `cel` crate that `base_env` has.
-        kubernetes_rs_cel_checker::parser::parser(true, true).parse(source)?;
-        kubernetes_rs_cel_checker::parser::parser(true, false).parse(source)
+        // Evaluation is in `StoredExpressions`, which has every library;
+        // the expansions are the checker parser's, not those of the `cel`
+        // crate that `base_env` has.
+        kubernetes_rs_cel_checker::parser::parser(true, true).parse(source)
     }))
     .map_err(|_| format!("invalid CEL expression '{source}'"))?
     .map_err(|e| e.to_string())?;
+    crate::cel_two_var::lower(&mut expr);
     let mut struct_types = BTreeSet::new();
     rewrite(&mut expr, None, &mut struct_types)?;
     Ok(CompiledExpression { expr, struct_types })

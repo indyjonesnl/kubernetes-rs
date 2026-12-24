@@ -12,16 +12,16 @@ use std::sync::Arc;
 
 /// The operation on keys under the prefix that fails.
 #[derive(Clone, Copy, PartialEq)]
-enum Fail {
+pub(crate) enum Fail {
     Create(&'static str),
     Update(&'static str),
     List(&'static str),
     Delete(&'static str),
 }
 
-struct FailingStorage {
-    inner: MemoryStorage,
-    fail: std::sync::Mutex<Option<Fail>>,
+pub(crate) struct FailingStorage {
+    pub(crate) inner: MemoryStorage,
+    pub(crate) fail: std::sync::Mutex<Option<Fail>>,
 }
 
 impl FailingStorage {
@@ -121,7 +121,7 @@ impl Storage for FailingStorage {
     }
 }
 
-fn storage(fail: Option<Fail>) -> Arc<FailingStorage> {
+pub(crate) fn storage(fail: Option<Fail>) -> Arc<FailingStorage> {
     Arc::new(FailingStorage {
         inner: MemoryStorage::new(),
         fail: std::sync::Mutex::new(fail),

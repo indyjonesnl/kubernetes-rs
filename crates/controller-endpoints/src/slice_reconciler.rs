@@ -28,6 +28,8 @@ pub struct SlicePlan {
     pub create: Vec<EndpointSlice>,
     pub update: Vec<EndpointSlice>,
     pub delete: Vec<EndpointSlice>,
+    /// `unchangedSlices` (utils.go:337-353), for the hints step.
+    pub unchanged: Vec<EndpointSlice>,
 }
 
 /// The pods' endpoints that serve one set of ports.
@@ -64,8 +66,8 @@ fn endpoint_key(endpoint: &Endpoint) -> EndpointKey {
 
 /// `EndpointsEqualBeyondHash` (util/controller_utils.go:295-321).
 ///
-/// Hints are compared too: upstream reconciles them in a later step
-/// (topologycache / trafficdist), here they are part of the desired endpoint.
+/// Hints are not compared: the desired endpoints have none, they are
+/// reconciled afterwards.
 fn endpoints_equal_beyond_hash(a: &Endpoint, b: &Endpoint) -> bool {
     // `semanticIgnoreResourceVersion`.
     let target = |e: &Endpoint| {
@@ -78,7 +80,6 @@ fn endpoints_equal_beyond_hash(a: &Endpoint, b: &Endpoint) -> bool {
         && a.zone == b.zone
         && a.conditions == b.conditions
         && target(a) == target(b)
-        && a.hints == b.hints
 }
 
 /// `ownedBy` (utils.go:158-165).
@@ -256,6 +257,8 @@ fn reconcile_by_port_mapping(
             plan.update.push(slice);
         } else if to_delete.contains(&name) {
             plan.delete.push(slice);
+        } else {
+            plan.unchanged.push(slice);
         }
     }
 }
@@ -272,6 +275,7 @@ pub fn reconcile_address_type(
     existing: Vec<EndpointSlice>,
     desired: Vec<PortGroup>,
     max_endpoints: usize,
+    hints: impl FnOnce(&mut SlicePlan),
 ) -> SlicePlan {
     // `maxEndpointsPerSlice` is validated to 1..=1000; never loop on 0.
     let max_endpoints = max_endpoints.max(1);
@@ -323,12 +327,14 @@ pub fn reconcile_address_type(
     if existing_count == plan.delete.len() && plan.create.is_empty() {
         let placeholder = new_endpoint_slice(service, address_type, Vec::new());
         if plan.delete.len() == 1 && is_placeholder(&plan.delete[0], &placeholder) {
-            plan.delete.clear();
+            plan.unchanged.append(&mut plan.delete);
         } else {
             plan.create.push(placeholder);
         }
     }
 
+    // Topology hints (:290-348) come before the recycling in `finalize`.
+    hints(&mut plan);
     recycle(service, &mut plan);
     plan
 }

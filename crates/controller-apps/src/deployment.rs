@@ -3,6 +3,7 @@ use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, ControllerKind, ControllerRefManager,
     StoragePatchControl,
 };
+use crate::deployment_rollback::rollback_to;
 use crate::deployment_sync::is_scaling_event;
 use crate::deployment_util::{
     deployment_complete, deployment_progressing, deployment_timed_out, get_deployment_condition,
@@ -36,6 +37,22 @@ fn deployment_key(deployment: &Deployment) -> String {
         namespace.or(Some("default")),
         &deployment.metadata.name,
     )
+}
+
+/// `NewRSNewReplicas` for a ReplicaSet that does not exist yet.
+fn new_rs_new_replicas(deployment: &Deployment, replica_sets: &[ReplicaSet]) -> i32 {
+    let desired = deployment.spec.replicas.unwrap_or(1);
+    let recreate = deployment
+        .spec
+        .strategy
+        .as_ref()
+        .is_some_and(|s| s.strategy_type == "Recreate");
+    if recreate {
+        return desired;
+    }
+    let current: i32 = replica_sets.iter().map(|rs| rs.spec.replicas).sum();
+    let room = desired.saturating_add(max_surge(deployment)) - current;
+    room.clamp(0, desired.max(0))
 }
 
 fn sort_by_creation_timestamp(sets: &mut [ReplicaSet]) {
@@ -605,9 +622,27 @@ impl<S: Storage + 'static> DeploymentController<S> {
 
         // `syncDeployment`: paused Deployments and scaling events are scaled,
         // not rolled out.
-        if deployment.spec.paused.unwrap_or(false)
-            || is_scaling_event(deployment, &owned_replicasets)
-        {
+        if deployment.spec.paused.unwrap_or(false) {
+            return self.sync(deployment).await;
+        }
+        if let Some(revision) = rollback_to(deployment) {
+            // `getAllReplicaSetsAndSyncRevision(createIfNotExisted)`: the
+            // current template has its revision before one is picked.
+            if self
+                .find_new_replicaset(&owned_replicasets, deployment)
+                .is_none()
+            {
+                self.create_replicaset_with_replicas(
+                    deployment,
+                    new_rs_new_replicas(deployment, &owned_replicasets),
+                )
+                .await?;
+            }
+            // Listed again: the revision may just have been synced.
+            let replica_sets = self.list_owned_replicasets(deployment).await?;
+            return self.rollback(deployment, &replica_sets, revision).await;
+        }
+        if is_scaling_event(deployment, &owned_replicasets) {
             return self.sync(deployment).await;
         }
 
@@ -890,7 +925,11 @@ impl<S: Storage + 'static> DeploymentController<S> {
         }
     }
 
-    fn replicaset_matches_template(&self, rs: &ReplicaSet, deployment: &Deployment) -> bool {
+    pub(crate) fn replicaset_matches_template(
+        &self,
+        rs: &ReplicaSet,
+        deployment: &Deployment,
+    ) -> bool {
         // K8s EqualIgnoreHash: deep-compare templates ignoring pod-template-hash label.
         // See: pkg/controller/deployment/util/deployment_util.go:EqualIgnoreHash()
         //
@@ -1475,7 +1514,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
 
     /// The Deployment as this sync last saw it: its own earlier write, or the
     /// object it read.
-    fn latest(&self, key: &str, deployment: &Deployment) -> Deployment {
+    pub(crate) fn latest(&self, key: &str, deployment: &Deployment) -> Deployment {
         match self.take_own_write(key) {
             Some(written) => {
                 self.remember_own_write(key, written.clone());

@@ -1072,6 +1072,23 @@ pub fn api_mode_config(
         node_lifecycle: args.node_lifecycle_flags.clone(),
         csr_signing: csr_signing_config(args, &controller_selector_for(args)),
         sync_interval: args.sync_interval,
+        hpa: crate::HpaOptions {
+            tolerance: args.horizontal_pod_autoscaler_tolerance,
+            sync_period: args.horizontal_pod_autoscaler_sync_period,
+            downscale_stabilization: args.horizontal_pod_autoscaler_downscale_stabilization,
+            cpu_initialization_period: args.horizontal_pod_autoscaler_cpu_initialization_period,
+            initial_readiness_delay: args.horizontal_pod_autoscaler_initial_readiness_delay,
+        },
+        node_eviction: crate::controllers::node_lifecycle_zone::EvictionConfig {
+            eviction_limiter_qps: args.node_eviction_rate,
+            secondary_eviction_limiter_qps: args.secondary_node_eviction_rate,
+            large_cluster_threshold: args.large_cluster_size_threshold,
+            unhealthy_zone_threshold: args.unhealthy_zone_threshold,
+        },
+        attach_detach: crate::AttachDetachOptions {
+            max_wait_for_unmount_seconds: args.attach_detach_max_wait_for_unmount_seconds,
+            flags: args.attach_detach_flags.clone(),
+        },
         endpoints: args.endpoint_flags.endpoints_options(),
         endpointslice: args.endpoint_flags.endpointslice_options(),
         endpointslice_mirroring: args.endpoint_flags.mirroring_options(),

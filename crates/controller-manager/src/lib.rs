@@ -140,6 +140,49 @@ pub async fn supervise_controller<F, Fut>(
     }
 }
 
+/// The `--horizontal-pod-autoscaler-*` flags (`HPAControllerConfiguration`,
+/// cmd/kube-controller-manager/app/options/hpacontroller.go).
+#[derive(Clone, Copy, Debug)]
+pub struct HpaOptions {
+    pub tolerance: f64,
+    pub sync_period: std::time::Duration,
+    pub downscale_stabilization: std::time::Duration,
+    pub cpu_initialization_period: std::time::Duration,
+    pub initial_readiness_delay: std::time::Duration,
+}
+
+/// `pkg/controller/podautoscaler/config/v1alpha1/defaults.go`.
+impl Default for HpaOptions {
+    fn default() -> Self {
+        use std::time::Duration;
+        Self {
+            tolerance: 0.1,
+            sync_period: Duration::from_secs(15),
+            downscale_stabilization: Duration::from_secs(300),
+            cpu_initialization_period: Duration::from_secs(300),
+            initial_readiness_delay: Duration::from_secs(30),
+        }
+    }
+}
+
+/// The attach/detach controller's flags
+/// (cmd/kube-controller-manager/app/options/attachdetachcontroller.go).
+#[derive(Clone, Debug)]
+pub struct AttachDetachOptions {
+    /// `ReconcilerMaxWaitForUnmountDuration` (default 6m).
+    pub max_wait_for_unmount_seconds: u64,
+    pub flags: flags_attach_detach::AttachDetachFlags,
+}
+
+impl Default for AttachDetachOptions {
+    fn default() -> Self {
+        Self {
+            max_wait_for_unmount_seconds: 360,
+            flags: Default::default(),
+        }
+    }
+}
+
 /// Configuration for the controller-manager component.
 pub struct ControllerManagerConfig {
     /// `--controllers` (`controller-manager/options/generic.go:65`); empty means
@@ -151,6 +194,12 @@ pub struct ControllerManagerConfig {
     pub sync_interval: u64,
     /// The node-lifecycle controller's grace and monitor periods.
     pub node_lifecycle: flags_node_lifecycle::NodeLifecycleFlags,
+    /// The HorizontalPodAutoscaler controller's flags.
+    pub hpa: HpaOptions,
+    /// The node-lifecycle controller's eviction rate and zone flags.
+    pub node_eviction: controllers::node_lifecycle_zone::EvictionConfig,
+    /// The attach/detach controller's flags.
+    pub attach_detach: AttachDetachOptions,
     /// The `--concurrent-endpoint-syncs` and
     /// `--endpoint-updates-batch-period` flags of the Endpoints controller.
     pub endpoints: controllers::endpoints::Options,
@@ -607,7 +656,18 @@ where
 
     if selector.is_enabled("AttachDetach controller") {
         let s = storage_for("AttachDetach");
-        let c = Arc::new(controllers::attach_detach::AttachDetachController::new(s));
+        let options = config.attach_detach;
+        let c = Arc::new(
+            controllers::attach_detach::AttachDetachController::new(s)
+                .with_max_wait_for_unmount(std::time::Duration::from_secs(
+                    options.max_wait_for_unmount_seconds,
+                ))
+                .with_disable_force_detach_on_timeout(options.flags.disable_force_detach_on_timeout)
+                .with_reconciler_sync_period(options.flags.reconciler_sync_period())
+                .with_disable_reconciliation_sync(
+                    options.flags.disable_attach_detach_reconcile_sync,
+                ),
+        );
         handles.push(tokio::spawn(async move {
             if let Err(e) = c.run().await {
                 error!("AttachDetach controller error: {e}");
@@ -721,11 +781,18 @@ where
     }
 
     if let Some(s) = client("HorizontalPodAutoscaler", "HPA controller") {
+        let hpa = config.hpa;
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(HorizontalPodAutoscalerController::with_config(
-                s,
-                hpa_metrics_cfg,
-            ));
+            let c = Arc::new(
+                HorizontalPodAutoscalerController::with_config(s, hpa_metrics_cfg)
+                    .with_tolerance(hpa.tolerance)
+                    .with_sync_period(hpa.sync_period)
+                    .with_timing(
+                        hpa.downscale_stabilization,
+                        hpa.cpu_initialization_period,
+                        hpa.initial_readiness_delay,
+                    ),
+            );
             if let Err(e) = c.run().await {
                 error!("HPA controller error: {}", e);
             }
@@ -1038,9 +1105,10 @@ where
 
     if let Some(s) = client("Node", "Node controller") {
         let node_lifecycle = config.node_lifecycle.clone();
+        let node_eviction = config.node_eviction;
         handles.push(tokio::spawn(async move {
             let c = Arc::new(
-                NodeController::new(s)
+                NodeController::with_eviction_config(s, node_eviction)
                     .with_grace_periods(
                         node_lifecycle.node_startup_grace_period,
                         node_lifecycle.node_monitor_grace_period,

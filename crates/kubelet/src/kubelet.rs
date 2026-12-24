@@ -818,6 +818,8 @@ pub struct Kubelet {
     /// `Kubelet.registerWithTaints` (types.go:883, kubelet_node_status.go:323-329):
     /// taints added to the node object on initial registration.
     pub register_with_taints: Vec<kubernetes_rs_common::resources::Taint>,
+    /// `Kubelet.registerNode`: whether this kubelet creates its Node object.
+    register_node: bool,
     /// `Kubelet.nodeIPValidator` (kubelet_node_status.go:706-740); a field so
     /// tests can override it as kubelet_node_status_test.go does.
     pub node_ip_validator: Arc<dyn Fn(std::net::IpAddr) -> Result<(), String> + Send + Sync>,
@@ -1330,8 +1332,7 @@ impl Kubelet {
         // the sysctl admission allowlist below. Cluster DNS is applied via the
         // runtime.
         let _ = &network;
-        let socket = std::env::var("CONTAINER_RUNTIME_ENDPOINT")
-            .unwrap_or_else(|_| "unix:///run/containerd/containerd.sock".to_string());
+        let socket = kubernetes_rs_cri::stream::runtime_endpoint();
         let log_root = format!("{volume_dir}/pod-logs");
 
         // Machine-derived inputs, read once at startup (the `machineInfoFunc`
@@ -1572,6 +1573,7 @@ impl Kubelet {
             external_cloud_provider,
             node_labels: HashMap::new(),
             register_with_taints: Vec::new(),
+            register_node: true,
             node_ip_validator,
             observed_addresses: Mutex::new(None),
             host_ips,
@@ -1930,6 +1932,11 @@ impl Kubelet {
     }
 
     /// `RegisterWithTaints` (types.go:883): taints applied at registration.
+    pub fn with_register_node(mut self, register_node: bool) -> Self {
+        self.register_node = register_node;
+        self
+    }
+
     pub fn with_register_with_taints(
         mut self,
         taints: Vec<kubernetes_rs_common::resources::Taint>,
@@ -3292,6 +3299,11 @@ impl Kubelet {
     }
 
     pub async fn register_node(&self) -> Result<()> {
+        // `if kl.registerNode { kl.registerWithAPIServer() }`
+        // (kubelet_node_status.go:463).
+        if !self.register_node {
+            return Ok(());
+        }
         info!("Registering node: {}", self.node_name);
 
         let node = self.initial_node();

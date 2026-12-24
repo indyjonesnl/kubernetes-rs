@@ -51,6 +51,7 @@ finds.
 | Oracle | Priority | Status |
 |---|---|---|
 | selectors (label, field) | P1 | done |
+| image references (`parsers.ParseImageName`) | P1 | done (`imagename/`) |
 | kubelet allocation manager | P1 | done (`allocation/`, 363 cases) |
 
 | kubelet node allocatable (`MachineInfo` setter, reservation) | P1 | done (`nodealloc/`, 146 cases) |

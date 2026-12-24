@@ -1,152 +1,158 @@
-//! `pkg/util/parsers/parsers.go` `ParseImageName`: the tag/digest facts of an
-//! image reference. Shared by the kubelet (pull policy, image manager) and the
-//! api-server (`SetDefaults_Container` image pull policy).
+//! `pkg/util/parsers/parsers.go` `ParseImageName` over
+//! `github.com/distribution/reference` (`normalize.go`, `reference.go`,
+//! `regexp.go`) and `github.com/opencontainers/go-digest` (`digest.go`,
+//! `algorithm.go`). Shared by the kubelet (pull policy, image manager) and
+//! the api-server (`SetDefaults_Container` image pull policy). Checked against
+//! the Go code by `conformance/oracle/imagename/`.
 
-/// The tag/digest facts `parsers.ParseImageName` reports.
+use once_cell::sync::Lazy;
+use regex::Regex;
+
+/// What `parsers.ParseImageName` returns.
+#[derive(Debug)]
 pub struct ParsedImage {
+    pub repo: String,
     pub tag: String,
     pub digest: String,
 }
 
-fn is_word(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+// regexp.go. Go's `\w` is ASCII, spelled out here.
+const DOMAIN_NAME_COMPONENT: &str = r"(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])";
+const PATH_COMPONENT: &str = r"[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*";
+const TAG: &str = r"[0-9A-Za-z_][0-9A-Za-z_.-]{0,127}";
+const DIGEST: &str = r"[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*[:][[:xdigit:]]{32,}";
+
+fn domain_and_port() -> String {
+    let domain_name = format!(r"{DOMAIN_NAME_COMPONENT}(?:\.{DOMAIN_NAME_COMPONENT})*");
+    format!(r"(?:{domain_name}|\[(?:[a-fA-F0-9:]+)\])(?::[0-9]+)?")
 }
 
-/// `[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*` (`distribution/reference`
-/// `pathComponentRegexp`).
-fn valid_path_component(s: &str) -> bool {
-    let lower = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-    let b: Vec<char> = s.chars().collect();
-    if b.is_empty() || !lower(b[0]) || !lower(*b.last().unwrap()) {
-        return false;
-    }
-    let mut i = 0;
-    while i < b.len() {
-        if lower(b[i]) {
-            i += 1;
-            continue;
-        }
-        // A separator run: `.`, `_`, `__` or `-+`, always between alnum runs.
-        let start = i;
-        while i < b.len() && !lower(b[i]) {
-            i += 1;
-        }
-        let sep: String = b[start..i].iter().collect();
-        let ok = sep == "." || sep == "_" || sep == "__" || sep.chars().all(|c| c == '-');
-        if !ok {
-            return false;
-        }
-    }
-    true
+fn remote_name() -> String {
+    format!("{PATH_COMPONENT}(?:/{PATH_COMPONENT})*")
 }
 
-/// `domainNameComponent(\.domainNameComponent)*(:[0-9]+)?` with
-/// `[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]` components; an IPv6
-/// `[..]` host is hex digits and colons only.
-fn valid_domain(s: &str) -> bool {
-    let host = match s.rsplit_once(':') {
-        Some((h, port)) if !s.ends_with(']') => {
-            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
-                return false;
-            }
-            h
-        }
-        _ => s,
+fn compile(pattern: String) -> Regex {
+    Regex::new(&pattern).expect("a constant pattern")
+}
+
+static REFERENCE: Lazy<Regex> = Lazy::new(|| {
+    let name = format!("(?:{}/)?{}", domain_and_port(), remote_name());
+    compile(format!("^({name})(?::({TAG}))?(?:@({DIGEST}))?$"))
+});
+static ANCHORED_NAME: Lazy<Regex> = Lazy::new(|| {
+    compile(format!(
+        "^(?:({})/)?({})$",
+        domain_and_port(),
+        remote_name()
+    ))
+});
+static IDENTIFIER: Lazy<Regex> = Lazy::new(|| compile("^([a-f0-9]{64})$".to_string()));
+/// go-digest `DigestRegexpAnchored`.
+static GO_DIGEST: Lazy<Regex> =
+    Lazy::new(|| compile("^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[a-zA-Z0-9=_-]+$".to_string()));
+
+/// `RepositoryNameTotalLengthMax` (reference.go).
+const NAME_TOTAL_LENGTH_MAX: usize = 255;
+
+/// `splitDockerDomain` (normalize.go).
+fn split_docker_domain(name: &str) -> (&str, String) {
+    const DEFAULT_DOMAIN: &str = "docker.io";
+    const OFFICIAL_REPO_PREFIX: &str = "library/";
+    let Some((maybe_domain, maybe_remote)) = name.split_once('/') else {
+        return (DEFAULT_DOMAIN, format!("{OFFICIAL_REPO_PREFIX}{name}"));
     };
-    if host.starts_with('[') && host.ends_with(']') {
-        // `ipv6address = \[(?:[a-fA-F0-9:]+)\]` (distribution/reference
-        // regexp.go:91).
-        let inner = &host[1..host.len() - 1];
-        return !inner.is_empty() && inner.chars().all(|c| c.is_ascii_hexdigit() || c == ':');
+    let (domain, mut remote) = match maybe_domain {
+        "localhost" => (maybe_domain, maybe_remote.to_string()),
+        "index.docker.io" => (DEFAULT_DOMAIN, maybe_remote.to_string()),
+        d if d.contains(['.', ':']) || d.to_lowercase() != d => (d, maybe_remote.to_string()),
+        _ => (DEFAULT_DOMAIN, name.to_string()),
+    };
+    if domain == DEFAULT_DOMAIN && !remote.contains('/') {
+        remote = format!("{OFFICIAL_REPO_PREFIX}{remote}");
     }
-    !host.is_empty()
-        && host.split('.').all(|c| {
-            !c.is_empty()
-                && c.chars().all(|x| x.is_ascii_alphanumeric() || x == '-')
-                && !c.starts_with('-')
-                && !c.ends_with('-')
-        })
+    (domain, remote)
 }
 
-/// `reference.ParseNormalizedNamed` grammar, reduced to the facts
-/// `ParseImageName` returns (`pkg/util/parsers/parsers.go:31-52`).
-pub fn parse_image_name(image: &str) -> Result<ParsedImage, String> {
-    let invalid = || format!("couldn't parse image name {image:?}: invalid reference format");
-    if image.is_empty() {
-        return Err(invalid());
-    }
-    let (rest, digest) = match image.split_once('@') {
-        Some((r, d)) => (r, d),
-        None => (image, ""),
+/// `Digest.Validate` (go-digest digest.go) and `Algorithm.Validate`
+/// (algorithm.go), with sha256, sha384 and sha512 available.
+fn validate_digest(digest: &str) -> Result<(), &'static str> {
+    const INVALID_FORMAT: &str = "invalid checksum digest format";
+    let Some((algorithm, encoded)) = digest
+        .split_once(':')
+        .filter(|(a, e)| !a.is_empty() && !e.is_empty())
+    else {
+        return Err(INVALID_FORMAT);
     };
-    if !digest.is_empty() {
-        let (algo, hex) = digest.split_once(':').ok_or_else(invalid)?;
-        // `digestPat` (reference/regexp.go:81) then `digest.Parse` ->
-        // `Digest.Validate` (go-digest digest.go:103-117): only sha256,
-        // sha384 and sha512 are available, each with lower-case hex of
-        // exactly `Size()*2` characters.
-        let algo_ok = !algo.is_empty()
-            && algo.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-            && algo
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_+.".contains(c));
-        let want_len = match algo {
-            "sha256" => Some(64),
-            "sha384" => Some(96),
-            "sha512" => Some(128),
-            _ => None,
-        };
-        let hex_ok = want_len.is_some_and(|n| {
-            hex.len() == n && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+    let size = match algorithm {
+        "sha256" => 32,
+        "sha384" => 48,
+        "sha512" => 64,
+        _ if !GO_DIGEST.is_match(digest) => return Err(INVALID_FORMAT),
+        _ => return Err("unsupported digest algorithm"),
+    };
+    if encoded.len() != size * 2 {
+        return Err("invalid checksum digest length");
+    }
+    if !encoded
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(INVALID_FORMAT);
+    }
+    Ok(())
+}
+
+/// `ParseNormalizedNamed` (normalize.go) and the `Parse` (reference.go) it
+/// ends in.
+fn parse_normalized_named(image: &str) -> Result<ParsedImage, String> {
+    if IDENTIFIER.is_match(image) {
+        return Err(format!(
+            "invalid repository name ({image}), cannot specify 64-byte hexadecimal strings"
+        ));
+    }
+    let (domain, remainder) = split_docker_domain(image);
+    let remote = remainder.split(':').next().unwrap_or_default();
+    if remote.to_lowercase() != remote {
+        return Err(format!(
+            "invalid reference format: repository name ({remote}) must be lowercase"
+        ));
+    }
+    let full = format!("{domain}/{remainder}");
+    let Some(matches) = REFERENCE.captures(&full) else {
+        return Err(if REFERENCE.is_match(&full.to_lowercase()) {
+            "repository name must be lowercase".to_string()
+        } else {
+            "invalid reference format".to_string()
         });
-        if !algo_ok || !hex_ok {
-            return Err(invalid());
-        }
-    } else if image.contains('@') {
-        return Err(invalid());
-    }
-    let last_slash = rest.rfind('/').map_or(0, |i| i + 1);
-    let (name, tag) = match rest[last_slash..].rfind(':') {
-        Some(i) => (&rest[..last_slash + i], &rest[last_slash + i + 1..]),
-        None => (rest, ""),
     };
-    if rest[last_slash..].contains(':') {
-        let tag_ok = !tag.is_empty()
-            && tag.len() <= 128
-            && tag.chars().next().is_some_and(is_word)
-            && tag.chars().all(|c| is_word(c) || c == '.' || c == '-');
-        if !tag_ok {
-            return Err(invalid());
-        }
+    let name = &matches[1];
+    let path = ANCHORED_NAME
+        .captures(name)
+        .and_then(|m| m.get(2))
+        .map_or(name, |m| m.as_str());
+    if path.len() > NAME_TOTAL_LENGTH_MAX {
+        return Err(format!(
+            "repository name must not be more than {NAME_TOTAL_LENGTH_MAX} characters"
+        ));
     }
-    if name.is_empty() {
-        return Err(invalid());
+    let digest = matches.get(3).map_or("", |m| m.as_str());
+    if !digest.is_empty() {
+        validate_digest(digest)?;
     }
-    // `splitDockerDomain`: the first component is a domain only when it looks
-    // like one.
-    let remainder = match name.split_once('/') {
-        Some((d, r)) if d.contains(['.', ':']) || d == "localhost" || d.to_lowercase() != d => {
-            if !valid_domain(d) {
-                return Err(invalid());
-            }
-            r
-        }
-        _ => name,
-    };
-    // `NameTotalLengthMax` is 255 on the normalised name.
-    if name.len() > 255 || !remainder.split('/').all(valid_path_component) {
-        return Err(invalid());
-    }
-    let tagged = rest[last_slash..].contains(':');
-    let tag = if tagged {
-        tag.to_string()
-    } else if digest.is_empty() {
-        "latest".to_string()
-    } else {
-        String::new()
-    };
     Ok(ParsedImage {
-        tag,
+        repo: name.to_string(),
+        tag: matches.get(2).map_or("", |m| m.as_str()).to_string(),
         digest: digest.to_string(),
     })
+}
+
+/// `ParseImageName` (pkg/util/parsers/parsers.go): with neither a tag nor a
+/// digest the tag is `latest`.
+pub fn parse_image_name(image: &str) -> Result<ParsedImage, String> {
+    let mut parsed = parse_normalized_named(image)
+        .map_err(|e| format!("couldn't parse image name {image:?}: {e}"))?;
+    if parsed.tag.is_empty() && parsed.digest.is_empty() {
+        parsed.tag = "latest".to_string();
+    }
+    Ok(parsed)
 }

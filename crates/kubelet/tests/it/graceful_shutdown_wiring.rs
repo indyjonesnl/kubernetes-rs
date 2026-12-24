@@ -677,6 +677,117 @@ fn shutdown_waits_for_an_in_flight_sync_and_nothing_starts_after_it() {
     });
 }
 
+#[test]
+#[serial_test::serial]
+fn a_pod_becoming_terminating_cancels_its_in_flight_sync() {
+    // `UpdatePod` calls `cancelFn` when `becameTerminating`
+    // (pod_workers.go:991-995): the worker does not finish starting the pod.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let p = pod("default", "doomed", "uid-doomed");
+        store(&t, &p).await;
+        t.fake.block_rpc("RunPodSandbox");
+
+        let kubelet = t.kubelet.clone();
+        let to_sync = p.clone();
+        let sync = tokio::spawn(async move {
+            let interrupt = kubelet.grace_periods.interruptible();
+            kubelet
+                .sync_pod_until_terminating(&to_sync, &interrupt)
+                .await
+        });
+        while count(&t.fake, "RunPodSandbox") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let mut deleted = p.clone();
+        deleted.metadata.deletion_timestamp = Some(chrono::Utc::now());
+        deleted.metadata.deletion_grace_period_seconds = Some(30);
+        kubernetes_rs_kubelet::kubelet::record_pod_update_grace(
+            &t.kubelet.pod_states,
+            &t.kubelet.grace_periods,
+            &deleted,
+        );
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), sync)
+            .await
+            .expect("the sync is cancelled while RunPodSandbox is still held")
+            .unwrap();
+        assert!(outcome.is_none(), "{outcome:?}");
+        assert_eq!(count(&t.fake, "CreateContainer"), 0);
+
+        // The sync lock is released: the next sync terminates the pod.
+        t.fake.release_rpc("RunPodSandbox");
+        t.kubelet.sync_pod(&deleted).await.unwrap();
+        assert!(matches!(
+            t.kubelet.pod_states.lock().unwrap().get("uid-doomed"),
+            Some(PodWorkerState::TerminatingPod | PodWorkerState::TerminatedPod)
+        ));
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn a_terminal_phase_cancels_the_sync_whatever_the_restart_policy() {
+    // `UpdatePod` takes any `Failed` or `Succeeded` pod as terminating
+    // (pod_workers.go:877-881), `restartPolicy` aside.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let p = pod("default", "failed", "uid-failed");
+        assert_ne!(
+            p.spec.as_ref().unwrap().restart_policy.as_deref(),
+            Some("Never")
+        );
+        store(&t, &p).await;
+        t.fake.block_rpc("RunPodSandbox");
+
+        let kubelet = t.kubelet.clone();
+        let to_sync = p.clone();
+        let sync = tokio::spawn(async move {
+            let interrupt = kubelet.grace_periods.interruptible();
+            kubelet
+                .sync_pod_until_terminating(&to_sync, &interrupt)
+                .await
+        });
+        while count(&t.fake, "RunPodSandbox") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let mut failed = p.clone();
+        failed.status.get_or_insert_with(Default::default).phase = Some(Phase::Failed);
+        kubernetes_rs_kubelet::kubelet::record_pod_update_grace(
+            &t.kubelet.pod_states,
+            &t.kubelet.grace_periods,
+            &failed,
+        );
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), sync)
+            .await
+            .expect("the sync is cancelled while RunPodSandbox is still held")
+            .unwrap();
+        assert!(outcome.is_none(), "{outcome:?}");
+        t.fake.release_rpc("RunPodSandbox");
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn a_removal_between_the_pod_read_and_the_sync_cancels_it() {
+    // `UpdatePod` keeps the pending kill on the pod's status, so a worker
+    // that already holds the older pod does not start it.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let p = pod("default", "gone", "uid-gone");
+
+        let interrupt = t.kubelet.grace_periods.interruptible();
+        t.kubelet.grace_periods.request_termination("uid-gone");
+
+        let outcome = t.kubelet.sync_pod_until_terminating(&p, &interrupt).await;
+        assert!(outcome.is_none(), "{outcome:?}");
+        assert_eq!(count(&t.fake, "RunPodSandbox"), 0);
+    });
+}
+
 /// Started pod `name`/`uid`, plus a kill target whose spec also lists an
 /// init or ephemeral container `extra` that the runtime reports `Running`.
 async fn started_pod_with_extra_container(

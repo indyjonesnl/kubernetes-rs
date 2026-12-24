@@ -291,6 +291,8 @@ pub fn kill_pod_now(
                     states.insert(uid.clone(), PodWorkerState::TerminatingPod);
                 }
             }
+            // `SyncPodKill` makes the pod terminating: cancel its sync.
+            grace_periods.request_termination(&uid);
 
             // The kill runs after any in-flight `sync_pod` of this pod, never
             // beside it (one pod worker per pod upstream): a sync that already

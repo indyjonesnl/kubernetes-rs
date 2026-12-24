@@ -261,9 +261,10 @@ pub fn view(a: &ViewArgs, out: &mut dyn Write) -> Result<()> {
             | OutputFormat::Yaml
             | OutputFormat::JsonPath(_)
             | OutputFormat::JsonPathAsJson(_)
+            | OutputFormat::GoTemplate(_)
     ) {
         bail!(
-            "unable to match a printer suitable for the output format \"{}\", allowed formats are: json,jsonpath,jsonpath-as-json,jsonpath-file,yaml",
+            "unable to match a printer suitable for the output format \"{}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,template,templatefile,yaml",
             o.unwrap_or("")
         );
     }
@@ -284,6 +285,9 @@ pub fn view(a: &ViewArgs, out: &mut dyn Write) -> Result<()> {
             let mut ser = serde_json::Serializer::with_formatter(&mut *out, formatter);
             value.serialize(&mut ser)?;
             writeln!(out)?;
+        }
+        OutputFormat::GoTemplate(printer) => {
+            crate::commands::get::write_go_template(&mut *out, printer, &value)?
         }
         OutputFormat::JsonPath(e) => write!(out, "{}", evaluate_jsonpath(&value, e)?)?,
         OutputFormat::JsonPathAsJson(e) => {

@@ -33,6 +33,20 @@ struct Cli {
     #[arg(long, global = true)]
     match_server_version: bool,
 
+    /// If true, ignore any errors in templates when a field or map key is
+    /// missing in the template. Only applies to golang and jsonpath output
+    /// formats.
+    #[arg(
+        long,
+        global = true,
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_value_t = true,
+        default_missing_value = "true"
+    )]
+    allow_missing_template_keys: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -149,6 +163,12 @@ enum Commands {
         /// YAML format.
         #[arg(long)]
         show_managed_fields: bool,
+
+        /// Template string or path to template file to use when
+        /// -o=go-template, -o=go-template-file. The template format is golang
+        /// templates.
+        #[arg(long)]
+        template: Option<String>,
 
         /// Filename, directory, or URL to files identifying the resource to
         /// get from the server.
@@ -1927,6 +1947,7 @@ async fn main() -> Result<()> {
     };
 
     let cli_warnings_as_errors = cli.warnings_as_errors;
+    commands::get::set_allow_missing_template_keys(cli.allow_missing_template_keys);
     // `matchVersionKubeConfigFlags.ToRESTConfig`: every command that talks to
     // the server checks first.
     if cli.match_server_version && builds_rest_config(&command) {
@@ -1983,7 +2004,9 @@ async fn main() -> Result<()> {
             filename,
             recursive,
             kustomize,
+            template,
         } => {
+            let output = commands::get::template_output(output, template)?;
             // Without `-f`/`-k`, only an empty --raw gets here without one.
             if resource_type.is_none() && filename.is_empty() && kustomize.is_none() {
                 anyhow::bail!("You must specify the type of resource to get.");

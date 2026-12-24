@@ -14,11 +14,18 @@ import (
 	"os"
 	"sort"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/informers"
+	coreinformers "k8s.io/client-go/informers/core/v1"
+	clientset "k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	fwk "k8s.io/kube-scheduler/framework"
@@ -39,8 +46,24 @@ import (
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/nodeports"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/noderesources"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/nodeunschedulable"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/nodevolumelimits"
+	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/volumebinding"
 	"k8s.io/kubernetes/pkg/scheduler/framework/plugins/tainttoleration"
 )
+
+// recordingInformer keeps the HasSynced of every handler added to it.
+type recordingInformer struct {
+	toolscache.SharedIndexInformer
+	synced *[]toolscache.InformerSynced
+}
+
+func (r recordingInformer) AddEventHandler(h toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
+	reg, err := r.SharedIndexInformer.AddEventHandler(h)
+	if err == nil {
+		*r.synced = append(*r.synced, reg.HasSynced)
+	}
+	return reg, err
+}
 
 type Case struct {
 	ID     string          `json:"id"`
@@ -68,6 +91,12 @@ type Case struct {
 	Mutate []Mutation `json:"mutate"`
 	PVs            []v1.PersistentVolume   `json:"pvs"`
 	StorageClasses []storagev1.StorageClass `json:"storageClasses"`
+	// CSINodes, CSIDrivers, CSIStorageCapacities and VolumeAttachments
+	// (NodeVolumeLimits, VolumeBinding).
+	CSINodes             []storagev1.CSINode             `json:"csiNodes"`
+	CSIDrivers           []storagev1.CSIDriver           `json:"csiDrivers"`
+	CSIStorageCapacities []storagev1.CSIStorageCapacity `json:"csiStorageCapacities"`
+	VolumeAttachments    []storagev1.VolumeAttachment    `json:"volumeAttachments"`
 }
 
 type Mutation struct {
@@ -186,7 +215,61 @@ func newHandlePlugin(c Case, fts plfeature.Features, snapshot *cache.Snapshot) (
 	for i := range c.StorageClasses {
 		objs = append(objs, &c.StorageClasses[i])
 	}
+	for i := range c.CSINodes {
+		objs = append(objs, &c.CSINodes[i])
+	}
+	for i := range c.CSIDrivers {
+		objs = append(objs, &c.CSIDrivers[i])
+	}
+	for i := range c.CSIStorageCapacities {
+		objs = append(objs, &c.CSIStorageCapacities[i])
+	}
+	for i := range c.VolumeAttachments {
+		objs = append(objs, &c.VolumeAttachments[i])
+	}
 	switch c.Plugin {
+	case "NodeVolumeLimits", "VolumeBinding":
+		// Not plugintesting.SetupPluginWithInformers: CSILimits also needs
+		// the framework's CSIManager and VolumeBinding its clientset.
+		client := fake.NewClientset(objs...)
+		factory := informers.NewSharedInformerFactory(client, 0)
+		// VolumeBinding's PV/PVC assume caches fill from event handlers, which
+		// factory.WaitForCacheSync does not wait for: record every handler
+		// registration so that each one can be waited for below.
+		var handlersSynced []toolscache.InformerSynced
+		record := func(obj runtime.Object, newInformer func(clientset.Interface, time.Duration, toolscache.Indexers) toolscache.SharedIndexInformer) {
+			factory.InformerFor(obj, func(c clientset.Interface, resync time.Duration) toolscache.SharedIndexInformer {
+				indexers := toolscache.Indexers{toolscache.NamespaceIndex: toolscache.MetaNamespaceIndexFunc}
+				return recordingInformer{newInformer(c, resync, indexers), &handlersSynced}
+			})
+		}
+		record(&v1.PersistentVolume{}, coreinformers.NewPersistentVolumeInformer)
+		record(&v1.PersistentVolumeClaim{}, func(c clientset.Interface, resync time.Duration, indexers toolscache.Indexers) toolscache.SharedIndexInformer {
+			return coreinformers.NewPersistentVolumeClaimInformer(c, metav1.NamespaceAll, resync, indexers)
+		})
+		fh, err := schedruntime.NewFramework(ctx, nil, nil,
+			schedruntime.WithSnapshotSharedLister(snapshot),
+			schedruntime.WithClientSet(client),
+			schedruntime.WithInformerFactory(factory),
+			schedruntime.WithSharedCSIManager(nodevolumelimits.NewCSIManager(factory.Storage().V1().CSINodes().Lister())))
+		if err != nil {
+			return nil, true, err
+		}
+		var pl fwk.Plugin
+		if c.Plugin == "VolumeBinding" {
+			pl, err = schedruntime.FactoryAdapter(fts, volumebinding.New)(ctx, &config.VolumeBindingArgs{BindTimeoutSeconds: 600}, fh)
+		} else {
+			pl, err = schedruntime.FactoryAdapter(fts, nodevolumelimits.NewCSI)(ctx, nil, fh)
+		}
+		if err != nil {
+			return nil, true, err
+		}
+		factory.Start(ctx.Done())
+		factory.WaitForCacheSync(ctx.Done())
+		if !toolscache.WaitForCacheSync(ctx.Done(), handlersSynced...) {
+			return nil, true, fmt.Errorf("event handlers did not sync")
+		}
+		return pl, true, nil
 	case "ImageLocality":
 		return plugintesting.SetupPluginWithInformers(ctx, t, func(ctx context.Context, a runtime.Object, h fwk.Handle) (fwk.Plugin, error) {
 			return imagelocality.New(ctx, a, h)

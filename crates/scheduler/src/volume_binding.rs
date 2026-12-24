@@ -413,11 +413,13 @@ fn find_matching_volume<'a>(
         if volume.spec.claim_ref.is_some() && !is_volume_bound_to_claim(volume, pvc) {
             continue;
         }
+        // `volume.Spec.Capacity[v1.ResourceStorage]` (pv_helpers.go
+        // FindMatchingVolume): a PV without a capacity reads as zero.
         let Some(volume_qty) = volume
             .spec
             .capacity
             .get("storage")
-            .and_then(|q| Quantity::parse(q).ok())
+            .map_or_else(|| Some(zero_quantity()), |q| Quantity::parse(q).ok())
         else {
             continue;
         };
@@ -486,9 +488,7 @@ fn find_matching_volume<'a>(
 /// `v1.MigratedPluginsAnnotationKey` (staging/src/k8s.io/api/core/v1/annotation_key_constants.go).
 const MIGRATED_PLUGINS_ANNOTATION_KEY: &str = "storage.alpha.kubernetes.io/migrated-plugins";
 
-/// `isCSIMigrationOnForPlugin` (binder.go:1069-1083). Portworx is gated by
-/// `enableCSIMigrationPortworx`, which this scheduler never enables; the shared
-/// translator has no Portworx plugin either.
+/// `isCSIMigrationOnForPlugin` (binder.go:1069-1083).
 fn is_csi_migration_on_for_plugin(plugin_name: &str) -> bool {
     matches!(
         plugin_name,
@@ -496,7 +496,10 @@ fn is_csi_migration_on_for_plugin(plugin_name: &str) -> bool {
             | "kubernetes.io/gce-pd"
             | "kubernetes.io/azure-disk"
             | "kubernetes.io/cinder"
-    )
+    ) || (plugin_name == "kubernetes.io/portworx-volume"
+        // `fts.EnableCSIMigrationPortworx`: GA and locked on since 1.33.
+        && kubernetes_rs_common::feature_gates::gate_enabled("CSIMigrationPortworx")
+            .unwrap_or(true))
 }
 
 /// `isPluginMigratedToCSIOnNode` (binder.go:1086-1106).

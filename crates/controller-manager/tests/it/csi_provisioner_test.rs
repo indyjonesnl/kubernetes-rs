@@ -36,6 +36,8 @@ struct Recorded {
 #[derive(Clone)]
 struct Fake {
     rec: Arc<Mutex<Recorded>>,
+    /// `Volume.volume_id` of the CreateVolume response.
+    volume_id: String,
     /// `None` echoes the requested size; `Some(n)` reports `n` bytes.
     capacity: Option<i64>,
     create_code: Option<tonic::Code>,
@@ -57,6 +59,7 @@ impl Fake {
     fn new() -> Self {
         Self {
             rec: Default::default(),
+            volume_id: "vol-1".into(),
             capacity: None,
             create_code: None,
             delete_code: None,
@@ -181,7 +184,7 @@ impl Controller for Fake {
         Ok(Response::new(CreateVolumeResponse {
             volume: Some(Volume {
                 capacity_bytes: self.capacity.unwrap_or(required),
-                volume_id: "vol-1".into(),
+                volume_id: self.volume_id.clone(),
                 volume_context: [("shape".to_string(), "round".to_string())].into(),
                 accessible_topology: self.accessible_topology.clone(),
                 content_source: if self.drop_content_source {
@@ -2367,11 +2370,28 @@ async fn a_cross_namespace_ref_without_content_source_is_cleaned_up() {
 const GCE_DRIVER: &str = "pd.csi.storage.gke.io";
 const GCE_IN_TREE: &str = "kubernetes.io/gce-pd";
 
+/// A PD CSI volume handle, which `TranslateCSIPVToInTree` takes the disk name
+/// from (gce_pd.go:269-306).
+const GCE_HANDLE: &str = "projects/p/zones/us-central1-a/disks/disk-1";
+
 /// A provisioner for the GCE PD CSI driver, whose name makes
 /// `IsMigratedCSIDriverByName` true (csi-provisioner.go:250-255), over a
 /// class naming the in-tree plugin.
 async fn migrating_env(
     sc_params: &[(&str, &str)],
+) -> (
+    Arc<MemoryStorage>,
+    CsiProvisioner<MemoryStorage>,
+    Arc<Mutex<Recorded>>,
+    tempfile::TempDir,
+) {
+    migrating_env_with_handle(sc_params, GCE_HANDLE).await
+}
+
+/// [`migrating_env`] with the driver answering CreateVolume with `handle`.
+async fn migrating_env_with_handle(
+    sc_params: &[(&str, &str)],
+    handle: &str,
 ) -> (
     Arc<MemoryStorage>,
     CsiProvisioner<MemoryStorage>,
@@ -2389,7 +2409,9 @@ async fn migrating_env(
         .create(&build_key("storageclasses", None, "fast"), &sc)
         .await
         .unwrap();
-    let (dir, client, rec) = start(Fake::new());
+    let mut fake = Fake::new();
+    fake.volume_id = handle.into();
+    let (dir, client, rec) = start(fake);
     let p = CsiProvisioner::new(storage.clone(), GCE_DRIVER, client);
     (storage, p, rec, dir)
 }
@@ -2423,6 +2445,28 @@ async fn an_in_tree_class_is_translated_when_provisioning() {
             .map(String::as_str),
         Some(GCE_IN_TREE)
     );
+    // The saved PV is the in-tree one (controller.go:1022-1024).
+    assert!(pv.spec.csi.is_none());
+    let pd = pv.spec.gce_persistent_disk.expect("in-tree source");
+    assert_eq!(pd.pd_name, "disk-1");
+    assert_eq!(pd.fs_type.as_deref(), Some("ext3"));
+}
+
+/// A volume that cannot be translated back to in-tree is not saved as a PV
+/// (controller.go:1024-1034).
+#[tokio::test]
+async fn an_untranslatable_migrated_volume_saves_no_pv() {
+    let (storage, p, rec, _d) = migrating_env_with_handle(&[], "vol-1").await;
+    let err = p
+        .sync_claim(&claim(&[(ANN, GCE_DRIVER)]))
+        .await
+        .expect_err("the translation error is returned");
+    assert!(
+        err.to_string().contains("failed to get id components"),
+        "{err}"
+    );
+    assert_eq!(rec.lock().unwrap().create_volume.len(), 1);
+    assert!(pv(&storage).await.is_none());
 }
 
 /// A failing translation fails the provisioning (controller.go:601-603

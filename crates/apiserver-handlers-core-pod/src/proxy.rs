@@ -254,9 +254,6 @@ pub async fn proxy_service_root(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
-    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &original_uri) {
-        return Ok(redirect);
-    }
     proxy_service(
         State(state),
         Extension(auth_ctx),
@@ -481,14 +478,19 @@ pub async fn proxy_service(
         )
     };
 
+    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &original_uri) {
+        return Ok(redirect);
+    }
+
     // Forward the request, preserving the original query string.
     proxy_request(target_url, &original_uri, method, headers, body).await
 }
 
-/// Proxy HTTP requests to a pod (root path, no trailing path component)
 /// The pod/service proxy subresource redirects a bare `.../proxy` (no trailing
 /// slash) to `.../proxy/` with HTTP 301, preserving the query string — matching
-/// the upstream apiserver.
+/// the upstream apiserver (`proxyRedirectsforRootPath`, apimachinery
+/// pkg/util/proxy/upgradeaware.go:192-231). The proxy handler sends it, so
+/// call this only after authorization and target resolution.
 ///
 /// Only GET and HEAD are redirected. The e2e "Proxy ... valid responses" test
 /// asserts GET/HEAD on a bare `.../proxy` return 301, but its verb sub-test
@@ -519,6 +521,7 @@ fn proxy_trailing_slash_redirect(method: &Method, uri: &Uri) -> Option<Response>
     )
 }
 
+/// Proxy HTTP requests to a pod (root path, no trailing path component)
 pub async fn proxy_pod_root(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
@@ -528,9 +531,6 @@ pub async fn proxy_pod_root(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response> {
-    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &original_uri) {
-        return Ok(redirect);
-    }
     proxy_pod(
         State(state),
         Extension(auth_ctx),
@@ -660,6 +660,10 @@ pub async fn proxy_pod(
 
     // Build target URL — preserve the original path bytes (and trailing slash)
     let target_url = format!("{}://{}:{}/{}", url_scheme, pod_ip, port, suffix);
+
+    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &original_uri) {
+        return Ok(redirect);
+    }
 
     // Forward the request with URL rewriting for HTML responses.
     // The proxy base path is what clients see; we use the raw `pod_name`

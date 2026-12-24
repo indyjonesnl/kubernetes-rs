@@ -15,16 +15,17 @@ use serde_json::json;
 
 async fn status_for(method: &str) -> StatusCode {
     let api = TestApiServer::new();
-    // Seed a pod (no podIP) so the handler runs and hits a deterministic,
-    // non-405 outcome regardless of method.
+    // Seed a pod so the handler resolves a target; the loopback port 1 has
+    // no listener, so the outcome is deterministic and non-405.
     api.storage
         .create(
-            "/api/v1/namespaces/default/pods/agnhost",
+            &kubernetes_rs_storage::build_key("pods", Some("default"), "agnhost"),
             &json!({
                 "apiVersion": "v1", "kind": "Pod",
                 "metadata": {"name": "agnhost", "namespace": "default"},
-                "spec": {"containers": [{"name": "c", "image": "agnhost"}]},
-                "status": {"phase": "Running"}
+                "spec": {"containers": [{"name": "c", "image": "agnhost",
+                    "ports": [{"containerPort": 1}]}]},
+                "status": {"phase": "Running", "podIP": "127.0.0.1"}
             }),
         )
         .await
@@ -105,4 +106,21 @@ async fn node_proxy_serves_the_bare_and_trailing_slash_paths() {
         .send_raw("GET", "/api/v1/nodes/n1/proxy", None, None)
         .await;
     assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
+}
+
+/// The 301 is sent by the proxy handler, after `ResourceLocation` succeeded
+/// (apimachinery pkg/util/proxy/upgradeaware.go:192-231), so a bare `.../proxy`
+/// of a missing object is rejected, not redirected.
+#[tokio::test]
+async fn bare_proxy_path_of_a_missing_object_is_not_redirected() {
+    let api = TestApiServer::new();
+    for path in [
+        "/api/v1/namespaces/default/pods/absent/proxy",
+        "/api/v1/namespaces/default/services/absent/proxy",
+    ] {
+        for method in ["GET", "HEAD"] {
+            let (status, _, _) = api.send_raw(method, path, None, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+        }
+    }
 }

@@ -6,6 +6,7 @@ use kubernetes_rs_client::urlbackoff::{Backoff, FakeClock};
 use kubernetes_rs_common::resources::{DaemonSet, Event, Node, Pod};
 use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_controller_apps::daemonset::DaemonSetController;
+use kubernetes_rs_controller_apps::daemonset_util::get_target_node_name;
 use kubernetes_rs_storage::{build_key, build_prefix, MemoryStorage, Storage};
 use serde_json::json;
 use std::sync::Arc;
@@ -331,7 +332,7 @@ async fn an_eligible_node_keeps_only_its_oldest_pod_without_surge() {
     let mut newer = String::new();
     for mut pod in pods {
         let name = pod.metadata.name.clone();
-        if pod.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some("n2") {
+        if get_target_node_name(&pod).as_deref() == Ok("n2") {
             outdate(&mut pod);
             pod.status.get_or_insert_default().conditions =
                 serde_json::from_value(json!([{"type": "Ready", "status": "True"}])).unwrap();
@@ -400,7 +401,7 @@ async fn rollout_deletes_old_pod(new_ready: Option<&str>, old_ready: Option<&str
     let mut old = String::new();
     for mut pod in pods {
         let name = pod.metadata.name.clone();
-        let ready = if pod.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some("n2") {
+        let ready = if get_target_node_name(&pod).as_deref() == Ok("n2") {
             let labels = pod.metadata.labels.get_or_insert_default();
             labels.insert("controller-revision-hash".to_string(), "old".to_string());
             labels.remove("pod-template-generation");

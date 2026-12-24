@@ -16,6 +16,7 @@
 //! `simulate_kubelet_cleanup` to keep the controller's view of storage
 //! consistent across reconcile cycles.
 
+use crate::daemon_node::target_node;
 use kubernetes_rs_common::resources::pod::PodCondition;
 use kubernetes_rs_common::resources::pod::*;
 use kubernetes_rs_common::resources::volume::{
@@ -1016,10 +1017,7 @@ async fn daemonset_should_run_and_stop_complex_daemon_with_node_selector() {
         2,
         "only the two blue nodes should run the daemon"
     );
-    let assigned: HashSet<_> = pods
-        .iter()
-        .filter_map(|p| p.spec.as_ref()?.node_name.as_deref())
-        .collect();
+    let assigned: HashSet<_> = pods.iter().filter_map(target_node).collect();
     assert!(assigned.contains("node-blue-1"));
     assert!(assigned.contains("node-blue-2"));
     assert!(!assigned.contains("node-red-1"));
@@ -1346,10 +1344,7 @@ async fn daemonset_should_add_pod_when_node_joins() {
 
     let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
     assert_eq!(pods.len(), 3);
-    let assigned: HashSet<_> = pods
-        .iter()
-        .filter_map(|p| p.spec.as_ref()?.node_name.as_deref())
-        .collect();
+    let assigned: HashSet<_> = pods.iter().filter_map(target_node).collect();
     assert!(assigned.contains("node-3"));
 }
 
@@ -1397,10 +1392,7 @@ async fn daemonset_should_remove_pod_when_node_leaves() {
 
     let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
     assert_eq!(pods.len(), 2);
-    let assigned: HashSet<_> = pods
-        .iter()
-        .filter_map(|p| p.spec.as_ref()?.node_name.as_deref())
-        .collect();
+    let assigned: HashSet<_> = pods.iter().filter_map(target_node).collect();
     assert!(!assigned.contains("node-2"));
 }
 

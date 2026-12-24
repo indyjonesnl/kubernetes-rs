@@ -1,6 +1,7 @@
 // DaemonSet Controller Integration Tests
 // Tests the DaemonSet controller's ability to ensure one pod per node
 
+use crate::daemon_node::target_node;
 use kubernetes_rs_common::resources::pod::*;
 use kubernetes_rs_common::resources::*;
 use kubernetes_rs_common::types::{LabelSelector, ObjectMeta, TypeMeta};
@@ -195,10 +196,7 @@ async fn test_daemonset_creates_pod_per_node() {
     assert_eq!(pods.len(), 3, "Should create one pod per node");
 
     // Each pod should be assigned to a different node
-    let node_names: std::collections::HashSet<_> = pods
-        .iter()
-        .filter_map(|p| p.spec.as_ref()?.node_name.as_ref())
-        .collect();
+    let node_names: std::collections::HashSet<_> = pods.iter().filter_map(target_node).collect();
     assert_eq!(
         node_names.len(),
         3,
@@ -255,11 +253,7 @@ async fn test_daemonset_respects_node_selector() {
     let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
     assert_eq!(pods.len(), 2, "Should only create pods on SSD nodes");
 
-    let node_names: std::collections::HashSet<_> = pods
-        .iter()
-        .filter_map(|p| p.spec.as_ref()?.node_name.as_ref())
-        .map(|s| s.as_str())
-        .collect();
+    let node_names: std::collections::HashSet<_> = pods.iter().filter_map(target_node).collect();
 
     assert!(node_names.contains("node-1"));
     assert!(node_names.contains("node-3"));
@@ -354,11 +348,7 @@ async fn test_daemonset_removes_pods_when_nodes_removed() {
     let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
     assert_eq!(pods.len(), 2, "Should remove pod from deleted node");
 
-    let node_names: std::collections::HashSet<_> = pods
-        .iter()
-        .filter_map(|p| p.spec.as_ref()?.node_name.as_ref())
-        .map(|s| s.as_str())
-        .collect();
+    let node_names: std::collections::HashSet<_> = pods.iter().filter_map(target_node).collect();
 
     assert!(node_names.contains("node-1"));
     assert!(!node_names.contains("node-2"));

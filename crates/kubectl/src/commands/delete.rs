@@ -8,9 +8,10 @@ use kubernetes_rs_client::watch_until::{
 use std::sync::Arc;
 
 /// Cascade strategy for delete operations, matching Kubernetes propagation policies.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub enum CascadeStrategy {
     /// Delete dependents in the background (default).
+    #[default]
     Background,
     /// Block until all dependents are deleted.
     Foreground,
@@ -19,15 +20,24 @@ pub enum CascadeStrategy {
 }
 
 impl CascadeStrategy {
-    /// Parse from CLI string value.
+    /// `parseCascadingFlag` (delete/delete_flags.go).
     pub fn from_str_value(s: &str) -> Result<Self> {
+        // `strconv.ParseBool`: the deprecated boolean form.
+        let boolean = match s {
+            "1" | "t" | "T" | "true" | "TRUE" | "True" => Some((Self::Background, "background")),
+            "0" | "f" | "F" | "false" | "FALSE" | "False" => Some((Self::Orphan, "orphan")),
+            _ => None,
+        };
+        if let Some((strategy, name)) = boolean {
+            eprintln!("warning: --cascade={s} is deprecated (boolean value) and can be replaced with --cascade={name}.");
+            return Ok(strategy);
+        }
         match s {
             "background" => Ok(CascadeStrategy::Background),
             "foreground" => Ok(CascadeStrategy::Foreground),
             "orphan" => Ok(CascadeStrategy::Orphan),
             _ => anyhow::bail!(
-                "Invalid cascade value '{}'. Must be one of: background, foreground, orphan",
-                s
+                "invalid cascade value ({s}). Must be \"background\", \"foreground\", or \"orphan\""
             ),
         }
     }

@@ -131,6 +131,8 @@ pub struct EditFlags {
     pub subresource: Option<String>,
     /// `--record`: `Recorder.Record` in `EditOptions.visitAnnotation`.
     pub recorder: Recorder,
+    /// `--save-config` (`ApplyAnnotation`).
+    pub save_config: bool,
 }
 
 /// Finish with the file the user edited, as `EditOptions.Run`: removed on
@@ -248,7 +250,11 @@ pub async fn execute_with(
             serde_yaml::from_str(&edited_content).context("Failed to parse edited YAML")?
         };
 
-        // `visitAnnotation`: recorded on the edited object, after the no-change check.
+        // `visitAnnotation` (editoptions.go), after the no-change check:
+        // `CreateOrUpdateAnnotation` under `--save-config`, then the recorder.
+        if flags.save_config {
+            crate::commands::apply::set_last_applied_annotation(&mut edited_resource);
+        }
         flags.recorder.record(&mut edited_resource);
 
         // Update resource

@@ -385,6 +385,24 @@ enum Commands {
         #[arg(long)]
         timeout: Option<String>,
 
+        /// Period of time in seconds given to the resource to terminate
+        /// gracefully. Ignored if negative. Set to 1 for immediate shutdown.
+        /// Can only be set to 0 when --force is true (force deletion)
+        #[arg(long, default_value_t = -1, allow_hyphen_values = true)]
+        grace_period: i64,
+
+        /// Must be "background", "orphan", or "foreground"
+        #[arg(long, default_value = "background", num_args = 0..=1, require_equals = true, default_missing_value = "background")]
+        cascade: String,
+
+        /// If true, wait for resources to be gone before returning
+        #[arg(long, default_value_t = false, num_args = 0..=1, require_equals = true, default_missing_value = "true", action = clap::ArgAction::Set)]
+        wait: bool,
+
+        /// Raw URI to PUT to the server
+        #[arg(long)]
+        raw: Option<String>,
+
         /// If true, the configuration of current object will be saved in its
         /// annotation. Otherwise, the annotation will be unchanged.
         #[arg(long)]
@@ -667,6 +685,10 @@ enum Commands {
         /// (deprecated).
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
         record: Option<bool>,
+        /// If true, the configuration of current object will be saved in its
+        /// annotation
+        #[arg(long)]
+        save_config: bool,
     },
 
     /// Update fields of a resource
@@ -2193,11 +2215,19 @@ async fn main() -> Result<()> {
             dry_run,
             force,
             timeout,
+            grace_period,
+            cascade,
+            wait,
+            raw,
             save_config,
             field_manager,
             record,
         } => {
             let opts = commands::replace::ReplaceOptions {
+                grace_period: Some(grace_period),
+                cascade: commands::delete::CascadeStrategy::from_str_value(&cascade)?,
+                wait,
+                raw,
                 dry_run,
                 force,
                 save_config,
@@ -2211,7 +2241,8 @@ async fn main() -> Result<()> {
                 namespace: default_namespace.clone(),
                 enforce_namespace: cli.config_flags.namespace.is_some(),
                 recorder: recorder(record),
-            };
+            }
+            .complete();
             commands::replace::validate_options(&opts).map_err(anyhow::Error::msg)?;
             commands::replace::execute_with(&client, &file, &opts).await?;
         }
@@ -2402,6 +2433,7 @@ async fn main() -> Result<()> {
             windows_line_endings,
             subresource,
             record,
+            save_config,
         } => {
             commands::edit::execute_with(
                 &client,
@@ -2413,6 +2445,7 @@ async fn main() -> Result<()> {
                     windows_line_endings,
                     subresource,
                     recorder: recorder(record),
+                    save_config,
                 },
             )
             .await?;

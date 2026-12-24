@@ -249,20 +249,84 @@ mod tests {
         assert_eq!(plain(&pods, &[Some(40), None], 2, 100).unwrap(), (2, 40));
     }
 
+    // TestReplicaCalcScaleUpCMObject, ...ScaleDownCMObject,
+    // ...ScaleUpCMObjectIgnoresUnreadyPods and the External twins.
     #[test]
-    fn external_sum_over_per_pod_target() {
-        // queue depth 90 total, target 30/pod -> ceil(90/30)=3
-        let (replicas, sum) =
-            get_external_metric_replicas(&[90], 1, 30, Tolerances::default()).unwrap();
-        assert_eq!(replicas, 3);
-        assert_eq!(sum, 90);
+    fn value_targets_multiply_the_ready_pods() {
+        let t = Tolerances::default();
+        let pods = ready_pods(&[1000; 3]);
+        assert_eq!(
+            get_object_metric_replicas(20000, 3, 15000, t, &pods).unwrap(),
+            (4, 20000)
+        );
+        let pods = ready_pods(&[1000; 5]);
+        assert_eq!(
+            get_object_metric_replicas(12000, 5, 20000, t, &pods)
+                .unwrap()
+                .0,
+            3
+        );
+        let mut pods = ready_pods(&[1000; 3]);
+        pods[2] = pod(2, "Running", "False", 3600, 1000);
+        assert_eq!(
+            get_object_metric_replicas(20000, 3, 10000, t, &pods)
+                .unwrap()
+                .0,
+            4
+        );
+        assert_eq!(
+            get_external_metric_replicas(&[8600, 4400], 3, 4300, t, &ready_pods(&[1000; 3]))
+                .unwrap(),
+            (10, 13000)
+        );
+        // Positive overflow is capped, negative overflow wraps.
+        let sum = |values: &[i64]| {
+            get_external_metric_replicas(values, 0, 100, t, &[])
+                .unwrap()
+                .1
+        };
+        assert_eq!(sum(&[i64::MAX, 1]), i64::MAX);
+        assert_eq!(sum(&[i64::MIN, -1]), i64::MAX);
+        // Within tolerance, and from zero, no pod is needed.
+        assert_eq!(
+            get_object_metric_replicas(100, 3, 100, t, &[]).unwrap().0,
+            3
+        );
+        assert_eq!(
+            get_external_metric_replicas(&[250], 0, 100, t, &[])
+                .unwrap()
+                .0,
+            3
+        );
+        assert_eq!(
+            get_object_metric_replicas(200, 3, 100, t, &[])
+                .unwrap_err()
+                .to_string(),
+            "unable to calculate ready pods: no pods returned by selector while calculating replica count"
+        );
     }
 
+    // TestReplicaCalcScaleUpCMPerPodObject, ...ScaleDownPerPodCMObject and
+    // ...ScaleUpPerPodCMExternal.
     #[test]
-    fn object_ratio() {
-        // value 200, target 100, current 2 -> 4
-        let (replicas, _) = get_object_metric_replicas(200, 2, 100, Tolerances::default()).unwrap();
-        assert_eq!(replicas, 4);
+    fn average_value_targets_divide_over_the_status_replicas() {
+        let t = Tolerances::default();
+        assert_eq!(
+            get_object_per_pod_metric_replicas(40000, 3, 10000, t),
+            (4, 13334)
+        );
+        assert_eq!(
+            get_object_per_pod_metric_replicas(6000, 5, 2000, t),
+            (3, 1200)
+        );
+        assert_eq!(
+            get_external_per_pod_metric_replicas(&[8600], 3, 2150, t),
+            (4, 2867)
+        );
+        assert_eq!(
+            get_external_per_pod_metric_replicas(&[i64::MAX, 1], 3, 1, t).0,
+            i32::MAX
+        );
     }
 
     // Port of TestReplicaCalcConfigurableTolerance (replica_calculator_test.go:1336).
@@ -290,20 +354,18 @@ mod tests {
 
     #[test]
     fn hpa_tolerance_external_per_pod() {
-        // GetExternalPerPodMetricReplicas: ratio 90/(30*3) = 1.0 is within.
+        let per_pod = |target, t| get_external_per_pod_metric_replicas(&[90], 3, target, t).0;
+        // ratio 90/(30*3) = 1.0 is within.
         let t = Tolerances::default();
-        assert_eq!(get_external_metric_replicas(&[90], 3, 30, t).unwrap().0, 3);
+        assert_eq!(per_pod(30, t), 3);
         // ratio 1.5 outside the default band -> ceil(90/20) = 5.
-        assert_eq!(get_external_metric_replicas(&[90], 3, 20, t).unwrap().0, 5);
+        assert_eq!(per_pod(20, t), 5);
         // ... but within a 60% scale-up tolerance.
         let wide = Tolerances {
             scale_down: 0.1,
             scale_up: 0.6,
         };
-        assert_eq!(
-            get_external_metric_replicas(&[90], 3, 20, wide).unwrap().0,
-            3
-        );
+        assert_eq!(per_pod(20, wide), 3);
     }
 
     #[test]

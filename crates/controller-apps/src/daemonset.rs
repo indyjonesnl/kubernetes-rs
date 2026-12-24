@@ -16,6 +16,9 @@ use kubernetes_rs_common::resources::workloads::DEPRECATED_TEMPLATE_GENERATION;
 use kubernetes_rs_common::resources::{
     ControllerRevision, DaemonSet, DaemonSetStatus, EventType, Node, Pod, PodStatus,
 };
+use kubernetes_rs_common::taints::{
+    comparison_operators_enabled, find_matching_untolerated_taint, is_do_not_schedule_taint,
+};
 use kubernetes_rs_common::types::{
     label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector,
 };
@@ -76,34 +79,13 @@ pub fn is_pod_updated(pod: &Pod, hash: &str, ds_template_generation: Option<i64>
 
 /// Check whether a set of tolerations tolerates all NoSchedule and NoExecute taints on a node.
 pub fn pod_tolerates_node_taints(tolerations: &[Toleration], taints: &[Taint]) -> bool {
-    for taint in taints {
-        // Only NoSchedule and NoExecute taints must be tolerated
-        if taint.effect == "NoSchedule" || taint.effect == "NoExecute" {
-            let tolerated = tolerations.iter().any(|t| {
-                // Empty/missing key with Exists operator matches all taints
-                if t.operator.as_deref() == Some("Exists")
-                    && (t.key.is_none() || t.key.as_deref() == Some(""))
-                {
-                    return true;
-                }
-                // Key must match
-                let key_matches = t.key.as_deref() == Some(&taint.key);
-                // Effect must match (or be empty/None = match all effects)
-                let effect_matches =
-                    t.effect.is_none() || t.effect.as_deref() == Some(&taint.effect);
-                // Operator: Equal requires value match, Exists only needs key
-                let value_matches = match t.operator.as_deref() {
-                    Some("Exists") => true,
-                    _ => t.value.as_deref() == taint.value.as_deref(),
-                };
-                key_matches && effect_matches && value_matches
-            });
-            if !tolerated {
-                return false;
-            }
-        }
-    }
-    true
+    find_matching_untolerated_taint(
+        taints,
+        tolerations,
+        is_do_not_schedule_taint,
+        comparison_operators_enabled(),
+    )
+    .is_none()
 }
 
 /// A pod in phase `Failed` or `Succeeded`.

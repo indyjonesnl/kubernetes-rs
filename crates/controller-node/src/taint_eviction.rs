@@ -31,6 +31,7 @@ use kubernetes_rs_common::resources::service_account::ObjectReference;
 use kubernetes_rs_common::resources::{
     EventSource, EventType, Node, Pod, PodCondition, Taint, Toleration,
 };
+use kubernetes_rs_common::taints::{comparison_operators_enabled, toleration_tolerates_taint};
 use kubernetes_rs_storage::{
     build_key, build_prefix, EventRecorder, Storage, WatchEvent, WorkQueue,
 };
@@ -104,28 +105,6 @@ pub fn get_no_execute_taints(taints: &[Taint]) -> Vec<Taint> {
         .collect()
 }
 
-/// `Toleration.ToleratesTaint` (staging/src/k8s.io/api/core/v1/toleration.go:49)
-/// with `enableComparisonOperators = false`: `TaintTolerationComparisonOperators`
-/// is Alpha, default off in 1.35 (pkg/features/kube_features.go:1859), so
-/// `Lt`/`Gt` tolerations never match.
-fn toleration_tolerates_taint(t: &Toleration, taint: &Taint) -> bool {
-    if t.effect.as_deref().is_some_and(|e| !e.is_empty())
-        && t.effect.as_deref() != Some(&taint.effect)
-    {
-        return false;
-    }
-    if t.key.as_deref().is_some_and(|k| !k.is_empty()) && t.key.as_deref() != Some(&taint.key) {
-        return false;
-    }
-    match t.operator.as_deref() {
-        None | Some("") | Some("Equal") => {
-            t.value.as_deref().unwrap_or("") == taint.value.as_deref().unwrap_or("")
-        }
-        Some("Exists") => true,
-        _ => false,
-    }
-}
-
 /// `GetMatchingTolerations` (pkg/apis/core/v1/helper/helpers.go:293): whether
 /// every taint is tolerated, and the tolerations that matched.
 pub fn get_matching_tolerations(
@@ -142,7 +121,7 @@ pub fn get_matching_tolerations(
     for taint in taints {
         match tolerations
             .iter()
-            .find(|t| toleration_tolerates_taint(t, taint))
+            .find(|t| toleration_tolerates_taint(t, taint, comparison_operators_enabled()))
         {
             Some(t) => result.push(t.clone()),
             None => return (false, Vec::new()),

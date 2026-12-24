@@ -357,17 +357,12 @@ fn has_untolerated_taint(pod: &Pod, node: &Node) -> bool {
         .as_ref()
         .and_then(|s| s.tolerations.as_deref())
         .unwrap_or(&[]);
-    node.spec
+    let taints = node
+        .spec
         .as_ref()
-        .and_then(|s| s.taints.as_ref())
-        .into_iter()
-        .flatten()
-        .filter(|t| t.effect == "NoSchedule" || t.effect == "NoExecute")
-        .any(|t| {
-            !tolerations
-                .iter()
-                .any(|tol| crate::advanced::toleration_matches_taint(tol, t))
-        })
+        .and_then(|s| s.taints.as_deref())
+        .unwrap_or(&[]);
+    crate::queue::hints::taints::has_untolerated_do_not_schedule_taint(taints, tolerations)
 }
 
 impl Constraint {

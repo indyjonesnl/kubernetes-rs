@@ -19,13 +19,14 @@
 //!   `--eviction-minimum-reclaim`, `--eviction-pressure-transition-period` flags.
 //! - `google/cadvisor/fs/fs.go::GetFsInfoForPath` — filesystem stats via `statfs`.
 
-use crate::lifecycle_predicate::{toleration_tolerates_taint, PodAdmitResult};
+use crate::lifecycle_predicate::PodAdmitResult;
 use anyhow::{anyhow, Result};
 use kubernetes_rs_common::feature_gates::gate_enabled;
 use kubernetes_rs_common::qos::get_pod_qos;
 use kubernetes_rs_common::quantity::{Format, Quantity};
 use kubernetes_rs_common::quota::{pod_limits, pod_requests};
 use kubernetes_rs_common::resources::{Node, NodeCondition, Pod, Taint};
+use kubernetes_rs_common::taints::{comparison_operators_enabled, toleration_tolerates_taint};
 use kubernetes_rs_common::types::Phase;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -731,7 +732,7 @@ impl EvictionManager {
             if tolerations
                 .into_iter()
                 .flatten()
-                .any(|t| toleration_tolerates_taint(t, &taint))
+                .any(|t| toleration_tolerates_taint(t, &taint, comparison_operators_enabled()))
             {
                 return admitted;
             }

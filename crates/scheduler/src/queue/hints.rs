@@ -673,27 +673,32 @@ pub mod node_ports {
 
 /// Taint helpers shared by NodeUnschedulable and TaintToleration.
 pub(crate) mod taints {
-    use crate::advanced::toleration_matches_taint;
     use kubernetes_rs_common::resources::{Taint, Toleration};
+    use kubernetes_rs_common::taints::{
+        comparison_operators_enabled, find_matching_untolerated_taint, is_do_not_schedule_taint,
+    };
 
-    /// `TolerationsTolerateTaint` (`component-helpers/scheduling/corev1/helpers.go`).
     pub fn tolerations_tolerate_taint(tolerations: &[Toleration], taint: &Taint) -> bool {
-        tolerations
-            .iter()
-            .any(|t| toleration_matches_taint(t, taint))
+        kubernetes_rs_common::taints::tolerations_tolerate_taint(
+            tolerations,
+            taint,
+            comparison_operators_enabled(),
+        )
     }
 
-    /// `FindMatchingUntoleratedTaint` with `DoNotScheduleTaintsFilterFunc`
-    /// (`helpers.go:79-87`): is there a NoSchedule/NoExecute taint the
-    /// tolerations don't tolerate?
+    /// `FindMatchingUntoleratedTaint` with `DoNotScheduleTaintsFilterFunc`: is
+    /// there a NoSchedule/NoExecute taint the tolerations don't tolerate?
     pub fn has_untolerated_do_not_schedule_taint(
         taints: &[Taint],
         tolerations: &[Toleration],
     ) -> bool {
-        taints
-            .iter()
-            .filter(|t| t.effect == "NoSchedule" || t.effect == "NoExecute")
-            .any(|t| !tolerations_tolerate_taint(tolerations, t))
+        find_matching_untolerated_taint(
+            taints,
+            tolerations,
+            is_do_not_schedule_taint,
+            comparison_operators_enabled(),
+        )
+        .is_some()
     }
 }
 

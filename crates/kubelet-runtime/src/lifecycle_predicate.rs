@@ -19,7 +19,8 @@
 use kubernetes_rs_common::affinity::matches_node_selector;
 use kubernetes_rs_common::quantity::parse_resource_value;
 use kubernetes_rs_common::quota::{self, is_extended_resource_name};
-use kubernetes_rs_common::resources::{Container, Node, Pod, Taint, Toleration};
+use kubernetes_rs_common::resources::{Container, Node, Pod, Toleration};
+use kubernetes_rs_common::taints::{comparison_operators_enabled, toleration_tolerates_taint};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -403,25 +404,6 @@ fn fits_ports(pod: &Pod, other_pods: &[Pod]) -> bool {
     true
 }
 
-/// `ToleratesTaint` with `TaintTolerationComparisonOperators` disabled
-/// (`staging/src/k8s.io/api/core/v1/toleration.go`).
-pub(crate) fn toleration_tolerates_taint(t: &Toleration, taint: &Taint) -> bool {
-    if let Some(effect) = t.effect.as_deref().filter(|e| !e.is_empty()) {
-        if effect != taint.effect {
-            return false;
-        }
-    }
-    let key = t.key.as_deref().unwrap_or("");
-    if !key.is_empty() && key != taint.key {
-        return false;
-    }
-    match t.operator.as_deref().unwrap_or("") {
-        "" | "Equal" => t.value.as_deref().unwrap_or("") == taint.value.as_deref().unwrap_or(""),
-        "Exists" => true,
-        _ => false,
-    }
-}
-
 /// `types.IsStaticPod` (`pkg/kubelet/types/pod_update.go:154`).
 pub fn is_static_pod(pod: &Pod) -> bool {
     pod.metadata
@@ -474,7 +456,7 @@ pub fn general_filter(pod: &Pod, node: &Node, other_pods: &[Pod]) -> Vec<Predica
             .any(|t| {
                 !tolerations
                     .iter()
-                    .any(|tol| toleration_tolerates_taint(tol, t))
+                    .any(|tol| toleration_tolerates_taint(tol, t, comparison_operators_enabled()))
             });
         if untolerated {
             reasons.push(PredicateFailure::predicate(

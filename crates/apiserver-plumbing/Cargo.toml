@@ -61,4 +61,5 @@ tower-http.workspace = true
 uuid.workspace = true
 serial_test = { workspace = true }
 tempfile = "3"
+tokio-tungstenite = "0.24"
 tokio = { workspace = true, features = ["test-util"] } # start_paused tests

@@ -243,12 +243,15 @@ fn uri_matches_go_parse_request_uri() {
             "http://[foo]/",
             Some("parse \"http://[foo]/\": invalid host: ParseAddr(\"foo\"): unable to parse IP"),
         ),
-        // Strict colons: http/https only.
-        (
-            "http://a:b:80/",
-            Some("parse \"http://a:b:80/\": invalid port \":b:80\" after host"),
-        ),
+        // `urlstrictcolons=0` (Kubernetes' `godebug default=go1.25`): only what
+        // follows the last colon is the port.
+        ("http://a:b:80/", None),
+        ("https://::1", None),
         ("ftp://a:b:80/", None),
+        (
+            "http://a:80:b/",
+            Some("parse \"http://a:80:b/\": invalid port \":b\" after host"),
+        ),
         (
             "http://[fe80::1%25en0%0a]/",
             Some("parse \"http://[fe80::1%25en0%0a]/\": invalid URL escape \"%0a\""),

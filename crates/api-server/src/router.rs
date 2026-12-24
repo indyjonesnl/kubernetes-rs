@@ -1631,6 +1631,11 @@ pub fn build_router_with_lifecycle(
         .layer(axum_middleware::from_fn(
             kubernetes_rs_middleware::compression::gzip_response_middleware,
         ))
+        // `serveWatchHandler`'s WebSocket branch (handlers/watch.go): outside the
+        // negotiation, so it sends the events as they are encoded.
+        .layer(axum_middleware::from_fn(
+            crate::watch_websocket::watch_websocket,
+        ))
         .layer(axum_middleware::from_fn(filter_latency_completed))
         .layer(axum_middleware::from_fn(middleware::auth_middleware))
         .layer(filter_latency_started!("authentication"))

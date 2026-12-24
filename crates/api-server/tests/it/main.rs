@@ -383,6 +383,7 @@ mod watch_partial_object_metadata_test;
 mod watch_pod_name_selector_after_rvless_watch_test;
 mod watch_send_initial_events_test;
 mod watch_skips_undeserializable_test;
+mod watch_websocket_test;
 mod webhook_config_decodes_when_absent_test;
 mod webhook_config_protobuf_response_test;
 mod webhook_config_watch_cabundle_test;

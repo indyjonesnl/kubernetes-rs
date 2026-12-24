@@ -493,27 +493,32 @@ fn unescape_bytes(s: &[u8]) -> Vec<u8> {
 fn parse_addr_is4(addr: &[u8]) -> Result<bool, String> {
     let quoted = go_quote(addr);
     let fail = |why: &str| format!("invalid host: ParseAddr({quoted}): {why}");
-    let text = std::str::from_utf8(addr).map_err(|_| fail("unable to parse IP"))?;
-    for c in text.chars() {
-        if c == ':' {
+    // Go strings are bytes: a zone need not be UTF-8.
+    let text = |b: &[u8]| {
+        std::str::from_utf8(b)
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    for &c in addr {
+        if c == b':' {
             // IPv6, with an optional non-empty `%zone`.
-            let (ip, zone) = match text.split_once('%') {
-                Some((ip, zone)) => (ip, Some(zone)),
-                None => (text, None),
+            let (ip, zone) = match find(addr, b'%') {
+                Some(i) => (&addr[..i], Some(&addr[i + 1..])),
+                None => (addr, None),
             };
-            if zone == Some("") {
+            if zone.is_some_and(<[u8]>::is_empty) {
                 return Err(fail("zone must be a non-empty string"));
             }
-            return ip
+            return text(ip)
                 .parse::<std::net::Ipv6Addr>()
                 .map(|_| false)
                 .map_err(|_| fail("unable to parse IP"));
         }
-        if c == '.' {
-            if text.contains('%') {
+        if c == b'.' {
+            if addr.contains(&b'%') {
                 return Err(fail("IPv4 address with zone"));
             }
-            return text
+            return text(addr)
                 .parse::<std::net::Ipv4Addr>()
                 .map(|_| true)
                 .map_err(|_| fail("unable to parse IP"));
@@ -523,9 +528,11 @@ fn parse_addr_is4(addr: &[u8]) -> Result<bool, String> {
 }
 
 /// `parseHost` (Go 1.26: the `LastIndex(host, "[") > 0` rejection from
-/// CVE-2025-47912, `netip.ParseAddr` validation of IP-literals, and the
-/// strict-colons rule for http/https, `GODEBUG` `urlstrictcolons` unset).
-fn parse_host(scheme: &[u8], host: &[u8]) -> Result<(), String> {
+/// CVE-2025-47912 and `netip.ParseAddr` validation of IP-literals). The
+/// strict-colons rule of Go 1.26 is off in Kubernetes: its `go.mod` sets
+/// `godebug default=go1.25`, so `urlstrictcolons=0` and the port is what
+/// follows the last colon.
+fn parse_host(host: &[u8]) -> Result<(), String> {
     match rfind(host, b'[') {
         Some(open) if open > 0 => return Err("invalid IP-literal".to_string()),
         Some(open) => {
@@ -553,14 +560,7 @@ fn parse_host(scheme: &[u8], host: &[u8]) -> Result<(), String> {
         }
         None => {}
     }
-    if let Some(first) = find(host, b':') {
-        let mut i = first;
-        let last = rfind(host, b':').unwrap_or(first);
-        if last != first
-            && !(scheme.eq_ignore_ascii_case(b"http") || scheme.eq_ignore_ascii_case(b"https"))
-        {
-            i = last;
-        }
+    if let Some(i) = rfind(host, b':') {
         let colon_port = &host[i..];
         if !valid_optional_port(colon_port) {
             return Err(format!("invalid port {} after host", go_quote(colon_port)));
@@ -597,15 +597,12 @@ fn valid_userinfo(s: &str) -> bool {
 }
 
 /// `parseAuthority`.
-fn parse_authority(scheme: &[u8], authority: &[u8]) -> Result<(), String> {
+fn parse_authority(authority: &[u8]) -> Result<(), String> {
     let at = rfind(authority, b'@');
-    parse_host(
-        scheme,
-        match at {
-            Some(i) => &authority[i + 1..],
-            None => authority,
-        },
-    )?;
+    parse_host(match at {
+        Some(i) => &authority[i + 1..],
+        None => authority,
+    })?;
     let Some(i) = at else {
         return Ok(());
     };
@@ -650,8 +647,8 @@ fn get_scheme(raw: &[u8]) -> Result<(&[u8], &[u8]), String> {
 
 /// `url.ParseRequestURI(raw)`: `parse(raw, true)`; `Err` is the inner error
 /// (the caller adds the `parse "<url>": ` prefix of `*url.Error`).
-fn parse_request_uri(raw: &str) -> Result<(), String> {
-    let raw = raw.as_bytes();
+pub fn parse_request_uri(raw: impl AsRef<[u8]>) -> Result<(), String> {
+    let raw = raw.as_ref();
     if raw.iter().any(|&b| b < b' ' || b == 0x7f) {
         return Err("net/url: invalid control character in URL".to_string());
     }
@@ -680,7 +677,7 @@ fn parse_request_uri(raw: &str) -> Result<(), String> {
             Some(i) => (&authority[..i], &authority[i..]),
             None => (authority, &authority[authority.len()..]),
         };
-        parse_authority(scheme, authority)?;
+        parse_authority(authority)?;
         rest = path;
     }
     unescape(rest, Encoding::Path)

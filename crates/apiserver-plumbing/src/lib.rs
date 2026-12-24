@@ -39,6 +39,7 @@ pub mod storage_readiness_hook;
 pub mod streaming;
 pub mod trace_provider;
 pub mod tracing_config;
+pub mod watch_websocket;
 pub mod watcher_bookmark;
 pub mod webhook_transport;
 

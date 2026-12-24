@@ -3329,6 +3329,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-stream",
+ "tokio-tungstenite",
  "tower 0.4.13",
  "tower-http",
  "tracing",

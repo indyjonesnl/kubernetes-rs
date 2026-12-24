@@ -30,7 +30,8 @@ pub use kubernetes_rs_apiserver_plumbing::{
     flow_control_work_estimator, gnostic, konnectivity, kube_openapi, legacy_token_tracking,
     lifecycle, max_in_flight_filter, negotiated_error, oidc_authenticator, openapi, openapiconv,
     peer_cert_acceptor, request_header_authentication, request_timeout, storage_readiness_hook,
-    streaming, trace_provider, tracing_config, watcher_bookmark, webhook_transport,
+    streaming, trace_provider, tracing_config, watch_websocket, watcher_bookmark,
+    webhook_transport,
 };
 pub use kubernetes_rs_middleware::{cbor, set_loopback_token};
 #[doc(hidden)]

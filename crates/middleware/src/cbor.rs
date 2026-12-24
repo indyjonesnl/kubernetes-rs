@@ -127,6 +127,14 @@ pub fn encode_watch_event(event_type: &str, object: &JsonValue) -> Result<Vec<u8
     ]))
 }
 
+/// The length of the first whole data item of an `application/cbor-seq`
+/// stream, `None` while it is incomplete (`frameReader.Read`, `cbor/framer.go`).
+pub fn first_item_len(bytes: &[u8]) -> Option<usize> {
+    let mut rest = bytes;
+    ciborium::de::from_reader::<CborValue, _>(&mut rest).ok()?;
+    Some(bytes.len() - rest.len())
+}
+
 fn write_self_described(value: &CborValue) -> Result<Vec<u8>, CborError> {
     let mut buf = SELF_DESCRIBED_CBOR.to_vec();
     ciborium::ser::into_writer(value, &mut buf).map_err(|e| CborError::Encode(format!("{}", e)))?;

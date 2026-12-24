@@ -677,20 +677,6 @@ async fn watch_resources(
     Ok(())
 }
 
-/// Why the fetch loop of `get` ends early.
-/// The curated set of kinds expanded by `get all`. Mirrors the legacy behavior
-/// (pods, services, deployments, statefulsets, daemonsets, jobs, cronjobs).
-/// Kinds the server doesn't serve are skipped at resolve time.
-const ALL_RESOURCE_KINDS: &[&str] = &[
-    "pods",
-    "services",
-    "deployments",
-    "statefulsets",
-    "daemonsets",
-    "jobs",
-    "cronjobs",
-];
-
 /// Human-readable printer flags (`HumanPrintFlags`,
 /// kubectl/pkg/cmd/get/humanreadable_flags.go): `-L/--label-columns` and
 /// `--show-kind`.
@@ -1021,20 +1007,28 @@ pub async fn execute_enhanced_with(
     // Build the REST mapper once per invocation (one discovery round-trip).
     let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
 
-    // `get all` expands to a curated set of common kinds (mirrors the legacy
-    // behavior). Each is resolved via the mapper; kinds the server doesn't
-    // serve are silently skipped rather than erroring out.
-    let is_all = resource_type.eq_ignore_ascii_case("all");
     let from_files = !extras.filenames.is_empty() || extras.kustomize.is_some();
-    let mut args = vec![if is_all {
-        ALL_RESOURCE_KINDS.join(",")
-    } else {
-        resource_type.to_string()
-    }];
+    let mut args = vec![resource_type.to_string()];
     args.extend_from_slice(names);
     // `-f` needs no resource type.
     if from_files && resource_type.is_empty() {
         args.remove(0);
+    }
+    // builder.go `ResourceTypeOrNameArgs`: categories (`all`) are expanded in
+    // the type argument only, and not in the `TYPE/NAME` form, which several
+    // types with names are normalized to.
+    let mut expanded = false;
+    if !from_files
+        && !args.iter().any(|a| a.contains('/'))
+        && (names.is_empty() || !resource_type.contains(','))
+    {
+        let replaced = mapper.replace_aliases(resource_type);
+        expanded = replaced != resource_type;
+        args[0] = replaced;
+    }
+    // `visitByName`.
+    if expanded && !names.is_empty() && args[0].contains(',') {
+        anyhow::bail!("you must specify only one resource");
     }
     // With `-f` the arguments only matter to be refused (`visitByPaths`).
     let requests = if from_files {
@@ -1068,11 +1062,8 @@ pub async fn execute_enhanced_with(
     // the others.
     let mut errs: Vec<anyhow::Error> = Vec::new();
     for (rtype, name) in requests {
-        // Under `get all` an unservable kind is skipped instead of failing the
-        // whole command.
         let mapping = match mapper.resolve_or_refresh(client, &rtype).await.cloned() {
             Some(m) => m,
-            None if is_all => continue,
             None => anyhow::bail!("error: the server doesn't have a resource type \"{rtype}\""),
         };
         if name.is_some() && all_namespaces && mapping.namespaced {
@@ -1168,7 +1159,7 @@ pub async fn execute_enhanced_with(
     // `IntoSingleItemImplied`: exactly one object was asked for by name.
     // builder.go `Path`, `Stdin`: one manifest source that is not a stream.
     let single_file = sources == 1 && !extras.filenames.iter().any(|f| f == "-");
-    let single_implied = resolved.len() == 1 && (single_file || (!is_all && named));
+    let single_implied = resolved.len() == 1 && (single_file || (!expanded && named));
     let mut fetched: Vec<(crate::discovery::ResourceMapping, Fetched)> = Vec::new();
     // `FilterByLabelSelector` over what `RetrieveLatest` returned, for `-f`
     // only (builder.go:1158-1164). A server-side Table has no labels, so

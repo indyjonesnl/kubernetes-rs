@@ -110,6 +110,36 @@ pub fn parse_aggregated_discovery(doc: &Value) -> Result<Vec<ResourceMapping>> {
     Ok(out)
 }
 
+/// `(category, resource[.group])` of every resource of an aggregated-discovery
+/// document, in discovery order.
+fn parse_categories(doc: &Value) -> Vec<(String, String)> {
+    let list = |v: &Value, key: &str| v.get(key).and_then(Value::as_array).cloned();
+    let mut out = Vec::new();
+    for group in list(doc, "items").unwrap_or_default() {
+        let group_name = group
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        for version in list(&group, "versions").unwrap_or_default() {
+            for r in list(&version, "resources").unwrap_or_default() {
+                let Some(plural) = r.get("resource").and_then(Value::as_str) else {
+                    continue;
+                };
+                let resource = match group_name {
+                    "" => plural.to_string(),
+                    g => format!("{plural}.{g}"),
+                };
+                for category in list(&r, "categories").unwrap_or_default() {
+                    if let Some(c) = category.as_str() {
+                        out.push((c.to_string(), resource.clone()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Resolves a user-supplied resource reference (plural, singular, short name,
 /// or Kind) to a single `ResourceMapping`.
 pub struct RestMapper {
@@ -124,6 +154,8 @@ pub struct RestMapper {
     /// The disk cache this mapper was built from (the deferred mapper's
     /// `CachedDiscoveryInterface`); its `Fresh()` decides whether a miss retries.
     cache: Option<Arc<DiskDiscoveryCache>>,
+    /// The `categories` discovery advertises: `(category, resource[.group])`.
+    categories: Vec<(String, String)>,
 }
 
 /// `NewDiscoveryRESTMapper`'s `resourcePriority` (restmapper/discovery.go:43-110):
@@ -185,6 +217,7 @@ impl RestMapper {
             by_key,
             priority,
             cache: None,
+            categories: Vec::new(),
         }
     }
 
@@ -220,6 +253,34 @@ impl RestMapper {
             return Some(&self.mappings[i]);
         }
         self.resolve_qualified(&lower)
+    }
+
+    /// `Builder.ReplaceAliases` (cli-runtime resource/builder.go:646) with
+    /// `discoveryCategoryExpander.Expand` (client-go
+    /// restmapper/category_expansion.go): each comma-separated type naming a
+    /// category becomes the resources in it.
+    pub fn replace_aliases(&self, input: &str) -> String {
+        let mut out: Vec<&str> = Vec::new();
+        for arg in input.split(',') {
+            let members: Vec<&str> = self
+                .categories
+                .iter()
+                .filter(|(category, _)| category == arg)
+                .map(|(_, resource)| resource.as_str())
+                .collect();
+            let members = if members.is_empty() {
+                vec![arg]
+            } else {
+                members
+            };
+            // `SplitResourceArgument` drops repeats (one per served version).
+            for m in members {
+                if !out.contains(&m) {
+                    out.push(m);
+                }
+            }
+        }
+        out.join(",")
     }
 
     /// Group-qualified references, `resource.group` and
@@ -408,6 +469,8 @@ impl RestMapper {
         mappings.extend(parse_aggregated_discovery(&apis)?);
         let mut mapper = Self::new(mappings);
         mapper.cache = cache;
+        mapper.categories = parse_categories(&core);
+        mapper.categories.extend(parse_categories(&apis));
         Ok(mapper)
     }
 

@@ -1,13 +1,12 @@
 //! `etcd3/store.go` `GetList` per-response rules, on the page builder behind
 //! `EtcdStorage::list_paginated` (no etcd needed).
-use kubernetes_rs_common::Error;
 use kubernetes_rs_storage::etcd::{build_list_page, RawKv};
 use serde_json::Value;
 
 fn kv(key: &str, value: &str) -> RawKv {
     RawKv {
         key: key.to_string(),
-        value: value.to_string(),
+        value: value.as_bytes().to_vec(),
         mod_revision: 7,
     }
 }
@@ -20,7 +19,10 @@ fn malformed_object_aborts_the_page() {
         kv("/r/c", r#"{"metadata":{"name":"c"}}"#),
     ];
     let err = build_list_page::<Value>("/r/", raw, true, 9).unwrap_err();
-    assert!(matches!(err, Error::Serialization(_)), "{err:?}");
+    assert!(
+        kubernetes_rs_storage::codec::is_decode_error(&err),
+        "{err:?}"
+    );
 }
 
 #[test]

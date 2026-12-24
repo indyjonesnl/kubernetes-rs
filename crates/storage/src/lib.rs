@@ -11,6 +11,7 @@ pub mod api_storage;
 pub mod busy;
 pub mod codec;
 pub mod concurrency;
+pub mod corrupt_obj;
 pub mod etcd;
 pub mod etcd_compactor;
 pub mod etcd_endpoint;

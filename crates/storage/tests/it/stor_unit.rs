@@ -4,6 +4,7 @@
 mod api_storage;
 mod busy;
 mod concurrency;
+mod corrupt_obj;
 mod etcd;
 mod etcd_compactor;
 mod etcd_compactor_live;

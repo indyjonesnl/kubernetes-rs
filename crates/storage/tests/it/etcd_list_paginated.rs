@@ -173,12 +173,13 @@ async fn etcd_malformed_object_fails_the_list() {
     raw.put("/registry/bad/ns/zz", "not json", None)
         .await
         .unwrap();
-    let r = storage
+    let err = storage
         .list_paginated::<Value>("/registry/bad/", 10, None)
-        .await;
+        .await
+        .unwrap_err();
     assert!(
-        matches!(r, Err(kubernetes_rs_common::Error::Serialization(_))),
-        "{r:?}"
+        kubernetes_rs_storage::codec::is_decode_error(&err),
+        "{err:?}"
     );
 }
 
@@ -206,6 +207,154 @@ async fn etcd_malformed_object_fails_the_unpaginated_lists() {
             "{r:?}"
         );
     }
+}
+
+/// With `AllowUnsafeMalformedObjectDeletion` on, a LIST reads on past corrupt
+/// values and names them all, also across pages (`GetList`,
+/// etcd3/store.go:821-846, 887-890). Process-wide gate: nextest runs each test
+/// in its own process.
+#[tokio::test]
+async fn etcd_corrupt_objects_are_all_reported_with_the_gate_on() {
+    let Some((_container, url)) = start_etcd().await else {
+        return;
+    };
+    let gate = |on| {
+        kubernetes_rs_common::feature_gates::set_from_map(&[(
+            "AllowUnsafeMalformedObjectDeletion".to_string(),
+            on,
+        )])
+        .unwrap()
+    };
+    gate(true);
+    let storage = EtcdStorage::new(vec![url.clone()]).await.unwrap();
+    seed(&storage, "/registry/pods/", 2).await;
+    let mut raw = etcd_client::Client::connect([url], None).await.unwrap();
+    raw.put("/registry/pods/ns/a", "{not json", None)
+        .await
+        .unwrap();
+    // not UTF-8 either: aggregated like any other value that cannot be read
+    raw.put("/registry/pods/ns/z", vec![0xff_u8, 0xfe, b'{'], None)
+        .await
+        .unwrap();
+    for r in [
+        storage.list::<Value>("/registry/pods/").await,
+        storage
+            .list_paginated::<Value>("/registry/pods/", 3, None)
+            .await
+            .map(|p| p.0),
+    ] {
+        let Err(kubernetes_rs_common::Error::Status(status)) = r else {
+            panic!("{r:?}");
+        };
+        assert_eq!(status.reason.as_deref(), Some("StorageReadError"));
+        let causes = status.details.unwrap().causes.unwrap();
+        let fields: Vec<_> = causes.iter().filter_map(|c| c.field.as_deref()).collect();
+        assert_eq!(fields, ["/registry/pods/ns/a", "/registry/pods/ns/z"]);
+    }
+    // A full page evaluates no further value, so `z` is not reached.
+    let Err(kubernetes_rs_common::Error::Status(status)) = storage
+        .list_paginated::<Value>("/registry/pods/", 2, None)
+        .await
+    else {
+        panic!("expected a Status");
+    };
+    assert_eq!(status.details.unwrap().causes.unwrap().len(), 1);
+    gate(false);
+}
+
+fn set_unsafe_deletion_gate(on: bool) {
+    kubernetes_rs_common::feature_gates::set_from_map(&[(
+        "AllowUnsafeMalformedObjectDeletion".to_string(),
+        on,
+    )])
+    .unwrap()
+}
+
+async fn put_corrupt(url: &str, prefix: &str, n: usize) {
+    let mut raw = etcd_client::Client::connect([url], None).await.unwrap();
+    for i in 0..n {
+        raw.put(format!("{prefix}c{i:03}"), "{not json", None)
+            .await
+            .unwrap();
+    }
+}
+
+/// `corruptObjErrAggregator` over several ranged reads: 100 causes are all
+/// reported, the 101st turns into the truncation sentinel.
+#[tokio::test]
+async fn etcd_corrupt_objects_are_truncated_after_100_across_pages() {
+    let Some((_container, url)) = start_etcd().await else {
+        return;
+    };
+    set_unsafe_deletion_gate(true);
+    let storage = EtcdStorage::new(vec![url.clone()]).await.unwrap();
+    for (prefix, corrupt, causes, truncated) in [
+        ("/registry/configmaps/", 100, 100, false),
+        ("/registry/pods/", 103, 101, true),
+    ] {
+        put_corrupt(&url, prefix, corrupt).await;
+        let Err(kubernetes_rs_common::Error::Status(status)) =
+            storage.list_paginated::<Value>(prefix, 7, None).await
+        else {
+            panic!("expected a Status");
+        };
+        let got = status.details.unwrap().causes.unwrap();
+        assert_eq!(got.len(), causes);
+        assert_eq!(
+            got.last().unwrap().reason.as_deref() == Some("FieldValueTooMany"),
+            truncated
+        );
+    }
+    set_unsafe_deletion_gate(false);
+}
+
+/// With the gate off the first corrupt value aborts, also one that a later
+/// ranged read reaches.
+#[tokio::test]
+async fn etcd_corrupt_object_on_a_later_page_aborts_with_the_gate_off() {
+    let Some((_container, url)) = start_etcd().await else {
+        return;
+    };
+    let storage = EtcdStorage::new(vec![url.clone()]).await.unwrap();
+    seed(&storage, "/registry/pods/", 2).await;
+    put_corrupt(&url, "/registry/pods/ns/z", 1).await;
+    let (first, token) = storage
+        .list_paginated::<Value>("/registry/pods/", 2, None)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 2);
+    let r = storage
+        .list_paginated::<Value>("/registry/pods/", 2, token.as_deref())
+        .await;
+    assert!(
+        matches!(r, Err(kubernetes_rs_common::Error::Serialization(_))),
+        "{r:?}"
+    );
+}
+
+/// `GetList` reads under the prepared key: `--etcd-prefix` applies to a
+/// paged LIST as to any other.
+#[tokio::test]
+async fn etcd_paginated_list_reads_under_the_etcd_prefix() {
+    let Some((_container, url)) = start_etcd().await else {
+        return;
+    };
+    let storage = EtcdStorage::new(vec![url])
+        .await
+        .unwrap()
+        .with_key_prefix("/tenant");
+    seed(&storage, "/registry/pods/", 3).await;
+    let (first, token) = storage
+        .list_paginated::<Value>("/registry/pods/", 2, None)
+        .await
+        .unwrap();
+    let (rest, next) = storage
+        .list_paginated::<Value>("/registry/pods/", 2, token.as_deref())
+        .await
+        .unwrap();
+    let names: Vec<String> = first.iter().chain(&rest).map(name).collect();
+    assert_eq!(names, ["o0", "o1", "o2"]);
+    assert!(next.is_none());
 }
 
 /// A pinned continue whose revision was compacted is the resumable 410

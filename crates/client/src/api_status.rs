@@ -27,7 +27,7 @@ pub const KNOWN_REASONS: &[&str] = &[
     "Gone",
     "Invalid",
     "ServerTimeout",
-    "StoreReadError",
+    "StorageReadError",
     "Timeout",
     "TooManyRequests",
     "BadRequest",

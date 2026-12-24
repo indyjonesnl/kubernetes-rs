@@ -823,6 +823,12 @@ pub async fn run_cli() -> Result<()> {
     // `--authentication-token-webhook-config-file` (config.go:195).
     args.upstream
         .apply_oidc_authenticator(&args.service_account.service_account_issuer)?;
+    // "adjust authentication for completed authorization" (options.go:266-269).
+    args.upstream
+        .apply_authorization(&crate::authorizer::complete_authorization_modes(
+            &args.authorization.authorization_config,
+            &args.authorization.authorization_mode,
+        ));
     let anonymous = args
         .upstream
         .apply_authentication_config(&args.service_account.service_account_issuer)?;

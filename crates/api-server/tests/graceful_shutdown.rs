@@ -83,11 +83,15 @@ async fn run_with(
 ) {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
+    let token_file = dir.path().join("tokens.csv");
+    std::fs::write(&token_file, "test-token,test,test\n").unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_api-server"));
     cmd.args(["--storage-backend=sqlite"])
         .arg(format!("--request-timeout={request_timeout_secs}s"))
         .arg(format!("--data-dir={}", dir.path().join("db").display()))
         .arg(format!("--bind-address=127.0.0.1:{port}"))
+        // Anonymous requests are off under the default `AlwaysAllow` mode.
+        .arg(format!("--token-auth-file={}", token_file.display()))
         .args(extra)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -96,6 +100,10 @@ async fn run_with(
     let scheme = if tls { "https" } else { "http" };
     let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(true)
+        .default_headers(reqwest::header::HeaderMap::from_iter([(
+            reqwest::header::AUTHORIZATION,
+            reqwest::header::HeaderValue::from_static("Bearer test-token"),
+        )]))
         .build()
         .unwrap();
     let base = format!("{scheme}://127.0.0.1:{port}");

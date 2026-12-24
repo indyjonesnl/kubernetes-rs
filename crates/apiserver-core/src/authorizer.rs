@@ -109,6 +109,19 @@ pub fn complete_authorization_modes(config_file: &str, modes: &[String]) -> Vec<
     modes.to_vec()
 }
 
+/// `BuiltInAuthenticationOptions.ApplyAuthorization`
+/// (pkg/kubeapiserver/options/authentication.go:832-846): anonymous auth
+/// cannot be combined with the `AlwaysAllow` mode, which would let
+/// unauthenticated requests do anything. `modes` are the completed ones; with
+/// an `--authorization-config` file they are empty and nothing changes.
+pub fn apply_authorization_to_anonymous(anonymous: bool, modes: &[String]) -> bool {
+    if anonymous && modes.iter().any(|m| m == MODE_ALWAYS_ALLOW) {
+        tracing::warn!("AnonymousAuth is not allowed with the AlwaysAllow authorizer. Resetting AnonymousAuth to false. You should use a different authorizer");
+        return false;
+    }
+    anonymous
+}
+
 /// `BuiltInAuthorizationOptions.Validate`, legacy-flag branch
 /// (authorization.go:123-152). The Webhook-specific checks (webhook config
 /// file) arrive with that mode's flags.

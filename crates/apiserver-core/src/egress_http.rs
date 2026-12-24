@@ -330,6 +330,25 @@ fn client_config(
     })
 }
 
+/// `maxBodySlurpSize` of `readAndCloseResponseBody` (rest/with_retry.go).
+pub(crate) const MAX_BODY_SLURP: u64 = 2 << 10;
+
+/// Read what `readAndCloseResponseBody` reads of a response about to be
+/// repeated: up to the limit, and nothing of one declared longer.
+async fn drain(mut body: hyper::body::Incoming) {
+    use hyper::body::Body;
+    if body.size_hint().exact().is_some_and(|l| l > MAX_BODY_SLURP) {
+        return;
+    }
+    let mut read = 0;
+    while read < MAX_BODY_SLURP {
+        let Some(Ok(frame)) = body.frame().await else {
+            break;
+        };
+        read += frame.data_ref().map_or(0, |d| d.len() as u64);
+    }
+}
+
 impl EgressHttpClient {
     pub fn new(dialer: Dialer, tls: rustls::ClientConfig, timeout: Duration) -> Self {
         Self::with_server_name(dialer, tls, timeout, None)
@@ -390,10 +409,23 @@ impl EgressHttpClient {
         headers: &[(&str, String)],
         body: Vec<u8>,
     ) -> Result<EgressHttpResponse, EgressHttpError> {
+        self.post_json_discarding(url, headers, body, &|_, _| false)
+            .await
+    }
+
+    /// [`Self::post_json`] with the `discard` of [`Self::send_discarding`].
+    pub async fn post_json_discarding(
+        &self,
+        url: &str,
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+        discard: &(dyn Fn(u16, &hyper::HeaderMap) -> bool + Send + Sync),
+    ) -> Result<EgressHttpResponse, EgressHttpError> {
         let mut headers = headers.to_vec();
         headers.push(("content-type", "application/json".to_string()));
         headers.push(("accept", "application/json".to_string()));
-        self.send(hyper::Method::POST, url, &headers, body).await
+        self.send_discarding(hyper::Method::POST, url, &headers, body, discard)
+            .await
     }
 
     /// One request with any method; `headers` are added as given. Redirects
@@ -404,6 +436,20 @@ impl EgressHttpClient {
         url: &str,
         headers: &[(&str, String)],
         body: Vec<u8>,
+    ) -> Result<EgressHttpResponse, EgressHttpError> {
+        self.send_discarding(method, url, headers, body, &|_, _| false)
+            .await
+    }
+
+    /// [`Self::send`], but the body of a response `discard` picks is only
+    /// drained (see [`MAX_BODY_SLURP`]) and returned empty.
+    pub async fn send_discarding(
+        &self,
+        method: hyper::Method,
+        url: &str,
+        headers: &[(&str, String)],
+        body: Vec<u8>,
+        discard: &(dyn Fn(u16, &hyper::HeaderMap) -> bool + Send + Sync),
     ) -> Result<EgressHttpResponse, EgressHttpError> {
         let label = go_method_label(&method);
         let err = |message: String| EgressHttpError {
@@ -440,11 +486,15 @@ impl EgressHttpClient {
                 }
             })?;
             let (parts, body) = resp.into_parts();
-            let body = body
-                .collect()
-                .await
-                .map_err(|e| err(format!("reading response body: {e}")))?
-                .to_bytes();
+            let body = if discard(parts.status.as_u16(), &parts.headers) {
+                drain(body).await;
+                Bytes::new()
+            } else {
+                body.collect()
+                    .await
+                    .map_err(|e| err(format!("reading response body: {e}")))?
+                    .to_bytes()
+            };
             Ok(EgressHttpResponse {
                 status: parts.status.as_u16(),
                 headers: parts.headers,

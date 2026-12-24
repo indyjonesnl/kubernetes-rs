@@ -1113,6 +1113,7 @@ impl ReviewClient for TimeoutReviewClient {
             Ok(r) => r,
             Err(_) => Err(ReviewError {
                 status_code: 0,
+                api_code: None,
                 reason: String::new(),
                 message: format!(
                     "Post {path:?}: context deadline exceeded (Client.Timeout exceeded while awaiting headers)"

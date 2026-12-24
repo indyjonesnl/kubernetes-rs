@@ -15,6 +15,8 @@ use kubernetes_rs_apiserver_core::authorization_webhook::Backoff;
 use kubernetes_rs_apiserver_core::authorization_webhook::FailurePolicy;
 use kubernetes_rs_apiserver_core::authorization_webhook::WebhookAuthorizer;
 use kubernetes_rs_apiserver_core::authorization_webhook::WebhookClientConfig;
+use kubernetes_rs_apiserver_core::authorization_webhook::WebhookHttp;
+use kubernetes_rs_client::urlbackoff::BackoffManager;
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::authz::{
     Authorizer, Decision, Opinion, RequestAttributes, UnionAuthorizer,
@@ -30,6 +32,7 @@ struct Mock {
     reason: String,
     status_code: u16,
     retry_after: Option<String>,
+    error_body: Option<Value>,
     called: usize,
     last: Option<Value>,
 }
@@ -43,6 +46,13 @@ async fn review(State(m): State<Shared>, Json(body): Json<Value>) -> axum::respo
     m.last = Some(body.clone());
     if !(200..300).contains(&m.status_code) {
         let mut resp = (StatusCode::from_u16(m.status_code).unwrap(), "HTTP Error").into_response();
+        if let Some(body) = &m.error_body {
+            resp = (
+                StatusCode::from_u16(m.status_code).unwrap(),
+                Json(body.clone()),
+            )
+                .into_response();
+        }
         if let Some(ra) = &m.retry_after {
             resp.headers_mut()
                 .insert("retry-after", ra.parse().unwrap());
@@ -481,23 +491,86 @@ async fn failure_policy_decides_on_error() {
     ));
 }
 
-// Retry-After is "an explicit confirmation we should retry"
-// (DefaultShouldRetry, util/webhook/webhook.go:53).
+// client-go repeats a 429 / 5xx carrying `Retry-After` 10 times within one
+// call (rest/with_retry.go); `DefaultShouldRetry` then repeats the call only
+// if the delay is positive.
 #[tokio::test]
 async fn retry_after_header_retries() {
-    let mock: Shared = Arc::new(Mutex::new(Mock {
-        status_code: 503,
-        retry_after: Some("0".into()),
-        ..Default::default()
-    }));
+    let mock: Shared = Arc::new(Mutex::new(Mock::default()));
     let url = serve(mock.clone()).await;
     let wh = authorizer(&url, "v1", Duration::ZERO, FailurePolicy::NoOpinion);
-    wh.authorize_opinion(&resource("a")).await.unwrap();
-    assert_eq!(mock.lock().unwrap().called, 5);
-    mock.lock().unwrap().retry_after = None;
-    mock.lock().unwrap().called = 0;
-    wh.authorize_opinion(&resource("a")).await.unwrap();
-    assert_eq!(mock.lock().unwrap().called, 1, "bare 503 is not retried");
+    for (code, retry_after, calls) in [
+        (503, Some("0"), 11),
+        // Wraps to a negative Go `Duration` and `int32`: no wait, no delay.
+        (503, Some("9223372036854775807"), 11),
+        (503, Some("-1"), 11),
+        (429, Some("0"), 55),
+        (503, None, 1),
+        // A positive delay outside 429 / 5xx only reaches `DefaultShouldRetry`.
+        (403, Some("1"), 5),
+        (403, Some("0"), 1),
+    ] {
+        {
+            let mut m = mock.lock().unwrap();
+            m.status_code = code;
+            m.retry_after = retry_after.map(String::from);
+            m.called = 0;
+        }
+        wh.authorize_opinion(&resource("a")).await.unwrap();
+        assert_eq!(mock.lock().unwrap().called, calls, "{code} {retry_after:?}");
+    }
+}
+
+// `DefaultShouldRetry` looks at the answered `Status`, or at the one client-go
+// makes up from the code (`NewGenericServerResponse`).
+#[tokio::test]
+async fn the_status_of_the_answer_decides_the_retry() {
+    let status = |reason: &str, delay: i64| {
+        Some(
+            json!({"kind": "Status", "apiVersion": "v1", "status": "Failure",
+                   "reason": reason, "details": {"retryAfterSeconds": delay}}),
+        )
+    };
+    // Not taken as a `Status`: the 500 is then an `InternalError`.
+    let not_a_status = |api_version: &str, outcome: &str| {
+        Some(
+            json!({"kind": "Status", "apiVersion": api_version, "status": outcome,
+                   "reason": "Forbidden"}),
+        )
+    };
+    let mock: Shared = Arc::new(Mutex::new(Mock::default()));
+    let url = serve(mock.clone()).await;
+    let wh = authorizer(&url, "v1", Duration::ZERO, FailurePolicy::NoOpinion);
+    for (name, code, body, calls) in [
+        (
+            "503 suggesting a delay",
+            503,
+            status("ServiceUnavailable", 1),
+            5,
+        ),
+        ("409 InternalError", 409, status("InternalError", 0), 5),
+        ("500 Forbidden", 500, status("Forbidden", 0), 1),
+        ("bare 502 is an InternalError", 502, None, 5),
+        ("bare 408 is not a Timeout", 408, None, 1),
+        (
+            "foreign apiVersion",
+            500,
+            not_a_status("example.com/v1", "Failure"),
+            5,
+        ),
+        ("not a Failure", 500, not_a_status("v1", "Success"), 5),
+        // `IsInternalError` reads `Status.code`, which is absent here.
+        ("Status without a code", 500, status("", 0), 1),
+    ] {
+        {
+            let mut m = mock.lock().unwrap();
+            m.status_code = code;
+            m.error_body = body;
+            m.called = 0;
+        }
+        wh.authorize_opinion(&resource("a")).await.unwrap();
+        assert_eq!(mock.lock().unwrap().called, calls, "{name}");
+    }
 }
 
 // A webhook's explicit deny stops the union; NoOpinion falls through
@@ -828,4 +901,81 @@ async fn rules_for_is_incomplete_through_union_and_instrumentation() {
         Some("webhook authorizer does not support user rule resolution")
     );
     assert!(got.resource_rules.is_empty() && got.non_resource_rules.is_empty());
+}
+
+/// A backoff of 30ms before every attempt that remembers the codes it was fed.
+#[derive(Default)]
+struct RecordingBackoff(Mutex<Vec<u16>>);
+
+impl BackoffManager for RecordingBackoff {
+    fn update_backoff(&self, _: &reqwest::Url, _: Option<&str>, response_code: u16) {
+        self.0.lock().unwrap().push(response_code);
+    }
+    fn calculate_backoff(&self, _: &reqwest::Url) -> Duration {
+        Duration::from_millis(30)
+    }
+}
+
+// `withRetry.Before` sleeps the larger of the client's backoff and
+// `Retry-After`, the first attempt included; `After` feeds every outcome back.
+#[tokio::test]
+async fn the_client_backoff_paces_the_attempts() {
+    let mock: Shared = Arc::new(Mutex::new(Mock {
+        status_code: 503,
+        retry_after: Some("0".into()),
+        ..Default::default()
+    }));
+    let url = serve(mock.clone()).await;
+    let backoff = Arc::new(RecordingBackoff::default());
+    let config = WebhookClientConfig::load(&kubeconfig_file(&url))
+        .unwrap()
+        .with_backoff_manager(backoff.clone());
+    let http = WebhookHttp::for_config(&config).unwrap();
+    let started = std::time::Instant::now();
+    http.post_json(&config, &json!({})).await.unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(11 * 30));
+    assert_eq!(*backoff.0.lock().unwrap(), vec![503; 11]);
+}
+
+// The body of an answer that will be repeated is only drained up to 2 KiB
+// (`readAndCloseResponseBody`, rest/with_retry.go:340-354).
+#[tokio::test]
+async fn a_repeated_answer_is_not_buffered() {
+    let calls = Arc::new(Mutex::new(0));
+    let counter = calls.clone();
+    let app = Router::new().route(
+        "/testserver",
+        post(move || {
+            let counter = counter.clone();
+            async move {
+                let mut n = counter.lock().unwrap();
+                *n += 1;
+                let endless = futures::stream::unfold((), |()| async {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    Some((Ok::<_, std::io::Error>(vec![b'x'; 1024]), ()))
+                });
+                let body = if *n == 1 {
+                    axum::body::Body::from_stream(endless)
+                } else {
+                    axum::body::Body::from("done")
+                };
+                let status = if *n == 1 { 503 } else { 200 };
+                axum::http::Response::builder()
+                    .status(status)
+                    .header("retry-after", "0")
+                    .body(body)
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/testserver", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let config = WebhookClientConfig::load(&kubeconfig_file(&url))
+        .unwrap()
+        .with_timeout(Duration::from_secs(5));
+    let http = WebhookHttp::for_config(&config).unwrap();
+    let response = http.post_json(&config, &json!({})).await.unwrap();
+    assert_eq!(&response.body[..], b"done");
+    assert_eq!(*calls.lock().unwrap(), 2);
 }

@@ -18,12 +18,15 @@
 //! (`AuthorizeWithSelectors`) are ported: webhook.go:312-402.
 
 use async_trait::async_trait;
+use kubernetes_rs_client::urlbackoff::{read_exp_backoff_config, BackoffManager};
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::authz::{Authorizer, Decision, Opinion, RequestAttributes};
 use kubernetes_rs_common::error::{Error, Result as AuthzResult};
+use kubernetes_rs_middleware::secure_serving::webhook::{default_should_retry, ReviewError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// `maxControlledAttrCacheSize` (webhook.go:56).
@@ -232,11 +235,23 @@ struct UserSpec {
     password: Option<String>,
 }
 
+#[derive(Clone)]
+struct ClientBackoff(Arc<dyn BackoffManager>);
+
+impl std::fmt::Debug for ClientBackoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BackoffManager")
+    }
+}
+
 /// What the webhook's kubeconfig resolves to: the exact URL the review is
 /// POSTed to (`cluster.server` is used as-is, webhook.go:438-440), the TLS
 /// material and the credentials.
 #[derive(Debug, Clone)]
 pub struct WebhookClientConfig {
+    /// `RESTClient.createBackoffMgr`: one per client, from
+    /// `KUBE_CLIENT_BACKOFF_BASE` / `_DURATION`, `NoBackoff` when unset.
+    backoff: ClientBackoff,
     server: String,
     /// `clientConfig.Timeout`: `defaultRequestTimeout` unless the
     /// configuration sets one (reload.go:134-136).
@@ -324,6 +339,7 @@ impl WebhookClientConfig {
         Ok(Self {
             server: cluster.server.clone(),
             timeout: REQUEST_TIMEOUT,
+            backoff: ClientBackoff(Arc::from(read_exp_backoff_config())),
             ca_pem: pem_from(
                 &cluster.certificate_authority_data,
                 &cluster.certificate_authority,
@@ -354,6 +370,12 @@ impl WebhookClientConfig {
             req = req.basic_auth(u, Some(p));
         }
         req
+    }
+
+    /// Replace the backoff manager (`Config.BackoffManager`).
+    pub fn with_backoff_manager(mut self, backoff: Arc<dyn BackoffManager>) -> Self {
+        self.backoff = ClientBackoff(backoff);
+        self
     }
 
     /// `if Timeout.Duration != 0 { clientConfig.Timeout = ... }`
@@ -747,31 +769,16 @@ impl WebhookAuthorizer {
             })?;
         let status = resp.status;
         if !(200..300).contains(&status) {
-            // DefaultShouldRetry: apierrors.IsInternalError / IsTimeout /
-            // IsTooManyRequests, or any error that suggests a client delay
-            // (a Retry-After header), util/webhook/webhook.go:47-56.
-            let suggests_delay = resp
-                .retry_after
-                .as_deref()
-                .is_some_and(|v| v.trim().parse::<u64>().is_ok());
-            let retry = matches!(status, 500 | 504 | 408 | 429) || suggests_delay;
+            let error = status_error(&resp);
             return Err(CallError {
-                message: format!(
-                    "webhook returned HTTP {status} {}",
-                    reqwest::StatusCode::from_u16(status)
-                        .ok()
-                        .and_then(|c| c.canonical_reason())
-                        .unwrap_or("")
-                )
-                .trim_end()
-                .to_string(),
-                retry,
+                retry: default_should_retry(&error),
                 // `statusCode == http.StatusGatewayTimeout` / apierrors.IsTimeout.
-                result: if matches!(status, 504 | 408) {
+                result: if status == 504 || error.reason == "Timeout" {
                     "timeout"
                 } else {
                     "error"
                 },
+                message: error.message,
             });
         }
         let parsed: SarResponse = serde_json::from_slice(&resp.body).map_err(|e| CallError {
@@ -824,6 +831,92 @@ pub struct WebhookResponse {
     pub body: bytes::Bytes,
 }
 
+impl WebhookResponse {
+    /// `retryAfterSeconds` (rest/request.go): `strconv.Atoi` of the header.
+    fn retry_after_seconds(&self) -> Option<i64> {
+        self.retry_after.as_deref()?.parse().ok()
+    }
+}
+
+/// `checkWait` (rest/with_retry.go): the seconds after which client-go repeats
+/// a request answered like this.
+fn client_retry(status: u16, retry_after: Option<&str>) -> Option<i64> {
+    let seconds = retry_after?.parse().ok()?;
+    (status == 429 || status >= 500).then_some(seconds)
+}
+
+/// `maxRetries` of a new `rest.Request`.
+const MAX_CLIENT_RETRIES: u32 = 10;
+
+/// The error of a non-2xx answer: its `Status` body when there is one, else the
+/// one client-go makes up from the code (`newUnstructuredResponseError`,
+/// rest/request.go:1337-1361).
+pub(crate) fn status_error(response: &WebhookResponse) -> ReviewError {
+    let code = response.status;
+    let status: serde_json::Value = serde_json::from_slice(&response.body).unwrap_or_default();
+    // `Result.Error()` (rest/request.go:1489-1511) takes the body only as a
+    // failed `Status`; `apiVersion` defaults to "v1".
+    let structured = status["kind"] == "Status"
+        && status["status"] == "Failure"
+        && matches!(
+            status["apiVersion"].as_str(),
+            None | Some("v1" | "meta.k8s.io/v1")
+        );
+    let text = |field: &str| status[field].as_str().unwrap_or_default().to_string();
+    let (reason, mut message, delay) = if structured {
+        (
+            text("reason"),
+            text("message"),
+            status["details"]["retryAfterSeconds"].as_i64(),
+        )
+    } else {
+        // The reasons of `NewGenericServerResponse` (api/errors/errors.go)
+        // that `DefaultShouldRetry` tells apart.
+        let reason = match code {
+            429 => "TooManyRequests",
+            503 => "ServiceUnavailable",
+            504 => "Timeout",
+            500.. => "InternalError",
+            _ => "",
+        };
+        (
+            reason.to_string(),
+            String::new(),
+            response
+                .retry_after_seconds()
+                // `int32(retryAfterSeconds)` of `NewGenericServerResponse`.
+                .map(|s| i64::from(s as i32)),
+        )
+    };
+    if message.is_empty() {
+        message = format!(
+            "webhook returned HTTP {code} {}",
+            reqwest::StatusCode::from_u16(code)
+                .ok()
+                .and_then(|c| c.canonical_reason())
+                .unwrap_or("")
+        )
+        .trim_end()
+        .to_string();
+    }
+    // `apierrors.SuggestsClientDelay` (errors.go:791-805).
+    let suggests_client_delay = delay > Some(0)
+        || (structured && reason == "ServerTimeout" && status["details"].is_object());
+    ReviewError {
+        status_code: code,
+        api_code: structured.then(|| {
+            status["code"]
+                .as_u64()
+                .and_then(|c| u16::try_from(c).ok())
+                .unwrap_or(0)
+        }),
+        reason,
+        message,
+        suggests_client_delay,
+        ..ReviewError::default()
+    }
+}
+
 /// The webhook's HTTP client: reqwest, or, when the egress selector has a
 /// `controlplane` selection, a client dialing through its `Dialer`.
 pub enum WebhookHttp {
@@ -855,12 +948,72 @@ impl WebhookHttp {
         }
     }
 
+    /// One `Create` of client-go's REST client: a 429 / 5xx carrying
+    /// `Retry-After` is repeated after that long, up to `MAX_CLIENT_RETRIES`
+    /// times (`IsNextRetry` and `checkWait`, rest/with_retry.go; `maxRetries`,
+    /// rest/request.go:166), all within the request timeout.
     pub async fn post_json<T: Serialize>(
         &self,
         config: &WebhookClientConfig,
         body: &T,
     ) -> Result<WebhookResponse, crate::egress_http::EgressHttpError> {
-        use crate::egress_http::EgressHttpError;
+        let url = reqwest::Url::parse(&config.server).ok();
+        let backoff = || match &url {
+            Some(url) => config.backoff.0.calculate_backoff(url),
+            None => Duration::ZERO,
+        };
+        // `withRetry.Before` / `After` (rest/with_retry.go:195-278): the
+        // client's backoff before every attempt, or the longer `Retry-After`.
+        let attempts = async {
+            let mut retries = 0;
+            let mut wait = backoff();
+            loop {
+                tokio::time::sleep(wait).await;
+                let repeatable = retries < MAX_CLIENT_RETRIES;
+                let result = self.post_once(config, body, repeatable).await;
+                if let Some(url) = &url {
+                    let (error, code) = match &result {
+                        Ok(r) => (None, r.status),
+                        Err(e) => (Some(e.message.as_str()), 0),
+                    };
+                    config.backoff.0.update_backoff(url, error, code);
+                }
+                let response = result?;
+                let retry_after = client_retry(response.status, response.retry_after.as_deref());
+                match retry_after {
+                    Some(seconds) if repeatable => {
+                        retries += 1;
+                        // `time.Duration(seconds) * time.Second`, which wraps.
+                        let nanos = seconds.wrapping_mul(1_000_000_000);
+                        let nanos = u64::try_from(nanos).unwrap_or(0);
+                        wait = backoff().max(Duration::from_nanos(nanos));
+                    }
+                    _ => return Ok(response),
+                }
+            }
+        };
+        tokio::time::timeout(config.timeout, attempts)
+            .await
+            .unwrap_or_else(|_| {
+                Err(crate::egress_http::EgressHttpError {
+                    connection_reset: false,
+                    timeout: true,
+                    message: "context deadline exceeded".to_string(),
+                    deprecations: Default::default(),
+                })
+            })
+    }
+
+    async fn post_once<T: Serialize>(
+        &self,
+        config: &WebhookClientConfig,
+        body: &T,
+        repeatable: bool,
+    ) -> Result<WebhookResponse, crate::egress_http::EgressHttpError> {
+        use crate::egress_http::{EgressHttpError, MAX_BODY_SLURP};
+        let repeats = |status: u16, header: Option<&str>| {
+            repeatable && client_retry(status, header).is_some()
+        };
         match self {
             Self::Reqwest(client, certificates) => {
                 let resp = config.post(client).json(body).send().await;
@@ -877,12 +1030,26 @@ impl WebhookHttp {
                     .get("retry-after")
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_string);
-                let body = resp.bytes().await.map_err(|e| EgressHttpError {
-                    connection_reset: is_connection_reset(&e),
-                    timeout: e.is_timeout(),
-                    message: format!("decoding webhook response: {e}"),
-                    deprecations: Default::default(),
-                })?;
+                let body = if repeats(status, retry_after.as_deref()) {
+                    let mut resp = resp;
+                    if resp.content_length().is_none_or(|l| l <= MAX_BODY_SLURP) {
+                        let mut read = 0;
+                        while read < MAX_BODY_SLURP {
+                            let Ok(Some(chunk)) = resp.chunk().await else {
+                                break;
+                            };
+                            read += chunk.len() as u64;
+                        }
+                    }
+                    bytes::Bytes::new()
+                } else {
+                    resp.bytes().await.map_err(|e| EgressHttpError {
+                        connection_reset: is_connection_reset(&e),
+                        timeout: e.is_timeout(),
+                        message: format!("decoding webhook response: {e}"),
+                        deprecations: Default::default(),
+                    })?
+                };
                 Ok(WebhookResponse {
                     status,
                     retry_after,
@@ -904,7 +1071,15 @@ impl WebhookHttp {
                     connection_reset: false,
                     deprecations: Default::default(),
                 })?;
-                let resp = client.post_json(&config.server, &headers, payload).await;
+                let discard = |status: u16, headers: &hyper::HeaderMap| {
+                    repeats(
+                        status,
+                        headers.get("retry-after").and_then(|v| v.to_str().ok()),
+                    )
+                };
+                let resp = client
+                    .post_json_discarding(&config.server, &headers, payload, &discard)
+                    .await;
                 certificates.of_egress(&resp).report(&config.server);
                 let resp = resp?;
                 Ok(WebhookResponse {

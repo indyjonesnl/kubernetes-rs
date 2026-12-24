@@ -14,7 +14,7 @@ use kubernetes_rs_middleware::secure_serving::authn::{
 use kubernetes_rs_middleware::secure_serving::webhook::{Backoff, ReviewClient, ReviewError};
 use serde_json::Value;
 
-use crate::authorization_webhook::{WebhookClientConfig, WebhookHttp};
+use crate::authorization_webhook::{status_error, WebhookClientConfig, WebhookHttp};
 
 /// The generic webhook client of `TokenReview`: every review is POSTed to the
 /// kubeconfig's `cluster.server`.
@@ -43,40 +43,6 @@ impl ReviewClient for GenericReviewClient {
             message: format!("decoding webhook response: {e}"),
             ..ReviewError::default()
         })
-    }
-}
-
-/// The error of a non-2xx answer: its `Status` body when there is one.
-fn status_error(response: &crate::authorization_webhook::WebhookResponse) -> ReviewError {
-    let status: Value = serde_json::from_slice(&response.body).unwrap_or_default();
-    let status = if status["kind"] == "Status" {
-        status
-    } else {
-        Value::Null
-    };
-    let text = |field: &str| status[field].as_str().unwrap_or_default().to_string();
-    let mut message = text("message");
-    if message.is_empty() {
-        message = format!("webhook returned HTTP {}", response.status);
-    }
-    let reason = text("reason");
-    // `apierrors.SuggestsClientDelay` (errors.go:791-805) of the `Status`.
-    let details = &status["details"];
-    let status_delay = details.is_object()
-        && (reason == "ServerTimeout" || details["retryAfterSeconds"].as_i64() > Some(0));
-    // client-go's REST client retries a 429 / 5xx carrying `Retry-After`
-    // whatever its body (rest/with_retry.go `IsNextRetry`).
-    let header_delay = (response.status == 429 || response.status >= 500)
-        && response
-            .retry_after
-            .as_deref()
-            .is_some_and(|v| v.trim().parse::<u64>().is_ok());
-    ReviewError {
-        status_code: response.status,
-        reason,
-        message,
-        suggests_client_delay: status_delay || header_delay,
-        ..ReviewError::default()
     }
 }
 

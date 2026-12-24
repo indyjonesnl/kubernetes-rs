@@ -236,7 +236,9 @@ fn extensions_are_kept_viewed_and_unset() {
     config.unset("contexts.c.extensions");
     config.unset("users.me.extensions");
     let written = config.load();
-    assert!(written.extensions.is_empty());
+    // `ModifyConfig` persists only current-context, preferences and the
+    // named entries, so the config's own extensions stay.
+    assert_eq!(names(&written.extensions), ["b", "z"]);
     assert!(written.contexts[0].context.extensions.is_empty());
     assert!(written.users[0].user.extensions.is_empty());
 }

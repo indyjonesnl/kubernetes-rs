@@ -171,6 +171,7 @@ mod per_controller_client_tests {
                 service_account_private_key_file: None,
                 csr_sar_reviewer: None,
                 use_service_account_credentials: false,
+                concurrent_syncs: Default::default(),
                 csr_signing: Default::default(),
             },
         );
@@ -246,6 +247,7 @@ mod csi_attach_wiring_tests {
                 service_account_private_key_file: None,
                 csr_sar_reviewer: None,
                 use_service_account_credentials: false,
+                concurrent_syncs: Default::default(),
                 csr_signing: Default::default(),
             },
         );
@@ -319,6 +321,7 @@ mod controllers_flag_tests {
                 service_account_private_key_file: None,
                 csr_sar_reviewer: None,
                 use_service_account_credentials: false,
+                concurrent_syncs: Default::default(),
                 csr_signing: Default::default(),
             },
         );

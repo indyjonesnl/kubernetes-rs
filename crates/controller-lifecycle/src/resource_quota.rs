@@ -192,11 +192,24 @@ const CONCURRENT_RESOURCE_QUOTA_SYNCS: usize = 5;
 /// 3. Updates ResourceQuota status with used vs hard limits
 pub struct ResourceQuotaController<S: Storage> {
     storage: Arc<S>,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> ResourceQuotaController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 impl<S: Storage + 'static> ResourceQuotaController<S> {
     pub fn new(storage: Arc<S>) -> Self {
-        Self { storage }
+        Self {
+            storage,
+            workers: CONCURRENT_RESOURCE_QUOTA_SYNCS,
+        }
     }
 
     pub async fn run(self: Arc<Self>) -> Result<()> {
@@ -209,7 +222,7 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
         // Upstream launches `ConcurrentResourceQuotaSyncs` workers over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
         // a key in flight is never handed to a second worker.
-        spawn_workers(CONCURRENT_RESOURCE_QUOTA_SYNCS, &queue, |worker_queue| {
+        spawn_workers(self.workers, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.worker(worker_queue).await;

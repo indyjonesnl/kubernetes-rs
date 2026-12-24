@@ -5,6 +5,7 @@
 
 use crate::controllers;
 
+use crate::flags_concurrent_syncs::workers;
 use anyhow::Result;
 use clap::Parser;
 use controllers::{
@@ -1070,6 +1071,7 @@ pub fn api_mode_config(
 ) -> Result<crate::ControllerManagerConfig> {
     Ok(crate::ControllerManagerConfig {
         controllers: args.controllers.clone(),
+        concurrent_syncs: args.concurrent_syncs_flags.clone(),
         enable_garbage_collector: args.garbage_collector_enabled(),
         csr_sar_reviewer: None,
         use_service_account_credentials: args.use_service_account_credentials.unwrap_or(false),
@@ -1527,10 +1529,11 @@ pub async fn run_cli() -> Result<()> {
     }
 
     // Start deployment controller
-    let deployment_controller = Arc::new(DeploymentController::new(
-        storage.clone(),
-        args.sync_interval,
-    ));
+    let deployment_controller = Arc::new(
+        DeploymentController::new(storage.clone(), args.sync_interval).with_workers(workers(
+            args.concurrent_syncs_flags.concurrent_deployment_syncs,
+        )),
+    );
     spawn_controller!("Deployment controller", leader_elector, {
         let controller = deployment_controller.clone();
         async move {
@@ -1547,11 +1550,14 @@ pub async fn run_cli() -> Result<()> {
         storage.clone(),
         std::time::Duration::from_secs(args.sync_interval),
     ));
-    let rc_controller = Arc::new(ReplicationControllerController::with_pod_informer(
-        storage.clone(),
-        args.sync_interval,
-        pod_informer.clone(),
-    ));
+    let rc_controller = Arc::new(
+        ReplicationControllerController::with_pod_informer(
+            storage.clone(),
+            args.sync_interval,
+            pod_informer.clone(),
+        )
+        .with_workers(workers(args.concurrent_syncs_flags.concurrent_rc_syncs)),
+    );
     spawn_controller!("ReplicationController controller", leader_elector, {
         let controller = rc_controller.clone();
         async move {
@@ -1562,11 +1568,16 @@ pub async fn run_cli() -> Result<()> {
     });
 
     // Start ReplicaSet controller
-    let replicaset_controller = Arc::new(ReplicaSetController::with_pod_informer(
-        storage.clone(),
-        args.sync_interval,
-        pod_informer.clone(),
-    ));
+    let replicaset_controller = Arc::new(
+        ReplicaSetController::with_pod_informer(
+            storage.clone(),
+            args.sync_interval,
+            pod_informer.clone(),
+        )
+        .with_workers(workers(
+            args.concurrent_syncs_flags.concurrent_replicaset_syncs,
+        )),
+    );
     spawn_controller!("ReplicaSet controller", leader_elector, {
         let controller = replicaset_controller.clone();
         async move {
@@ -1577,10 +1588,12 @@ pub async fn run_cli() -> Result<()> {
     });
 
     // Start StatefulSet controller
-    let statefulset_controller = Arc::new(StatefulSetController::with_pod_informer(
-        storage.clone(),
-        pod_informer.clone(),
-    ));
+    let statefulset_controller = Arc::new(
+        StatefulSetController::with_pod_informer(storage.clone(), pod_informer.clone())
+            .with_workers(workers(
+                args.concurrent_syncs_flags.concurrent_statefulset_syncs,
+            )),
+    );
     spawn_controller!("StatefulSet controller", leader_elector, {
         let controller = statefulset_controller.clone();
         async move {
@@ -1591,10 +1604,11 @@ pub async fn run_cli() -> Result<()> {
     });
 
     // Start DaemonSet controller
-    let daemonset_controller = Arc::new(DaemonSetController::with_pod_informer(
-        storage.clone(),
-        pod_informer.clone(),
-    ));
+    let daemonset_controller = Arc::new(
+        DaemonSetController::with_pod_informer(storage.clone(), pod_informer.clone()).with_workers(
+            workers(args.concurrent_syncs_flags.concurrent_daemonset_syncs),
+        ),
+    );
     spawn_controller!("DaemonSet controller", leader_elector, {
         let controller = daemonset_controller.clone();
         async move {
@@ -1605,10 +1619,10 @@ pub async fn run_cli() -> Result<()> {
     });
 
     // Start Job controller
-    let job_controller = Arc::new(JobController::with_pod_informer(
-        storage.clone(),
-        pod_informer,
-    ));
+    let job_controller = Arc::new(
+        JobController::with_pod_informer(storage.clone(), pod_informer)
+            .with_workers(workers(args.concurrent_syncs_flags.concurrent_job_syncs)),
+    );
     spawn_controller!("Job controller", leader_elector, {
         let controller = job_controller.clone();
         async move {
@@ -1619,7 +1633,9 @@ pub async fn run_cli() -> Result<()> {
     });
 
     // Start CronJob controller
-    let cronjob_controller = Arc::new(CronJobController::new(storage.clone()));
+    let cronjob_controller = Arc::new(CronJobController::new(storage.clone()).with_workers(
+        workers(args.concurrent_syncs_flags.concurrent_cron_job_syncs),
+    ));
     spawn_controller!("CronJob controller", leader_elector, {
         let controller = cronjob_controller.clone();
         async move {
@@ -2047,7 +2063,11 @@ pub async fn run_cli() -> Result<()> {
     });
 
     // Start ResourceQuota controller
-    let resource_quota_controller = Arc::new(ResourceQuotaController::new(storage.clone()));
+    let resource_quota_controller = Arc::new(
+        ResourceQuotaController::new(storage.clone()).with_workers(workers(
+            args.concurrent_syncs_flags.concurrent_resource_quota_syncs,
+        )),
+    );
     spawn_controller!("ResourceQuota controller", leader_elector, {
         let controller = resource_quota_controller.clone();
         async move {
@@ -2060,7 +2080,10 @@ pub async fn run_cli() -> Result<()> {
     // Start Garbage Collector, unless `--enable-garbage-collector=false`
     // (cmd/kube-controller-manager/app/core.go:756-758).
     if garbage_collector_enabled {
-        let garbage_collector = Arc::new(GarbageCollector::new(storage.clone()));
+        let garbage_collector = Arc::new(
+            GarbageCollector::new(storage.clone())
+                .with_workers(workers(args.concurrent_syncs_flags.concurrent_gc_syncs)),
+        );
         spawn_controller!("Garbage Collector", leader_elector, {
             let controller = garbage_collector.clone();
             async move {
@@ -2082,6 +2105,10 @@ pub async fn run_cli() -> Result<()> {
     };
     let hpa_controller = Arc::new(
         HorizontalPodAutoscalerController::with_config(storage.clone(), hpa_metrics_cfg)
+            .with_workers(workers(
+                args.concurrent_syncs_flags
+                    .concurrent_horizontal_pod_autoscaler_syncs,
+            ))
             .with_tolerance(args.horizontal_pod_autoscaler_tolerance)
             .with_sync_period(args.horizontal_pod_autoscaler_sync_period)
             .with_timing(
@@ -2121,7 +2148,12 @@ pub async fn run_cli() -> Result<()> {
 
     // Start TTL-after-finished controller (newTTLAfterFinishedController,
     // cmd/kube-controller-manager/app/core.go:907)
-    let ttl_controller = Arc::new(TTLAfterFinishedController::new(storage.clone()));
+    let ttl_controller = Arc::new(
+        TTLAfterFinishedController::new(storage.clone()).with_workers(workers(
+            args.concurrent_syncs_flags
+                .concurrent_ttl_after_finished_syncs,
+        )),
+    );
     spawn_controller!("TTL after finished controller", leader_elector, {
         let controller = ttl_controller.clone();
         async move {
@@ -2230,7 +2262,10 @@ pub async fn run_cli() -> Result<()> {
             let controller = device_taint_eviction.clone();
             async move {
                 if let Err(e) = controller
-                    .run(controllers::device_taint_eviction::DEFAULT_CONCURRENT_SYNCS)
+                    .run(workers(
+                        args.concurrent_syncs_flags
+                            .concurrent_device_taint_eviction_syncs,
+                    ))
                     .await
                 {
                     tracing::error!("DeviceTaintEviction controller error: {}", e);
@@ -2348,9 +2383,14 @@ pub async fn run_cli() -> Result<()> {
     // cmd/kube-controller-manager/app/validatingadmissionpolicystatus.go:41-77):
     // no feature gate, enabled by default.
     {
-        let vap_status = Arc::new(controllers::vap_status::VapStatusController::new(
-            storage.clone(),
-        ));
+        let vap_status = Arc::new(
+            controllers::vap_status::VapStatusController::new(storage.clone()).with_workers(
+                workers(
+                    args.concurrent_syncs_flags
+                        .concurrent_validating_admission_policy_status_syncs,
+                ),
+            ),
+        );
         spawn_controller!(
             "ValidatingAdmissionPolicy status controller",
             leader_elector,
@@ -2366,7 +2406,9 @@ pub async fn run_cli() -> Result<()> {
     }
 
     // Start Namespace controller (watch-based).
-    let namespace_controller = Arc::new(NamespaceController::new(storage.clone()));
+    let namespace_controller = Arc::new(NamespaceController::new(storage.clone()).with_workers(
+        workers(args.concurrent_syncs_flags.concurrent_namespace_syncs),
+    ));
     spawn_controller!("Namespace controller", leader_elector, {
         let controller = namespace_controller.clone();
         async move {

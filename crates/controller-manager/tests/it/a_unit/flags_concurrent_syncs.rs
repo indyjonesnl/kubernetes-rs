@@ -79,18 +79,17 @@ fn device_taint_eviction_flag() {
         errs,
         vec!["concurrent-device-taint-eviction-syncs must be greater than zero, got 0".to_string()]
     );
-    assert_eq!(
-        parse(&["--concurrent-device-taint-eviction-syncs=3"]).given(),
-        vec!["--concurrent-device-taint-eviction-syncs"]
-    );
+    assert!(parse(&["--concurrent-device-taint-eviction-syncs=3"])
+        .given()
+        .is_empty());
 }
 
 #[test]
-fn non_default_reported() {
-    let f = parse(&["--concurrent-gc-syncs=30", "--concurrent-job-syncs=10"]);
-    assert_eq!(
-        f.given(),
-        vec!["--concurrent-gc-syncs", "--concurrent-job-syncs"]
-    );
+fn only_flags_without_a_worker_pool_are_reported() {
+    let f = parse(&[
+        "--concurrent-gc-syncs=30",
+        "--concurrent-serviceaccount-token-syncs=10",
+    ]);
+    assert_eq!(f.given(), vec!["--concurrent-serviceaccount-token-syncs"]);
     assert!(f.validate().is_empty());
 }

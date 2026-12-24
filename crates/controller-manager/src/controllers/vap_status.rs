@@ -59,11 +59,22 @@ pub struct VapStatusController<S: Storage> {
     /// `typeChecker.Check` runs in `EnvSet` of the default compatibility
     /// version (`environment.MustBaseEnvSet(DefaultCompatibilityVersion)`).
     env_set: EnvSet,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> VapStatusController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 impl<S: Storage + 'static> VapStatusController<S> {
     pub fn new(storage: Arc<S>) -> Self {
         Self {
+            workers: CONCURRENT_POLICY_SYNCS,
             storage,
             env_set: EnvSet::must_base_env_set(cel_versions::default_compatibility_version()),
         }
@@ -76,7 +87,7 @@ impl<S: Storage + 'static> VapStatusController<S> {
         // `Name: ControllerName` (controller.go:81).
         let queue = WorkQueue::named(CONTROLLER_NAME);
         let me = Arc::clone(&self);
-        spawn_workers(CONCURRENT_POLICY_SYNCS, &queue, move |q| {
+        spawn_workers(self.workers, &queue, move |q| {
             let me = Arc::clone(&me);
             async move { me.run_worker(q).await }
         });

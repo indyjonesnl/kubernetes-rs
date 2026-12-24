@@ -225,12 +225,23 @@ pub struct CronJobController<S: Storage> {
     /// `jm.now` (cronjob_controllerv2.go:79): "a function that returns current
     /// time, done to facilitate unit tests".
     now: Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> CronJobController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 impl<S: Storage + 'static> CronJobController<S> {
     pub fn new(storage: Arc<S>) -> Self {
         let recorder = EventRecorder::new(Arc::clone(&storage));
         Self {
+            workers: CONCURRENT_CRONJOB_SYNCS,
             storage,
             recorder,
             now: Arc::new(chrono::Utc::now),
@@ -437,7 +448,7 @@ impl<S: Storage + 'static> CronJobController<S> {
         let queue = WorkQueue::named("cronjob");
 
         // Upstream starts `workers` goroutines over one queue (cronjob_controllerv2.go:156-159).
-        spawn_workers(CONCURRENT_CRONJOB_SYNCS, &queue, |worker_queue| {
+        spawn_workers(self.workers, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.worker(worker_queue).await;

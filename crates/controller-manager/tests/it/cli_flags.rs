@@ -671,6 +671,29 @@ mod api_mode_csr_signing_tests {
 mod api_mode_opt_in_controller_tests {
     use super::*;
 
+    /// Each `--concurrent-*-syncs` value reaches the library config (the
+    /// options' `ApplyTo`); only a controller with a fixed worker count is
+    /// still reported as ignored.
+    #[test]
+    fn api_mode_config_carries_concurrent_syncs() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--kubeconfig",
+            "/dev/null",
+            "--concurrent-deployment-syncs=11",
+            "--concurrent-gc-syncs=12",
+            "--concurrent-ephemeralvolume-syncs=13",
+        ])
+        .unwrap();
+        let c = api_mode_config(&args, None, None, false).unwrap();
+        assert_eq!(c.concurrent_syncs.concurrent_deployment_syncs, 11);
+        assert_eq!(c.concurrent_syncs.concurrent_gc_syncs, 12);
+        assert_eq!(
+            c.concurrent_syncs.given(),
+            ["--concurrent-ephemeralvolume-syncs"]
+        );
+    }
+
     /// `--api-server-url` / `--kubeconfig` selects API mode, which builds the
     /// library config from the flags: the opt-in controllers must not be
     /// hard-wired off there.

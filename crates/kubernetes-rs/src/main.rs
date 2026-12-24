@@ -988,6 +988,7 @@ async fn async_main() -> Result<()> {
         node_lifecycle: Default::default(),
         csr_signing: Default::default(),
         controllers: args.controllers.clone(),
+        concurrent_syncs: Default::default(),
         // The all-in-one has no `--enable-garbage-collector`; upstream default.
         enable_garbage_collector: true,
         csr_sar_reviewer: None,

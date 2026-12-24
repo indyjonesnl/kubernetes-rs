@@ -54,6 +54,16 @@ pub struct ReplicaSetController<S: Storage> {
     /// ([`kubernetes_rs_controller_support::pod_informer`]). The handlers, not the sync, lower
     /// `expectations` (replica_set.go:436, :568).
     pub pod_informer: Arc<SharedPodInformer<S>>,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> ReplicaSetController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 impl<S: Storage + 'static> ReplicaSetController<S> {
@@ -72,6 +82,7 @@ impl<S: Storage + 'static> ReplicaSetController<S> {
         pod_informer: Arc<SharedPodInformer<S>>,
     ) -> Self {
         Self {
+            workers: CONCURRENT_RS_SYNCS,
             storage,
             interval: Duration::from_secs(interval_secs),
             expectations: Arc::new(ControllerExpectations::new()),
@@ -129,7 +140,7 @@ impl<S: Storage + 'static> ReplicaSetController<S> {
         // Upstream launches `ConcurrentRSSyncs` workers over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
         // a key in flight is never handed to a second worker.
-        spawn_workers(CONCURRENT_RS_SYNCS, &queue, |worker_queue| {
+        spawn_workers(self.workers, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.worker(worker_queue).await;

@@ -53,6 +53,16 @@ pub struct HorizontalPodAutoscalerController<S: Storage> {
     cpu_initialization_period: chrono::Duration,
     /// `--horizontal-pod-autoscaler-initial-readiness-delay` (default 30s).
     initial_readiness_delay: chrono::Duration,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> HorizontalPodAutoscalerController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
@@ -72,6 +82,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             }
         };
         Self {
+            workers: CONCURRENT_HPA_SYNCS,
             recorder: EventRecorder::new(Arc::clone(&storage)),
             storage,
             metrics_client,
@@ -117,6 +128,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
     /// Test/explicit constructor — inject any MetricsClient.
     pub fn with_metrics_client(storage: Arc<S>, metrics_client: Arc<dyn MetricsClient>) -> Self {
         Self {
+            workers: CONCURRENT_HPA_SYNCS,
             recorder: EventRecorder::new(Arc::clone(&storage)),
             storage,
             metrics_client,
@@ -145,7 +157,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         // Upstream launches `ConcurrentHorizontalPodAutoscalerSyncs` workers over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
         // a key in flight is never handed to a second worker.
-        spawn_workers(CONCURRENT_HPA_SYNCS, &queue, |worker_queue| {
+        spawn_workers(self.workers, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.worker(worker_queue).await;

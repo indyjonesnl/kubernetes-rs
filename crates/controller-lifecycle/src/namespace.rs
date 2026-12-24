@@ -160,11 +160,22 @@ pub struct NamespaceController<S: Storage> {
     /// `operationNotSupportedCache` (`opCache`,
     /// `pkg/controller/namespace/deletion/namespaced_resources_deleter.go:187-197`).
     delete_collection_unsupported: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> NamespaceController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 impl<S: Storage + 'static> NamespaceController<S> {
     pub fn new(storage: Arc<S>) -> Self {
         Self {
+            workers: CONCURRENT_NAMESPACE_SYNCS,
             storage,
             delete_collection_unsupported: Default::default(),
         }
@@ -200,7 +211,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
         // could not keep up, and hydrophone's between-phase cleanup waits on
         // the `conformance` namespace, so the conformance suite stalls behind
         // it.
-        for _ in 0..CONCURRENT_NAMESPACE_SYNCS {
+        for _ in 0..self.workers {
             let worker_queue = queue.clone();
             let worker_self = Arc::clone(&self);
             tokio::spawn(async move {

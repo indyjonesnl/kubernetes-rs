@@ -210,6 +210,16 @@ pub struct TTLAfterFinishedController<S: Storage> {
     queue: WorkQueue,
     /// `clock`.
     clock: Clock,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> TTLAfterFinishedController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 impl<S: Storage + 'static> TTLAfterFinishedController<S> {
@@ -218,6 +228,7 @@ impl<S: Storage + 'static> TTLAfterFinishedController<S> {
         register_metrics();
         let lw = StorageListWatch::<S, Job>::new(storage.clone(), build_prefix("jobs", None));
         Self {
+            workers: CONCURRENT_TTL_SYNCS,
             storage,
             jobs: Arc::new(Reflector::new(Arc::new(lw), job_key as fn(&Job) -> String)),
             queue: WorkQueue::named(QUEUE_NAME),
@@ -312,7 +323,8 @@ impl<S: Storage + 'static> TTLAfterFinishedController<S> {
 
     /// `Run` with `ConcurrentTTLSyncs` workers.
     pub async fn run(self: Arc<Self>) -> Result<()> {
-        self.run_with_workers(CONCURRENT_TTL_SYNCS).await
+        let workers = self.workers;
+        self.run_with_workers(workers).await
     }
 
     /// `processNextWorkItem`: `false` when the queue is shut down.

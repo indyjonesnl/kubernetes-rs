@@ -158,6 +158,16 @@ pub struct DaemonSetController<S: Storage> {
     pub failed_pods_backoff: Backoff,
     /// `dsc.queue`: DaemonSet keys to sync.
     queue: WorkQueue,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> DaemonSetController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 /// `BurstReplicas` (pkg/controller/daemon/daemon_controller.go:61): caps the
@@ -194,6 +204,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
     /// informer the binary shares between controllers.
     pub fn with_pod_informer(storage: Arc<S>, pod_informer: Arc<SharedPodInformer<S>>) -> Self {
         Self {
+            workers: CONCURRENT_DAEMONSET_SYNCS,
             recorder: EventRecorder::new(storage.clone()),
             storage,
             expectations: Arc::new(ControllerExpectations::new()),
@@ -368,7 +379,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         // Upstream launches `ConcurrentDaemonSetSyncs` workers over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
         // a key in flight is never handed to a second worker.
-        spawn_workers(CONCURRENT_DAEMONSET_SYNCS, &queue, |worker_queue| {
+        spawn_workers(self.workers, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.worker(worker_queue).await;

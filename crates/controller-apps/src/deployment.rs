@@ -132,11 +132,22 @@ pub struct DeploymentController<S: Storage> {
     own_writes: std::sync::Mutex<std::collections::HashMap<String, Deployment>>,
     /// `dc.eventRecorder`.
     pub(crate) recorder: EventRecorder<S>,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> DeploymentController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 impl<S: Storage + 'static> DeploymentController<S> {
     pub fn new(storage: Arc<S>, interval_secs: u64) -> Self {
         Self {
+            workers: CONCURRENT_DEPLOYMENT_SYNCS,
             recorder: EventRecorder::new(storage.clone()),
             storage,
             interval: Duration::from_secs(interval_secs),
@@ -162,7 +173,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
         // Upstream launches `ConcurrentDeploymentSyncs` workers over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
         // a key in flight is never handed to a second worker.
-        spawn_workers(CONCURRENT_DEPLOYMENT_SYNCS, &queue, |worker_queue| {
+        spawn_workers(self.workers, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.worker(worker_queue).await;

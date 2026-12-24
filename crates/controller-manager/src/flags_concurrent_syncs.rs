@@ -163,62 +163,23 @@ impl ConcurrentSyncsFlags {
         errs
     }
 
-    /// Flags set to a non-default value (not honoured yet).
+    /// Flags set to a non-default value whose controller has a fixed worker
+    /// count (not honoured yet).
     pub fn given(&self) -> Vec<&'static str> {
         let d = Self::default();
         let mut out = Vec::new();
-        if self.concurrent_cron_job_syncs != d.concurrent_cron_job_syncs {
-            out.push("--concurrent-cron-job-syncs");
-        }
-        if self.concurrent_daemonset_syncs != d.concurrent_daemonset_syncs {
-            out.push("--concurrent-daemonset-syncs");
-        }
-        if self.concurrent_deployment_syncs != d.concurrent_deployment_syncs {
-            out.push("--concurrent-deployment-syncs");
-        }
         if self.concurrent_ephemeralvolume_syncs != d.concurrent_ephemeralvolume_syncs {
             out.push("--concurrent-ephemeralvolume-syncs");
-        }
-        if self.concurrent_gc_syncs != d.concurrent_gc_syncs {
-            out.push("--concurrent-gc-syncs");
-        }
-        if self.concurrent_horizontal_pod_autoscaler_syncs
-            != d.concurrent_horizontal_pod_autoscaler_syncs
-        {
-            out.push("--concurrent-horizontal-pod-autoscaler-syncs");
-        }
-        if self.concurrent_job_syncs != d.concurrent_job_syncs {
-            out.push("--concurrent-job-syncs");
-        }
-        if self.concurrent_namespace_syncs != d.concurrent_namespace_syncs {
-            out.push("--concurrent-namespace-syncs");
-        }
-        if self.concurrent_rc_syncs != d.concurrent_rc_syncs {
-            out.push("--concurrent_rc_syncs");
-        }
-        if self.concurrent_replicaset_syncs != d.concurrent_replicaset_syncs {
-            out.push("--concurrent-replicaset-syncs");
-        }
-        if self.concurrent_resource_quota_syncs != d.concurrent_resource_quota_syncs {
-            out.push("--concurrent-resource-quota-syncs");
         }
         if self.concurrent_serviceaccount_token_syncs != d.concurrent_serviceaccount_token_syncs {
             out.push("--concurrent-serviceaccount-token-syncs");
         }
-        if self.concurrent_statefulset_syncs != d.concurrent_statefulset_syncs {
-            out.push("--concurrent-statefulset-syncs");
-        }
-        if self.concurrent_ttl_after_finished_syncs != d.concurrent_ttl_after_finished_syncs {
-            out.push("--concurrent-ttl-after-finished-syncs");
-        }
-        if self.concurrent_validating_admission_policy_status_syncs
-            != d.concurrent_validating_admission_policy_status_syncs
-        {
-            out.push("--concurrent-validating-admission-policy-status-syncs");
-        }
-        if self.concurrent_device_taint_eviction_syncs != d.concurrent_device_taint_eviction_syncs {
-            out.push("--concurrent-device-taint-eviction-syncs");
-        }
         out
     }
+}
+
+/// A `--concurrent-*-syncs` value as a worker count. Upstream starts no worker
+/// below one (`for i := 0; i < workers; i++`).
+pub fn workers(syncs: i32) -> usize {
+    usize::try_from(syncs).unwrap_or(0)
 }

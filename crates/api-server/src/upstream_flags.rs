@@ -289,6 +289,17 @@ pub struct UpstreamCompatArgs {
     )]
     pub livez_grace_period: Option<i64>,
 
+    /// `--storage-initialization-timeout` (server_run_options.go:384, default
+    /// 1m): how long the `storage-readiness` hook waits for storage before
+    /// the server is declared ready anyway.
+    #[arg(
+        long,
+        default_value = "1m0s",
+        allow_hyphen_values = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    pub storage_initialization_timeout: i64,
+
     /// `--runtime-config` (api_enablement.go:49), a `cliflag.ConfigurationMap`
     /// (comma separated `key=value`, repeatable). Parsed, validated and merged
     /// by [`UpstreamCompatArgs::apply_runtime_config`].
@@ -433,6 +444,18 @@ impl UpstreamCompatArgs {
             .map_err(|_| anyhow::anyhow!("--livez-grace-period can not be a negative value"))?;
         kubernetes_rs_apiserver_core::post_start_hooks::global()
             .set_livez_grace_period(std::time::Duration::from_nanos(nanos));
+        Ok(())
+    }
+
+    /// `ServerRunOptions.Validate` (server_run_options.go:216) and `ApplyTo`
+    /// for `--storage-initialization-timeout`.
+    pub fn apply_storage_initialization_timeout(&self) -> Result<()> {
+        let nanos = u64::try_from(self.storage_initialization_timeout).map_err(|_| {
+            anyhow::anyhow!("--storage-initialization-timeout can not be negative value")
+        })?;
+        kubernetes_rs_apiserver_plumbing::storage_readiness_hook::set_storage_initialization_timeout(
+            std::time::Duration::from_nanos(nanos),
+        );
         Ok(())
     }
 
@@ -1910,6 +1933,33 @@ mod tests {
                 .upstream
                 .lease_reuse_duration_seconds,
             5
+        );
+    }
+
+    /// `--storage-initialization-timeout` (server_run_options.go:216, :384):
+    /// default 1m, not negative, and it is the storage-readiness hook's wait.
+    #[test]
+    fn storage_initialization_timeout_flag() {
+        use kubernetes_rs_apiserver_plumbing::storage_readiness_hook::storage_initialization_timeout;
+        let flags = |a: &[&str]| parse_args(a).upstream;
+        assert_eq!(flags(&[]).storage_initialization_timeout, 60_000_000_000);
+        assert_eq!(
+            storage_initialization_timeout(),
+            std::time::Duration::from_secs(60)
+        );
+        let e = flags(&["--storage-initialization-timeout=-1s"])
+            .apply_storage_initialization_timeout()
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "--storage-initialization-timeout can not be negative value"
+        );
+        flags(&["--storage-initialization-timeout=5s"])
+            .apply_storage_initialization_timeout()
+            .unwrap();
+        assert_eq!(
+            storage_initialization_timeout(),
+            std::time::Duration::from_secs(5)
         );
     }
 

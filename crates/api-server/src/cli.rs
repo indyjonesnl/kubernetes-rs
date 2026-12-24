@@ -802,6 +802,7 @@ pub async fn run_cli() -> Result<()> {
     args.upstream.apply_rest_options();
     args.upstream.apply_min_request_timeout()?;
     args.upstream.apply_livez_grace_period()?;
+    args.upstream.apply_storage_initialization_timeout()?;
     // `TracingOptions.ApplyTo` (options/tracing.go:67): an unreadable or invalid
     // `--tracing-config-file` stops startup.
     if let Some(f) = args

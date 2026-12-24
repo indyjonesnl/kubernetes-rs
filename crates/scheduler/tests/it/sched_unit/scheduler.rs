@@ -2754,10 +2754,10 @@ mod tests {
         assert!(scheduler.cache.dump().is_empty());
     }
 
-    /// A second cycle for a pod that is still assumed must not assume it
-    /// twice ("This is most probably result of a BUG in retrying logic").
+    /// A pod re-queued while still assumed gets no second cycle
+    /// (`skipPodSchedule` case 2, schedule_one.go:409-418).
     #[tokio::test]
-    async fn a_pod_cannot_be_assumed_twice() {
+    async fn an_assumed_pod_gets_no_second_cycle() {
         let storage = Arc::new(MemoryStorage::new());
         storage
             .create("/registry/nodes/node-1", &make_node("node-1"))
@@ -2785,8 +2785,9 @@ mod tests {
         assert!(matches!(first, ScheduleOutcome::Assumed(_)));
         let second = scheduler
             .try_schedule_pod(&queue, "pods/default/pod-1")
-            .await;
-        assert!(second.is_err(), "AssumePod must fail the second cycle");
+            .await
+            .unwrap();
+        assert!(matches!(second, ScheduleOutcome::Done), "{second:?}");
         assert_eq!(scheduler.cache.assumed_count(), 1);
     }
 

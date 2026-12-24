@@ -1,6 +1,7 @@
 //! `kubectl set env` with `--from`, `--keys`, `--prefix`, `-e` and
 //! `--overwrite` (`kubectl/pkg/cmd/set/set_env.go` `RunEnv`).
 
+use kubernetes_rs_common::patch::{apply_patch, PatchType};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -124,11 +125,13 @@ async fn set_env(server: &str, args: &[&str]) -> (bool, String, String) {
     )
 }
 
-/// The env list the only PATCH sets.
+/// The env list after the only PATCH.
 fn patched_env(patches: &Patches) -> Value {
     let patches = patches.lock().unwrap();
     assert_eq!(patches.len(), 1, "{patches:?}");
-    patches[0][0]["value"].clone()
+    let original = respond("/apis/apps/v1/namespaces/default/deployments/web").unwrap();
+    let patched = apply_patch(&original, &patches[0], PatchType::StrategicMergePatch).unwrap();
+    patched["spec"]["template"]["spec"]["containers"][0]["env"].clone()
 }
 
 #[tokio::test]

@@ -2558,7 +2558,14 @@ async fn main() -> Result<()> {
         }
         Commands::Set { command } => {
             let recorder = recorder(command.record());
-            commands::set::execute_set(&client, command, &default_namespace, &recorder).await?;
+            commands::set::execute_set(
+                &client,
+                command,
+                &default_namespace,
+                enforce_namespace,
+                &recorder,
+            )
+            .await?;
         }
         Commands::Taint {
             resource_type,

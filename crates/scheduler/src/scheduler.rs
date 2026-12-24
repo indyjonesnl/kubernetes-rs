@@ -1,6 +1,6 @@
 use chrono::Utc;
 use kubernetes_rs_common::{
-    resources::{EventSource, EventType, Node, ObjectReference, Pod, PriorityClass},
+    resources::{EventType, Node, ObjectReference, Pod, PriorityClass},
     types::Phase,
 };
 use kubernetes_rs_storage::{
@@ -752,6 +752,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     ) {
         let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
         let component = crate::profile::pod_scheduler_name(recorder_pod);
+        let message = &truncate_message(message);
         // API mode: POST through the data plane's client recorder.
         if let Some(recorder) = self.recorder.as_ref() {
             let involved = ObjectReference {
@@ -762,10 +763,6 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 api_version: Some("v1".to_string()),
                 resource_version: pod.metadata.resource_version.clone(),
                 field_path: None,
-            };
-            let source = EventSource {
-                component: component.to_string(),
-                host: None,
             };
             // `recorderImpl.makeEvent` (client-go/tools/events/event_recorder.go:91-108):
             // action, reportingController and reportingInstance.
@@ -783,15 +780,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     field_path: None,
                 }),
             };
-            if let Err(e) = recorder
-                .event_with_details(&involved, &source, event_type, reason, message, &details)
-                .await
-            {
-                warn!(
-                    "Failed to record {} event for pod {}/{}: {}",
-                    reason, ns, pod.metadata.name, e
-                );
-            }
+            // Not awaited: `Eventf` never delays scheduling.
+            drop(recorder.event_with_details(&involved, event_type, reason, message, &details));
         } else {
             self.data
                 .emit_event_api(
@@ -4418,6 +4408,9 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
     async fn record_normal_event(&self, pod: &Pod, reason: &str, message: &str) {
         let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
         let component = crate::profile::pod_scheduler_name(pod);
+        // `Eventf(pod, nil, v1.EventTypeNormal, reason, "Scheduling", msg)`
+        // (dynamicresources.go).
+        let action = "Scheduling";
         if let Some(recorder) = self.recorder {
             let involved = ObjectReference {
                 kind: Some("Pod".to_string()),
@@ -4428,19 +4421,19 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
                 resource_version: pod.metadata.resource_version.clone(),
                 field_path: None,
             };
-            let source = EventSource {
-                component: component.to_string(),
-                host: None,
+            let details = kubernetes_rs_storage::EventDetails {
+                action: Some(action.to_string()),
+                reporting_component: Some(component.to_string()),
+                reporting_instance: Some(reporting_instance(component)),
+                related: None,
             };
-            if let Err(e) = recorder
-                .event(&involved, &source, EventType::Normal, reason, message)
-                .await
-            {
-                warn!(
-                    "Failed to record {reason} event for pod {ns}/{}: {e}",
-                    pod.metadata.name
-                );
-            }
+            drop(recorder.event_with_details(
+                &involved,
+                EventType::Normal,
+                reason,
+                message,
+                &details,
+            ));
         } else {
             self.data
                 .emit_event_api(
@@ -4450,7 +4443,7 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
                     message,
                     EventType::Normal,
                     ("Pod", ns, &pod.metadata.name, &pod.metadata.uid),
-                    event_action(reason),
+                    Some(action),
                     &reporting_instance(component),
                     None,
                 )
@@ -4747,6 +4740,22 @@ fn event_action(reason: &str) -> Option<&'static str> {
     }
 }
 
+/// `truncateMessage` (pkg/scheduler/schedule_one.go:1126): a note is at most
+/// `NoteLengthLimit` bytes, or events.k8s.io/v1 rejects the event. The cut
+/// stays on a character boundary.
+fn truncate_message(message: &str) -> std::borrow::Cow<'_, str> {
+    const MAX: usize = 1024;
+    const SUFFIX: &str = " ...";
+    if message.len() <= MAX {
+        return message.into();
+    }
+    let mut end = MAX - SUFFIX.len();
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{SUFFIX}", &message[..end]).into()
+}
+
 /// `reportingInstance := reportingController + "-" + hostname`
 /// (client-go/tools/events/event_broadcaster.go:166); `os.Hostname()` errors
 /// give an empty hostname.
@@ -4760,6 +4769,14 @@ fn reporting_instance(component: &str) -> String {
 #[cfg(test)]
 mod event_action_tests {
     use super::*;
+
+    #[test]
+    fn truncate_message_fits_the_note_limit() {
+        assert_eq!(truncate_message("short"), "short");
+        let long = "é".repeat(600);
+        let got = truncate_message(&long);
+        assert!(got.len() <= 1024 && got.ends_with(" ..."), "{}", got.len());
+    }
 
     #[test]
     fn actions_match_upstream_eventf_calls() {

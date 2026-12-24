@@ -17,10 +17,14 @@
 //! event is Created, or Patched when it was seen before, the server state is
 //! fed back with `UpdateState`, and a write that did not reach the server is
 //! retried.
+//!
+//! [`ApiEventSink`] is the other recorder's sink: `tools/events`
+//! (`events.k8s.io/v1`), ported in `crates/common/src/events_broadcaster.rs`.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use rand::Rng;
 use tokio::sync::{mpsc, oneshot};
 
@@ -28,6 +32,8 @@ use kubernetes_rs_common::event_correlator::{
     CorrelatorEvent, CorrelatorEventSource, CorrelatorEventType, CorrelatorObjectReference,
     EventCorrelator, RealClock,
 };
+use kubernetes_rs_common::events_broadcaster::{EventSink, SinkError};
+use kubernetes_rs_common::resources::Event;
 use serde_json::{json, Value};
 
 use crate::api_status::{has_status_cause, is_already_exists, is_not_found, ApiStatusError};
@@ -490,6 +496,62 @@ impl Sink {
                 false
             }
         }
+    }
+}
+
+/// `EventSinkImpl` (tools/events/event_broadcaster.go): writes through
+/// `events.k8s.io/v1`.
+pub struct ApiEventSink {
+    client: Arc<ApiClient>,
+}
+
+impl ApiEventSink {
+    pub fn new(client: Arc<ApiClient>) -> Self {
+        Self { client }
+    }
+
+    fn collection(event: &Event) -> String {
+        format!(
+            "/apis/events.k8s.io/v1/namespaces/{}/events",
+            event.metadata.namespace.as_deref().unwrap_or("default")
+        )
+    }
+}
+
+fn sink_error(err: anyhow::Error) -> SinkError {
+    let message = format!("{err:#}");
+    if is_not_found(&err) {
+        SinkError::NotFound
+    } else if is_already_exists(&err) {
+        SinkError::AlreadyExists
+    } else if is_final_error(&err) {
+        SinkError::Final(message)
+    } else {
+        SinkError::Retry(message)
+    }
+}
+
+#[async_trait]
+impl EventSink for ApiEventSink {
+    async fn create(&self, event: &Event) -> Result<(), SinkError> {
+        self.client
+            .post::<_, Value>(&Self::collection(event), &event.to_events_v1())
+            .await
+            .map(drop)
+            .map_err(sink_error)
+    }
+
+    async fn patch_series(&self, event: &Event) -> Result<(), SinkError> {
+        let path = format!("{}/{}", Self::collection(event), event.metadata.name);
+        self.client
+            .patch::<_, Value>(
+                &path,
+                &json!({ "series": event.series }),
+                "application/strategic-merge-patch+json",
+            )
+            .await
+            .map(drop)
+            .map_err(sink_error)
     }
 }
 

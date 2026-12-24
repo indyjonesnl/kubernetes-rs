@@ -4,6 +4,7 @@ mod limitrange_validation;
 mod networking_store_ingress_validation;
 mod networking_store_policy_class_validation;
 mod oracle_crd;
+mod recorded_event_validation;
 mod validation_configmap;
 mod validation_controllerrevision;
 mod validation_cronjob;

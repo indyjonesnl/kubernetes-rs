@@ -185,8 +185,6 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> StorageEventRecorder<
         action: &str,
         note: &str,
     ) -> tokio::task::JoinHandle<()> {
-        // makeEvent (event_recorder.go) sets no legacy `deprecatedSource`.
-        let source = kubernetes_rs_common::resources::EventSource::default();
         let details = kubernetes_rs_storage::EventDetails {
             action: Some(action.to_string()),
             reporting_component: Some(self.component.clone()),
@@ -196,12 +194,10 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> StorageEventRecorder<
         let (recorder, reason, note) =
             (self.recorder.clone(), reason.to_string(), note.to_string());
         tokio::spawn(async move {
-            if let Err(err) = recorder
-                .event_with_details(&involved, &source, event_type, &reason, &note, &details)
-                .await
-            {
-                warn!(err = %err, "failed to record kube-proxy event");
-            }
+            // An error means the event was dropped, which is logged.
+            let _ = recorder
+                .event_with_details(&involved, event_type, &reason, &note, &details)
+                .await;
         })
     }
 }
@@ -1068,7 +1064,9 @@ mod tests {
         assert_eq!(ev.involved_object.kind.as_deref(), Some("Service"));
         assert_eq!(ev.involved_object.namespace.as_deref(), Some("a"));
         assert_eq!(ev.involved_object.name.as_deref(), Some("b"));
-        assert_eq!(ev.count, 1, "a single emission starts a count-1 event");
+        assert_eq!(ev.count, 0, "deprecatedCount stays unset");
+        assert!(ev.event_time.is_some());
+        assert_eq!(ev.series, None);
     }
 
     /// Upstream's isomorphic-event identity (client-go `getKey`) includes the
@@ -1111,31 +1109,34 @@ mod tests {
         let mut events = vec![];
         for _ in 0..300 {
             events = storage.list::<Event>("/registry/events/a/").await.unwrap();
-            if events.len() == 2 && events.iter().map(|e| e.count).sum::<i32>() == 3 {
+            if events.len() == 2 && events.iter().any(|e| e.series.is_some()) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert_eq!(events.len(), 2, "one event per reporting instance");
-        let mut by_instance: Vec<(String, i32)> = events
+        let mut by_instance: Vec<(String, Option<i32>)> = events
             .iter()
-            .map(|e| (e.reporting_instance.clone().unwrap(), e.count))
+            .map(|e| {
+                let series = e.series.as_ref().map(|s| s.count);
+                (e.reporting_instance.clone().unwrap(), series)
+            })
             .collect();
         by_instance.sort();
         assert_eq!(
             by_instance,
             vec![
-                ("kube-proxy-host-a".to_string(), 2),
-                ("kube-proxy-host-b".to_string(), 1)
+                ("kube-proxy-host-a".to_string(), Some(2)),
+                ("kube-proxy-host-b".to_string(), None)
             ]
         );
     }
 
-    /// `getKey` also includes the event type and the source host: otherwise
-    /// identical detailed events differing in either stay separate.
+    /// `getKey` also includes the event type: otherwise identical events
+    /// differing in it stay separate.
     #[tokio::test]
-    async fn storage_event_recorder_identity_includes_type_and_source_host() {
-        use kubernetes_rs_common::resources::{Event, EventSource, EventType, ObjectReference};
+    async fn storage_event_recorder_identity_includes_type() {
+        use kubernetes_rs_common::resources::{Event, EventType, ObjectReference};
         use kubernetes_rs_storage::{EventDetails, EventRecorder, Storage, StorageBackend};
 
         let storage = Arc::new(StorageBackend::new_memory());
@@ -1152,25 +1153,13 @@ mod tests {
             reporting_instance: Some("kube-proxy-h".into()),
             related: None,
         };
-        let src = |host: &str| EventSource {
-            component: "kube-proxy".into(),
-            host: Some(host.into()),
-        };
-        for (t, host) in [
-            (EventType::Warning, "n1"),
-            (EventType::Normal, "n1"),
-            (EventType::Warning, "n2"),
-        ] {
-            rec.event_with_details(&involved, &src(host), t, "R", "m", &details)
+        for t in [EventType::Warning, EventType::Normal] {
+            rec.event_with_details(&involved, t, "R", "m", &details)
                 .await
                 .unwrap();
         }
         let events = storage.list::<Event>("/registry/events/a/").await.unwrap();
-        assert_eq!(
-            events.len(),
-            3,
-            "type and source host are part of the identity"
-        );
+        assert_eq!(events.len(), 2, "the type is part of the identity");
     }
 
     /// service_health.go:62-74: all addresses when MatchAll, else the matched

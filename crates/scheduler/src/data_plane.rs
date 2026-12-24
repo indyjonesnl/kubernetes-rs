@@ -32,16 +32,17 @@
 //! - other pod mutations (priority backstop, `nominatedNodeName`, the
 //!   `Unschedulable` condition, preemption eviction) PUT the whole pod with a
 //!   re-GET-on-409 retry, mirroring the storage path's conflict handling;
-//! - events POST through [`ClientEventRecorder`].
+//! - events POST through the `tools/events` [`EventBroadcaster`].
 
 use std::sync::Arc;
 
 use kubernetes_rs_client::api_status::{is_already_exists, is_conflict, is_not_found};
-use kubernetes_rs_client::events::ClientEventRecorder;
+use kubernetes_rs_client::events::ApiEventSink;
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use kubernetes_rs_client::reflector::Reflector;
+use kubernetes_rs_common::events_broadcaster::{make_event, EventBroadcaster};
 use kubernetes_rs_common::resources::{
-    CSIDriver, CSINode, CSIStorageCapacity, EventType, Node, PersistentVolume,
+    CSIDriver, CSINode, CSIStorageCapacity, EventType, Node, ObjectReference, PersistentVolume,
     PersistentVolumeClaim, Pod, PodDisruptionBudget, PriorityClass, StorageClass, VolumeAttachment,
 };
 use kubernetes_rs_common::signal::ShutdownContext;
@@ -581,14 +582,15 @@ impl ApiBackend {
     }
 }
 
-/// The api-server-backed data plane: client + informers. Event recorders are
-/// built per profile via [`ApiBackend::new_recorder`].
+/// The api-server-backed data plane: client + informers. Events of every
+/// profile go through one broadcaster (`NewRecorderFactory`, profile.go:85-90).
 pub struct ApiBackend {
     pub(crate) client: Arc<ApiClient>,
     /// The client event recorders post through. Upstream builds a second
     /// clientset for events (`createClients`, options.go:397-412), so events
     /// have their own rate limiter and cannot starve the scheduling client.
     pub(crate) event_client: Arc<ApiClient>,
+    pub(crate) events: Arc<EventBroadcaster<ApiEventSink>>,
     pub(crate) pods: PodReflector,
     pub(crate) nodes: NodeReflector,
     /// Listers for the NodeVolumeLimits plugin (#3794).
@@ -622,6 +624,7 @@ impl ApiBackend {
         ));
         let volumes = VolumeReflectors::new(&client);
         Self {
+            events: EventBroadcaster::new(ApiEventSink::new(Arc::clone(&client))),
             event_client: Arc::clone(&client),
             client,
             pods,
@@ -633,6 +636,7 @@ impl ApiBackend {
     /// Post events through `event_client` instead of the scheduling client
     /// (upstream's separate event clientset, with its own rate limiter).
     pub fn with_event_client(mut self, event_client: Arc<ApiClient>) -> Self {
+        self.events = EventBroadcaster::new(ApiEventSink::new(Arc::clone(&event_client)));
         self.event_client = event_client;
         self
     }
@@ -642,11 +646,9 @@ impl ApiBackend {
         &self.event_client
     }
 
-    /// `RecorderFactory` (profile.go:35, `NewRecorderFactory` :85-90): an
-    /// event recorder whose reporting controller is the profile's scheduler
-    /// name.
-    pub fn new_recorder(&self, scheduler_name: &str) -> ClientEventRecorder {
-        ClientEventRecorder::new(Arc::clone(&self.event_client), scheduler_name.to_string())
+    /// The broadcaster events are recorded through.
+    pub fn events(&self) -> &Arc<EventBroadcaster<ApiEventSink>> {
+        &self.events
     }
 
     fn pod_path(ns: &str, name: &str) -> String {
@@ -1276,9 +1278,8 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         }
     }
 
-    /// Emit a pod-scoped event. Storage mode routes through the unified
-    /// [`EventRecorder`](kubernetes_rs_storage::EventRecorder) (correlator +
-    /// dedup); the scheduler owns that recorder, so `Storage` here is a no-op
+    /// Emit a pod-scoped event. Storage mode routes through the
+    /// [`EventRecorder`](kubernetes_rs_storage::EventRecorder); the scheduler owns that recorder, so `Storage` here is a no-op
     /// placeholder — the scheduler calls its own recorder directly in storage
     /// mode and only routes through here in API mode.
     #[allow(clippy::too_many_arguments)]
@@ -1295,19 +1296,28 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         related: Option<(&str, &str, &str, &str)>,
     ) {
         if let DataPlane::Api(a) = self {
-            let type_str = event_type.as_str();
-            a.new_recorder(component)
-                .event_with_details(
-                    ns,
-                    reason,
-                    message,
-                    type_str,
-                    involved,
-                    action,
-                    Some(reporting_instance),
-                    related,
-                )
-                .await;
+            let reference = |(kind, ns, name, uid): (&str, &str, &str, &str)| ObjectReference {
+                kind: Some(kind.to_string()),
+                namespace: Some(ns.to_string()),
+                name: Some(name.to_string()),
+                uid: Some(uid.to_string()),
+                api_version: Some("v1".to_string()),
+                resource_version: None,
+                field_path: None,
+            };
+            let mut regarding = reference(involved);
+            regarding.namespace = Some(ns.to_string());
+            // Not awaited: the write and its retries run in the background.
+            drop(a.events.record(make_event(
+                regarding,
+                related.map(reference),
+                event_type,
+                reason,
+                action,
+                message,
+                Some(component),
+                Some(reporting_instance),
+            )));
         }
     }
 }

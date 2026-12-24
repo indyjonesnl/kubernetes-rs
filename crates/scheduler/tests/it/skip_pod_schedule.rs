@@ -70,6 +70,8 @@ async fn a_deleting_pod_is_not_scheduled() {
     let pod = schedule(&storage, &scheduler).await;
 
     assert_eq!(node_name(&pod), None);
+    // The recorder writes in the background.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let events: Vec<Event> = storage
         .list(&build_prefix("events", Some("default")))
         .await

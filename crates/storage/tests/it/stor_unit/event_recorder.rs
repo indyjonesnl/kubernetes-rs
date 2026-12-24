@@ -63,14 +63,7 @@ mod tests {
                 ..Default::default()
             };
             recorder
-                .event_with_details(
-                    &involved,
-                    &source(),
-                    EventType::Normal,
-                    "Preempted",
-                    "m",
-                    &details,
-                )
+                .event_with_details(&involved, EventType::Normal, "Preempted", "m", &details)
                 .await
                 .unwrap();
         }

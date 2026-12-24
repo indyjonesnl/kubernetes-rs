@@ -5,48 +5,39 @@
 //! device.
 //!
 //! Slice 3a of #4928. The `device` variable carries `driver`,
-//! `allowMultipleAllocations`, and `attributes[domain][id]` for int, bool and
-//! string attributes; looking up a domain that has no attribute yields an
-//! empty map (`newStringInterfaceMapWithDefault`, compile.go:262-285).
-//!
-//! Not yet: `version` attributes (`apiservercel.Semver`, the `semver()`
-//! library) and `capacity` (`apiservercel.Quantity`, the `quantity()`
-//! library) need those CEL libraries at runtime, which the `cel` crate lacks.
-//! A device carrying either returns an explicit error instead of a wrong
-//! answer; compile-time checking lives in `kubernetes_rs_cel::cel_dra`.
+//! `allowMultipleAllocations`, `attributes[domain][id]` (int, bool, string and
+//! semver) and `capacity[domain][id]` (quantity); looking up a domain that has
+//! no entry yields an empty map (`newStringInterfaceMapWithDefault`,
+//! compile.go:262-285). The environment is built once per compiled selector
+//! and each device is bound in a child scope, as upstream reuses its program.
+//! Compile-time checking lives in `kubernetes_rs_cel::cel_dra`.
 //!
 //! Deviation (Rust `cel` crate): it has no `ext.Bindings`, so
 //! `cel.bind(v, init, body)` (enabled by compile.go:174-186) is rewritten to
-//! the equivalent `[init].map(v, body)[0]` before parsing. It also has no
-//! map-with-default, so every string
-//! literal of the expression gets an empty `attributes` entry unless the
-//! device has attributes in that domain. That covers `device.attributes["d"]`
-//! and `cel.bind(x, device.attributes["d"], ..)`; a domain built at runtime
-//! from a non-literal still errors with "no such key".
+//! the equivalent `[init].map(v, body)[0]` before parsing.
 
-use cel::common::ast::{EntryExpr, Expr, LiteralValue};
-use cel::{IdedExpr, Value};
-use kubernetes_rs_cel::cel_struct::{self, CompiledExpression, OBJECT_ITERABLE_FN};
-use kubernetes_rs_common::resources::dra::DeviceAttribute;
-use std::collections::{BTreeMap, HashSet};
+use cel::common::traits::{Container, Indexer, Iterable, Sizer};
+use cel::common::types::{CelMap, CelMapKey, Type, MAP_TYPE};
+use cel::common::value::{CowVal, Val};
+use cel::{Context, ExecutionError, Value};
+use kubernetes_rs_cel::cel_k8s_libs::quantity_value;
+use kubernetes_rs_cel::cel_semver::semver_value;
+use kubernetes_rs_cel::cel_struct::{self, CompiledExpression};
+use kubernetes_rs_common::resources::dra::{DeviceAttribute, DeviceCapacity};
+use std::collections::{BTreeMap, HashMap};
 
 /// `cel.Device` (cel/compile.go): the input of `DeviceMatches`.
 pub struct Device<'a> {
     pub driver: &'a str,
     pub attributes: &'a BTreeMap<String, DeviceAttribute>,
     pub allow_multiple_allocations: Option<bool>,
-    /// Whether the device has capacities; not evaluable yet, see module docs.
-    pub has_capacity: bool,
+    pub capacity: &'a BTreeMap<String, DeviceCapacity>,
 }
 
-/// `CompilationResult`: a parsed selector expression.
+/// `CompilationResult`: a parsed selector expression and its environment.
 pub struct CompilationResult {
     program: CompiledExpression,
-    literals: HashSet<String>,
-    /// The expression mentions `capacity`, so it needs the `quantity()`
-    /// library, which is not ported (see module docs). Only then does a
-    /// device that advertises capacity make evaluation an error.
-    uses_capacity: bool,
+    context: Context<'static, 'static>,
 }
 
 /// `parseQualifiedName` (compile.go:383-390): split into domain and id,
@@ -58,129 +49,125 @@ pub fn parse_qualified_name<'a>(name: &'a str, default_domain: &'a str) -> (&'a 
     }
 }
 
-/// `getAttributeValue` (compile.go:225-243) as a JSON value.
-fn get_attribute_value(attr: &DeviceAttribute) -> Result<serde_json::Value, String> {
+/// `getAttributeValue` (compile.go:225-243).
+fn get_attribute_value(attr: &DeviceAttribute) -> Result<Value, String> {
     if let Some(v) = attr.int_value {
-        Ok(v.into())
+        Ok(Value::Int(v))
     } else if let Some(v) = attr.bool_value {
-        Ok(v.into())
+        Ok(Value::Bool(v))
     } else if let Some(v) = &attr.string_value {
-        Ok(v.clone().into())
-    } else if attr.version_value.is_some() {
-        Err("version attributes need the semver() CEL library, which is not ported yet".into())
+        Ok(Value::from(v.clone()))
+    } else if let Some(v) = &attr.version_value {
+        semver_value(v).map_err(|e| format!("parse semantic version: {e}"))
     } else {
         Err("unsupported attribute value".into())
     }
 }
 
-/// The string literals of the expression, used to give unknown domains an
-/// empty map (see the module deviation note).
-fn string_literals(expression: &str) -> HashSet<String> {
-    let mut out = HashSet::new();
-    let mut chars = expression.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '"' || c == '\'' {
-            let mut s = String::new();
-            let mut escaped = false;
-            for d in chars.by_ref() {
-                if escaped {
-                    s.push(d);
-                    escaped = false;
-                } else if d == '\\' {
-                    escaped = true;
-                } else if d == c {
-                    break;
-                } else {
-                    s.push(d);
-                }
-            }
-            out.insert(s);
-        }
+/// `mapper` of `newStringInterfaceMapWithDefault` (compile.go:398-422): a map
+/// whose lookup of an unknown key yields an empty map. `in`, `size()` and
+/// iteration see only the real entries, because only `Find` is overridden.
+#[derive(Debug)]
+struct MapWithDefault {
+    map: CelMap<'static>,
+    empty: CelMap<'static>,
+}
+
+impl Val for MapWithDefault {
+    fn get_type(&self) -> &Type {
+        &MAP_TYPE
     }
-    out
-}
 
-/// Whether the parsed expression reads the `capacity` member of the device:
-/// `x.capacity` or `x["capacity"]` where `x` is the `device` variable or
-/// an alias of it. `cel.bind(d, device, ..)` is rewritten to
-/// `[device].map(d, ..)`, so a comprehension variable ranging over a list
-/// whose element is the device is an alias; anything else (for example
-/// `device.attributes["capacity"]` or a bound attribute map) is not.
-/// An AST walk, as the `cel` crate keeps variable, not member, references.
-fn references_capacity(expr: &IdedExpr) -> bool {
-    walk_capacity(expr, &mut vec!["device".to_owned()])
-}
-
-fn is_device(e: &IdedExpr, aliases: &[String]) -> bool {
-    matches!(&e.expr, Expr::Ident(n) if aliases.iter().any(|a| a == n))
-}
-
-/// `e` without the guard `cel_struct::compile` puts around a range.
-fn unguarded(e: &IdedExpr) -> &IdedExpr {
-    match &e.expr {
-        Expr::Call(c) if c.func_name == OBJECT_ITERABLE_FN && c.args.len() == 1 => &c.args[0],
-        _ => e,
+    fn cel_type() -> &'static Type {
+        &MAP_TYPE
     }
-}
 
-fn walk_capacity(expr: &IdedExpr, aliases: &mut Vec<String>) -> bool {
-    fn entries(es: &[cel::common::ast::IdedEntryExpr], al: &mut Vec<String>) -> bool {
-        es.iter().any(|e| match &e.expr {
-            EntryExpr::StructField(f) => walk_capacity(&f.value, al),
-            EntryExpr::MapEntry(m) => walk_capacity(&m.key, al) || walk_capacity(&m.value, al),
+    fn as_container(&self) -> Option<&dyn Container> {
+        self.map.as_container()
+    }
+
+    fn as_indexer<'b, 'v>(&'b self) -> Option<&'b (dyn Indexer + 'v)>
+    where
+        Self: 'v,
+    {
+        Some(self)
+    }
+
+    fn as_iterable<'b, 'v>(&'b self) -> Option<&'b (dyn Iterable + 'v)>
+    where
+        Self: 'v,
+    {
+        self.map.as_iterable()
+    }
+
+    fn as_sizer(&self) -> Option<&dyn Sizer> {
+        self.map.as_sizer()
+    }
+
+    fn equals(&self, other: &dyn Val) -> bool {
+        self.map.equals(other)
+    }
+
+    fn clone_as_boxed<'v>(&self) -> Box<dyn Val + 'v> {
+        Box::new(Self {
+            map: self.map.clone(),
+            empty: self.empty.clone(),
         })
     }
-    match &expr.expr {
-        Expr::Select(s) => {
-            (s.field == "capacity" && is_device(&s.operand, aliases))
-                || walk_capacity(&s.operand, aliases)
-        }
-        Expr::Call(c) => {
-            if c.func_name == INDEX_OP || c.func_name == OPT_INDEX_OP {
-                if let [operand, key] = c.args.as_slice() {
-                    let is_cap = matches!(&key.expr,
-                        Expr::Literal(LiteralValue::String(k)) if k.as_ref() as &str == "capacity");
-                    if is_cap && is_device(operand, aliases) {
-                        return true;
-                    }
-                }
-            }
-            c.target
-                .as_deref()
-                .is_some_and(|t| walk_capacity(t, aliases))
-                || c.args.iter().any(|a| walk_capacity(a, aliases))
-        }
-        Expr::Comprehension(c) => {
-            if walk_capacity(&c.iter_range, aliases) || walk_capacity(&c.accu_init, aliases) {
-                return true;
-            }
-            let aliased = matches!(&unguarded(&c.iter_range).expr, Expr::List(l)
-                if l.elements.iter().any(|e| is_device(e, aliases)));
-            // Lexical scope: the loop variables shadow an outer alias of the
-            // same name inside the body, and alias the device only when the
-            // iteration ranges over it.
-            let saved = aliases.clone();
-            aliases.retain(|a| {
-                a != &c.iter_var && Some(a) != c.iter_var2.as_ref() && a != &c.accu_var
-            });
-            if aliased {
-                aliases.push(c.iter_var.clone());
-            }
-            let found = [&c.loop_cond, &c.loop_step, &c.result]
-                .into_iter()
-                .any(|e| walk_capacity(e, aliases));
-            *aliases = saved;
-            found
-        }
-        Expr::List(l) => l.elements.iter().any(|e| walk_capacity(e, aliases)),
-        Expr::Map(m) => entries(&m.entries, aliases),
-        Expr::Struct(st) => entries(&st.entries, aliases),
-        Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => false,
+}
+
+impl Indexer for MapWithDefault {
+    fn get<'b, 'v>(&'b self, key: &dyn Val) -> Result<CowVal<'b, 'v>, ExecutionError>
+    where
+        Self: 'v,
+    {
+        let found = self.map.as_indexer().and_then(|map| map.get(key).ok());
+        Ok(found.unwrap_or(CowVal::Borrowed(&self.empty)))
+    }
+
+    fn steal<'v>(self: Box<Self>, key: &dyn Val) -> Result<Box<dyn Val + 'v>, ExecutionError>
+    where
+        Self: 'v,
+    {
+        self.get(key).map(CowVal::into_owned)
     }
 }
 
-const INDEX_OP: &str = "_[_]";
-const OPT_INDEX_OP: &str = "_[?_]";
+fn cel_value(value: Value) -> Result<Box<dyn Val>, String> {
+    Box::<dyn Val>::try_from(value).map_err(|e| e.to_string())
+}
+
+fn cel_map(entries: impl IntoIterator<Item = (String, Box<dyn Val>)>) -> CelMap<'static> {
+    let entries: HashMap<CelMapKey<'static>, Box<dyn Val>> = entries
+        .into_iter()
+        .map(|(k, v)| (CelMapKey::from(k), v))
+        .collect();
+    CelMap::from(entries)
+}
+
+/// The `map[domain]map[id]value` of `DeviceMatches` (compile.go:246-267).
+fn by_domain<'a>(
+    entries: impl Iterator<Item = Result<(&'a str, Value), String>>,
+    driver: &str,
+) -> Result<Box<dyn Val>, String> {
+    let mut domains: HashMap<String, HashMap<String, Value>> = HashMap::new();
+    for entry in entries {
+        let (name, value) = entry?;
+        let (domain, id) = parse_qualified_name(name, driver);
+        domains
+            .entry(domain.to_owned())
+            .or_default()
+            .insert(id.to_owned(), value);
+    }
+    let domains = domains
+        .into_iter()
+        .map(|(domain, ids)| Ok((domain, cel_value(Value::from(ids))?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Box::new(MapWithDefault {
+        map: cel_map(domains),
+        empty: cel_map([]),
+    }))
+}
 
 /// Rewrite every `cel.bind(v, init, body)` to `[init].map(v, body)[0]`
 /// (`ext.Bindings`, compile.go:174-186): `bind` is `let`, and a one-element
@@ -243,11 +230,9 @@ impl CompilationResult {
     pub fn compile(expression: &str) -> Result<Self, String> {
         // `StoredExpressions` of the base environment (compile.go:174-186).
         let program = cel_struct::compile(&rewrite_bind(expression))?;
-        let uses_capacity = references_capacity(program.expression());
         Ok(Self {
+            context: cel_struct::new_context_for(&program),
             program,
-            literals: string_literals(expression),
-            uses_capacity,
         })
     }
 
@@ -255,34 +240,37 @@ impl CompilationResult {
     /// invalid for this device: the caller aborts instead of trying other
     /// nodes (allocator.go `Allocate` doc).
     pub fn device_matches(&self, input: &Device<'_>) -> Result<bool, String> {
-        if input.has_capacity && self.uses_capacity {
-            return Err(
-                "device capacity needs the quantity() CEL library, which is not ported yet".into(),
-            );
-        }
-        let mut attributes: BTreeMap<String, serde_json::Map<String, serde_json::Value>> =
-            BTreeMap::new();
-        for (name, attr) in input.attributes {
-            let value = get_attribute_value(attr).map_err(|e| format!("attribute {name}: {e}"))?;
-            let (domain, id) = parse_qualified_name(name, input.driver);
-            attributes
-                .entry(domain.to_owned())
-                .or_default()
-                .insert(id.to_owned(), value);
-        }
-        // `newStringInterfaceMapWithDefault`: unknown domains are empty maps.
-        for lit in &self.literals {
-            attributes.entry(lit.clone()).or_default();
-        }
-        let device = serde_json::json!({
-            "driver": input.driver,
-            "allowMultipleAllocations": input.allow_multiple_allocations.unwrap_or(false),
-            "attributes": attributes,
-            "capacity": {},
-        });
-        let mut ctx = cel_struct::new_context_for(&self.program);
-        ctx.add_variable("device", device)
-            .map_err(|e| e.to_string())?;
+        let attributes = by_domain(
+            input.attributes.iter().map(|(name, attr)| {
+                let value =
+                    get_attribute_value(attr).map_err(|e| format!("attribute {name}: {e}"))?;
+                Ok((name.as_str(), value))
+            }),
+            input.driver,
+        )?;
+        let capacity = by_domain(
+            input.capacity.iter().map(|(name, cap)| {
+                let value =
+                    quantity_value(&cap.value).map_err(|e| format!("capacity {name}: {e}"))?;
+                Ok((name.as_str(), value))
+            }),
+            input.driver,
+        )?;
+        let multiple = input.allow_multiple_allocations.unwrap_or(false);
+        let device = cel_map([
+            (
+                "driver".into(),
+                cel_value(Value::from(input.driver.to_owned()))?,
+            ),
+            (
+                "allowMultipleAllocations".into(),
+                cel_value(Value::Bool(multiple))?,
+            ),
+            ("attributes".into(), attributes),
+            ("capacity".into(), capacity),
+        ]);
+        let mut ctx = self.context.new_inner_scope();
+        ctx.add_variable_as_val("device", Box::new(device));
         match cel_struct::execute(&self.program, &ctx) {
             Ok(Value::Bool(b)) => Ok(b),
             Ok(other) => Err(format!(
@@ -323,61 +311,101 @@ mod tests {
             driver: "dra.example.com",
             attributes: &attributes,
             allow_multiple_allocations: None,
-            has_capacity: false,
+            capacity: &BTreeMap::new(),
         })
     }
 
-    #[test]
-    fn capacity_only_errors_when_the_selector_references_it() {
-        let attributes = BTreeMap::new();
-        let dev = Device {
+    fn eval_capacity(expr: &str, capacity: &[(&str, &str)]) -> Result<bool, String> {
+        let capacity: BTreeMap<String, DeviceCapacity> = capacity
+            .iter()
+            .map(|(k, v)| {
+                let cap = serde_json::from_value(serde_json::json!({"value": v})).unwrap();
+                (k.to_string(), cap)
+            })
+            .collect();
+        CompilationResult::compile(expr)?.device_matches(&Device {
             driver: "dra.example.com",
-            attributes: &attributes,
+            attributes: &BTreeMap::new(),
             allow_multiple_allocations: None,
-            has_capacity: true,
-        };
-        let driver_only = CompilationResult::compile("device.driver == 'dra.example.com'").unwrap();
-        assert_eq!(driver_only.device_matches(&dev), Ok(true));
-        let uses_cap =
-            CompilationResult::compile("device.capacity['x'].memory.isGreaterThan(quantity('1'))")
-                .unwrap();
-        assert!(uses_cap.device_matches(&dev).is_err());
-        let indexed = CompilationResult::compile("device['capacity'].size() == 0").unwrap();
-        assert!(indexed.device_matches(&dev).is_err());
-        // A string literal that only says "capacity" is not an access.
-        let literal = CompilationResult::compile("'capacity' == 'capacity'").unwrap();
-        assert_eq!(literal.device_matches(&dev), Ok(true));
-        // An attribute domain called "capacity" is not device capacity.
-        let attr_dom =
-            CompilationResult::compile("device.attributes['capacity'].memory == 'gpu'").unwrap();
-        let e = attr_dom.device_matches(&dev).unwrap_err();
-        assert!(!e.contains("quantity()"), "{e}");
-        let attr_dom2 =
-            CompilationResult::compile("device.attributes.capacity.memory == 'gpu'").unwrap();
-        let e = attr_dom2.device_matches(&dev).unwrap_err();
-        assert!(!e.contains("quantity()"), "{e}");
-        // cel.bind of an attribute map: .capacity is an attribute, not device capacity.
-        let bound_attr = CompilationResult::compile(
-            "cel.bind(attrs, device.attributes['example.com'], attrs.capacity == 'gpu')",
+            capacity: &capacity,
+        })
+    }
+
+    // cel/compile_test.go "version", "version_v".
+    #[test]
+    fn version_attributes_are_semvers() {
+        let a = [("name", serde_json::json!({"version": "1.0.0"}))];
+        for expr in [
+            r#"device.attributes["dra.example.com"].name.isGreaterThan(semver("0.0.1"))"#,
+            r#"device.attributes["dra.example.com"].name.isGreaterThan(semver("v0.0.1", true)) && isSemver("v1.0.0", true)"#,
+            r#"device.attributes["dra.example.com"].name == semver("1.0.0")"#,
+        ] {
+            assert_eq!(eval(expr, &a), Ok(true), "{expr}");
+        }
+        let bad = [("v", serde_json::json!({"version": "1.0"}))];
+        let e = eval("true", &bad).unwrap_err();
+        assert!(e.contains("attribute v: parse semantic version"), "{e}");
+    }
+
+    // cel/compile_test.go "quantity", "check-positive", "check-negative",
+    // "check_capacity_domains", "check_capacity_ids".
+    #[test]
+    fn capacity_values_are_quantities() {
+        for expr in [
+            r#"device.capacity["dra.example.com"].name.isGreaterThan(quantity("1Ki"))"#,
+            r#""name" in device.capacity["dra.example.com"] && device.capacity["dra.example.com"].name.isGreaterThan(quantity("1Ki"))"#,
+            r#"device.capacity.exists_one(x, x == "dra.example.com")"#,
+            r#"device.capacity["dra.example.com"].exists_one(x, x == "name")"#,
+            r#"cel.bind(d, device, d.capacity["dra.example.com"].name == quantity("1Mi"))"#,
+            r#"!("name" in device.capacity["other.example.com"])"#,
+        ] {
+            assert_eq!(eval_capacity(expr, &[("name", "1Mi")]), Ok(true), "{expr}");
+        }
+        assert_eq!(
+            eval_capacity(
+                r#"!("name" in device.capacity["dra.example.com"]) || device.capacity["dra.example.com"].name.isGreaterThan(quantity("1Ki"))"#,
+                &[]
+            ),
+            Ok(true)
+        );
+    }
+
+    // `newStringInterfaceMapWithDefault`: a missing domain reads as an empty
+    // map without becoming an entry of the map.
+    #[test]
+    fn unknown_domains_are_not_entries() {
+        for expr in [
+            r#"device.capacity.size() == 1 && !("other.io" in device.capacity)"#,
+            r#"device.capacity["other.io"].size() == 0 && device.capacity.size() == 1"#,
+            r#"device.capacity.all(d, d == "dra.example.com")"#,
+            r#"device.capacity.all(d, ids, d != "other.io" && "name" in ids)"#,
+            r#"device.attributes.size() == 0 && !("other.io" in device.attributes)"#,
+            r#"device.attributes["dra." + "example.com"].size() == 0"#,
+            r#"cel.bind(c, device.capacity, c["other.io"].size() == 0 && c.size() == 1)"#,
+        ] {
+            assert_eq!(eval_capacity(expr, &[("name", "1Mi")]), Ok(true), "{expr}");
+        }
+    }
+
+    #[test]
+    fn a_compiled_selector_keeps_no_state_between_devices() {
+        let selector = CompilationResult::compile(
+            r#"device.capacity["dra.example.com"].name.isGreaterThan(quantity("1Ki"))"#,
         )
         .unwrap();
-        let e = bound_attr.device_matches(&dev).unwrap_err();
-        assert!(!e.contains("quantity()"), "{e}");
-        // cel.bind of the device itself aliases it.
-        let bound_dev =
-            CompilationResult::compile("cel.bind(d, device, d.capacity.size() == 0)").unwrap();
-        assert!(bound_dev
-            .device_matches(&dev)
-            .unwrap_err()
-            .contains("quantity()"));
-        // A nested binding that reuses the alias name shadows it.
-        let shadow = CompilationResult::compile(
-            "cel.bind(d, device, [{'capacity': 'gpu'}].exists(d, d.capacity == 'gpu'))",
-        )
-        .unwrap();
-        assert_eq!(shadow.device_matches(&dev), Ok(true));
-        let lit2 = CompilationResult::compile("device.driver != \"capacity\"").unwrap();
-        assert_eq!(lit2.device_matches(&dev), Ok(true));
+        for (value, expected) in [("1Mi", true), ("1", false), ("2Ki", true)] {
+            let capacity = BTreeMap::from([(
+                "name".to_string(),
+                serde_json::from_value(serde_json::json!({"value": value})).unwrap(),
+            )]);
+            let matches = selector.device_matches(&Device {
+                driver: "dra.example.com",
+                attributes: &BTreeMap::new(),
+                allow_multiple_allocations: None,
+                capacity: &capacity,
+            });
+            assert_eq!(matches, Ok(expected), "{value}");
+        }
     }
 
     #[test]
@@ -428,7 +456,7 @@ mod tests {
     #[test]
     fn non_bool_result_and_unsupported_values_are_errors() {
         assert!(eval("1 + 1", &[]).is_err());
-        let v = [("v", serde_json::json!({"version": "1.2.3"}))];
+        let v = [("v", serde_json::json!({}))];
         assert!(eval("true", &v).unwrap_err().contains("attribute v"));
     }
 

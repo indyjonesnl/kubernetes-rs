@@ -71,6 +71,13 @@ fn fail(function: &str, msg: impl Into<String>) -> ExecutionError {
     ExecutionError::function_error(function, msg.into())
 }
 
+/// An `apiservercel.Quantity` value, for a host that binds one as a variable
+/// (DRA device capacity, `cel/compile.go:264`).
+pub fn quantity_value(s: &str) -> Result<Value, String> {
+    let (q, i) = Quantity::parse_go(s).map_err(|e| e.to_string())?;
+    Ok(opaque(QuantityVal(q, i)))
+}
+
 fn quantity_arg<'a>(v: &'a Value, name: &str) -> Result<&'a QuantityVal, ExecutionError> {
     downcast::<QuantityVal>(v).ok_or_else(|| no_such_overload(name))
 }

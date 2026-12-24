@@ -76,6 +76,9 @@ concurrency:
 jobs:
   build:
     name: build ${{ matrix.arch }} (push by digest)
+    # A workflow_dispatch can name any branch; only main may publish with
+    # `packages: write`. `merge` and `promote` need this job, so they skip too.
+    if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:

@@ -27,10 +27,26 @@ use super::manager::{
     TRIGGER_REASON_PODS_ADDED, TRIGGER_REASON_PODS_REMOVED, TRIGGER_REASON_POD_RESIZED,
     TRIGGER_REASON_POD_UPDATED,
 };
+use super::resize_metrics::{register_resize_metrics, CONTAINER_REQUESTED_RESIZES};
 use super::resize_status::ResizeConditionManager;
 use super::state::{NoopStateCheckpoint, State, StateCheckpoint};
 use crate::events::{self, EventSink};
 use crate::podcertificate::wiring::PodDelta;
+
+/// `resizeOperationForResources` (kubelet.go:2927-2941).
+fn resize_operation(new: &Quantity, old: &Quantity) -> Option<&'static str> {
+    if new.is_zero() && !old.is_zero() {
+        return Some("remove");
+    }
+    if old.is_zero() && !new.is_zero() {
+        return Some("add");
+    }
+    match new.cmp_value(old) {
+        std::cmp::Ordering::Less => Some("decrease"),
+        std::cmp::Ordering::Greater => Some("increase"),
+        std::cmp::Ordering::Equal => None,
+    }
+}
 
 /// `recordResizeOperations` (kubelet.go:2850-2867): whether the update
 /// changes any resizable container's cpu/memory requests or limits
@@ -65,6 +81,9 @@ pub fn record_resize_operations(old: &Pod, new: &Pod) -> bool {
         init.chain(regular).collect::<Vec<_>>()
     };
     let new_containers = containers(new_spec);
+    // `recordContainerResizeOperations` (kubelet.go:2883-2925): every changed
+    // request and limit is counted, so no early return.
+    let mut has_resize = false;
     for (old_c, is_init) in containers(old_spec) {
         if !is_resizable_container(&old_c, is_init) {
             continue;
@@ -79,18 +98,26 @@ pub fn record_resize_operations(old: &Pod, new: &Pod) -> bool {
             continue;
         }
         for name in ["memory", "cpu"] {
-            if !request_quantity(old_c.resources.as_ref(), name)
-                .value_eq(&request_quantity(new_c.resources.as_ref(), name))
-                || !limit(&old_c, name).value_eq(&limit(new_c, name))
-            {
-                return true;
+            let requests = resize_operation(
+                &request_quantity(new_c.resources.as_ref(), name),
+                &request_quantity(old_c.resources.as_ref(), name),
+            );
+            let limits = resize_operation(&limit(new_c, name), &limit(&old_c, name));
+            for (requirement, operation) in [("requests", requests), ("limits", limits)] {
+                if let Some(operation) = operation {
+                    has_resize = true;
+                    CONTAINER_REQUESTED_RESIZES
+                        .with_label_values(&[name, requirement, operation])
+                        .inc();
+                }
             }
         }
     }
 
     // recordPodLevelResourceResizeOperations
-    old_spec.resources.as_ref().map(to_state_resources)
-        != new_spec.resources.as_ref().map(to_state_resources)
+    has_resize
+        || old_spec.resources.as_ref().map(to_state_resources)
+            != new_spec.resources.as_ref().map(to_state_resources)
 }
 
 /// The kubelet's handle on the allocation manager and its status-manager
@@ -393,6 +420,9 @@ impl ResizeLifecycle {
             if let Err(e) = self.actuated.remove_pod(&pod.metadata.uid) {
                 tracing::error!(pod_uid = %pod.metadata.uid, error = %e, "Failed to remove pod from actuated state");
             }
+            // `deletePodStatus` (status_manager.go:925-931).
+            self.conditions
+                .delete_pod_resize_conditions(&pod.metadata.uid);
         }
         if self.gates.in_place_pod_vertical_scaling {
             self.manager
@@ -493,6 +523,9 @@ pub fn build_resize_lifecycle<S: kubernetes_rs_storage::Storage + ?Sized + 'stat
     use super::resize_status::InMemoryResizeConditionManager;
 
     let gates = Gates::from_feature_gates();
+    if gates.in_place_pod_vertical_scaling {
+        register_resize_metrics();
+    }
     let mut manager = Manager::try_new(&w.root_dir, gates)?;
 
     use kubernetes_rs_common::feature_gates as fg;

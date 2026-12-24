@@ -17,6 +17,7 @@
 //! from the process-wide gate on each call, so tests can pick them;
 //! production builds them with [`Gates::from_feature_gates`].
 
+use crate::allocation::resize_metrics::{POD_DEFERRED_ACCEPTED_RESIZES, POD_INFEASIBLE_RESIZES};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -682,8 +683,9 @@ impl Manager {
             status_manager.clear_pod_resize_pending_condition(uid);
             return Ok(false);
         }
-        let (allowed, msg, _reason) = self.is_in_place_pod_vertical_scaling_allowed(pod);
+        let (allowed, msg, reason) = self.is_in_place_pod_vertical_scaling_allowed(pod);
         if !allowed {
+            infeasible(&reason);
             status_manager.set_pod_resize_pending_condition(
                 uid,
                 POD_REASON_INFEASIBLE,
@@ -695,6 +697,7 @@ impl Manager {
         let (swap_disallowed, swap_msg) =
             self.disallow_resize_for_swappable_containers(pod, &allocated_pod);
         if swap_disallowed {
+            infeasible("swap_limitation");
             status_manager.set_pod_resize_pending_condition(
                 uid,
                 POD_REASON_INFEASIBLE,
@@ -714,9 +717,10 @@ impl Manager {
             .and_then(|s| s.resources.as_ref())
             .map(to_state_resources);
         if desired_resources != allocated_resources {
-            let (allowed, msg, _reason) =
+            let (allowed, msg, reason) =
                 self.is_in_place_pod_level_resources_vertical_scaling_allowed();
             if !allowed {
+                infeasible(&reason);
                 status_manager.set_pod_resize_pending_condition(
                     uid,
                     POD_REASON_INFEASIBLE,
@@ -850,9 +854,9 @@ impl Manager {
                 tracing::debug!(pod = %pod.metadata.name, "Pod resize successfully allocated");
                 successful.push(pod.clone());
                 if is_deferred {
-                    // Metrics are intentionally not emitted here; see the PR
-                    // body. `trigger` is otherwise only used for that label.
-                    tracing::info!(trigger = trigger, pod = %pod.metadata.name, "Pod deferred resize accepted");
+                    POD_DEFERRED_ACCEPTED_RESIZES
+                        .with_label_values(&[trigger])
+                        .inc();
                 }
             }
 
@@ -891,7 +895,7 @@ impl Manager {
     /// interval is `INITIAL_RETRY_DELAY_SECS` until the sources are ready and
     /// `RETRY_DELAY_SECS` afterwards — upstream resets the ticker each tick,
     /// so we do the same with a local period. Warnings are logged at debug
-    /// level; metrics are intentionally not emitted.
+    /// level.
     pub async fn run(self: Arc<Self>, cancel: Token) {
         let mut period = std::time::Duration::from_secs(INITIAL_RETRY_DELAY_SECS);
         loop {
@@ -1043,6 +1047,7 @@ impl Manager {
                     "Resize is infeasible for Guaranteed Pods alongside CPU Manager policy \"{CPU_MANAGER_POLICY_STATIC}\""
                 );
                 tracing::debug!(pod = %pod.metadata.name, "{msg}");
+                infeasible("guaranteed_pod_cpu_manager_static_policy");
                 return (false, POD_REASON_INFEASIBLE.into(), msg);
             }
             if self.resize.memory_manager
@@ -1054,6 +1059,7 @@ impl Manager {
                     "Resize is infeasible for Guaranteed Pods alongside Memory Manager policy \"{MEMORY_MANAGER_POLICY_STATIC}\""
                 );
                 tracing::debug!(pod = %pod.metadata.name, "{msg}");
+                infeasible("guaranteed_pod_memory_manager_static_policy");
                 return (false, POD_REASON_INFEASIBLE.into(), msg);
             }
         }
@@ -1077,6 +1083,7 @@ impl Manager {
             };
             let msg = format!("Node didn't have enough capacity: {msg}");
             tracing::debug!(pod = %pod.metadata.name, "{msg}");
+            infeasible("insufficient_node_allocatable");
             return (false, POD_REASON_INFEASIBLE.into(), msg);
         }
 
@@ -1127,6 +1134,13 @@ pub fn request_quantity(rr: Option<&PodRR>, name: &str) -> Quantity {
         .and_then(|m| m.get(name))
         .and_then(|v| Quantity::parse(v.trim()).ok())
         .unwrap_or_else(zero_quantity)
+}
+
+/// `metrics.PodInfeasibleResizes.WithLabelValues(reason).Inc()`.
+fn infeasible(reason_detail: &str) {
+    POD_INFEASIBLE_RESIZES
+        .with_label_values(&[reason_detail])
+        .inc();
 }
 
 /// `IsResizableContainer` (:765-773): regular containers and restartable

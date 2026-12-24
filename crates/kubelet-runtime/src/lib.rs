@@ -5,6 +5,7 @@
 pub mod allocation {
     pub mod actuation;
     pub mod manager;
+    pub mod resize_metrics;
     pub mod resize_status;
     pub mod state;
 }

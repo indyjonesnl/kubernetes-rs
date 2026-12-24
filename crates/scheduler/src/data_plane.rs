@@ -1286,31 +1286,19 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
     pub async fn emit_event_api(
         &self,
         component: &str,
-        ns: &str,
-        reason: &str,
-        message: &str,
+        regarding: ObjectReference,
+        related: Option<ObjectReference>,
         event_type: EventType,
-        involved: (&str, &str, &str, &str),
+        reason: &str,
         action: Option<&str>,
+        message: &str,
         reporting_instance: &str,
-        related: Option<(&str, &str, &str, &str)>,
     ) {
         if let DataPlane::Api(a) = self {
-            let reference = |(kind, ns, name, uid): (&str, &str, &str, &str)| ObjectReference {
-                kind: Some(kind.to_string()),
-                namespace: Some(ns.to_string()),
-                name: Some(name.to_string()),
-                uid: Some(uid.to_string()),
-                api_version: Some("v1".to_string()),
-                resource_version: None,
-                field_path: None,
-            };
-            let mut regarding = reference(involved);
-            regarding.namespace = Some(ns.to_string());
             // Not awaited: the write and its retries run in the background.
             drop(a.events.record(make_event(
                 regarding,
-                related.map(reference),
+                related,
                 event_type,
                 reason,
                 action,

@@ -9,12 +9,18 @@
 //!
 //! The review goes through [`SubjectAccessReviewer`] so the decision logic is
 //! tested without a server; [`ApiSubjectAccessReviewer`] is the
-//! `AuthorizationV1().SubjectAccessReviews().Create` implementation.
+//! `AuthorizationV1().SubjectAccessReviews().Create` implementation, and
+//! [`StorageSubjectAccessReviewer`] answers the same review where there is no
+//! API server to post it to (direct-storage mode).
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_common::auth::UserInfo;
+use kubernetes_rs_common::authz::{
+    superuser_then, Authorizer, AuthzStorage, Decision, RBACAuthorizer, RequestAttributes,
+};
 use kubernetes_rs_common::resources::authorization::{
     ResourceAttributes, SubjectAccessReview, SubjectAccessReviewSpec,
 };
@@ -49,6 +55,56 @@ impl SubjectAccessReviewer for ApiSubjectAccessReviewer {
             .await
             .map_err(|e| format!("{e:#}"))?;
         Ok(out.status.is_some_and(|s| s.allowed))
+    }
+}
+
+/// The review a SubjectAccessReview create runs (`subjectaccessreview.REST`,
+/// `pkg/registry/authorization/subjectaccessreview/rest.go`), over the
+/// `system:masters` and RBAC authorizers reading storage directly. The Node
+/// authorizer is left out: its rules name no
+/// `certificatesigningrequests` subresource, so it has no opinion here.
+pub struct StorageSubjectAccessReviewer {
+    authorizer: Box<dyn Authorizer>,
+}
+
+impl StorageSubjectAccessReviewer {
+    pub fn new<S: AuthzStorage + 'static>(storage: Arc<S>) -> Self {
+        Self {
+            authorizer: Box::new(superuser_then(vec![Arc::new(RBACAuthorizer::new(storage))])),
+        }
+    }
+}
+
+#[async_trait]
+impl SubjectAccessReviewer for StorageSubjectAccessReviewer {
+    async fn review(&self, sar: SubjectAccessReview) -> Result<bool, String> {
+        let spec = sar.spec;
+        let Some(wanted) = spec.resource_attributes else {
+            return Err("SubjectAccessReview without resourceAttributes".to_string());
+        };
+        let user = UserInfo {
+            username: spec.user.unwrap_or_default(),
+            uid: spec.uid.unwrap_or_default(),
+            groups: spec.groups.unwrap_or_default(),
+            extra: spec.extra.unwrap_or_default(),
+        };
+        // `ResourceAttributesFrom` (pkg/registry/authorization/util/helpers.go).
+        let mut attrs = RequestAttributes::new(
+            user,
+            wanted.verb.unwrap_or_default(),
+            wanted.resource.unwrap_or_default(),
+        )
+        .with_api_group(wanted.group.unwrap_or_default());
+        attrs.api_version = wanted.version.unwrap_or_default();
+        attrs.subresource = wanted.subresource;
+        attrs.namespace = wanted.namespace;
+        attrs.name = wanted.name;
+        let decision = self
+            .authorizer
+            .authorize(&attrs)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(matches!(decision, Decision::Allow))
     }
 }
 

@@ -415,6 +415,8 @@ fn omit_managed_fields_for(format: &OutputFormat, show: bool) -> bool {
 async fn watch_resources(
     client: &ApiClient,
     api_path: &str,
+    // The single object of `get <type> <name>`, watched alone.
+    name: Option<&str>,
     list_query: &str,
     watch_query: &str,
     extras: &GetPrintExtras,
@@ -502,7 +504,18 @@ async fn watch_resources(
     // `meta.NewAccessor().ResourceVersion(obj)` (get.go:650): the list rv as-is.
     let mut rv = String::new();
     let mut cont = String::new();
-    loop {
+    if let Some(name) = name {
+        // `watch`: get the object itself, then `WatchSingle` it from
+        // resourceVersion 0 (get.go, resource/helper.go).
+        initial.push(
+            client
+                .get::<serde_json::Value>(&format!("{api_path}/{name}"))
+                .await
+                .map_err(crate::ops::map_get_error)?,
+        );
+        rv = "0".to_string();
+    }
+    while name.is_none() {
         let path = crate::ops::with_continue(&list_base, &cont);
         let list: serde_json::Value = client
             .get::<serde_json::Value>(&path)
@@ -602,6 +615,17 @@ async fn watch_resources(
         Ok(())
     };
 
+    // `WatchSingle`: the field selector picks the object by name.
+    let watch_query = match name {
+        Some(name) => format!(
+            "?fieldSelector={}",
+            crate::commands::get::urlencoding::encode(&format!("metadata.name={name}"))
+        ),
+        None => watch_query.to_string(),
+    };
+    // A watch from resourceVersion 0 starts with a synthetic ADDED event for
+    // the object already printed (get.go `outputObjects`).
+    let mut skip_events = usize::from(name.is_some());
     let sep = if watch_query.is_empty() { '?' } else { '&' };
     let rv_param = if rv.is_empty() {
         String::new()
@@ -641,12 +665,56 @@ async fn watch_resources(
                     .and_then(|t| t.as_str())
                     .unwrap_or("UNKNOWN");
                 let object = event.get("object").unwrap_or(&event);
+                if skip_events > 0 {
+                    skip_events -= 1;
+                    continue;
+                }
                 print_event(event_type, object)?;
             }
         }
     }
 
     Ok(())
+}
+
+/// Why the fetch loop of `get` ends early.
+enum Stop {
+    Err(anyhow::Error),
+    Watch {
+        list_path: String,
+        name: Option<String>,
+        kind: String,
+    },
+}
+
+/// The builder checks of a watch: a single resource type
+/// (`SingleResourceType`), and a name neither across all namespaces nor with a
+/// selector (resource/builder.go).
+fn watch_target(
+    list_path: String,
+    kind: String,
+    name: Option<&str>,
+    resource_types: &[&str],
+    across_namespaces: bool,
+    has_selector: bool,
+) -> Stop {
+    let error = if resource_types.len() > 1 {
+        Some("you may only specify a single resource type")
+    } else if name.is_some() && across_namespaces {
+        Some("a resource cannot be retrieved by name across all namespaces")
+    } else if name.is_some() && has_selector {
+        Some("name cannot be provided when a selector is specified")
+    } else {
+        None
+    };
+    match error {
+        Some(message) => Stop::Err(anyhow::anyhow!("error: {message}")),
+        None => Stop::Watch {
+            list_path,
+            name: name.map(str::to_string),
+            kind,
+        },
+    }
 }
 
 /// The curated set of kinds expanded by `get all`. Mirrors the legacy behavior
@@ -795,10 +863,6 @@ pub async fn execute_enhanced_with(
     // get.go `Run`: `r.Infos()` fetches every requested resource before anything
     // is printed, which lets `multipleGVKsRequested(infos)` (:815) look at the
     // objects that were actually returned. Phase 1 fetches, phase 2 prints.
-    enum Stop {
-        Err(anyhow::Error),
-        Watch(String, String),
-    }
     let mut fetched: Vec<(crate::discovery::ResourceMapping, Fetched)> = Vec::new();
     // A failing kind stops the fetch loop, but the kinds fetched before it are
     // still printed first (as when printing and fetching were interleaved).
@@ -840,9 +904,13 @@ pub async fn execute_enhanced_with(
             } else {
                 format!("{}.{}", mapping.kind, mapping.group)
             };
-            stop = Some(Stop::Watch(
+            stop = Some(watch_target(
                 crate::ops::list_path(&mapping, namespace, all_namespaces),
                 kind,
+                effective_name,
+                &resource_types,
+                mapping.namespaced && all_namespaces,
+                selector.is_some() || field_selector.is_some(),
             ));
             break;
         }
@@ -873,7 +941,7 @@ pub async fn execute_enhanced_with(
     }
 
     // get.go:484 `!o.IsHumanReadablePrinter` -> printGeneric.
-    let watching = matches!(stop, Some(Stop::Watch(..)));
+    let watching = matches!(stop, Some(Stop::Watch { .. }));
     if !watching && !is_human_output(output)? {
         // `IntoSingleItemImplied`: exactly one object was asked for by name.
         let single_implied = !is_all
@@ -959,11 +1027,16 @@ pub async fn execute_enhanced_with(
     match stop {
         None => Ok(()),
         Some(Stop::Err(e)) => Err(e),
-        Some(Stop::Watch(base_path, kind)) => {
+        Some(Stop::Watch {
+            list_path,
+            name,
+            kind,
+        }) => {
             // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
             match watch_resources(
                 client,
-                &base_path,
+                &list_path,
+                name.as_deref(),
                 &watch_list_query,
                 &watch_query_string,
                 extras,

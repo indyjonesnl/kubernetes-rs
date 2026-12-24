@@ -214,7 +214,7 @@ pub async fn proxy_node(
     // `UpgradeAwareHandler.ServeHTTP` redirects the bare path only once
     // `Connect` has authorized and located the node
     // (`proxyRedirectsforRootPath`, util/proxy/upgradeaware.go:192-231).
-    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &original_uri) {
+    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &headers, &original_uri) {
         return Ok(redirect);
     }
 
@@ -308,7 +308,7 @@ pub async fn proxy_service(
     .await?;
     let target_url = format!("{location}/{suffix}");
 
-    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &original_uri) {
+    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &headers, &original_uri) {
         return Ok(redirect);
     }
 
@@ -327,8 +327,21 @@ pub async fn proxy_service(
 /// (DELETE/OPTIONS/PATCH/POST/PUT) uses a NON-redirect-following client
 /// (`CheckRedirect: ErrUseLastResponse`) and asserts those return 200 directly.
 /// So mutating methods must be proxied through, not redirected.
-fn proxy_trailing_slash_redirect(method: &Method, uri: &Uri) -> Option<Response> {
-    if !matches!(*method, Method::GET | Method::HEAD) {
+fn proxy_trailing_slash_redirect(
+    method: &Method,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Option<Response> {
+    // `tryUpgrade` comes first (`httpstream.IsUpgradeRequest`).
+    let upgrade = headers
+        .get_all(axum::http::header::CONNECTION)
+        .iter()
+        .any(|v| {
+            String::from_utf8_lossy(v.as_bytes())
+                .to_lowercase()
+                .contains("upgrade")
+        });
+    if upgrade || !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
     let path = uri.path();
@@ -491,7 +504,7 @@ pub async fn proxy_pod(
     // Build target URL — preserve the original path bytes (and trailing slash)
     let target_url = format!("{}://{}:{}/{}", url_scheme, pod_ip, port, suffix);
 
-    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &original_uri) {
+    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &headers, &original_uri) {
         return Ok(redirect);
     }
 

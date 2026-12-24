@@ -16,7 +16,7 @@
 //! verify a token and have expired by the provider's cache headers.
 //!
 //! ES512 (ECDSA P-521 with SHA-512, in `AllValidSigningAlgorithms`) is
-//! verified here with aws-lc-rs because jsonwebtoken 9 has neither the
+//! verified here with aws-lc-rs because jsonwebtoken has neither the
 //! algorithm nor the P-521 curve in its JWK types: P-521 keys are kept out of
 //! the `JwkSet` and served through [`KeySource::p521_keys`].
 
@@ -916,6 +916,7 @@ fn is_claims_error(kind: &jsonwebtoken::errors::ErrorKind) -> bool {
             | ErrorKind::InvalidIssuer
             | ErrorKind::InvalidSubject
             | ErrorKind::MissingRequiredClaim(_)
+            | ErrorKind::InvalidClaimFormat(_)
             | ErrorKind::Json(_)
     )
 }

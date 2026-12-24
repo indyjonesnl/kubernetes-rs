@@ -101,7 +101,7 @@ tonic = "0.12" # gRPC
 tonic-health = "0.12" # grpc.health.v1 client for gRPC liveness/readiness probes
 prost = "0.13"
 prost-types = "0.13"
-jsonwebtoken = "9.3" # JWT token generation and validation
+jsonwebtoken = { version = "10.4", features = ["aws_lc_rs"] } # JWT token generation and validation
 rustls = { version = "0.23", features = ["aws-lc-rs"] } # TLS support with aws-lc-rs crypto provider
 tokio-rustls = "0.26" # Tokio integration for rustls
 rcgen = { version = "0.13", features = [

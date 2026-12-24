@@ -230,6 +230,9 @@ fn to_v1(config: &KubeConfig) -> Result<Value> {
         "current-context": config.current_context,
         "users": named(users),
     });
+    if !config.extensions.is_empty() {
+        out["extensions"] = serde_json::to_value(&config.extensions)?;
+    }
     // `Preferences` is `omitzero`, its `colors` and `extensions` `omitempty`;
     // the decoder keeps no other key.
     let preferences: Map<String, Value> = config

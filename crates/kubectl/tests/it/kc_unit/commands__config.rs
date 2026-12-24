@@ -325,6 +325,7 @@ users:
             ConfigCommands::Set {
                 property: "current-context".to_string(),
                 value: "other-ctx".to_string(),
+                set_raw_bytes: None,
             },
             Some(path.to_str().unwrap()),
         )
@@ -341,6 +342,7 @@ users:
             ConfigCommands::Set {
                 property: "contexts.test-ctx.namespace".to_string(),
                 value: "my-ns".to_string(),
+                set_raw_bytes: None,
             },
             Some(path.to_str().unwrap()),
         )
@@ -362,6 +364,7 @@ users:
             ConfigCommands::Set {
                 property: "contexts.test-ctx.cluster".to_string(),
                 value: "new-cluster".to_string(),
+                set_raw_bytes: None,
             },
             Some(path.to_str().unwrap()),
         )
@@ -383,6 +386,7 @@ users:
             ConfigCommands::Set {
                 property: "contexts.test-ctx.user".to_string(),
                 value: "new-user".to_string(),
+                set_raw_bytes: None,
             },
             Some(path.to_str().unwrap()),
         )
@@ -404,6 +408,7 @@ users:
             ConfigCommands::Set {
                 property: "clusters.test-cluster.server".to_string(),
                 value: "https://new-server:6443".to_string(),
+                set_raw_bytes: None,
             },
             Some(path.to_str().unwrap()),
         )
@@ -425,6 +430,7 @@ users:
             ConfigCommands::Set {
                 property: "unsupported.path".to_string(),
                 value: "val".to_string(),
+                set_raw_bytes: None,
             },
             Some(path.to_str().unwrap()),
         )
@@ -433,17 +439,25 @@ users:
     }
 
     #[tokio::test]
-    async fn test_set_context_not_found() {
+    async fn test_set_creates_a_missing_context() {
         let (_f, path) = create_test_kubeconfig();
-        let result = execute(
+        execute(
             ConfigCommands::Set {
                 property: "contexts.nonexistent.namespace".to_string(),
                 value: "ns".to_string(),
+                set_raw_bytes: None,
             },
             Some(path.to_str().unwrap()),
         )
-        .await;
-        assert!(result.is_err());
+        .await
+        .unwrap();
+        let config = KubeConfig::load_from_file(&path).unwrap();
+        let ctx = config
+            .contexts
+            .iter()
+            .find(|c| c.name == "nonexistent")
+            .unwrap();
+        assert_eq!(ctx.context.namespace, "ns");
     }
 
     #[tokio::test]
@@ -742,17 +756,25 @@ users:
     }
 
     #[tokio::test]
-    async fn test_set_cluster_server_not_found() {
+    async fn test_set_creates_a_missing_cluster() {
         let (_f, path) = create_test_kubeconfig();
-        let result = execute(
+        execute(
             ConfigCommands::Set {
                 property: "clusters.nonexistent.server".to_string(),
                 value: "https://x:6443".to_string(),
+                set_raw_bytes: None,
             },
             Some(path.to_str().unwrap()),
         )
-        .await;
-        assert!(result.is_err());
+        .await
+        .unwrap();
+        let config = KubeConfig::load_from_file(&path).unwrap();
+        let c = config
+            .clusters
+            .iter()
+            .find(|c| c.name == "nonexistent")
+            .unwrap();
+        assert_eq!(c.cluster.server, "https://x:6443");
     }
 
     #[tokio::test]

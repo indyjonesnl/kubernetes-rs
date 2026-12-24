@@ -26,6 +26,9 @@ pub struct KubeConfig {
     pub users: Vec<UserEntry>,
     #[serde(default)]
     pub preferences: HashMap<String, serde_json::Value>,
+    /// `extensions` (clientcmd/api/v1 `Config.Extensions`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<NamedExtension>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -46,6 +49,9 @@ pub struct Context {
     /// resolve with [`KubeConfig::get_namespace`].
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub namespace: String,
+    /// `extensions` (clientcmd/api/v1 `Context.Extensions`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<NamedExtension>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -87,6 +93,32 @@ pub struct NamedExtension {
     pub name: String,
     #[serde(default)]
     pub extension: serde_json::Value,
+}
+
+/// `Convert_Slice_v1_NamedExtension_To_Map_string_To_runtime_Object` and
+/// back: a name whose value so far is `null` (a nil object) is replaced, any
+/// other repeat is an error.
+fn extension_map<T>(
+    list: &mut Vec<T>,
+    name: impl Fn(&T) -> &str,
+    is_null: impl Fn(&T) -> bool,
+) -> Result<(), String> {
+    let mut map: Vec<T> = Vec::with_capacity(list.len());
+    for entry in list.drain(..) {
+        match map.iter().position(|e| name(e) == name(&entry)) {
+            None => map.push(entry),
+            Some(i) if is_null(&map[i]) => map[i] = entry,
+            Some(_) => {
+                return Err(format!(
+                    "error converting *[]NamedExtension into *map[string]runtime.Object: duplicate name \"{}\" in list",
+                    name(&entry)
+                ))
+            }
+        }
+    }
+    map.sort_by(|a, b| name(a).cmp(name(b)));
+    *list = map;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -137,6 +169,9 @@ pub struct User {
         skip_serializing_if = "HashMap::is_empty"
     )]
     pub impersonate_user_extra: HashMap<String, Vec<String>>,
+    /// `extensions` (clientcmd/api/v1 `AuthInfo.Extensions`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<NamedExtension>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -304,7 +339,49 @@ impl KubeConfig {
             "NamedContext",
             "*api.Context",
         )?;
+        let mut config = config;
+        config.convert_extensions()?;
         Ok(config)
+    }
+
+    /// The `extensions` lists become maps and are written back sorted by name
+    /// (`v1/conversion.go`).
+    fn convert_extensions(&mut self) -> Result<(), String> {
+        let clusters = self.clusters.iter_mut().map(|c| &mut c.cluster.extensions);
+        let users = self.users.iter_mut().map(|u| &mut u.user.extensions);
+        let contexts = self.contexts.iter_mut().map(|c| &mut c.context.extensions);
+        for list in clusters
+            .chain(users)
+            .chain(contexts)
+            .chain([&mut self.extensions])
+        {
+            extension_map(list, |e| &e.name, |e| e.extension.is_null())?;
+        }
+        // `preferences.extensions` is otherwise kept as written.
+        if let Some(value) = self.preferences.get_mut("extensions") {
+            let named = |e: &serde_json::Value| {
+                e.is_object() && (e["name"].is_string() || e["name"].is_null())
+            };
+            // It decodes as `[]NamedExtension` (`v1.Preferences`); `null` is
+            // the nil slice.
+            let mut none = Vec::new();
+            let list = match value {
+                serde_json::Value::Null => &mut none,
+                serde_json::Value::Array(list) if list.iter().all(named) => list,
+                _ => return Err("preferences.extensions is not a list of NamedExtension".into()),
+            };
+            extension_map(
+                list,
+                // A missing name is the empty one.
+                |e| e["name"].as_str().unwrap_or_default(),
+                |e| e["extension"].is_null(),
+            )?;
+            // No entries make a nil map, which `omitempty` drops.
+            if list.is_empty() {
+                self.preferences.remove("extensions");
+            }
+        }
+        Ok(())
     }
 
     /// `clientcmdapi.NewConfig()`.
@@ -317,6 +394,7 @@ impl KubeConfig {
             clusters: vec![],
             users: vec![],
             preferences: HashMap::new(),
+            extensions: Vec::new(),
         }
     }
 
@@ -722,6 +800,12 @@ pub fn merge_first_wins(configs: Vec<KubeConfig>) -> KubeConfig {
         for (k, v) in c.preferences {
             out.preferences.entry(k).or_insert(v);
         }
+        for e in c.extensions {
+            if !out.extensions.iter().any(|x| x.name == e.name) {
+                out.extensions.push(e);
+            }
+        }
+        out.extensions.sort_by(|a, b| a.name.cmp(&b.name));
     }
     out
 }

@@ -3,7 +3,8 @@ use crate::types::ConfigCommands;
 use anyhow::{Context as _, Result};
 use base64::Engine;
 use kubernetes_rs_client::kubeconfig::{
-    relativize_path_with_no_backsteps, Cluster, ClusterEntry, Context, ContextEntry, KubeConfig,
+    relativize_path_with_no_backsteps, Cluster, ClusterEntry, Context, ContextEntry, FileLock,
+    KubeConfig,
 };
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,20 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
         PathBuf::from(path)
     } else {
         KubeConfig::default_path()?
+    };
+
+    // `ModifyConfig` holds `<file>.lock` from reading the config until it is
+    // written; a second writer fails instead of losing an update.
+    let _lock = match command {
+        ConfigCommands::CurrentContext {}
+        | ConfigCommands::View { .. }
+        | ConfigCommands::GetContexts { .. }
+        | ConfigCommands::GetClusters {}
+        | ConfigCommands::GetUsers {} => None,
+        _ => Some(
+            FileLock::lock(&config_path)
+                .with_context(|| format!("open {}.lock", config_path.display()))?,
+        ),
     };
 
     match command {
@@ -70,150 +85,20 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
                 println!("{}", user.name);
             }
         }
-        ConfigCommands::Set { property, value } => {
-            let mut config = KubeConfig::load_from_file(&config_path)?;
-            let parts: Vec<&str> = property.split('.').collect();
-            match parts.as_slice() {
-                ["current-context"] => {
-                    config.current_context = value.clone();
-                    println!("Property \"current-context\" set");
-                }
-                ["contexts", ctx_name, "namespace"] => {
-                    let mut found = false;
-                    for ctx in &mut config.contexts {
-                        if ctx.name == *ctx_name {
-                            ctx.context.namespace = value.clone();
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        anyhow::bail!("Context '{}' not found", ctx_name);
-                    }
-                    println!("Property \"contexts.{}.namespace\" set", ctx_name);
-                }
-                ["contexts", ctx_name, "cluster"] => {
-                    let mut found = false;
-                    for ctx in &mut config.contexts {
-                        if ctx.name == *ctx_name {
-                            ctx.context.cluster = value.clone();
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        anyhow::bail!("Context '{}' not found", ctx_name);
-                    }
-                    println!("Property \"contexts.{}.cluster\" set", ctx_name);
-                }
-                ["contexts", ctx_name, "user"] => {
-                    let mut found = false;
-                    for ctx in &mut config.contexts {
-                        if ctx.name == *ctx_name {
-                            ctx.context.user = value.clone();
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        anyhow::bail!("Context '{}' not found", ctx_name);
-                    }
-                    println!("Property \"contexts.{}.user\" set", ctx_name);
-                }
-                ["clusters", cluster_name, "server"] => {
-                    let mut found = false;
-                    for cluster in &mut config.clusters {
-                        if cluster.name == *cluster_name {
-                            cluster.cluster.server = value.clone();
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        anyhow::bail!("Cluster '{}' not found", cluster_name);
-                    }
-                    println!("Property \"clusters.{}.server\" set", cluster_name);
-                }
-                _ => {
-                    anyhow::bail!("Unsupported property path: {}. Supported: current-context, contexts.<name>.namespace, contexts.<name>.cluster, contexts.<name>.user, clusters.<name>.server", property);
-                }
-            }
-            let yaml = serde_yaml::to_string(&config)?;
-            std::fs::write(&config_path, yaml)?;
+        ConfigCommands::Set {
+            property,
+            value,
+            set_raw_bytes,
+        } => {
+            crate::commands::config_navigation::set(
+                &config_path,
+                &property,
+                &value,
+                set_raw_bytes == Some(true),
+            )?;
         }
         ConfigCommands::Unset { property } => {
-            let mut config = KubeConfig::load_from_file(&config_path)?;
-            let parts: Vec<&str> = property.split('.').collect();
-            match parts.as_slice() {
-                ["current-context"] => {
-                    config.current_context = String::new();
-                    println!("Property \"current-context\" unset");
-                }
-                ["contexts", ctx_name, "namespace"] => {
-                    let mut found = false;
-                    for ctx in &mut config.contexts {
-                        if ctx.name == *ctx_name {
-                            ctx.context.namespace = String::new();
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        anyhow::bail!("Context '{}' not found", ctx_name);
-                    }
-                    println!("Property \"contexts.{}.namespace\" unset", ctx_name);
-                }
-                ["contexts", ctx_name, "cluster"] => {
-                    let mut found = false;
-                    for ctx in &mut config.contexts {
-                        if ctx.name == *ctx_name {
-                            ctx.context.cluster = String::new();
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        anyhow::bail!("Context '{}' not found", ctx_name);
-                    }
-                    println!("Property \"contexts.{}.cluster\" unset", ctx_name);
-                }
-                ["contexts", ctx_name, "user"] => {
-                    let mut found = false;
-                    for ctx in &mut config.contexts {
-                        if ctx.name == *ctx_name {
-                            ctx.context.user = String::new();
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        anyhow::bail!("Context '{}' not found", ctx_name);
-                    }
-                    println!("Property \"contexts.{}.user\" unset", ctx_name);
-                }
-                ["clusters", cluster_name, "server"] => {
-                    let mut found = false;
-                    for cluster in &mut config.clusters {
-                        if cluster.name == *cluster_name {
-                            cluster.cluster.server = String::new();
-                            found = true;
-                            break;
-                        }
-                    }
-                    if !found {
-                        anyhow::bail!("Cluster '{}' not found", cluster_name);
-                    }
-                    println!("Property \"clusters.{}.server\" unset", cluster_name);
-                }
-                _ => {
-                    anyhow::bail!(
-                        "Unsupported property path for unset: {}. Supported: current-context, contexts.<name>.namespace, contexts.<name>.cluster, contexts.<name>.user, clusters.<name>.server",
-                        property
-                    );
-                }
-            }
-            let yaml = serde_yaml::to_string(&config)?;
-            std::fs::write(&config_path, yaml)?;
+            crate::commands::config_navigation::unset(&config_path, &property)?;
         }
         ConfigCommands::DeleteCluster { name } => {
             let mut config = KubeConfig::load_from_file(&config_path)?;
@@ -385,6 +270,7 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
                         cluster: cluster.unwrap_or_default(),
                         user: user.unwrap_or_default(),
                         namespace: namespace.unwrap_or_default(),
+                        extensions: Vec::new(),
                     },
                 });
             }

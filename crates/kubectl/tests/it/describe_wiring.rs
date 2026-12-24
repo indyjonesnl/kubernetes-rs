@@ -7,7 +7,7 @@
 
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_kubectl::commands::describe::{
-    describe_generic_to_string, events_block, DescriberSettings,
+    describe_generic_to_string, describe_to_string, events_block, DescriberSettings,
 };
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -49,10 +49,52 @@ fn route(pq: &str) -> Value {
                 "responseKind": {"group": "", "version": "v1", "kind": "ConfigMap"},
                 "singularResource": "configmap", "verbs": ["get", "list"]}]}]}]}),
         "/apis" => {
-            json!({"apiVersion": "apidiscovery.k8s.io/v2", "kind": "APIGroupDiscoveryList", "items": []})
+            let group = |group: &str, resource: &str, kind: &str| {
+                json!({"metadata": {"name": group}, "versions": [{"version": "v1", "freshness": "Current",
+                    "resources": [{"resource": resource, "scope": "Namespaced",
+                        "responseKind": {"group": group, "version": "v1", "kind": kind},
+                        "singularResource": kind.to_lowercase(), "verbs": ["get", "list"]}]}]})
+            };
+            json!({"apiVersion": "apidiscovery.k8s.io/v2", "kind": "APIGroupDiscoveryList", "items": [
+                group("apps", "replicasets", "ReplicaSet"),
+                group("networking.k8s.io", "ingresses", "Ingress"),
+                group("autoscaling", "horizontalpodautoscalers", "HorizontalPodAutoscaler")]})
         }
+        "/apis/autoscaling/v2/namespaces/ns/horizontalpodautoscalers/in-v2" => {
+            json!({"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+                "metadata": {"name": "in-v2", "namespace": "ns"}, "spec": {}, "status": {}})
+        }
+        "/apis/autoscaling/v1/namespaces/ns/horizontalpodautoscalers/in-v1" => {
+            json!({"apiVersion": "autoscaling/v1", "kind": "HorizontalPodAutoscaler",
+                "metadata": {"name": "in-v1", "namespace": "ns"}, "spec": {}, "status": {}})
+        }
+        "/apis/apps/v1/namespaces/ns/replicasets/rs1" => json!({"apiVersion": "apps/v1",
+            "kind": "ReplicaSet", "metadata": {"name": "rs1", "namespace": "ns", "uid": "rs-uid"},
+            "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "a"}},
+                "template": {"metadata": {"labels": {"app": "a"}},
+                    "spec": {"containers": [{"name": "c", "image": "i"}]}}}}),
+        "/api/v1/namespaces/ns/pods" => {
+            json!({"kind": "PodList", "apiVersion": "v1", "metadata": {},
+            "items": [{"metadata": {"name": "p", "namespace": "ns",
+                    "ownerReferences": [{"controller": true, "uid": "rs-uid", "kind": "ReplicaSet",
+                        "apiVersion": "apps/v1", "name": "rs1"}]},
+                "status": {"phase": "Running"}}]})
+        }
+        "/apis/networking.k8s.io/v1/namespaces/ns/ingresses/ing1" => json!({
+            "apiVersion": "networking.k8s.io/v1", "kind": "Ingress",
+            "metadata": {"name": "ing1", "namespace": "ns", "uid": "i-uid"},
+            "spec": {"defaultBackend": {"service": {"name": "gone", "port": {"number": 80}}}}}),
+        "/apis/discovery.k8s.io/v1/namespaces/ns/endpointslices" => json!({
+            "kind": "EndpointSliceList", "apiVersion": "discovery.k8s.io/v1", "metadata": {},
+            "items": []}),
+        "/api/v1/namespaces/ns/services/gone" => json!({"kind": "Status", "apiVersion": "v1",
+            "status": "Failure", "code": 404, "reason": "NotFound",
+            "message": "services \"gone\" not found"}),
         "/api/v1/namespaces/ns/configmaps/cm1" => json!({"apiVersion": "v1", "kind": "ConfigMap",
             "metadata": {"name": "cm1", "namespace": "ns", "uid": "u1"}, "data": {"k": "v"}}),
+        // No events route for this namespace: its event search fails.
+        "/api/v1/namespaces/denied/configmaps/cm1" => json!({"apiVersion": "v1",
+            "kind": "ConfigMap", "metadata": {"name": "cm1", "namespace": "denied", "uid": "u2"}}),
         "/api/v1/namespaces/ns/events" => {
             json!({"kind": "EventList", "apiVersion": "v1", "metadata": {},
             "items": [{"apiVersion": "v1", "kind": "Event",
@@ -219,4 +261,98 @@ async fn describe_wiring_typed_describers_get_an_events_block() {
         "{:?}",
         m2.event_requests()
     );
+}
+
+async fn describe(m: &Mock, resource: &str, name: &str) -> String {
+    describe_to_string(
+        &m.client(),
+        resource,
+        name,
+        Some("ns"),
+        DescriberSettings::default(),
+    )
+    .await
+    .unwrap()
+}
+
+/// `describerMap`: a kind with a typed describer does not take the generic one.
+#[tokio::test]
+async fn describe_wiring_typed_describer_by_group_kind() {
+    let m = start().await;
+    let out = describe(&m, "configmaps", "cm1").await;
+    assert!(out.contains("Data\n====\nk:\n----\nv\n"), "{out}");
+    assert!(out.contains("Synced"), "{out}");
+}
+
+#[tokio::test]
+async fn describe_wiring_replica_set_counts_its_pods() {
+    let m = start().await;
+    let out = describe(&m, "replicasets", "rs1").await;
+    assert!(out.contains("1 Running / 0 Waiting"), "{out}");
+    assert!(
+        m.paths()
+            .iter()
+            .any(|p| p.contains("/pods?labelSelector=app=a") && p.contains("limit=500")),
+        "{:?}",
+        m.paths()
+    );
+}
+
+#[tokio::test]
+async fn describe_wiring_ingress_resolves_its_backends() {
+    let m = start().await;
+    let out = describe(&m, "ingresses", "ing1").await;
+    assert!(
+        out.contains("gone:80 (<error: services \"gone\" not found>)"),
+        "{out}"
+    );
+}
+
+/// `ConfigMapDescriber.Describe` returns the `searchEvents` error.
+#[tokio::test]
+async fn describe_wiring_config_map_event_error_is_returned() {
+    let m = start().await;
+    let settings = |show_events| DescriberSettings {
+        show_events,
+        chunk_size: 500,
+    };
+    let client = m.client();
+    let run =
+        |show| describe_to_string(&client, "configmaps", "cm1", Some("denied"), settings(show));
+    run(true).await.unwrap_err();
+    let before = m.event_requests().len();
+    run(false).await.unwrap();
+    assert_eq!(m.event_requests().len(), before);
+}
+
+/// `HorizontalPodAutoscalerDescriber.Describe`: v2 first although discovery
+/// names v1, v1 when that GET fails, an error only when both do.
+#[tokio::test]
+async fn describe_wiring_hpa_tries_v2_then_v1() {
+    let gets = |name: &str| {
+        ["v2", "v1"]
+            .map(|v| format!("/apis/autoscaling/{v}/namespaces/ns/horizontalpodautoscalers/{name}"))
+    };
+    for (name, requests) in [("in-v2", 1), ("in-v1", 2), ("nowhere", 2)] {
+        let m = start().await;
+        let settings = DescriberSettings {
+            show_events: false,
+            chunk_size: 500,
+        };
+        let out = describe_to_string(
+            &m.client(),
+            "horizontalpodautoscalers",
+            name,
+            Some("ns"),
+            settings,
+        )
+        .await;
+        assert_eq!(out.is_ok(), name != "nowhere", "{name}: {out:?}");
+        let seen: Vec<String> = m
+            .paths()
+            .into_iter()
+            .filter(|p| p.contains("/horizontalpodautoscalers/"))
+            .collect();
+        assert_eq!(seen, gets(name)[..requests], "{name}");
+    }
 }

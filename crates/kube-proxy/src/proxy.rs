@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
-use kubernetes_rs_common::resources::{EndpointSlice, Endpoints, Service};
+use kubernetes_rs_common::resources::{EndpointSlice, Service};
 use kubernetes_rs_storage::Storage;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use tracing::{debug, error, info};
@@ -108,6 +108,18 @@ fn full_sync_due(
 /// (pkg/proxy/config/config.go:513-516).
 const LABEL_TOPOLOGY_ZONE: &str = "topology.kubernetes.io/zone";
 
+/// `apis.LabelServiceProxyName` (pkg/proxy/apis/well_known_labels.go:22).
+const LABEL_SERVICE_PROXY_NAME: &str = "service.kubernetes.io/service-proxy-name";
+/// `v1.IsHeadlessService` (core/v1/well_known_labels.go:64).
+const LABEL_HEADLESS_SERVICE: &str = "service.kubernetes.io/headless";
+
+/// `!service.kubernetes.io/service-proxy-name,!service.kubernetes.io/headless`.
+fn proxied(labels: Option<&std::collections::HashMap<String, String>>) -> bool {
+    labels.is_none_or(|l| {
+        !l.contains_key(LABEL_SERVICE_PROXY_NAME) && !l.contains_key(LABEL_HEADLESS_SERVICE)
+    })
+}
+
 /// The state the rules were last restored from, to tell which services a
 /// partial sync has to write.
 struct SyncedState {
@@ -147,7 +159,7 @@ fn updated_services(
 ///
 /// Generic over the storage seam so the SAME proxy runs against either a real
 /// `StorageBackend` (all-in-one) or `ApiStorage` (in-cluster compose service,
-/// reading Services/Endpoints/EndpointSlices from the api-server).
+/// reading Services/EndpointSlices from the api-server).
 pub struct KubeProxy<S: Storage> {
     storage: Arc<S>,
     iptables: IptablesManager,
@@ -368,106 +380,36 @@ impl<S: Storage> KubeProxy<S> {
             ),
         };
 
-        // Get all services
-        let services: Vec<Service> = self
+        // Upstream syncs from the Service and EndpointSlice informers only
+        // (cmd/kube-proxy/app/server.go:563-600): it reads no Endpoints.
+        let mut services: Vec<Service> = self
             .storage
             .list("/registry/services/")
             .await
             .context("Failed to list services")?;
-
-        // Get all endpoints (old-style)
-        let all_endpoints: Vec<Endpoints> = self
-            .storage
-            .list("/registry/endpoints/")
-            .await
-            .context("Failed to list endpoints")?;
-
-        // Build endpoints map for quick lookup
-        let endpoints_map: HashMap<String, Endpoints> = all_endpoints
-            .into_iter()
-            .filter_map(|ep| {
-                let namespace = ep.metadata.namespace.as_ref()?;
-                let key = format!("{}/{}", namespace, ep.metadata.name);
-                Some((key, ep))
-            })
-            .collect();
-
-        // Get all EndpointSlices (new API) as fallback
-        let all_endpointslices: Vec<EndpointSlice> = self
+        // A failed list never empties upstream's EndpointSliceCache, so the
+        // sync fails rather than render services without endpoints.
+        let mut all_endpointslices: Vec<EndpointSlice> = self
             .storage
             .list("/registry/endpointslices/")
             .await
-            .unwrap_or_default();
-
-        // Build EndpointSlice map: key = "namespace/service-name" -> list of (ip, port_name, port_number)
-        // This preserves port information from EndpointSlices so kube-proxy can route multi-port services
-        let mut endpointslice_map: HashMap<String, Vec<(String, Option<String>, u16)>> =
-            HashMap::new();
-        for es in &all_endpointslices {
-            let namespace = es.metadata.namespace.as_deref().unwrap_or("default");
-            // EndpointSlice's label kubernetes.io/service-name tells us which service it belongs to
-            let service_name = es
-                .metadata
-                .labels
-                .as_ref()
-                .and_then(|l| l.get("kubernetes.io/service-name"))
-                .cloned()
-                .unwrap_or_else(|| {
-                    // Fall back: strip the random suffix from the EndpointSlice name
-                    es.metadata
-                        .name
-                        .rsplit_once('-')
-                        .map(|(prefix, _)| prefix.to_string())
-                        .unwrap_or_else(|| es.metadata.name.clone())
-                });
-            let key = format!("{}/{}", namespace, service_name);
-
-            // Collect ready endpoint addresses
-            let mut ready_addrs: Vec<String> = Vec::new();
-            for endpoint in &es.endpoints {
-                if let Some(conditions) = &endpoint.conditions {
-                    if conditions.ready == Some(false) {
-                        continue; // Skip not-ready endpoints
-                    }
-                }
-                for addr in &endpoint.addresses {
-                    ready_addrs.push(addr.clone());
-                }
-            }
-
-            // For each port in the EndpointSlice, record (ip, port_name, port_number) tuples
-            if es.ports.is_empty() {
-                // No ports defined - just record IPs with port 0 (will use service target_port)
-                for addr in &ready_addrs {
-                    endpointslice_map
-                        .entry(key.clone())
-                        .or_default()
-                        .push((addr.clone(), None, 0));
-                }
-            } else {
-                for es_port in &es.ports {
-                    let port_num = es_port.port.unwrap_or(0) as u16;
-                    let port_name = es_port.name.clone();
-                    for addr in &ready_addrs {
-                        endpointslice_map.entry(key.clone()).or_default().push((
-                            addr.clone(),
-                            port_name.clone(),
-                            port_num,
-                        ));
-                    }
-                }
-            }
-        }
+            .context("Failed to list endpointslices")?;
+        // The informers' label selector (server.go:563-579): objects of another
+        // service proxy, and of headless services, are not ours to program.
+        // The Service informer also selects `spec.clusterIP!=None` (:590-595).
+        services.retain(|s| {
+            proxied(s.metadata.labels.as_ref()) && s.spec.cluster_ip.as_deref() != Some("None")
+        });
+        all_endpointslices.retain(|s| proxied(s.metadata.labels.as_ref()));
 
         debug!(
-            "Kube-proxy sync: {} services, {} endpoints, {} endpointslices",
+            "Kube-proxy sync: {} services, {} endpointslices",
             services.len(),
-            endpoints_map.len(),
             all_endpointslices.len()
         );
 
         // Compute an ORDER-INDEPENDENT hash of the current state.
-        // Services and endpoints come back from etcd in arbitrary order,
+        // Services and slices come back from etcd in arbitrary order,
         // so we must use a commutative hash (XOR of per-item hashes) to
         // avoid false "changed" detections that cause unnecessary flush+rebuild.
         // K8s uses atomic iptables-restore; we skip no-op syncs instead.
@@ -475,7 +417,6 @@ impl<S: Storage> KubeProxy<S> {
 
         let mut current_hash: u64 = 0;
         current_hash ^= services.len() as u64;
-        current_hash ^= (endpoints_map.len() as u64).wrapping_mul(31);
         current_hash ^= (all_endpointslices.len() as u64).wrapping_mul(37);
         // Everything the renderer reads: the Service port map (ClusterIP,
         // ports, affinity, external IPs, LB VIPs and source ranges, traffic
@@ -578,7 +519,7 @@ impl<S: Storage> KubeProxy<S> {
         info!(
             "Kube-proxy sync: {} services, {} endpoint entries",
             services.len(),
-            endpointslice_map.len()
+            total_endpoints
         );
         let updated = self
             .last_synced
@@ -696,6 +637,41 @@ mod tests {
         assert!(latency.get_sample_count() > before);
     }
 
+    /// Upstream kube-proxy has no Endpoints informer (cmd/kube-proxy/app/
+    /// server.go, `Run`), and syncs from the EndpointSliceCache, which a
+    /// failed list never empties. So a sync reads no Endpoints, and one that
+    /// cannot read the slices fails rather than render services without any.
+    #[tokio::test]
+    async fn a_sync_reads_endpointslices_only_and_fails_without_them() {
+        use kubernetes_rs_storage::Storage;
+        let storage = std::sync::Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
+        for key in [
+            "/registry/endpoints/default/bad",
+            "/registry/endpointslices/default/bad",
+        ] {
+            storage
+                .create(key, &serde_json::json!({"endpoints": 5, "subsets": 5}))
+                .await
+                .unwrap();
+        }
+        let mut proxy = super::KubeProxy {
+            storage,
+            iptables: crate::iptables::IptablesManager::for_testing(false),
+            node_name: "n".into(),
+            last_sync_hash: 0,
+            force_sync: Default::default(),
+            last_full_sync: None,
+            large_cluster_mode: false,
+            last_synced: None,
+            bind_ip: None,
+            service_health_server: None,
+            conntrack: None,
+            last_udp_endpoints: None,
+        };
+        let err = proxy.sync().await.expect_err("unreadable slices");
+        assert_eq!(err.to_string(), "Failed to list endpointslices");
+    }
+
     /// proxier.go:740-742: the periodic full sync is skipped in large cluster
     /// mode, a pending one (`needFullSync`) is not.
     #[test]
@@ -735,145 +711,6 @@ mod tests {
     }
 
     use super::{record_restore_failure, record_rule_counts, record_sync_success, IP_FAMILY_LABEL};
-    use kubernetes_rs_common::resources::endpointslice::EndpointPort as ESEndpointPort;
-    use kubernetes_rs_common::resources::{Endpoint, EndpointConditions, EndpointSlice};
-    use kubernetes_rs_common::types::ObjectMeta;
-    use std::collections::HashMap;
-
-    #[test]
-    fn test_endpointslice_port_aware_map_building() {
-        // Build an EndpointSlice with two ports and two ready endpoints.
-        // Verify the map correctly produces (IP, port_name, port_number) tuples.
-        let mut labels = HashMap::new();
-        labels.insert(
-            "kubernetes.io/service-name".to_string(),
-            "my-svc".to_string(),
-        );
-        let es = EndpointSlice {
-            metadata: ObjectMeta {
-                name: "my-svc-abc12".to_string(),
-                namespace: Some("default".to_string()),
-                labels: Some(labels),
-                ..ObjectMeta::default()
-            },
-            address_type: "IPv4".to_string(),
-            endpoints: vec![
-                Endpoint {
-                    addresses: vec!["10.0.0.1".to_string()],
-                    conditions: Some(EndpointConditions {
-                        ready: Some(true),
-                        serving: None,
-                        terminating: None,
-                    }),
-                    hostname: None,
-                    target_ref: None,
-                    node_name: None,
-                    zone: None,
-                    hints: None,
-                    deprecated_topology: None,
-                },
-                Endpoint {
-                    addresses: vec!["10.0.0.2".to_string()],
-                    conditions: None, // no conditions = assumed ready
-                    hostname: None,
-                    target_ref: None,
-                    node_name: None,
-                    zone: None,
-                    hints: None,
-                    deprecated_topology: None,
-                },
-            ],
-            ports: vec![
-                ESEndpointPort {
-                    name: Some("http".to_string()),
-                    port: Some(8080),
-                    protocol: "TCP".to_string(),
-                    app_protocol: None,
-                },
-                ESEndpointPort {
-                    name: Some("https".to_string()),
-                    port: Some(8443),
-                    protocol: "TCP".to_string(),
-                    app_protocol: None,
-                },
-            ],
-            ..EndpointSlice::new("my-svc-abc12", "IPv4")
-        };
-
-        // Replicate the map-building logic from sync()
-        let all_endpointslices = vec![es];
-        let mut endpointslice_map: HashMap<String, Vec<(String, Option<String>, u16)>> =
-            HashMap::new();
-        for es in &all_endpointslices {
-            let namespace = es.metadata.namespace.as_deref().unwrap_or("default");
-            let service_name = es
-                .metadata
-                .labels
-                .as_ref()
-                .and_then(|l| l.get("kubernetes.io/service-name"))
-                .cloned()
-                .unwrap_or_else(|| es.metadata.name.clone());
-            let key = format!("{}/{}", namespace, service_name);
-
-            let mut ready_addrs: Vec<String> = Vec::new();
-            for endpoint in &es.endpoints {
-                if let Some(conditions) = &endpoint.conditions {
-                    if conditions.ready == Some(false) {
-                        continue;
-                    }
-                }
-                for addr in &endpoint.addresses {
-                    ready_addrs.push(addr.clone());
-                }
-            }
-
-            if es.ports.is_empty() {
-                for addr in &ready_addrs {
-                    endpointslice_map
-                        .entry(key.clone())
-                        .or_default()
-                        .push((addr.clone(), None, 0));
-                }
-            } else {
-                for es_port in &es.ports {
-                    let port_num = es_port.port.unwrap_or(0) as u16;
-                    let port_name = es_port.name.clone();
-                    for addr in &ready_addrs {
-                        endpointslice_map.entry(key.clone()).or_default().push((
-                            addr.clone(),
-                            port_name.clone(),
-                            port_num,
-                        ));
-                    }
-                }
-            }
-        }
-
-        let entries = endpointslice_map.get("default/my-svc").unwrap();
-        // 2 ports * 2 endpoints = 4 tuples
-        assert_eq!(entries.len(), 4, "expected 4 (ip, port_name, port) tuples");
-
-        // Verify http port entries
-        let http_entries: Vec<_> = entries
-            .iter()
-            .filter(|(_, name, _)| name.as_deref() == Some("http"))
-            .collect();
-        assert_eq!(http_entries.len(), 2);
-        assert!(http_entries.iter().all(|(_, _, port)| *port == 8080));
-
-        // Verify https port entries
-        let https_entries: Vec<_> = entries
-            .iter()
-            .filter(|(_, name, _)| name.as_deref() == Some("https"))
-            .collect();
-        assert_eq!(https_entries.len(), 2);
-        assert!(https_entries.iter().all(|(_, _, port)| *port == 8443));
-
-        // Verify both IPs are present
-        let ips: Vec<&str> = entries.iter().map(|(ip, _, _)| ip.as_str()).collect();
-        assert!(ips.contains(&"10.0.0.1"));
-        assert!(ips.contains(&"10.0.0.2"));
-    }
 
     /// The recording hooks of `syncProxyRules` land in the kube-proxy
     /// collectors (pkg/proxy/metrics/metrics.go).

@@ -1,8 +1,8 @@
 //! The change watches that drive kube-proxy syncs.
 //!
 //! Upstream's informers cover Services and EndpointSlices
-//! (`cmd/kube-proxy/app/server.go`, `ProxyServer.Run`); kubernetes-rs also
-//! watches Endpoints. Every resource here must be readable by
+//! (`cmd/kube-proxy/app/server.go`, `ProxyServer.Run`), and so do these.
+//! Every resource here must be readable by
 //! `system:node-proxier` (`plugin/pkg/auth/authorizer/rbac/bootstrappolicy/
 //! policy.go:588-598`), which grants no access to pods.
 
@@ -14,11 +14,7 @@ use kubernetes_rs_client::backoff::ExponentialBackoffManager;
 use kubernetes_rs_storage::WatchStream;
 use tracing::warn;
 
-const WATCHED_PREFIXES: [&str; 3] = [
-    "/registry/services/",
-    "/registry/endpoints/",
-    "/registry/endpointslices/",
-];
+const WATCHED_PREFIXES: [&str; 2] = ["/registry/services/", "/registry/endpointslices/"];
 
 /// Sync, watch, and call `request_sync` on every event. Never returns.
 ///
@@ -34,10 +30,9 @@ where
     Fut: Future<Output = kubernetes_rs_common::Result<WatchStream>> + Send,
 {
     run_now();
-    let [services, endpoints, slices] = WATCHED_PREFIXES;
-    futures::future::join3(
+    let [services, slices] = WATCHED_PREFIXES;
+    futures::future::join(
         watch_resource(&watch, services, &request_sync),
-        watch_resource(&watch, endpoints, &request_sync),
         watch_resource(&watch, slices, &request_sync),
     )
     .await
@@ -118,6 +113,7 @@ mod tests {
                 "{resource}: {attempts} attempts in 60s"
             );
         }
+        assert!(!opened.contains(&"/registry/endpoints/"));
         assert!(!opened.contains(&"/registry/pods/"));
     }
 

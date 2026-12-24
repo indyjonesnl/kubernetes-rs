@@ -121,7 +121,7 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeProxyConfig) -> anyho
     .await
 }
 
-/// Run kube-proxy as an api-server client: Services/Endpoints/EndpointSlices are
+/// Run kube-proxy as an api-server client: Services/EndpointSlices are
 /// read through [`ApiStorage`] over REST, with no direct storage handle. Used by
 /// the in-cluster compose service (host network → published api-server port).
 pub async fn run_with_api(client: Arc<ApiClient>, config: KubeProxyConfig) -> anyhow::Result<()> {

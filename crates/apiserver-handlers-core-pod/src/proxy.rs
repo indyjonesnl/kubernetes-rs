@@ -405,23 +405,6 @@ pub async fn proxy_pod(
         namespace, pod_name, suffix
     );
 
-    // Parse pod name — Kubernetes proxy subresource format:
-    //   "name", "name:port", or "scheme:name:port"
-    // K8s ref: k8s.io/apimachinery/pkg/util/net.SplitSchemeNamePort
-    let (scheme, actual_pod_name, port_str) =
-        split_scheme_name_port(&pod_name).unwrap_or(("", pod_name.as_str(), ""));
-
-    // Port may be a number or a named container port. Numeric ports are
-    // resolved as u16; otherwise we look up by container port name below.
-    let explicit_port: Option<u16> = if port_str.is_empty() {
-        None
-    } else {
-        port_str.parse::<u16>().ok()
-    };
-
-    // Determine the URL scheme — default to http when unspecified
-    let url_scheme = if scheme.is_empty() { "http" } else { scheme };
-
     // Check authorization. Verb derives from the HTTP method to match K8s RBAC.
     let verb = http_method_to_verb(&method);
     let attrs = RequestAttributes::new(auth_ctx.user, verb, "pods")
@@ -437,76 +420,20 @@ pub async fn proxy_pod(
         }
     }
 
-    // Get the pod to find its IP
-    let pod_key = kubernetes_rs_storage::build_key("pods", Some(&namespace), actual_pod_name);
-    let pod: kubernetes_rs_common::resources::Pod = state.storage.get(&pod_key).await?;
-
-    // Get pod IP from status.podIPs (preferred) or status.podIP
-    let pod_ip = pod
-        .status
-        .as_ref()
-        .and_then(|s| {
-            s.pod_i_ps
-                .as_ref()
-                .and_then(|ips| ips.first().map(|p| p.ip.clone()))
-                .or_else(|| s.pod_ip.clone())
-        })
-        .ok_or_else(|| {
-            kubernetes_rs_common::Error::NotFound(format!(
-                "Pod {}/{} has no IP address yet",
-                namespace, actual_pod_name
-            ))
-        })?;
-
-    // Resolve the destination port:
-    //   1. If a numeric port was given in the URL, use it as-is.
-    //   2. If a non-numeric port string was given, treat it as a named
-    //      container port and look it up across all containers.
-    //   3. Otherwise, use the first containerPort on any container.
-    //   4. Fall back to 80.
-    // K8s ref: pkg/registry/core/pod/strategy.go ResourceLocation
-    let port: i32 = if let Some(p) = explicit_port {
-        i32::from(p)
-    } else if !port_str.is_empty() {
-        // Named port resolution.
-        pod.spec
-            .as_ref()
-            .and_then(|spec| {
-                spec.containers.iter().find_map(|c| {
-                    c.ports.as_ref().and_then(|ports| {
-                        ports
-                            .iter()
-                            .find(|cp| cp.name.as_deref() == Some(port_str))
-                            .map(|cp| cp.container_port)
-                    })
-                })
-            })
-            .unwrap_or(80)
-    } else {
-        pod.spec
-            .as_ref()
-            .and_then(|spec| {
-                spec.containers.iter().find_map(|c| {
-                    c.ports
-                        .as_ref()
-                        .and_then(|ports| ports.first())
-                        .map(|p| p.container_port)
-                })
-            })
-            .unwrap_or(80)
-    };
-
-    debug!(
-        "Pod proxy resolved: {}://{}:{} (pod {}/{})",
-        url_scheme, pod_ip, port, namespace, actual_pod_name
-    );
-
-    // Build target URL — preserve the original path bytes (and trailing slash)
-    let target_url = format!("{}://{}:{}/{}", url_scheme, pod_ip, port, suffix);
+    let location =
+        crate::pod_location::pod_resource_location(state.storage.as_ref(), &namespace, &pod_name)
+            .await?;
 
     if let Some(redirect) = proxy_trailing_slash_redirect(&method, &headers, &original_uri) {
         return Ok(redirect);
     }
+
+    // `net_JoinPreservingTrailingSlash`: keep the original path bytes.
+    let target_url = match location.url() {
+        Ok(base) => format!("{base}/{suffix}"),
+        Err(e) => return Ok(unreachable_backend(&e)),
+    };
+    debug!("Pod proxy resolved: {target_url} (pod {namespace}/{pod_name})");
 
     // Forward the request with URL rewriting for HTML responses.
     // The proxy base path is what clients see; we use the raw `pod_name`
@@ -522,6 +449,20 @@ pub async fn proxy_pod(
         Some(proxy_base),
     )
     .await
+}
+
+/// The plain text 502 of a backend that cannot be dialled: proxy errors are
+/// not Status objects.
+fn unreachable_backend(error: &str) -> Response {
+    let mut response = Response::new(Body::from(format!(
+        "error trying to reach backend: {error}"
+    )));
+    *response.status_mut() = StatusCode::BAD_GATEWAY;
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/plain"),
+    );
+    response
 }
 
 /// Create a shared reqwest client for proxy requests.
